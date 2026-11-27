@@ -1,0 +1,24 @@
+[package]
+name = "holm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+base64 = "0.23.1"
+der = "0.7.10"
+hmac = "0.13.0"
+jiff = { version = "0.2.41", features = ["serde"] }
+rand = "0.10.4"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "http2", "charset"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+sha2 = "0.11.2"
+spki = "0.7.3"
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "io-util", "fs"] }
+tracing = "0.1.44"
+unicode-normalization = "0.1.26"
+url = "2.5.9"
+zip = { version = "9.4.2", default-features = false, features = ["deflate-flate2-zlib-rs", "jiff-02"] }

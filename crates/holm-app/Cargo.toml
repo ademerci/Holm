@@ -1,0 +1,10 @@
+[package]
+name = "holm-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+holm-core = { path = "../holm-core" }
+holm-platform = { path = "../holm-platform" }
+holm-ui = { path = "../holm-ui" }
