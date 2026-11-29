@@ -2,20 +2,23 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{LazyLock, Mutex};
 
 use aws_lc_rs::agreement::{ECDH_P256, ParsedPublicKey, ParsedPublicKeyFormat, UnparsedPublicKey};
 use der::Decode;
 use rand::{Rng, RngExt};
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use spki::{ObjectIdentifier, SubjectPublicKeyInfoRef};
 use url::{Host, Url};
 
 use crate::diag::Diag;
 
 static ALLOW_LOOPBACK_FOR_TESTS: AtomicBool = AtomicBool::new(false);
+pub static TEST_LOOPBACK_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 static DANGEROUS_OPEN_EXTENSIONS: LazyLock<HashSet<&'static str>> = LazyLock::new(|| {
     [
@@ -114,6 +117,10 @@ impl SecurityGuards {
 
     pub fn set_allow_loopback_for_tests(allow: bool) {
         ALLOW_LOOPBACK_FOR_TESTS.store(allow, Ordering::Relaxed);
+    }
+
+    pub fn test_loopback_lock() -> &'static Mutex<()> {
+        &TEST_LOOPBACK_LOCK
     }
 
     /// True if opening `path_or_name` with the OS default handler could execute code,
@@ -594,6 +601,97 @@ impl SecurityGuards {
     }
 }
 
+/// SSRF-hardened DNS resolver for `reqwest::Client`.
+///
+/// Validates IP literals and every DNS-resolved `SocketAddr` against
+/// [`SecurityGuards::is_allowed_connect_ip`], rejecting empty results or any
+/// resolution containing a non-allowed IP with `io::ErrorKind::PermissionDenied`.
+#[derive(Debug, Clone, Copy)]
+pub struct SafeDnsResolver {
+    allow_loopback_when_testing: bool,
+    force_allow_loopback: Option<bool>,
+}
+
+impl SafeDnsResolver {
+    pub fn new(allow_loopback_when_testing: bool) -> Self {
+        Self {
+            allow_loopback_when_testing,
+            force_allow_loopback: None,
+        }
+    }
+
+    pub fn with_loopback_allowed(loopback_allowed: bool) -> Self {
+        Self {
+            allow_loopback_when_testing: loopback_allowed,
+            force_allow_loopback: Some(loopback_allowed),
+        }
+    }
+
+    fn loopback_allowed(&self) -> bool {
+        self.force_allow_loopback
+            .unwrap_or_else(|| self.allow_loopback_when_testing && SecurityGuards::allow_loopback_for_tests())
+    }
+
+    pub async fn resolve_and_validate(&self, host: &str) -> io::Result<Vec<SocketAddr>> {
+        let stripped = host
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or_else(|| host.trim());
+        if stripped.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Empty DNS hostname.",
+            ));
+        }
+
+        let allow_loopback = self.loopback_allowed();
+        if let Ok(ip) = IpAddr::from_str(stripped) {
+            if SecurityGuards::is_allowed_connect_ip(ip, allow_loopback) {
+                return Ok(vec![SocketAddr::new(ip, 0)]);
+            }
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!("Refusing connection to non-public address {ip}"),
+            ));
+        }
+
+        let resolved: Vec<SocketAddr> = tokio::net::lookup_host((stripped, 0)).await?.collect();
+        if resolved.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("Host {stripped} resolved to no addresses"),
+            ));
+        }
+
+        for addr in &resolved {
+            if !SecurityGuards::is_allowed_connect_ip(addr.ip(), allow_loopback) {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!(
+                        "Refusing connection to {stripped}: resolved to disallowed address {}",
+                        addr.ip()
+                    ),
+                ));
+            }
+        }
+
+        Ok(resolved)
+    }
+}
+
+impl Resolve for SafeDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let resolver = *self;
+        let host = name.as_str().to_owned();
+        Box::pin(async move {
+            let addrs = resolver.resolve_and_validate(&host).await?;
+            let iter: Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 fn is_direction_mark(c: char) -> bool {
     matches!(
         c,
@@ -915,5 +1013,121 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn safe_dns_resolver_validates_ip_literals_and_loopback_policy() {
+        let strict = SafeDnsResolver::with_loopback_allowed(false);
+        assert_eq!(
+            strict.resolve_and_validate("1.1.1.1").await.unwrap(),
+            vec![SocketAddr::from(([1, 1, 1, 1], 0))]
+        );
+        assert_eq!(
+            strict
+                .resolve_and_validate("[2606:4700:4700::1111]")
+                .await
+                .unwrap(),
+            vec![SocketAddr::new(
+                "2606:4700:4700::1111".parse().unwrap(),
+                0
+            )]
+        );
+
+        for blocked in [
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "::ffff:127.0.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "192.168.1.1",
+            "172.16.0.5",
+            "100.64.0.1",
+            "fc00::1",
+        ] {
+            let err = strict.resolve_and_validate(blocked).await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied, "host={blocked}");
+        }
+
+        let err = strict.resolve_and_validate("").await.unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+
+        let permissive = SafeDnsResolver::with_loopback_allowed(true);
+        assert_eq!(
+            permissive.resolve_and_validate("127.0.0.1").await.unwrap(),
+            vec![SocketAddr::from(([127, 0, 0, 1], 0))]
+        );
+        assert_eq!(
+            permissive.resolve_and_validate("::1").await.unwrap(),
+            vec![SocketAddr::new("::1".parse().unwrap(), 0)]
+        );
+        // Non-loopback private IPs remain blocked even when loopback is allowed.
+        assert_eq!(
+            permissive
+                .resolve_and_validate("169.254.169.254")
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            permissive
+                .resolve_and_validate("10.0.0.1")
+                .await
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn safe_dns_resolver_checks_localhost_and_global_test_hook() {
+        let _guard = SecurityGuards::test_loopback_lock()
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let prev = SecurityGuards::allow_loopback_for_tests();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        rt.block_on(async {
+            SecurityGuards::set_allow_loopback_for_tests(false);
+            let resolver = SafeDnsResolver::new(true);
+            let err = resolver.resolve_and_validate("localhost").await.unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
+
+            SecurityGuards::set_allow_loopback_for_tests(true);
+            let addrs = resolver.resolve_and_validate("localhost").await.unwrap();
+            assert!(!addrs.is_empty());
+            assert!(addrs.iter().all(|a| a.ip().is_loopback()));
+
+            let prod = SafeDnsResolver::new(false);
+            let prod_err = prod.resolve_and_validate("localhost").await.unwrap_err();
+            assert_eq!(prod_err.kind(), io::ErrorKind::PermissionDenied);
+        });
+
+        SecurityGuards::set_allow_loopback_for_tests(prev);
+    }
+
+    #[tokio::test]
+    async fn reqwest_client_with_safe_dns_resolver_blocks_localhost_requests() {
+        use std::sync::Arc;
+
+        crate::ensure_rustls_provider();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+
+        let client = reqwest::Client::builder()
+            .dns_resolver(Arc::new(SafeDnsResolver::with_loopback_allowed(false)))
+            .build()
+            .unwrap();
+
+        let err = client
+            .get(format!("http://localhost:{port}/test"))
+            .send()
+            .await
+            .unwrap_err();
+        assert!(err.is_connect(), "expected connect/DNS error, got: {err:?}");
     }
 }

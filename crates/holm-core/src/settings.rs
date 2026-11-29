@@ -9,6 +9,7 @@ use crate::diag::Diag;
 use crate::security::SecurityGuards;
 
 static READ_ONLY: AtomicBool = AtomicBool::new(false);
+pub static TEST_READ_ONLY_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static SAVE_GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 type SavedCallback = Box<dyn Fn() + Send + Sync>;
 static SAVED_CALLBACKS: LazyLock<Mutex<Vec<SavedCallback>>> =
@@ -371,6 +372,10 @@ impl AppSettings {
 
     pub fn set_read_only(read_only: bool) {
         READ_ONLY.store(read_only, Ordering::Relaxed);
+    }
+
+    pub fn test_read_only_lock() -> &'static Mutex<()> {
+        &TEST_READ_ONLY_LOCK
     }
 
     pub fn on_saved(cb: impl Fn() + Send + Sync + 'static) {
@@ -1201,8 +1206,6 @@ mod tests {
         assert!(val.get("Beam").is_none());
         assert_eq!(val.as_object().unwrap().len(), 107);
     }
-
-    static TEST_READ_ONLY_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
     #[test]
     fn save_in_writes_atomically_and_load_in_recovers() {

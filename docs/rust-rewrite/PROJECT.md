@@ -93,12 +93,12 @@ Every Survey feature is assigned a Milestone (`M1`–`M6`, plus E2E Testing Trac
 ## Milestones
 | # | Name | Scope | Dependencies | Status |
 |---|------|-------|-------------|--------|
-| M1 | Workspace Scaffold, Git Branch, Dep Hygiene & `holm-core` Foundation | Items 1–9 (`Cargo.toml`, stub crates, `feature/rust-rewrite`, non-sharing/account `holm-core`) | none | IN_PROGRESS (1c9d0c89-5a1d-4253-90bf-cb4f936c1758) |
-| M2 | `holm-core` Sharing, Crypto, Accounts & `holm-gif` | Items 10–15 (`ShareCode`..`FirebaseClient` + `holm-gif` crate) | M1 | PHASE_A_DONE (holding for M1: 110820df-e5d5-4e6b-a626-1daaa8f27419) |
-| M3 | `holm-platform`, `holm-platform-linux`, `holm-platform-windows` | Items 16–18 (23+ traits, Linux pure-Rust+`libloading` backend, Windows Win32/COM/WinRT backend) | M1 | PHASE_A_DONE (holding for M1: 818a3a12-6f4a-4934-a6d3-9d0689e7b6db) |
-| M4 | `holm-ui` Custom GPU/CPU 2D UI Engine | Items 19–20 (`taffy`, unhinted greyscale text, `wgpu` + `tiny-skia`/`softbuffer`, controls, `MediaService`, Wayland/X11/Win32 surfaces) | M1 | PHASE_A_DONE (holding for M1: 9a10866f-3668-49bc-a94e-80d6fdfb7d31) |
+| M1 | Workspace Scaffold, Git Branch, Dep Hygiene & `holm-core` Foundation | Items 1–9 (`Cargo.toml`, stub crates, `feature/rust-rewrite`, non-sharing/account `holm-core`) | none | DONE (Gate PASS: M1a+M1b+M1c; `212` `holm-core` tests; `quinn` removed, 0 active `ring`) |
+| M2 | `holm-core` Sharing, Crypto, Accounts & `holm-gif` | Items 10–15 (`ShareCode`..`FirebaseClient` + `holm-gif` crate) | M1 | IN_PROGRESS (M2a `holm-gif` + `SafeDnsResolver` DONE [`25+4` tests]; M2b `sharing/` WIP in `docs/rust-rewrite/wip/m2b-sharing/`; M2c PLANNED) |
+| M3 | `holm-platform`, `holm-platform-linux`, `holm-platform-windows` | Items 16–18 (23+ traits, Linux pure-Rust+`libloading` backend, Windows Win32/COM/WinRT backend) | M1 | IN_PROGRESS (M3.1 DONE [`17` tests]; M3.2 WIP in `docs/rust-rewrite/wip/m3_2-linux/`; M3.3 `logic/*` DONE [`24` tests] + 5 `win32/` foundations) |
+| M4 | `holm-ui` Custom GPU/CPU 2D UI Engine | Items 19–20 (`taffy`, unhinted greyscale text, `wgpu` + `tiny-skia`/`softbuffer`, controls, `MediaService`, Wayland/X11/Win32 surfaces) | M1 | IN_PROGRESS (Layer 1 + `holm-platform` wiring DONE [`9` tests]; Layer 2 WIP in `docs/rust-rewrite/wip/m4-layer2/`) |
 | M5 | `holm-app` Full App, 5 Windows, SelfTest & CI/Benchmarks | Items 21–22 (all 5 windows, 15 states, 8 tools, `HOLM_SELFTEST`, PE metadata, `.github/workflows`, `measure-footprint.sh`) | M1, M2, M3, M4 | PLANNED |
-| E2E | E2E Testing Track | Item 23 (`TEST_INFRA.md`, Tiers 1–4 opaque-box tests, golden C#-interop vectors in `holm-tests`, `TEST_READY.md`) | none (specs immediately; Rust test files after M1) | IN_PROGRESS (e945b5d8-b688-4f37-844b-f355560e1c1b) |
+| E2E | E2E Testing Track | Item 23 (`TEST_INFRA.md`, Tiers 1–4 opaque-box tests, golden C#-interop vectors in `holm-tests`, `TEST_READY.md`) | none (specs immediately; Rust test files after M1) | IN_PROGRESS (E2E-M1 DONE; E2E-M2 `178/178` tests, Reviewer `APPROVE`, Auditor `CLEAN`, pending Challenger; E2E-M3..M5 PLANNED) |
 | M6 | Final Milestone (Phase 1 E2E Pass + Phase 2 Tier 5 Hardening) | Item 24 (Tiers 1–4 sequential pass, `compare.py`, benchmarks, dep audit, Tier 5 adversarial loop) | M5, E2E (`TEST_READY.md`) | PLANNED |
 
 ## Interface Contracts

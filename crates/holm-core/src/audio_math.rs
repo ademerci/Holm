@@ -1,5 +1,7 @@
 use std::sync::Mutex;
 
+pub use crate::system::app_volume_list::{AppVolume, AppVolumeList, AudioSessionInfo};
+
 #[derive(Debug)]
 struct EnvelopeState {
     levels: [f32; LevelEnvelope::HISTORY],

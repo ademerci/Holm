@@ -427,7 +427,7 @@ fn find_relative_match(s: &str) -> Option<RelativeMatch<'_>> {
         if !is_boundary_before_ext(s, idx) {
             continue;
         }
-        let mut cursor = idx;
+        let cursor = idx;
         if let Some(after_in) = strip_prefix_ignore_case(&s[cursor..], "in") {
             let ws_len: usize = after_in
                 .chars()
@@ -444,7 +444,6 @@ fn find_relative_match(s: &str) -> Option<RelativeMatch<'_>> {
         if let Some(res) = try_relative_all(s, idx, cursor) {
             return Some(res);
         }
-        let _ = &mut cursor;
     }
     None
 }

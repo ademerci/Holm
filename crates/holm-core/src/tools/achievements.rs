@@ -90,7 +90,7 @@ impl AchievementBook {
             id: "friend-1",
             title: "Better together",
             description: "Add your first friend",
-            glyph: "\u{EAFA}",
+            glyph: "\u{E8FA}",
             argb: Self::PINK,
             counter: Self::FRIENDS,
             goal: 1,
@@ -526,6 +526,79 @@ mod tests {
             used_counters.insert(a.counter);
         }
         assert_eq!(used_counters.len(), 18);
+    }
+
+    #[test]
+    fn all_22_achievement_glyphs_match_csharp_and_exist_in_icons_txt() {
+        const EXPECTED_GLYPHS: [(&str, &str); 22] = [
+            ("friend-1", "\u{E8FA}"),
+            ("friends-5", "\u{E716}"),
+            ("beam-1", "\u{E724}"),
+            ("beam-25", "\u{E7B8}"),
+            ("beam-gb", "\u{EDA2}"),
+            ("chat-1", "\u{E8BD}"),
+            ("chat-100", "\u{E8F2}"),
+            ("wave-1", "\u{E76E}"),
+            ("stream-1", "\u{E714}"),
+            ("stream-60", "\u{E93E}"),
+            ("watch-1", "\u{E7B3}"),
+            ("timer-10", "\u{E916}"),
+            ("reminder-10", "\u{EA8F}"),
+            ("notes-1", "\u{E70B}"),
+            ("shots-25", "\u{E722}"),
+            ("color-10", "\u{E790}"),
+            ("songs-100", "\u{E8D6}"),
+            ("profile", "\u{E77B}"),
+            ("night-owl", "\u{E708}"),
+            ("streak-7", "\u{E787}"),
+            ("streak-30", "\u{E734}"),
+            ("verity", "\u{E76E}"),
+        ];
+
+        assert_eq!(AchievementBook::ALL.len(), EXPECTED_GLYPHS.len());
+
+        let icons_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tools/icon-font/icons.txt");
+        let icons_txt = fs::read_to_string(&icons_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", icons_path.display()));
+        let available_codepoints: HashSet<u32> = icons_txt
+            .lines()
+            .filter_map(|line| {
+                let trimmed = line.trim();
+                if trimmed.is_empty() || trimmed.starts_with('#') {
+                    return None;
+                }
+                let hex = trimmed.split_whitespace().next()?;
+                u32::from_str_radix(hex, 16).ok()
+            })
+            .collect();
+
+        for (achievement, (expected_id, expected_glyph)) in
+            AchievementBook::ALL.iter().zip(EXPECTED_GLYPHS.iter())
+        {
+            assert_eq!(achievement.id, *expected_id);
+            assert_eq!(
+                achievement.glyph, *expected_glyph,
+                "glyph mismatch for {}",
+                achievement.id
+            );
+
+            let mut chars = achievement.glyph.chars();
+            let ch = chars
+                .next()
+                .unwrap_or_else(|| panic!("empty glyph for {}", achievement.id));
+            assert!(
+                chars.next().is_none(),
+                "expected single scalar glyph for {}",
+                achievement.id
+            );
+            let cp = ch as u32;
+            assert!(
+                available_codepoints.contains(&cp),
+                "glyph U+{cp:04X} for {} missing from tools/icon-font/icons.txt",
+                achievement.id
+            );
+        }
     }
 
     #[test]

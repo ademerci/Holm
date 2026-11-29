@@ -1,6 +1,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use jiff::Zoned;
@@ -8,6 +9,7 @@ use jiff::Zoned;
 use crate::security::SecurityGuards;
 
 static DIAG_ENABLED: AtomicBool = AtomicBool::new(false);
+pub static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 /// Diagnostics logging and data-folder resolution (`HOLM_DATA` or `<config_dir>/Holm`).
 pub struct Diag;
@@ -19,6 +21,10 @@ impl Diag {
 
     pub fn set_enabled(enabled: bool) {
         DIAG_ENABLED.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn test_env_lock() -> &'static Mutex<()> {
+        &TEST_ENV_LOCK
     }
 
     /// Optional override from `HOLM_DATA` when set and non-empty.
@@ -134,9 +140,6 @@ impl FormerName {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static ENV_LOCK: Mutex<()> = Mutex::new(());
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -152,7 +155,7 @@ mod tests {
 
     #[test]
     fn holm_data_overrides_folder_and_default_uses_holm_subdir() {
-        let _guard = ENV_LOCK.lock().unwrap();
+        let _guard = TEST_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let prev = std::env::var_os("HOLM_DATA");
         // SAFETY: serialized via ENV_LOCK across tests in this module.
         unsafe {
