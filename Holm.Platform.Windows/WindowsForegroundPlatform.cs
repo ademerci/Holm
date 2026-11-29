@@ -19,8 +19,13 @@ public sealed class WindowsForegroundPlatform : IForegroundPlatform
         // The shell's answer covers all monitors, so also check that the window is on ours.
         bool onOurs = MonitorFromWindow(foreground, 2 /* NEAREST */) == MonitorFromPoint(new Point { X = x + width / 2, Y = y + height / 2 }, 2);
         if (!onOurs) return default;
-        bool fullscreen = Native.SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4;
-        return new ForegroundWindow(fullscreen, Native.ProcessNameOf(foreground), Native.IsZoomed(foreground));
+        string name = Native.ProcessNameOf(foreground);
+        // The shell keeps saying "fullscreen" while a game runs in the background after you tab out of it,
+        // so it only counts when the window in front really covers our screen (and isn't the desktop).
+        bool fullscreen = Native.SHQueryUserNotificationState(out int state) == 0 && state is 2 or 3 or 4
+            && !name.Equals("explorer", StringComparison.OrdinalIgnoreCase)
+            && Native.GetWindowRect(foreground, out var r) && r.Left <= x && r.Top <= y && r.Right >= x + width && r.Bottom >= y + height;
+        return new ForegroundWindow(fullscreen, name, Native.IsZoomed(foreground));
     }
 
     // Out of context, the events arrive through the message loop of the thread that set the hook: the UI thread.
