@@ -14,6 +14,7 @@ function refreshClocks() {
 refreshClocks();
 document.addEventListener('visibilitychange', refreshClocks);
 const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+const compactMotion = matchMedia('(max-width: 900px), (hover: none), (pointer: coarse)');
 const watch = 'IntersectionObserver' in window;
 document.documentElement.classList.add('h-js');
 const clamp = (v) => Math.min(1, Math.max(0, v));
@@ -21,13 +22,17 @@ const clamp = (v) => Math.min(1, Math.max(0, v));
 // The pinned screen shows the chapter in the middle of the window, and is sized to fit its column.
 const stage = document.querySelector('[data-stage]');
 const chapters = [...document.querySelectorAll('.chapter')];
+let activeStep;
 function fit() {
   const scale = Math.min(stage.clientWidth / 960, stage.clientHeight / 600);
   stage.style.setProperty('--fit', String(Math.min(1.1, Math.max(0.25, scale))));
 }
 function show(step) {
-  stage.dataset.step = String(step);
-  chapters.forEach((c) => c.classList.toggle('on', c.dataset.step === String(step)));
+  if (step === activeStep) return;
+  activeStep = step;
+  const value = String(step);
+  stage.dataset.step = value;
+  chapters.forEach((c) => c.classList.toggle('on', c.dataset.step === value));
 }
 if (stage) {
   fit();
@@ -42,6 +47,19 @@ if (stage) {
   }
 }
 
+// Size the notch once per viewport width, outside the scroll animation.
+const pill = document.querySelector('.h-hero .pill');
+const pillMiddle = pill?.querySelector('.pill-middle');
+let pillViewportWidth;
+function fitPill() {
+  const viewportWidth = innerWidth;
+  if (viewportWidth === pillViewportWidth) return;
+  pillViewportWidth = viewportWidth;
+  const extra = Math.max(0, Math.min(560, viewportWidth * 0.92) - pill.offsetWidth);
+  const middleWidth = Math.max(1, pillMiddle.offsetWidth);
+  pill.style.setProperty('--pill-travel', `${extra / 2}px`);
+  pill.style.setProperty('--pill-stretch', String(extra / middleWidth));
+}
 // Scroll-linked parts: the hero recedes, the big Beam line grows in, the sentence lights up word by word.
 const scrubbed = [...document.querySelectorAll('[data-scrub]')];
 const onScreen = new Set();
@@ -66,10 +84,14 @@ function light(el, p) {
 }
 function update() {
   frame = 0;
-  for (const el of onScreen) {
-    const p = progress(el);
+  // Read positions together before changing anything that could invalidate the next read.
+  const positions = Array.from(onScreen, (el) => [el, progress(el)]);
+  for (const [el, p] of positions) {
     if (el.dataset.scrub === 'words') light(el, p);
-    else el.style.setProperty('--p', p.toFixed(3));
+    else {
+      const value = p.toFixed(3);
+      if (el.style.getPropertyValue('--p') !== value) el.style.setProperty('--p', value);
+    }
   }
 }
 const schedule = () => {
@@ -84,17 +106,35 @@ if (!still && watch) {
     }
     schedule();
   });
-  scrubbed.forEach((el) => near.observe(el));
+  function configureScrollMotion() {
+    if (compactMotion.matches) {
+      near.disconnect();
+      onScreen.clear();
+      cancelAnimationFrame(frame);
+      frame = 0;
+      removeEventListener('scroll', schedule);
+      removeEventListener('resize', schedule);
+      removeEventListener('resize', fitPill);
+      return;
+    }
+    if (pillMiddle) {
+      fitPill();
+      addEventListener('resize', fitPill, { passive: true });
+    }
+    scrubbed.forEach((el) => near.observe(el));
+    addEventListener('scroll', schedule, { passive: true });
+    addEventListener('resize', schedule, { passive: true });
+  }
+  configureScrollMotion();
+  compactMotion.addEventListener('change', configureScrollMotion);
   if (stage)
     new IntersectionObserver(([e]) => stage.classList.toggle('off', !e.isIntersecting)).observe(
       stage,
     );
-  addEventListener('scroll', schedule, { passive: true });
-  addEventListener('resize', schedule, { passive: true });
 } else scrubbed.forEach((el) => el.dataset.scrub === 'words' && light(el, 1));
 
 // Sections below the fold rise in as they arrive.
-if (!still && watch) {
+if (!still && watch && !compactMotion.matches) {
   const arriving = new IntersectionObserver(
     (entries) => {
       for (const e of entries) {
