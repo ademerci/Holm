@@ -255,6 +255,8 @@ internal sealed class AccountService : IDisposable
             }
             catch (AccountException ex) { problem = ex.Message; }
             catch (CryptographicException) { problem = "The account's data couldn't be opened. Sign out and in again."; }
+            // Anything else (a section this version can't read) must not leave "Syncing…" on for good or reach the UI thread.
+            catch (Exception ex) when (ex is not OperationCanceledException) { problem = ex.Message; Diag.Error(ex); }
             await _ui(() =>
             {
                 Syncing = false;
@@ -271,7 +273,7 @@ internal sealed class AccountService : IDisposable
     async Task<bool> SyncOnceAsync(CancellationToken ct)
     {
         var session = await SessionAsync(ct).ConfigureAwait(false);
-        byte[] dataKey = DataKey();
+        byte[] dataKey = (byte[])DataKey().Clone(); // SignOut zeroes the original, also in the middle of a sync
         string uid = session.Uid;
 
         var reads = SyncSections.All.ToDictionary(s => s, s => _firebase.GetAsync(SectionPath(uid, s), session.IdToken, ct));
@@ -297,6 +299,7 @@ internal sealed class AccountService : IDisposable
 
         foreach (var (section, plain) in writes)
         {
+            if (_session?.Uid != uid) return true; // signed out meanwhile: write nothing more
             var fields = new Dictionary<string, string> { ["data"] = AccountVault.SealSection(dataKey, uid, section, plain) };
             if (!await _firebase.PutAsync(SectionPath(uid, section), fields, docs[section]?.UpdateTime, session.IdToken, ct).ConfigureAwait(false))
                 return false;

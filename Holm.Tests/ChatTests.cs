@@ -97,6 +97,34 @@ public class ChatTests
     }
 
     [Fact]
+    public void A_message_from_a_slow_clock_is_kept_when_the_history_is_full()
+    {
+        var store = new ChatStore(null);
+        for (int i = 0; i < ChatStore.Keep; i++) store.Add("k", new FriendMessage { Id = i.ToString(), Text = i.ToString(), Sent = 1000 + i }, unread: false);
+        Assert.True(store.Add("k", new FriendMessage { Id = "old", Text = "old clock", Sent = 5 }, unread: true));
+        Assert.Equal(ChatStore.Keep, store.With("k").Count);
+        Assert.Contains(store.With("k"), m => m.Id == "old");
+    }
+
+    [Fact]
+    public void Messages_of_the_same_second_keep_their_order()
+    {
+        var store = new ChatStore(null);
+        for (int i = 0; i < 40; i++) store.Add("k", new FriendMessage { Id = "p" + i, Text = i.ToString(), Sent = 50 }, unread: false);
+        store.Add("k", new FriendMessage { Id = "late", Text = "late", Sent = 10 }, unread: false);
+        Assert.Equal(new[] { "late" }.Concat(Enumerable.Range(0, 40).Select(i => i.ToString())), store.With("k").Select(m => m.Text));
+    }
+
+    [Fact]
+    public void Splitting_ends_on_one_character_longer_than_a_message()
+    {
+        string monster = "a" + new string('́', 2000); // one letter under 2000 accents: one text element, 4001 bytes
+        var parts = ChatText.Split(monster);
+        Assert.True(parts.Count > 1);
+        Assert.All(parts, p => Assert.True(System.Text.Encoding.UTF8.GetByteCount(p) <= ChatText.MaxBytes));
+    }
+
+    [Fact]
     public void The_history_survives_a_restart()
     {
         string path = Path.Combine(Path.GetTempPath(), "holm-chat-test-" + Guid.NewGuid().ToString("N") + ".json");

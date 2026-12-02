@@ -708,9 +708,12 @@ public sealed class PhoneShare : IDisposable
 
     static string Base64Url(byte[] bytes) => Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
 
+    int _disposed;
+
     public void Dispose()
     {
-        if (_cts.IsCancellationRequested) return;
+        // Its own flag: after the 30-minute cap the token is cancelled already, and the listener must still close.
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
         _cts.Cancel();
         try { _listener.Stop(); } catch (SocketException) { }
         _cts.Dispose();

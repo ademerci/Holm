@@ -325,8 +325,10 @@ public sealed partial class NotchWindow
         if (target.Place == ShareTarget.PhonePlace)
         {
             _busy = false;
+            HideTask(); // the packing card would stay for good if no link opens (no Wi-Fi)
             BeamToPhone(all);
-            _phoneZips.AddRange(zips); // until the link closes
+            if (_phone != null) _phoneZips.AddRange(zips); // until the link closes
+            else FolderPack.Forget(zips, FolderPack.TempFolder);
             return;
         }
         try { await SendFilesAsync(target, all); }
@@ -937,13 +939,13 @@ public sealed partial class NotchWindow
         if (SecurityGuards.IsDangerousOpenExtension(first))
         {
             EndTask("", GreenBrush, title, subtitle,
-                    (L10n.T("Show"), () => { HideTask(); _shell.Reveal(first); }));
+                    (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(first)); }));
         }
         else
         {
             EndTask("", GreenBrush, title, subtitle,
-                    (L10n.T("Open"), () => { HideTask(); _shell.Open(first); }),
-                    (L10n.T("Show"), () => { HideTask(); _shell.Reveal(first); }));
+                    (L10n.T("Open"), () => { HideTask(); Try(() => _shell.Open(first)); }),
+                    (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(first)); }));
         }
         _taskHide.Interval = TimeSpan.FromSeconds(8);
         _taskHide.Start();
@@ -1027,8 +1029,9 @@ public sealed partial class NotchWindow
 
     async Task ReceiveCopiedCodeAsync()
     {
+        if (_busy) return; // a second task would dispose the running one's cancellation and share its card
         string? text = Clipboard is { } clipboard ? await clipboard.TryGetTextAsync() : null;
-        if (!ShareCode.TryFind(text, out var secret, out var code))
+        if (_busy || !ShareCode.TryFind(text, out var secret, out var code))
         {
             ShowPeek("", L10n.T("Copy your friend's Holm code first"), "", null);
             return;

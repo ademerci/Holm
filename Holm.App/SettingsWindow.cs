@@ -86,6 +86,8 @@ sealed partial class SettingsWindow : Window
                           IReadOnlyList<HubPage>? social = null, string? start = null, ProfileEditor? profile = null, Func<Control>? me = null,
                           IReadOnlyList<HubPage>? extra = null, IReadOnlyList<HubPage>? tools = null, Func<HubView>? belowProfile = null)
     {
+        // Navigate detaches a page when another opens; closing the window must too, or its timers and handlers live on.
+        Closed += (_, _) => { _shownView?.Detach(); _shownView = null; };
         _tools = tools ?? Array.Empty<HubPage>();
         _extra = extra ?? Array.Empty<HubPage>();
         _animations = animations;

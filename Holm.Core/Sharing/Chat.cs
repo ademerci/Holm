@@ -58,6 +58,12 @@ public static class ChatText
                 cut = elements.ElementIndex + element.Length;
                 if (char.IsWhiteSpace(element[0])) lastSpace = cut;
             }
+            if (cut == 0)
+            {
+                // One "character" alone is too long (a letter under hundreds of accents): cut inside it, or this never ends.
+                cut = Math.Min(rest.Length, MaxBytes / 3); // a UTF-16 unit is at most 3 bytes of UTF-8
+                if (char.IsHighSurrogate(rest[cut - 1])) cut--;
+            }
             if (lastSpace > cut / 2) cut = lastSpace; // don't cut a word if a space is near enough
             parts.Add(rest[..cut].Trim());
             rest = rest[cut..].Trim();
@@ -225,10 +231,12 @@ public sealed class ChatStore
     {
         if (!_data.Chats.TryGetValue(key, out var list)) _data.Chats[key] = list = new List<FriendMessage>();
         if (list.Any(m => m.Id == message.Id)) return false;
-        list.Add(message);
-        // A message from a while ago (Holm was closed) goes where it belongs in time.
-        if (list.Count > 1 && list[^2].Sent > message.Sent) list.Sort((a, b) => a.Sent.CompareTo(b.Sent));
-        if (list.Count > Keep) list.RemoveRange(0, list.Count - Keep);
+        // The oldest go first, before the new one is placed: a sender with a slow clock mustn't lose its message at once.
+        if (list.Count >= Keep) list.RemoveRange(0, list.Count - Keep + 1);
+        // A message from a while ago (Holm was closed) goes where it belongs in time, after those of the same second.
+        int at = list.Count;
+        while (at > 0 && list[at - 1].Sent > message.Sent) at--;
+        list.Insert(at, message);
         if (unread) _data.Unread[key] = Unread(key) + 1;
         Save();
         Changed?.Invoke(key);
