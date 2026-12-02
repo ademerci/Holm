@@ -403,9 +403,9 @@ internal sealed class ChatPage : HubView
 
     /// <summary>When the last message came, as short as the list has room for: 17:42, Mon, 3 Nov.</summary>
     static string ListTime(DateTime at)
-        => at.Date == DateTime.Today ? at.ToString("t", CultureInfo.CurrentCulture)
-         : at.Date > DateTime.Today.AddDays(-7) ? at.ToString("ddd", CultureInfo.CurrentCulture)
-         : at.ToString("d MMM", CultureInfo.CurrentCulture);
+        => at.Date == DateTime.Today ? at.ToString("t", CultureInfo.CurrentUICulture)
+         : at.Date > DateTime.Today.AddDays(-7) ? at.ToString("ddd", CultureInfo.CurrentUICulture)
+         : at.ToString(L10n.T("d MMM"), CultureInfo.CurrentUICulture);
 
     // ───────────── the one you're in ─────────────
 
@@ -528,8 +528,8 @@ internal sealed class ChatPage : HubView
 
     static TextBlock TimeLabel(DateTime at) => new()
     {
-        Text = (at.Date == DateTime.Today ? L10n.T("Today") : at.Date == DateTime.Today.AddDays(-1) ? L10n.T("Yesterday") : at.ToString("ddd d MMM", CultureInfo.CurrentCulture))
-               + " " + at.ToString("t", CultureInfo.CurrentCulture),
+        Text = (at.Date == DateTime.Today ? L10n.T("Today") : at.Date == DateTime.Today.AddDays(-1) ? L10n.T("Yesterday") : at.ToString(L10n.T("ddd d MMM"), CultureInfo.CurrentUICulture))
+               + " " + at.ToString("t", CultureInfo.CurrentUICulture),
         FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Faint,
         HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 14, 0, 6),
     };
@@ -608,7 +608,7 @@ internal sealed class ChatPage : HubView
             CornerRadius = corners, Padding = gif || big ? new Thickness(0) : new Thickness(13, 8, 13, 9), MaxWidth = 380, Child = content,
             Opacity = message.State == ChatState.Sending ? 0.6 : 1, ClipToBounds = gif,
         };
-        ToolTip.SetTip(bubble, DateTimeOffset.FromUnixTimeSeconds(message.Sent).LocalDateTime.ToString("g", CultureInfo.CurrentCulture));
+        ToolTip.SetTip(bubble, DateTimeOffset.FromUnixTimeSeconds(message.Sent).LocalDateTime.ToString("g", CultureInfo.CurrentUICulture));
         // A double click gives a heart (or takes it away), like a double tap on Instagram.
         bubble.DoubleTapped += (_, e) =>
         {

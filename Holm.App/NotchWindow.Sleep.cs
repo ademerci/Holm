@@ -130,7 +130,7 @@ public sealed partial class NotchWindow
         {
             var item = new MenuItem
             {
-                Header = Countdown.Describe(TimeSpan.FromMinutes(minutes)), ToggleType = MenuItemToggleType.CheckBox,
+                Header = L10n.T(Countdown.Describe(TimeSpan.FromMinutes(minutes))), ToggleType = MenuItemToggleType.CheckBox,
                 IsChecked = _sleep.Running && _sleep.Length == TimeSpan.FromMinutes(minutes),
             };
             item.Click += (_, _) => StartSleep(minutes);
@@ -148,7 +148,7 @@ public sealed partial class NotchWindow
     void FillSleepMenu()
     {
         FillSleepItems(_menuSleep);
-        _menuSleep.Header = _sleep.Running ? L10n.Format("Sleep timer · {0}", SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))) : "Sleep timer";
+        _menuSleep.Header = _sleep.Running ? L10n.Format("Sleep timer · {0}", SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))) : L10n.T("Sleep timer");
         _menuSleep.Items.Add(new Separator());
         var button = new MenuItem { Header = L10n.T("Moon button in the player"), ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.SleepTimer };
         button.Click += (_, _) =>
