@@ -73,7 +73,9 @@ public sealed partial class NotchWindow
         finally { _bluetoothScanInProgress = false; }
 
         if (_btKnown && found.SequenceEqual(_bt)) return;
-        var previous = _bt.ToDictionary(d => d.Address, StringComparer.OrdinalIgnoreCase);
+        // One device can show up twice (Linux: paired on two adapters); ToDictionary would throw in this async void.
+        var previous = new Dictionary<string, BluetoothDeviceState>(StringComparer.OrdinalIgnoreCase);
+        foreach (var device in _bt) previous[device.Address] = device;
         _bt = found;
 
         if (_btKnown)

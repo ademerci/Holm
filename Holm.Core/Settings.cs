@@ -272,7 +272,13 @@ internal sealed class AppSettings
             SecurityGuards.SetPrivatePermissions(FilePath);
             return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
         }
-        catch { return new(); }
+        catch (Exception ex)
+        {
+            // Defaults are saved over the file soon: keep the unreadable one (friends, identity key, notes) beside it.
+            Diag.Log("Settings unreadable, kept as settings.json.corrupt: " + ex.Message);
+            try { File.Copy(FilePath, FilePath + ".corrupt", overwrite: true); } catch { }
+            return new();
+        }
     }
 
     public void Save()

@@ -49,7 +49,7 @@ internal sealed class AudioMeter : IDisposable
                 Capture(stop);
                 failures = 0;
             }
-            catch (Exception ex) when (ex is COMException or InvalidCastException or InvalidOperationException or ArgumentException)
+            catch (Exception ex) // any HRESULT (E_ACCESSDENIED is no COMException): nothing may end the process from this thread
             {
                 Working = false;
                 if (failures++ == 0) Diag.Log("Audio meter: " + ex.Message);

@@ -165,6 +165,8 @@ public sealed partial class NotchWindow : Window
     protected override void OnOpened(EventArgs e)
     {
         base.OnOpened(e);
+        // Avalonia raises Opened on every Show(), also after the Hide() for a fullscreen app: start everything once.
+        if (_opened) return;
         _opened = true;
         if (TryGetPlatformHandle() is { } handle) _platform.MakeOverlay(handle.Handle);
         FitToScreen();

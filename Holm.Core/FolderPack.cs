@@ -76,7 +76,9 @@ internal static class FolderPack
                 {
                     using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
                     var item = zip.CreateEntry(entry, CompressionLevel.Fastest); // photos and videos are packed already
-                    item.LastWriteTime = File.GetLastWriteTime(path);
+                    // A ZIP holds 1980 to 2107 only and throws outside it (files dated 1970 or 1601): those keep "now".
+                    var written = File.GetLastWriteTime(path);
+                    if (written.Year is >= 1980 and <= 2107) item.LastWriteTime = written;
                     using var output = item.Open();
                     input.CopyTo(output);
                     done += input.Length;

@@ -67,6 +67,7 @@ internal sealed class AchievementBook
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
         {
             Diag.Log("Achievements unreadable, starting over: " + ex.Message);
+            try { File.Copy(path, path + ".corrupt", overwrite: true); } catch (Exception copy) when (copy is IOException or UnauthorizedAccessException) { }
         }
     }
 

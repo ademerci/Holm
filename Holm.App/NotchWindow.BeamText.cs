@@ -142,13 +142,13 @@ public sealed partial class NotchWindow
         if (SecurityGuards.IsDangerousOpenExtension(kept))
         {
             EndTask("", GreenBrush, L10n.Format("Saved {0}", keptName), subtitle,
-                    (L10n.T("Show"), () => { HideTask(); _shell.Reveal(kept); }));
+                    (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(kept)); }));
         }
         else
         {
             EndTask("", GreenBrush, L10n.Format("Saved {0}", keptName), subtitle,
-                    (L10n.T("Open"), () => { HideTask(); _shell.Open(kept); }),
-                    (L10n.T("Show"), () => { HideTask(); _shell.Reveal(kept); }));
+                    (L10n.T("Open"), () => { HideTask(); Try(() => _shell.Open(kept)); }),
+                    (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(kept)); }));
         }
     }
 

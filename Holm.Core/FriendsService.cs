@@ -1008,8 +1008,10 @@ internal sealed partial class FriendsService
                 break;
             case FriendNoteKind.Chat:
                 if (age <= FreshSeconds) SawOnline(friend);
-                if (note.Gif != null) GifReceived?.Invoke(friend, note.MessageId!, note.Gif, note.Sent);
-                else ChatReceived?.Invoke(friend, note.MessageId!, note.Text!, note.Sent);
+                // The sender's clock may run ahead: a message can't be newer than its arrival, or replies sort above it.
+                long sent = Math.Min(note.Sent, Now - age);
+                if (note.Gif != null) GifReceived?.Invoke(friend, note.MessageId!, note.Gif, sent);
+                else ChatReceived?.Invoke(friend, note.MessageId!, note.Text!, sent);
                 break;
             case FriendNoteKind.Reaction when friend == null:
                 break; // only friends react
