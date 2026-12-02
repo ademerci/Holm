@@ -32,7 +32,7 @@ public sealed partial class NotchWindow
 
     void InitScreenshots()
     {
-        ToolTip.SetTip(_taskThumb, "Open");
+        ToolTip.SetTip(_taskThumb, L10n.T("Open"));
         _taskThumb.PointerReleased += (_, e) =>
         {
             e.Handled = true;
@@ -45,7 +45,7 @@ public sealed partial class NotchWindow
             if (_shotPath is not { } path) return;
             HideTask();
             try { _shell.Open(path); }
-            catch (Exception) { ShowPeek(ErrorGlyph, "Can't open the screenshot", "", null); }
+            catch (Exception) { ShowPeek(ErrorGlyph, L10n.T("Can't open the screenshot"), "", null); }
         };
         _taskView.Children.Add(_taskThumb);
         // The tool writes the file in pieces: look once it has been quiet for a moment.
@@ -183,13 +183,13 @@ public sealed partial class NotchWindow
         _shotPath = path;
         Achieve(AchievementBook.Screenshots);
         Diag.Log("Screenshot taken");
-        ShowTask(ScreenshotGlyph, ShareBlue, "Screenshot", saved ? "Saved in " + Path.GetFileName(Path.GetDirectoryName(path)) : "Copied – a copy is kept for two days", null,
-                 ("Send", () => { if (_shotPath is { } shot) PickTarget(new[] { shot }); }),
-                 ("Shelf", () => { HideTask(); if (_shotPath is { } shot) AddToShelf(new[] { shot }); }));
+        ShowTask(ScreenshotGlyph, ShareBlue, "Screenshot", saved ? L10n.T("Saved in ") + Path.GetFileName(Path.GetDirectoryName(path)) : "Copied – a copy is kept for two days", null,
+                 (L10n.T("Send"), () => { if (_shotPath is { } shot) PickTarget(new[] { shot }); }),
+                 (L10n.T("Shelf"), () => { HideTask(); if (_shotPath is { } shot) AddToShelf(new[] { shot }); }));
         _taskThumb.Background = new ImageBrush(thumbnail) { Stretch = Stretch.UniformToFill };
         _taskThumb.IsVisible = true;
         _taskIconCircle.IsVisible = false;
-        if (_settings.ScreenshotText && _screen.CanReadText) ShowTaskExtra("Copy text", () => _ = CopyScreenshotTextAsync());
+        if (_settings.ScreenshotText && _screen.CanReadText) ShowTaskExtra(L10n.T("Copy text"), () => _ = CopyScreenshotTextAsync());
         _taskHide.Interval = TimeSpan.FromSeconds(6);
         _taskHide.Start();
     }
@@ -199,28 +199,28 @@ public sealed partial class NotchWindow
     {
         if (_shotPath is not { } path) return;
         _taskHide.Stop();
-        _taskExtra.Label = "Reading…";
+        _taskExtra.Label = L10n.T("Reading…");
         _taskExtra.IsEnabled = false;
         string subtitle;
         try
         {
             string? text = await _screen.ReadTextAsync(path);
             int lines = text is { Length: > 0 } ? text.Split('\n').Length : 0;
-            subtitle = text == null ? (OperatingSystem.IsWindows() ? "Windows can't read text: add a language with OCR" : "Install tesseract to read text from pictures")
-                     : text.Length == 0 ? "No text found"
-                     : await TrySetClipboardAsync(text) ? "Text copied · " + (lines == 1 ? "1 line" : $"{lines} lines")
-                     : "Clipboard busy, try again";
+            subtitle = text == null ? (OperatingSystem.IsWindows() ? L10n.T("Windows can't read text: add a language with OCR") : L10n.T("Install tesseract to read text from pictures"))
+                     : text.Length == 0 ? L10n.T("No text found")
+                     : await TrySetClipboardAsync(text) ? L10n.T("Text copied · ") + (lines == 1 ? "1 line" : L10n.Format("{0} lines", lines))
+                     : L10n.T("Clipboard busy, try again");
         }
         catch (Exception ex)
         {
             Diag.Log("Screenshot text: " + ex.GetType().Name);
-            subtitle = "Couldn't read the text";
+            subtitle = L10n.T("Couldn't read the text");
         }
         if (!_taskVisible || _shotPath != path) return; // gone or another screenshot meanwhile
         _taskSubtitle.Text = subtitle;
         _taskSubtitle.IsVisible = true;
-        _taskExtra.Label = subtitle.StartsWith("Text copied", StringComparison.Ordinal) ? "Copied" : "Copy text";
-        _taskExtra.IsEnabled = !subtitle.StartsWith("Text copied", StringComparison.Ordinal);
+        _taskExtra.Label = subtitle.StartsWith(L10n.T("Text copied"), StringComparison.Ordinal) ? L10n.T("Copied") : L10n.T("Copy text");
+        _taskExtra.IsEnabled = !subtitle.StartsWith(L10n.T("Text copied"), StringComparison.Ordinal);
         _taskHide.Interval = TimeSpan.FromSeconds(4);
         _taskHide.Start();
     }

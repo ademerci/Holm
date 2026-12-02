@@ -33,6 +33,7 @@ class Program
             return;
         }
 #endif
+        L10n.Initialize(WinNotch.AppSettings.Load().Language);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
 

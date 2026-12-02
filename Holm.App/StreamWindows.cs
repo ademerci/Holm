@@ -37,7 +37,7 @@ internal sealed class StreamViewerWindow : Window
 
     public StreamViewerWindow(string friend, (string Text, IBrush Fill) face)
     {
-        Title = $"{friend}'s screen";
+        Title = L10n.Format("{0}'s screen", friend);
         Width = 1100;
         Height = 700;
         MinWidth = 420;
@@ -56,15 +56,15 @@ internal sealed class StreamViewerWindow : Window
         who.Children.Add(new Border
         {
             Background = HubTheme.Red, CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 1, 6, 2), VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = "LIVE", FontSize = 11, FontWeight = FontWeight.Bold },
+            Child = new TextBlock { Text = L10n.T("LIVE"), FontSize = 11, FontWeight = FontWeight.Bold },
         });
         _rate = new TextBlock { Foreground = HubTheme.Faint, FontSize = 11, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
         who.Children.Add(_rate);
         bar.Children.Add(who);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 6, 0) };
-        buttons.Children.Add(BarButton("", "Full screen (double-click)", ToggleFullScreen));
-        buttons.Children.Add(BarButton("", "Stop watching (Esc)", Close));
+        buttons.Children.Add(BarButton("", L10n.T("Full screen (double-click)"), ToggleFullScreen));
+        buttons.Children.Add(BarButton("", L10n.T("Stop watching (Esc)"), Close));
         Grid.SetColumn(buttons, 2);
         bar.Children.Add(buttons);
         // The bar moves the window, as a title bar does.
@@ -77,7 +77,7 @@ internal sealed class StreamViewerWindow : Window
 
         _state = new TextBlock
         {
-            Text = $"Connecting to {friend}…", Foreground = HubTheme.Dim, FontSize = 15,
+            Text = L10n.Format("Connecting to {0}…", friend), Foreground = HubTheme.Dim, FontSize = 15,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
         RenderOptions.SetBitmapInterpolationMode(_picture, BitmapInterpolationMode.HighQuality);
@@ -172,7 +172,7 @@ internal sealed class StreamBadge : Window
 
     public StreamBadge(Action stop)
     {
-        Title = "Holm LIVE";
+        Title = L10n.T("Holm LIVE");
         WindowDecorations = WindowDecorations.None;
         TransparencyLevelHint = new[] { WindowTransparencyLevel.Transparent };
         Background = Brushes.Transparent;
@@ -193,7 +193,7 @@ internal sealed class StreamBadge : Window
         var stopButton = new Border
         {
             Background = HubTheme.Selected, CornerRadius = new CornerRadius(10), Padding = new Thickness(10, 2, 10, 3), Cursor = new Cursor(StandardCursorType.Hand),
-            Child = new TextBlock { Text = "Stop", FontSize = 12, FontWeight = FontWeight.SemiBold },
+            Child = new TextBlock { Text = L10n.T("Stop"), FontSize = 12, FontWeight = FontWeight.SemiBold },
         };
         stopButton.PointerReleased += (_, _) => stop();
         row.Children.Add(stopButton);
@@ -209,9 +209,9 @@ internal sealed class StreamBadge : Window
     {
         _who.Text = names.Count switch
         {
-            0 => "Waiting for viewers…",
-            1 => $"{names[0]} is watching",
-            _ => $"{names.Count} watching",
+            0 => L10n.T("Waiting for viewers…"),
+            1 => L10n.Format("{0} is watching", names[0]),
+            _ => L10n.Format("{0} watching", names.Count),
         };
         ToolTip.SetTip(this, string.Join(", ", names));
     }

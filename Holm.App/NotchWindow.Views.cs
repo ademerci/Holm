@@ -82,7 +82,7 @@ public sealed partial class NotchWindow
             _bar.Value = muted ? 0 : level;
             _bar.Fill = fill;
             _icon.Text = VolumeGlyph(level, muted);
-            _text.Text = muted ? "Muted" : $"{Math.Round(level * 100)}%";
+            _text.Text = muted ? L10n.T("Muted") : $"{Math.Round(level * 100)}%";
         }
     }
 
@@ -304,7 +304,7 @@ public sealed partial class NotchWindow
         bool turnedOver = _clockBig.Text != null && _clockBig.Text != time && _state == NotchState.Expanded && !_shapeAnimating;
         _idleClock.Text = time;
         _clockBig.Text = time;
-        _dateText.Text = now.ToString("dddd, MMMM d", CultureInfo.GetCultureInfo("en-US"));
+        _dateText.Text = WinNotch.BigClock.FormatDate(now);
         UpdateMediaClock(now);
         if (turnedOver) RollClock();
     }

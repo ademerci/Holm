@@ -56,7 +56,7 @@ public sealed partial class NotchWindow
         _focumonChip.Click += () =>
         {
             SetExpanded(false);
-            try { _shell.Open(Focumon.AppUrl); } catch { ShowPeek("", "Can't open Focumon", "", null); }
+            try { _shell.Open(Focumon.AppUrl); } catch { ShowPeek("", L10n.T("Can't open Focumon"), "", null); }
         };
         // Beside the sleep timer, as in the WPF app's top bar.
         if (_sleepBtn.Parent is Control moon && moon.Parent is Panel right) right.Children.Insert(right.Children.IndexOf(moon), _focumonChip);
@@ -157,7 +157,7 @@ public sealed partial class NotchWindow
             parts.Time.Foreground = timeBrush;
         }
         _focumonChip.IsVisible = true;
-        ToolTip.SetTip(_focumonChip, time == null ? $"{name} – click to open Focumon"
+        ToolTip.SetTip(_focumonChip, time == null ? L10n.Format("{0} – click to open Focumon", name)
             : $"{name}: {(status.Phase == FocumonPhase.Break ? "break" : status.CountsDown ? "focusing" : "focused for")} – click to open Focumon");
 
         // Beside the music: Focumon yields to a Holm timer; otherwise it takes the equalizer's place.

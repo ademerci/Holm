@@ -102,7 +102,7 @@ internal static class ChatExtras
             Background = HubTheme.Card, Margin = new Thickness(4, 0, 0, 0),
             Child = HubTheme.Glyph("\uE710", 14),
         };
-        ToolTip.SetTip(more, "More emoji");
+        ToolTip.SetTip(more, L10n.T("More emoji"));
         more.PointerEntered += (_, _) => more.Background = HubTheme.CardStrong;
         more.PointerExited += (_, _) => more.Background = HubTheme.Card;
         more.PointerReleased += (_, e) =>
@@ -130,8 +130,8 @@ internal static class ChatExtras
         var slots = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 8) };
         var grid = new WrapPanel();
         var footer = new Grid { Margin = new Thickness(0, 8, 0, 0) };
-        var customize = HubTheme.Action("Customize reactions");
-        var reset = HubTheme.Action("Reset");
+        var customize = HubTheme.Action(L10n.T("Customize reactions"));
+        var reset = HubTheme.Action(L10n.T("Reset"));
         reset.HorizontalAlignment = HorizontalAlignment.Left;
         customize.HorizontalAlignment = HorizontalAlignment.Right;
         footer.Children.Add(reset);
@@ -147,9 +147,9 @@ internal static class ChatExtras
         void Show()
         {
             title.Text = customizing
-                ? slot < 0 ? "Tap a reaction to change it" : "Choose its new emoji"
+                ? slot < 0 ? L10n.T("Tap a reaction to change it") : L10n.T("Choose its new emoji")
                 : "React";
-            customize.Content = customizing ? "Done" : "Customize reactions";
+            customize.Content = customizing ? L10n.T("Done") : L10n.T("Customize reactions");
             reset.IsVisible = customizing;
             slots.IsVisible = customizing;
             slots.Children.Clear();
@@ -199,7 +199,7 @@ internal static class ChatExtras
     public static void ShowGifPicker(Control target, SocialContext social, Action<string> send)
     {
         var layout = new Grid { Width = 380, Height = 380, Margin = new Thickness(4), RowDefinitions = new RowDefinitions("Auto,*,Auto") };
-        var search = HubTheme.Field("Search GIPHY");
+        var search = HubTheme.Field(L10n.T("Search GIPHY"));
         layout.Children.Add(search);
         var results = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
         var scroll = HubTheme.Scroller(results);
@@ -208,7 +208,7 @@ internal static class ChatExtras
         var footer = new TextBlock
         {
             FontSize = 10.5, Foreground = HubTheme.Faint, Margin = new Thickness(2, 6, 2, 0), TextWrapping = TextWrapping.Wrap,
-            Text = "Powered by GIPHY · Tip: paste a GIF link into the message to send it.",
+            Text = L10n.T("Powered by GIPHY · Tip: paste a GIF link into the message to send it."),
         };
         Grid.SetRow(footer, 2);
         layout.Children.Add(footer);
@@ -235,17 +235,17 @@ internal static class ChatExtras
         {
             var recent = social.RecentGifs();
             if (recent.Count == 0) return;
-            results.Children.Add(new TextBlock { Text = "RECENT", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim, Width = 360, Margin = new Thickness(4, 4, 4, 4) });
+            results.Children.Add(new TextBlock { Text = L10n.T("RECENT"), FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim, Width = 360, Margin = new Thickness(4, 4, 4, 4) });
             foreach (string url in recent) Tile(url, url, 1, 1);
         }
 
         void AskForKey()
         {
-            Note("To search GIFs, Holm needs a free GIPHY API key: make one at developers.giphy.com (an “API” app), then paste it here. It stays on this PC.");
-            var key = HubTheme.Field("GIPHY API key");
+            Note(L10n.T("Create a free API key at developers.giphy.com and paste it here. The key stays on this device."));
+            var key = HubTheme.Field(L10n.T("GIPHY API key"));
             key.Width = 260;
             key.Margin = new Thickness(4, 0, 6, 8);
-            var save = HubTheme.Action("Save", primary: true);
+            var save = HubTheme.Action(L10n.T("Save"), primary: true);
             save.Margin = new Thickness(0, 0, 0, 8);
             save.Click += (_, _) =>
             {
@@ -274,8 +274,8 @@ internal static class ChatExtras
                 var found = await GifSearch.SearchAsync(key, words, cts.Token);
                 if (cts.IsCancellationRequested) return;
                 if (words.Trim().Length > 0) results.Children.Clear();
-                else results.Children.Add(new TextBlock { Text = "TRENDING", FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim, Width = 360, Margin = new Thickness(4, 8, 4, 4) });
-                if (found.Count == 0) Note("No GIFs found.");
+                else results.Children.Add(new TextBlock { Text = L10n.T("TRENDING"), FontSize = 11, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim, Width = 360, Margin = new Thickness(4, 8, 4, 4) });
+                if (found.Count == 0) Note(L10n.T("No GIFs found."));
                 foreach (var gif in found) Tile(gif.Preview, gif.Url, gif.Width, gif.Height);
             }
             catch (OperationCanceledException) { }

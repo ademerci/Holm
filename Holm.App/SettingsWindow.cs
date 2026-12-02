@@ -136,7 +136,7 @@ sealed partial class SettingsWindow : Window
                 Cursor = new Cursor(StandardCursorType.Hand), Child = me(),
             };
             _meCard = card;
-            ToolTip.SetTip(card, "Edit your profile");
+            ToolTip.SetTip(card, L10n.T("Edit your profile"));
             card.PointerReleased += (_, _) => Navigate(ProfileKey);
             DockPanel.SetDock(card, Dock.Top);
             sidebar.Children.Add(card);
@@ -145,7 +145,7 @@ sealed partial class SettingsWindow : Window
 
         if (_social.Count > 0)
         {
-            nav.Children.Add(Caption("Friends"));
+            nav.Children.Add(Caption(L10n.T("Friends")));
             foreach (var page in _social)
             {
                 _titles[page.Key] = (page.Title, page.Subtitle);
@@ -155,7 +155,7 @@ sealed partial class SettingsWindow : Window
         }
         if (_tools.Count > 0)
         {
-            nav.Children.Add(Caption("Tools"));
+            nav.Children.Add(Caption(L10n.T("Tools")));
             foreach (var page in _tools)
             {
                 _titles[page.Key] = (page.Title, page.Subtitle);
@@ -163,11 +163,11 @@ sealed partial class SettingsWindow : Window
             }
             nav.Children.Add(new Border { Height = 14 });
         }
-        nav.Children.Add(Caption("Settings"));
+        nav.Children.Add(Caption(L10n.T("Settings")));
         if (profile != null)
         {
-            _titles[ProfileKey] = ("Profile", "How your friends see you");
-            nav.Children.Add(NavItem(ProfileKey, "\uE77B", "Profile"));
+            _titles[ProfileKey] = (L10n.T("Profile"), L10n.T("How your friends see you"));
+            nav.Children.Add(NavItem(ProfileKey, "\uE77B", L10n.T("Profile")));
             profile.Changed += RefreshApplyState;
             profile.Submit += () => { if (HasChanges) ApplyChanges(); };
             _pages[ProfileKey] = profile;
@@ -236,7 +236,7 @@ sealed partial class SettingsWindow : Window
             Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Background = Card, Cursor = new Cursor(StandardCursorType.Hand),
             VerticalAlignment = VerticalAlignment.Top, Child = Glyph("", 11),
         };
-        ToolTip.SetTip(close, "Close (Esc)");
+        ToolTip.SetTip(close, L10n.T("Close (Esc)"));
         close.PointerEntered += (_, _) => close.Background = Edge;
         close.PointerExited += (_, _) => close.Background = Card;
         close.PointerPressed += (_, e) => e.Handled = true; // not the start of a drag
@@ -247,12 +247,12 @@ sealed partial class SettingsWindow : Window
         content.Children.Add(header);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 14, 0, 0) };
-        var reset = Action("Reset to defaults");
+        var reset = Action(L10n.T("Reset to defaults"));
         reset.Margin = new Thickness(0, 0, 10, 0);
-        _apply = Action("Apply", primary: true);
+        _apply = Action(L10n.T("Apply"), primary: true);
         _apply.Padding = new Thickness(20, 6, 20, 6);
-        reset.Click += (_, _) => ShowDialog("Reset settings?", "Restore the switches to their defaults? Click Apply afterwards to save them.",
-            ("Cancel", () => { }), ("Reset to defaults", ResetDefaults));
+        reset.Click += (_, _) => ShowDialog(L10n.T("Reset settings?"), L10n.T("Restore the switches to their defaults? Click Apply afterwards to save them."),
+            (L10n.T("Cancel"), () => { }), (L10n.T("Reset to defaults"), ResetDefaults));
         _apply.Click += (_, _) => ApplyChanges();
         footer.Children.Add(reset);
         footer.Children.Add(_apply);
@@ -310,10 +310,10 @@ sealed partial class SettingsWindow : Window
             if (_allowClose || !HasChanges && !_dialog.IsVisible) return;
             e.Cancel = true;
             if (_dialog.IsVisible) return;
-            ShowDialog("Unapplied changes", "Your changes have not been applied. Apply them before closing, or discard them?",
-                ("Keep editing", () => { }),
+            ShowDialog(L10n.T("Unapplied changes"), L10n.T("Your changes have not been applied. Apply them before closing, or discard them?"),
+                (L10n.T("Keep editing"), () => { }),
                 ("Discard", () => { _allowClose = true; Close(); }),
-                ("Apply and close", () => { ApplyChanges(); if (!HasChanges) Close(); }));
+                (L10n.T("Apply and close"), () => { ApplyChanges(); if (!HasChanges) Close(); }));
         };
     }
 
@@ -330,6 +330,7 @@ sealed partial class SettingsWindow : Window
         _pageHost.Child = page;
         if (key == SecretPage && IsActive) _pageHost.Focus();
         (_pageTitle.Text, _pageSubtitle.Text) = (Look.Heading(_titles[key].Title), _titles[key].Subtitle);
+        _pageSubtitle.IsVisible = !Look.Instrument && !string.IsNullOrEmpty(_pageSubtitle.Text);
         _footer.IsVisible = settings;
         foreach (var (k, item) in _navItems)
         {
@@ -458,7 +459,7 @@ sealed partial class SettingsWindow : Window
         toggle.Set(setting.Get(), animate: false);
         _rows.Add((setting, toggle));
 
-        var row = new Grid { Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = 56 };
+        var row = new Grid { Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = setting.Help == null ? 40 : 56 };
         double round = HubTheme.Round(12);
         var hover = Look.Instrument ? new Border() : new Border { CornerRadius = new CornerRadius(first ? round : 0, first ? round : 0, last ? round : 0, last ? round : 0) };
         row.Children.Add(hover);

@@ -40,7 +40,7 @@ public sealed partial class NotchWindow
     // Notes: a short note that survives a restart
     readonly StackPanel _notesPage = new() { IsVisible = false };
     readonly TextBox _notesBox = NotchTextBox();
-    readonly TextBlock _notesPlaceholder = Placeholder("Jot something down – it stays here, even after a restart");
+    readonly TextBlock _notesPlaceholder = Placeholder(L10n.T("Jot something down – it stays here, even after a restart"));
     readonly DispatcherTimer _notesSave = new() { Interval = TimeSpan.FromMilliseconds(800) };
     bool _showingNotes; // filling the box, not typing
 
@@ -113,22 +113,22 @@ public sealed partial class NotchWindow
     /// <summary>The tool row at the top of the open notch.</summary>
     Control BuildToolRow()
     {
-        _notesToolBtn = ToolButton("Notes", "", Tool.Notes, "Notes");
-        _remindersToolBtn = ToolButton("Reminders", BellGlyph, Tool.Reminders, "Reminders");
-        _calculatorToolBtn = ToolButton("Calc", "", Tool.Calculator, "Calculator");
-        _chatsToolBtn = ToolWord("Chats", "\uE8BD");
-        ToolTip.SetTip(_chatsToolBtn, "Chats");
+        _notesToolBtn = ToolButton(L10n.T("Notes"), "", Tool.Notes, L10n.T("Notes"));
+        _remindersToolBtn = ToolButton(L10n.T("Reminders"), BellGlyph, Tool.Reminders, L10n.T("Reminders"));
+        _calculatorToolBtn = ToolButton(L10n.T("Calc"), "", Tool.Calculator, L10n.T("Calculator"));
+        _chatsToolBtn = ToolWord(L10n.T("Chats"), "\uE8BD");
+        ToolTip.SetTip(_chatsToolBtn, L10n.T("Chats"));
         _chatsToolBtn.Click += () =>
         {
             CloseFromInside();
             Dispatcher.UIThread.Post(() => OpenChat(null), DispatcherPriority.Background);
         };
         _toolBar.Children.Add(_chatsToolBtn);
-        _beamToolBtn = ToolButton("Beam", "", Tool.Beam, "Beam: send and receive files");
-        _clipboardToolBtn = ToolButton("Clipboard", ClipboardGlyph, Tool.Clipboard, "Clipboard history");
-        _mixerToolBtn = ToolButton("Mixer", MixerGlyph, Tool.Mixer, "Volume per app");
-        _aiToolBtn = ToolWord("AI", AiUsageIcon(Look.Aero ? Look.Ink : Dim, 14));
-        ToolTip.SetTip(_aiToolBtn, "AI usage");
+        _beamToolBtn = ToolButton("Beam", "", Tool.Beam, L10n.T("Beam: send and receive files"));
+        _clipboardToolBtn = ToolButton(L10n.T("Clipboard"), ClipboardGlyph, Tool.Clipboard, L10n.T("Clipboard history"));
+        _mixerToolBtn = ToolButton(L10n.T("Mixer"), MixerGlyph, Tool.Mixer, L10n.T("Volume per app"));
+        _aiToolBtn = ToolWord(L10n.T("AI"), AiUsageIcon(Look.Aero ? Look.Ink : Dim, 14));
+        ToolTip.SetTip(_aiToolBtn, L10n.T("AI usage"));
         _aiToolBtn.Click += () => ToggleTool(Tool.Ai);
         _toolBar.Children.Add(_aiToolBtn);
         _aiToolBtn.IsVisible = false;
@@ -189,7 +189,7 @@ public sealed partial class NotchWindow
         var notesField = new Grid();
         notesField.Children.Add(_notesBox);
         notesField.Children.Add(_notesPlaceholder);
-        _notesPage.Children.Add(PageTitle("Notes"));
+        _notesPage.Children.Add(PageTitle(L10n.T("Notes")));
         _notesPage.Children.Add(notesField);
 
         _calcBox.MaxLength = 300;
@@ -207,7 +207,7 @@ public sealed partial class NotchWindow
         var result = NotchButton.Row(_calcResultText);
         result.Margin = new Thickness(0, 8, 0, 0);
         result.Click += CopyCalcResult;
-        _calculatorPage.Children.Add(PageTitle("Calculator"));
+        _calculatorPage.Children.Add(PageTitle(L10n.T("Calculator")));
         _calculatorPage.Children.Add(calcField);
         _calculatorPage.Children.Add(result);
         _calculatorPage.Children.Add(_calcHint);
@@ -346,7 +346,7 @@ public sealed partial class NotchWindow
         _calcPlaceholder.IsVisible = typed.Length == 0;
         _calcResult = Calculator.Evaluate(typed) is { } value ? Calculator.Format(value) : null;
         _calcResultText.Text = _calcResult == null ? (typed.Trim().Length == 0 ? "" : "…") : "= " + _calcResult;
-        _calcHint.Text = _calcResult == null ? "+ − × ÷ ^ % ( ) · sqrt, sin, ln, pi" : "Click or Enter to copy";
+        _calcHint.Text = _calcResult == null ? "+ − × ÷ ^ % ( ) · sqrt, sin, ln, pi" : L10n.T("Click or Enter to copy");
     }
 
     async void CopyCalcResult()
@@ -356,9 +356,9 @@ public sealed partial class NotchWindow
         {
             if (Clipboard == null) throw new InvalidOperationException("No clipboard.");
             await Clipboard.SetTextAsync(result);
-            _calcHint.Text = $"{result} copied";
+            _calcHint.Text = L10n.Format("{0} copied", result);
         }
-        catch { _calcHint.Text = "Clipboard busy, try again"; }
+        catch { _calcHint.Text = L10n.T("Clipboard busy, try again"); }
     }
 
     // ───────────── typing ─────────────

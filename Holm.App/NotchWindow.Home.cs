@@ -37,17 +37,17 @@ public sealed partial class NotchWindow
         ApplyHomeLayout();
     }, new StartPage.BarTool[]
     {
-        new(HomeLayout.Notes, "Notes", (brush, size) => ToolIcon("", brush, size), () => _settings.Notes, () => _settings.Notes = true),
-        new(HomeLayout.Reminders, "Reminders", (brush, size) => ToolIcon(BellGlyph, brush, size), () => _settings.Reminders,
+        new(HomeLayout.Notes, L10n.T("Notes"), (brush, size) => ToolIcon("", brush, size), () => _settings.Notes, () => _settings.Notes = true),
+        new(HomeLayout.Reminders, L10n.T("Reminders"), (brush, size) => ToolIcon(BellGlyph, brush, size), () => _settings.Reminders,
             () => { _settings.Reminders = true; CheckReminders(); ShowIdleStatus(); }),
-        new(HomeLayout.Calculator, "Calculator", (brush, size) => ToolIcon("", brush, size), () => _settings.Calculator, () => _settings.Calculator = true),
+        new(HomeLayout.Calculator, L10n.T("Calculator"), (brush, size) => ToolIcon("", brush, size), () => _settings.Calculator, () => _settings.Calculator = true),
         new(HomeLayout.Chats, "Chats", (brush, size) => ToolIcon(ChatsGlyph, brush, size)),
-        new(HomeLayout.Clipboard, "Clipboard history", (brush, size) => ToolIcon(ClipboardGlyph, brush, size), () => _settings.ClipboardHistory,
-            DisabledHint: "Enable clipboard recording in Settings › Calls and privacy to use this tool."),
-        new(HomeLayout.Mixer, "Volume per app", (brush, size) => ToolIcon(MixerGlyph, brush, size), () => _settings.AppVolume, () => _settings.AppVolume = true),
+        new(HomeLayout.Clipboard, L10n.T("Clipboard history"), (brush, size) => ToolIcon(ClipboardGlyph, brush, size), () => _settings.ClipboardHistory,
+            DisabledHint: L10n.T("Enable clipboard recording in Settings › Calls and privacy to use this tool.")),
+        new(HomeLayout.Mixer, L10n.T("Volume per app"), (brush, size) => ToolIcon(MixerGlyph, brush, size), () => _settings.AppVolume, () => _settings.AppVolume = true),
         // Its button shows only while Claude Code or Codex has been used on this computer.
-        new(HomeLayout.Ai, "AI usage", AiUsageIcon, () => _settings.AiUsage, DisabledHint: "Turn on AI usage below to use this tool."),
-        new(HomeLayout.ColorPicker, "Color picker", (brush, size) => ToolIcon(EyedropperGlyph, brush, size), () => _settings.ColorPicker, () => _settings.ColorPicker = true),
+        new(HomeLayout.Ai, L10n.T("AI usage"), AiUsageIcon, () => _settings.AiUsage, DisabledHint: L10n.T("Turn on AI usage below to use this tool.")),
+        new(HomeLayout.ColorPicker, L10n.T("Color picker"), (brush, size) => ToolIcon(EyedropperGlyph, brush, size), () => _settings.ColorPicker, () => _settings.ColorPicker = true),
         new(HomeLayout.Beam, "Beam", (brush, size) => ToolIcon("", brush, size), () => _settings.Beam, () => SetBeam(true)),
     }, StartPageSwitches());
 

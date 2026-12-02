@@ -30,10 +30,10 @@ internal sealed class AchievementsPage : HubView
             Child = HubTheme.Glyph("", 26),
         });
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = $"{unlocked} of {total} unlocked", FontSize = 18, FontWeight = FontWeight.SemiBold });
+        words.Children.Add(new TextBlock { Text = L10n.Format("{0} of {1} unlocked", unlocked, total), FontSize = 18, FontWeight = FontWeight.SemiBold });
         words.Children.Add(new TextBlock
         {
-            Text = unlocked == total ? "You have them all." : "Your friends see how many you have.",
+            Text = unlocked == total ? L10n.T("You have them all.") : L10n.T("Your friends see how many you have."),
             Foreground = HubTheme.Dim, FontSize = 12, Margin = new Thickness(0, 2, 0, 8),
         });
         words.Children.Add(Bar((double)unlocked / total, HubTheme.Gold, 8));
@@ -66,8 +66,8 @@ internal sealed class AchievementsPage : HubView
         tile.Margin = new Thickness(0, 0, 12, 0);
         top.Children.Add(tile);
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = achievement.Title, FontWeight = FontWeight.SemiBold, Foreground = done ? Look.Ink : HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
-        words.Children.Add(new TextBlock { Text = achievement.Description, FontSize = 12, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap });
+        words.Children.Add(new TextBlock { Text = L10n.T(achievement.Title), FontWeight = FontWeight.SemiBold, Foreground = done ? Look.Ink : HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
+        words.Children.Add(new TextBlock { Text = L10n.T(achievement.Description), FontSize = 12, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap });
         Grid.SetColumn(words, 1);
         top.Children.Add(words);
         stack.Children.Add(top);
@@ -76,7 +76,7 @@ internal sealed class AchievementsPage : HubView
         if (done)
         {
             var at = book.UnlockedAt(achievement)!.Value.LocalDateTime;
-            foot.Children.Add(new TextBlock { Text = "Unlocked " + at.ToString("d MMM yyyy", CultureInfo.CurrentCulture), FontSize = 11, Foreground = brush, FontWeight = FontWeight.SemiBold });
+            foot.Children.Add(new TextBlock { Text = L10n.T("Unlocked ") + at.ToString("d MMM yyyy", CultureInfo.CurrentCulture), FontSize = 11, Foreground = brush, FontWeight = FontWeight.SemiBold });
         }
         else
         {

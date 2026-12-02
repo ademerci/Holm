@@ -36,7 +36,7 @@ public sealed partial class NotchWindow
     readonly StackPanel _clipRows = new();
     readonly TextBlock _clipEmpty = new()
     {
-        Text = "Copy a text or a picture: the last 20 show up here. Passwords never do.",
+        Text = L10n.T("Copy a text or a picture: the last 20 show up here. Passwords never do."),
         FontSize = 13, Foreground = Faint, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 4, 2, 8),
     };
     readonly TextBlock _clipHint = new() { FontSize = 11, Foreground = Dim, Margin = new Thickness(4, 4, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
@@ -63,12 +63,12 @@ public sealed partial class NotchWindow
     Control BuildClipboardPage()
     {
         var header = new Grid { Margin = new Thickness(2, 0, 0, 6) };
-        header.Children.Add(new TextBlock { Text = "Clipboard", FontSize = 11, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center });
+        header.Children.Add(new TextBlock { Text = L10n.T("Clipboard"), FontSize = 11, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center });
         _clipClearBtn = new NotchButton(new TextBlock { Text = "", FontFamily = IconFont, FontSize = 11, Foreground = Dim })
         {
             Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Right,
         };
-        ToolTip.SetTip(_clipClearBtn, "Clear the list");
+        ToolTip.SetTip(_clipClearBtn, L10n.T("Clear the list"));
         _clipClearBtn.Click += ClearClips;
         header.Children.Add(_clipClearBtn);
         _clipboardPage.Children.Add(header);
@@ -210,7 +210,7 @@ public sealed partial class NotchWindow
             Diag.Log("Clipboard restore: " + ex.GetType().Name);
             _restoringKey = null;
         }
-        _clipHint.Text = done ? $"Copied – paste it with {PasteKeys}" : "Clipboard busy, try again";
+        _clipHint.Text = done ? L10n.Format("Copied – paste it with {0}", PasteKeys) : "Clipboard busy, try again";
     }
 
     /// <summary>Deletes the picture files of entries that left the list.</summary>
@@ -267,7 +267,7 @@ public sealed partial class NotchWindow
                     CornerRadius = new CornerRadius(4), ClipToBounds = true, Height = 28, MaxWidth = 64, HorizontalAlignment = HorizontalAlignment.Left,
                     Child = new Image { Source = thumb, Stretch = Stretch.Uniform, Height = 28 },
                 });
-                picture.Children.Add(new TextBlock { Text = $"Picture · {entry.Width} × {entry.Height}", FontSize = 12, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
+                picture.Children.Add(new TextBlock { Text = L10n.Format("Picture · {0} × {1}", entry.Width, entry.Height), FontSize = 12, Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
                 content.Children.Add(picture);
             }
             else
@@ -278,7 +278,7 @@ public sealed partial class NotchWindow
 
             var pick = NotchButton.Row(content);
             content.HorizontalAlignment = HorizontalAlignment.Stretch;
-            ToolTip.SetTip(pick, "Copy again");
+            ToolTip.SetTip(pick, L10n.T("Copy again"));
             pick.Click += () => RestoreClip(entry);
             row.Children.Add(pick);
 
@@ -286,7 +286,7 @@ public sealed partial class NotchWindow
             {
                 Width = 24, Height = 24, Margin = new Thickness(6, 0, 0, 0),
             };
-            ToolTip.SetTip(remove, "Remove");
+            ToolTip.SetTip(remove, L10n.T("Remove"));
             string key = entry.Key;
             remove.Click += () =>
             {

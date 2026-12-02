@@ -79,7 +79,7 @@ public sealed partial class NotchWindow
         if (_settings.Dictation && !_dictation.ReportsListening) OnDictating(HandyListens());
         if (started.Count == 0) return;
         var first = started[0];
-        ShowPeek(first.Sensor == Sensor.Camera ? CameraGlyph : MicGlyph, $"{first.Name} is using the {SensorWord(first.Sensor)}", "", null);
+        ShowPeek(first.Sensor == Sensor.Camera ? CameraGlyph : MicGlyph, L10n.Format("{0} is using the {1}", first.Name, SensorWord(first.Sensor)), "", null);
     }
 
     static string SensorWord(Sensor sensor) => sensor == Sensor.Camera ? "camera" : "microphone";
@@ -128,9 +128,9 @@ public sealed partial class NotchWindow
             if (sensor == Sensor.Microphone && _sensors.TryGetMicrophoneMute(out bool muted))
             {
                 var button = NotchButton.Pill(muted ? RedBrush : null);
-                button.Label = muted ? "Unmute" : "Mute";
+                button.Label = muted ? L10n.T("Unmute") : L10n.T("Mute");
                 button.VerticalAlignment = VerticalAlignment.Center;
-                ToolTip.SetTip(button, muted ? "The microphone is muted for every app" : "Mute the microphone for every app");
+                ToolTip.SetTip(button, muted ? L10n.T("The microphone is muted for every app") : L10n.T("Mute the microphone for every app"));
                 button.Click += () =>
                 {
                     _sensors.SetMicrophoneMute(!muted);
@@ -148,9 +148,9 @@ public sealed partial class NotchWindow
     static string Since(DateTime startUtc)
     {
         var span = DateTime.UtcNow - startUtc;
-        if (span < TimeSpan.FromMinutes(1)) return "just now";
+        if (span < TimeSpan.FromMinutes(1)) return L10n.T("just now");
         int minutes = (int)span.TotalMinutes;
-        return minutes < 60 ? $"for {minutes} min" : $"for {minutes / 60} h {minutes % 60} min";
+        return minutes < 60 ? L10n.Format("for {0} min", minutes) : L10n.Format("for {0} h {1} min", minutes / 60, minutes % 60);
     }
 
     void SetPrivacy(bool on)

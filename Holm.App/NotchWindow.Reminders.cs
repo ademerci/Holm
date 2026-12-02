@@ -53,7 +53,7 @@ public sealed partial class NotchWindow
             var now = DateTime.UtcNow;
             if (!ReminderParser.TryParse(_reminderBox.Text, now, TimeZoneInfo.Local, out var due, out var text))
             {
-                if ((_reminderBox.Text ?? "").Trim().Length > 0) _reminderHint.Text = "Couldn’t find a time – try “20 min laundry” or “14:30 dentist”";
+                if ((_reminderBox.Text ?? "").Trim().Length > 0) _reminderHint.Text = L10n.T("Couldn’t find a time – try “20 min laundry” or “14:30 dentist”");
                 return;
             }
             _reminderBox.Text = "";
@@ -63,7 +63,7 @@ public sealed partial class NotchWindow
         var field = new Grid();
         field.Children.Add(_reminderBox);
         field.Children.Add(_reminderPlaceholder);
-        _remindersPage.Children.Add(PageTitle("Reminders"));
+        _remindersPage.Children.Add(PageTitle(L10n.T("Reminders")));
         _remindersPage.Children.Add(field);
         _remindersPage.Children.Add(_reminderHint);
         _remindersPage.Children.Add(new ScrollViewer
@@ -102,7 +102,7 @@ public sealed partial class NotchWindow
         _sound.PlayAlarm();
         Achieve(AchievementBook.Reminders, due.Count);
         string when = first.Due.ToLocalTime().ToString("HH:mm");
-        string subtitle = due.Count == 1 ? $"Reminder · {when}" : $"Reminder · {when} · and {due.Count - 1} more";
+        string subtitle = due.Count == 1 ? L10n.Format("Reminder · {0}", when) : L10n.Format("Reminder · {0} · and {1} more", when, due.Count - 1);
         if (_busy || _installingUpdate)
         {
             // A transfer or an update is showing: don't take its place.
@@ -131,11 +131,11 @@ public sealed partial class NotchWindow
         _reminderPlaceholder.IsVisible = typed.Length == 0;
         var now = DateTime.UtcNow;
         if (typed.Trim().Length == 0)
-            _reminderHint.Text = "Type a time and what for – Enter to add";
+            _reminderHint.Text = L10n.T("Type a time and what for – Enter to add");
         else if (ReminderParser.TryParse(typed, now, TimeZoneInfo.Local, out var due, out var text))
-            _reminderHint.Text = $"{text} · {ReminderParser.Describe(due, now, TimeZoneInfo.Local)} · Enter to add";
+            _reminderHint.Text = L10n.Format("{0} · {1} · Enter to add", text, ReminderParser.Describe(due, now, TimeZoneInfo.Local));
         else
-            _reminderHint.Text = "Add a time: 20 min, 1 h, 14:30, 9 Uhr, tomorrow 8:15";
+            _reminderHint.Text = L10n.T("Add a time: 20 min, 1 h, 14:30, 9 Uhr, tomorrow 8:15");
     }
 
     void ShowReminderRows()

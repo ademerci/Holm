@@ -154,13 +154,14 @@ internal static class ReminderParser
             return $"in {Math.Max(1, (int)Math.Ceiling(left.TotalMinutes - 1e-9))} min";
         var due = TimeZoneInfo.ConvertTimeFromUtc(dueUtc, zone);
         var now = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone);
+        bool german = CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de";
         string time = due.ToString("HH:mm", CultureInfo.InvariantCulture);
         int days = (due.Date - now.Date).Days;
         return days switch
         {
-            0 => "today at " + time,
-            1 => "tomorrow at " + time,
-            _ => due.ToString("ddd", CultureInfo.GetCultureInfo("en-US")) + " at " + time,
+            0 => (german ? "heute um " : "today at ") + time,
+            1 => (german ? "morgen um " : "tomorrow at ") + time,
+            _ => due.ToString("ddd", german ? CultureInfo.CurrentUICulture : CultureInfo.GetCultureInfo("en-US")) + (german ? " um " : " at ") + time,
         };
     }
 }

@@ -61,7 +61,7 @@ public sealed partial class NotchWindow
             Text = "", FontFamily = IconFont, FontSize = 18 * 0.85, Foreground = Look.Ink,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         };
-        ToolTip.SetTip(_aiBtn, "Open " + name);
+        ToolTip.SetTip(_aiBtn, L10n.T("Open ") + name);
     }
 
     string? AiName() => _settings.Ai == AiCustom
@@ -87,7 +87,7 @@ public sealed partial class NotchWindow
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
             Diag.Log("AI button: " + ex.GetType().Name);
-            ShowPeek("", "Can't open " + AiName(), "", null);
+            ShowPeek("", L10n.T("Can't open ") + AiName(), "", null);
         }
     }
 
@@ -107,11 +107,11 @@ public sealed partial class NotchWindow
         if (!string.IsNullOrEmpty(_settings.AiPath))
             menu.Items.Add(AiChoice(System.IO.Path.GetFileNameWithoutExtension(_settings.AiPath).Replace("_", "__"), AiCustom, _settings.AiPath));
         menu.Items.Add(new Separator());
-        var pick = new MenuItem { Header = "Choose app…" };
+        var pick = new MenuItem { Header = L10n.T("Choose app…") };
         // After the menu has closed: a dialog from inside the click would open under the closing menu.
         pick.Click += (_, _) => Dispatcher.UIThread.Post(PickAiApp, DispatcherPriority.Background);
         menu.Items.Add(pick);
-        menu.Items.Add(AiChoice("Off", null, _settings.AiPath));
+        menu.Items.Add(AiChoice(L10n.T("Off"), null, _settings.AiPath));
     }
 
     MenuItem AiChoice(string header, string? key, string? path)
@@ -128,9 +128,9 @@ public sealed partial class NotchWindow
         {
             var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Choose the app the AI button opens", AllowMultiple = false,
+                Title = L10n.T("Choose the app the AI button opens"), AllowMultiple = false,
                 FileTypeFilter = OperatingSystem.IsWindows()
-                    ? new[] { new FilePickerFileType("Apps and shortcuts") { Patterns = new[] { "*.exe", "*.lnk", "*.url", "*.appref-ms" } }, FilePickerFileTypes.All }
+                    ? new[] { new FilePickerFileType(L10n.T("Apps and shortcuts")) { Patterns = new[] { "*.exe", "*.lnk", "*.url", "*.appref-ms" } }, FilePickerFileTypes.All }
                     : new[] { new FilePickerFileType("Apps") { Patterns = new[] { "*.desktop", "*.AppImage", "*" } } },
                 SuggestedStartLocation = OperatingSystem.IsLinux() ? await StorageProvider.TryGetFolderFromPathAsync("/usr/share/applications") : null,
             });

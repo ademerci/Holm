@@ -35,7 +35,7 @@ public sealed partial class NotchWindow
         _dictationView.Children.Add(left);
         _dictationView.Children.Add(new TextBlock
         {
-            Text = "Listening", FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Brush("#FFC9C1FF"),
+            Text = L10n.T("Listening"), FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = Brush("#FFC9C1FF"),
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center,
         });
         _dictationView.Opacity = 0;
@@ -59,7 +59,7 @@ public sealed partial class NotchWindow
             return on => { if (on) timer.Start(); else timer.Stop(); };
         });
         // Without its overlay Handy shows nothing a window can see, so the notch couldn't either.
-        if (_dictation.OverlayOff()) ShowPeek(MicGlyph, "Turn Handy's overlay on", "Handy › Settings", null, seconds: 5);
+        if (_dictation.OverlayOff()) ShowPeek(MicGlyph, L10n.T("Turn Handy's overlay on"), L10n.T("Handy › Settings"), null, seconds: 5);
         // Handy runs in the tray; start it (hidden) if it isn't running yet.
         _dictation.Launch(program);
         if (!_dictation.ReportsListening) OnDictating(HandyListens());
@@ -100,8 +100,8 @@ public sealed partial class NotchWindow
     void OfferHandy()
     {
         if (_busy) return;
-        ShowTask(MicGlyph, ShareBlue, "Dictation needs Handy", "Free and offline, by CJ Pais (MIT). Get it from its GitHub releases?", null,
-                 ("Get Handy", () => _ = InstallHandyAsync()), ("Not now", HideTask));
+        ShowTask(MicGlyph, ShareBlue, L10n.T("Dictation needs Handy"), "Free and offline, by CJ Pais (MIT). Get it from its GitHub releases?", null,
+                 (L10n.T("Get Handy"), () => _ = InstallHandyAsync()), (L10n.T("Not now"), HideTask));
         _taskHide.Interval = TimeSpan.FromSeconds(15);
         _taskHide.Start();
     }
@@ -109,23 +109,23 @@ public sealed partial class NotchWindow
     async Task InstallHandyAsync()
     {
         var cts = BeginTask();
-        ShowTask("", ShareBlue, "Getting Handy…", "From github.com/cjpais/Handy", null, null, ("Cancel", CancelTask));
+        ShowTask("", ShareBlue, L10n.T("Getting Handy…"), "From github.com/cjpais/Handy", null, null, (L10n.T("Cancel"), CancelTask));
         try
         {
             if (!await _dictation.InstallAsync(cts.Token))
             {
                 // Linux: a package or an AppImage, the person picks on the release page.
                 _shell.Open(HandyRelease);
-                EndTask(MicGlyph, ShareBlue, "Handy's release page is open", "Holm hooks in once it's installed");
+                EndTask(MicGlyph, ShareBlue, L10n.T("Handy's release page is open"), L10n.T("Holm hooks in once it's installed"));
                 return;
             }
-            EndTask(MicGlyph, ShareBlue, "Handy's installer is open", "Holm hooks in once it's installed");
+            EndTask(MicGlyph, ShareBlue, L10n.T("Handy's installer is open"), L10n.T("Holm hooks in once it's installed"));
             if (_settings.Dictation && _dictation.FindHandy() != null) StartDictation();
         }
         catch (Exception ex) when (ex is System.Net.Http.HttpRequestException or System.IO.IOException or System.IO.InvalidDataException
                                        or System.ComponentModel.Win32Exception or OperationCanceledException)
         {
-            Fail(ex, cts, "Couldn't get Handy");
+            Fail(ex, cts, L10n.T("Couldn't get Handy"));
         }
     }
 

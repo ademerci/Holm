@@ -46,13 +46,13 @@ public sealed partial class NotchWindow
         _idleView.Children.Add(_idleShelf);
 
         var header = new Grid();
-        ToolTip.SetTip(_shelfTitle, "Drag to take everything off the shelf at once");
+        ToolTip.SetTip(_shelfTitle, L10n.T("Drag to take everything off the shelf at once"));
         header.Children.Add(_shelfTitle);
         var clear = new NotchButton(new TextBlock { Text = "", FontFamily = IconFont, FontSize = 10, Foreground = Dim })
         {
             Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Right,
         };
-        ToolTip.SetTip(clear, "Clear the shelf (the files stay where they are)");
+        ToolTip.SetTip(clear, L10n.T("Clear the shelf (the files stay where they are)"));
         clear.Click += () => { _settings.Shelf.Clear(); _settings.Save(); ShowShelf(); };
         header.Children.Add(clear);
         _shelfRow.Children.Add(header);
@@ -95,8 +95,8 @@ public sealed partial class NotchWindow
         _settings.Save();
         ShowShelf();
         int count = _settings.Shelf.Count;
-        string title = added == 0 ? "Already on the shelf" : added == 1 ? "On the shelf" : $"{added} items on the shelf";
-        ShowPeek(ShelfGlyph, title, count == 1 ? "1 item" : $"{count} items", Dim);
+        string title = added == 0 ? L10n.T("Already on the shelf") : added == 1 ? L10n.T("On the shelf") : L10n.Format("{0} items on the shelf", added);
+        ShowPeek(ShelfGlyph, title, count == 1 ? "1 item" : L10n.Format("{0} items", count), Dim);
     }
 
     void RemoveFromShelf(IEnumerable<string> paths)
@@ -114,7 +114,7 @@ public sealed partial class NotchWindow
         ShowIdleStatus(); // the shelf shows unless a reminder is due today
         _shelfRow.IsVisible = items.Count > 0;
         _shelfItems.Children.Clear();
-        _shelfTitle.Text = items.Count == 1 ? "Shelf · 1 item" : $"Shelf · {items.Count} items";
+        _shelfTitle.Text = items.Count == 1 ? L10n.T("Shelf · 1 item") : L10n.Format("Shelf · {0} items", items.Count);
         foreach (string path in items.Reverse().Take(ShelfShown)) // the newest first
             _shelfItems.Children.Add(ShelfChip(path));
         if (items.Count > ShelfShown)
@@ -164,7 +164,7 @@ public sealed partial class NotchWindow
             e.Handled = true;
             SetExpanded(false);
             try { _shell.Open(path); }
-            catch (Exception) { ShowPeek(ErrorGlyph, "Can't open " + Shelf.DisplayName(path), "", null); }
+            catch (Exception) { ShowPeek(ErrorGlyph, L10n.T("Can't open ") + Shelf.DisplayName(path), "", null); }
         };
         return chip;
     }

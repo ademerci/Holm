@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.5.0 – 2026-12-02
+
+### Added
+
+- **Five new display languages.** Holm is now available in German, Spanish, Italian, French, and Swiss German. Choose a language under **Settings → Design → Language**, or let Holm follow your system language.
+
 ## 2.4.2 – 2026-11-29
 
 ### Fixed

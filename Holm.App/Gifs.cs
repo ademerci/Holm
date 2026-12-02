@@ -564,7 +564,7 @@ internal static class GifPlayer
             var gif = await GifCache.LoadAsync(url, maxSide, maxFrames);
             if (gif == null || gif.Frames.Count == 0)
             {
-                label.Text = "GIF unavailable";
+                label.Text = L10n.T("GIF unavailable");
                 label.FontSize = 11;
                 return;
             }
@@ -577,7 +577,7 @@ internal static class GifPlayer
             Diag.Log("GIF not shown: " + ex.GetType().Name + ": " + ex.Message);
             image.Source = null;
             label.IsVisible = true;
-            label.Text = "GIF unavailable";
+            label.Text = L10n.T("GIF unavailable");
         }
     }
 }
@@ -607,12 +607,12 @@ internal static class GifSearch
         try
         {
             using var response = await Http.GetAsync(url, ct);
-            if ((int)response.StatusCode is 401 or 403) throw new IOException("GIPHY didn't accept the key");
+            if ((int)response.StatusCode is 401 or 403) throw new IOException(L10n.T("GIPHY didn't accept the key"));
             if (!response.IsSuccessStatusCode) throw new IOException($"GIPHY answered {(int)response.StatusCode}");
             return Parse(await response.Content.ReadAsStringAsync(ct));
         }
-        catch (HttpRequestException ex) { throw new IOException("GIPHY can't be reached", ex); }
-        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { throw new IOException("GIPHY took too long", ex); }
+        catch (HttpRequestException ex) { throw new IOException(L10n.T("GIPHY can't be reached"), ex); }
+        catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { throw new IOException(L10n.T("GIPHY took too long"), ex); }
     }
 
     internal static List<GifResult> Parse(string json)

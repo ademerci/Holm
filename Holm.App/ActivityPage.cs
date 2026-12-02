@@ -59,8 +59,8 @@ internal sealed class ActivityPage : HubView
         if (friends.Count == 0)
         {
             _content.Children.Add(new Border { Height = 40 });
-            _content.Children.Add(AddFriendPage.EmptyWithAdd(_social, "", "No friends yet",
-                "Send a friend your invite code, or type in theirs. Once you're friends, you'll see what they're up to here."));
+            _content.Children.Add(AddFriendPage.EmptyWithAdd(_social, "", L10n.T("No friends yet"),
+                L10n.T("Exchange invite codes to see friends here.")));
             return;
         }
         var active = friends.Where(f => _social.ActivityOf(f) != null).OrderBy(f => f.Name).ToList();
@@ -68,25 +68,25 @@ internal sealed class ActivityPage : HubView
         var offline = friends.Where(f => !_social.IsOnline(f)).OrderBy(f => f.Name).ToList();
         if (active.Count > 0)
         {
-            _content.Children.Add(Section($"Active now — {active.Count}"));
+            _content.Children.Add(Section(L10n.Format("Active now — {0}", active.Count)));
             var cards = new WrapPanel();
             foreach (var friend in active) cards.Children.Add(ActiveCard(friend, _social.ActivityOf(friend)!));
             _content.Children.Add(cards);
         }
         if (online.Count > 0)
         {
-            _content.Children.Add(Section($"Online — {online.Count}"));
+            _content.Children.Add(Section(L10n.Format("Online — {0}", online.Count)));
             _content.Children.Add(List(online, dim: false));
         }
         if (offline.Count > 0)
         {
-            _content.Children.Add(Section($"Offline — {offline.Count}"));
+            _content.Children.Add(Section(L10n.Format("Offline — {0}", offline.Count)));
             _content.Children.Add(List(offline, dim: true));
         }
         if (active.Count == 0 && online.Count == 0)
             _content.Children.Add(new TextBlock
             {
-                Text = "Friends show up here as soon as their Holm answers. Holm asks every few minutes while this page is open.",
+                Text = L10n.T("Refreshes every few minutes."),
                 Foreground = HubTheme.Faint, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 0, 0),
             });
     }
@@ -105,13 +105,13 @@ internal sealed class ActivityPage : HubView
         string title, detail, glyph;
         Color color;
         if (!_social.Sharing())
-            (title, detail, glyph, color) = ("You don't share your activity", "Turn on Settings › Friends › Share my activity to show friends what you're up to.", "", Color.FromRgb(0x63, 0x63, 0x66));
+            (title, detail, glyph, color) = (L10n.T("You don't share your activity"), L10n.T("Enable Share my activity in Settings › Friends."), "", Color.FromRgb(0x63, 0x63, 0x66));
         else if (mine == null)
-            (title, detail, glyph, color) = ("Friends see you as online", "When you play music, a game, start a call, a timer or a stream, they'll see it here.", "", Color.FromRgb(0x30, 0xD1, 0x58));
+            (title, detail, glyph, color) = (L10n.T("Friends see you as online"), L10n.T("Friends can see music, games, calls, timers and streams."), "", Color.FromRgb(0x30, 0xD1, 0x58));
         else
         {
             (glyph, color) = Look(mine.Kind);
-            title = "Friends see: " + Describe(mine);
+            title = L10n.T("Friends see: ") + Describe(mine);
             detail = mine.Detail ?? "";
         }
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
@@ -134,7 +134,7 @@ internal sealed class ActivityPage : HubView
         top.Children.Add(Face(friend, 44));
         var who = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         who.Children.Add(NameLine(friend, 15));
-        who.Children.Add(new TextBlock { Text = friend.Status ?? "Online", FontSize = 12, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
+        who.Children.Add(new TextBlock { Text = friend.Status ?? L10n.T("Online"), FontSize = 12, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
         Grid.SetColumn(who, 1);
         top.Children.Add(who);
         stack.Children.Add(top);
@@ -158,18 +158,18 @@ internal sealed class ActivityPage : HubView
         });
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        var message = HubTheme.Action("Message");
+        var message = HubTheme.Action(L10n.T("Message"));
         message.Click += (_, _) => _social.Open?.Invoke("chat", friend);
-        var wave = HubTheme.Action("Wave");
+        var wave = HubTheme.Action(L10n.T("Wave"));
         wave.Margin = new Thickness(8, 0, 0, 0);
         wave.Click += (_, _) => _social.Wave(friend);
         actions.Children.Add(message);
         actions.Children.Add(wave);
         if (_social.Stream != null && activity.Kind != FriendActivity.Stream)
         {
-            var stream = HubTheme.Action("Stream to");
+            var stream = HubTheme.Action(L10n.T("Stream to"));
             stream.Margin = new Thickness(8, 0, 0, 0);
-            ToolTip.SetTip(stream, $"Invite {friend.Name} to watch your screen");
+            ToolTip.SetTip(stream, L10n.Format("Invite {0} to watch your screen", friend.Name));
             stream.Click += (_, _) => _social.Stream(friend);
             actions.Children.Add(stream);
         }
@@ -190,7 +190,7 @@ internal sealed class ActivityPage : HubView
             row.Children.Add(face);
             var words = new StackPanel { Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Opacity = dim ? 0.6 : 1 };
             words.Children.Add(NameLine(friend, 13));
-            words.Children.Add(new TextBlock { Text = friend.Status ?? (dim ? "Offline" : "Online"), FontSize = 12, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
+            words.Children.Add(new TextBlock { Text = friend.Status ?? (dim ? L10n.T("Offline") : L10n.T("Online")), FontSize = 12, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
             Grid.SetColumn(words, 1);
             row.Children.Add(words);
             var message = new Border
@@ -198,7 +198,7 @@ internal sealed class ActivityPage : HubView
                 Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Background = HubTheme.CardStrong, Cursor = new Cursor(StandardCursorType.Hand),
                 Child = HubTheme.Glyph("", 14), VerticalAlignment = VerticalAlignment.Center,
             };
-            ToolTip.SetTip(message, "Message " + friend.Name);
+            ToolTip.SetTip(message, L10n.T("Message ") + friend.Name);
             message.PointerReleased += (_, _) => _social.Open?.Invoke("chat", friend);
             Grid.SetColumn(message, 2);
             row.Children.Add(message);
@@ -222,7 +222,7 @@ internal sealed class ActivityPage : HubView
                 Background = new SolidColorBrush(Color.FromArgb(0x26, 0xFF, 0xC4, 0x3D)), CornerRadius = new CornerRadius(8), Padding = new Thickness(6, 1, 7, 1),
                 Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Child = pill,
             };
-            ToolTip.SetTip(badge, $"{friend.Name} has {trophies} achievements");
+            ToolTip.SetTip(badge, L10n.Format("{0} has {1} achievements", friend.Name, trophies));
             line.Children.Add(badge);
         }
         return line;
@@ -255,18 +255,18 @@ internal sealed class ActivityPage : HubView
 
     internal static string Verb(string kind) => kind switch
     {
-        FriendActivity.Music => "Listening to",
-        FriendActivity.Call => "In a call",
+        FriendActivity.Music => L10n.T("Listening to"),
+        FriendActivity.Call => L10n.T("In a call"),
         FriendActivity.Game => "Playing",
-        FriendActivity.Timer => "On a timer",
+        FriendActivity.Timer => L10n.T("On a timer"),
         FriendActivity.Stream => "Live",
         _ => "Online",
     };
 
     static string Describe(FriendActivity activity) => activity.Kind switch
     {
-        FriendActivity.Music => "Listening to " + activity.Title,
-        FriendActivity.Game => "Playing " + activity.Title,
+        FriendActivity.Music => L10n.T("Listening to ") + activity.Title,
+        FriendActivity.Game => L10n.T("Playing ") + activity.Title,
         _ => activity.Title,
     };
 
@@ -276,8 +276,8 @@ internal sealed class ActivityPage : HubView
         if (since <= 0) return "";
         var span = DateTimeOffset.UtcNow - DateTimeOffset.FromUnixTimeSeconds(since);
         if (span < TimeSpan.Zero) return "";
-        if (span < TimeSpan.FromMinutes(1)) return "just now";
-        if (span < TimeSpan.FromHours(1)) return $"for {(int)span.TotalMinutes} min";
-        return $"for {(int)span.TotalHours} h {span.Minutes} min";
+        if (span < TimeSpan.FromMinutes(1)) return L10n.T("just now");
+        if (span < TimeSpan.FromHours(1)) return L10n.Format("for {0} min", (int)span.TotalMinutes);
+        return L10n.Format("for {0} h {1} min", (int)span.TotalHours, span.Minutes);
     }
 }

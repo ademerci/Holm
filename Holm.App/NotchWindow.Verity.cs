@@ -50,9 +50,9 @@ public sealed partial class NotchWindow
         _verityCalm.Tick += (_, _) => { _verityCalm.Stop(); ShowVerity(); };
 
         var menu = new ContextMenu();
-        var feed = new MenuItem { Header = "Feed Verity" };
+        var feed = new MenuItem { Header = L10n.T("Feed Verity") };
         feed.Click += (_, _) => _verityLane.Feed();
-        var pet = new MenuItem { Header = "Pet Verity" };
+        var pet = new MenuItem { Header = L10n.T("Pet Verity") };
         pet.Click += (_, _) => PetVerity();
         menu.Items.Add(feed);
         menu.Items.Add(pet);

@@ -88,7 +88,7 @@ public sealed partial class NotchWindow
             else if (ended != null && _settings.Calls) // not when you just switched calls off
             {
                 Diag.Log("Call ended");
-                ShowPeek(PhoneGlyph, "Call ended", FormatTime(DateTime.UtcNow - ended.Since), Dim);
+                ShowPeek(PhoneGlyph, L10n.T("Call ended"), FormatTime(DateTime.UtcNow - ended.Since), Dim);
             }
             _callRow.IsVisible = call != null;
             ApplyState(animate: true);
@@ -101,9 +101,9 @@ public sealed partial class NotchWindow
 
         bool muted = _sensors.TryGetMicrophoneMute(out bool m) && m;
         _callMutedIcon.IsVisible = muted;
-        _callMuteBtn.Label = muted ? "Unmute" : "Mute";
+        _callMuteBtn.Label = muted ? L10n.T("Unmute") : L10n.T("Mute");
         _callMuteBtn.Rest = muted ? RedBrush : NotchButton.PillRest;
-        ToolTip.SetTip(_callMuteBtn, muted ? "Your microphone is muted for every app" : "Mute your microphone for every app");
+        ToolTip.SetTip(_callMuteBtn, muted ? L10n.T("Your microphone is muted for every app") : L10n.T("Mute your microphone for every app"));
         UpdateCallTime();
     }
 
@@ -162,7 +162,7 @@ public sealed partial class NotchWindow
         {
             Diag.Log("Music paused for a call");
             _media.Pause();
-            ShowPeek(PausedGlyph, "Music paused for the call", "", null);
+            ShowPeek(PausedGlyph, L10n.T("Music paused for the call"), "", null);
         }
         else if (resume)
         {

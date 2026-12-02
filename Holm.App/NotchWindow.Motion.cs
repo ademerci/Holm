@@ -335,7 +335,7 @@ public sealed partial class NotchWindow
 
     // ───────────── sizes ─────────────
 
-    static readonly (string Name, double Scale)[] Sizes = { ("Small", 0.85), ("Normal", 1), ("Large", 1.15), ("Extra large", 1.3) };
+    static readonly (string Name, double Scale)[] Sizes = { ("Small", 0.85), ("Normal", 1), ("Large", 1.15), (L10n.T("Extra large"), 1.3) };
 
     /// <summary>Apply a size preference immediately and keep both states centred on the screen.</summary>
     void ApplyScale()

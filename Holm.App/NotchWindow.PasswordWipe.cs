@@ -60,7 +60,7 @@ public sealed partial class NotchWindow
             catch (Exception ex) when (ex is not OutOfMemoryException) { await Task.Delay(30); } // another app has it open
         }
         Diag.Log(done ? "Copied password wiped" : "Copied password: clipboard busy");
-        if (done) ShowPeek(PasswordGlyph, "Password cleared from the clipboard", "", null);
+        if (done) ShowPeek(PasswordGlyph, L10n.T("Password cleared from the clipboard"), "", null);
     }
 
     void SetClearPasswords(bool on)

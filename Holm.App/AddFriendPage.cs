@@ -36,10 +36,10 @@ internal sealed class AddFriendPage : HubView
         // ── the two halves: your code, their code ──
         var halves = new Grid { ColumnDefinitions = new ColumnDefinitions("*,18,*") };
         var mine = new StackPanel();
-        mine.Children.Add(Heading("", HubTheme.Accent, "Your invite code"));
+        mine.Children.Add(Heading("", HubTheme.Accent, L10n.T("Your invite code")));
         _code = new TextBlock
         {
-            Text = "Making your code…", FontSize = 36, FontWeight = FontWeight.Bold, Margin = new Thickness(0, 18, 0, 6),
+            Text = L10n.T("Making your code…"), FontSize = 36, FontWeight = FontWeight.Bold, Margin = new Thickness(0, 18, 0, 6),
             FontFamily = new FontFamily("Cascadia Mono, Consolas, Menlo, DejaVu Sans Mono, monospace"), Foreground = Look.Ink,
         };
         // The code shrinks to fit the card rather than run past its edge.
@@ -47,14 +47,14 @@ internal sealed class AddFriendPage : HubView
         _codeNote = new TextBlock { Foreground = HubTheme.Dim, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 18) };
         mine.Children.Add(_codeNote);
         var buttons = new WrapPanel();
-        _copy = HubTheme.Action("Copy code", primary: true);
-        _copy.Click += (_, _) => _ = CopyAsync(_invite?.Code, "Code copied");
-        _copyMessage = HubTheme.Action("Copy invite message");
+        _copy = HubTheme.Action(L10n.T("Copy code"), primary: true);
+        _copy.Click += (_, _) => _ = CopyAsync(_invite?.Code, L10n.T("Code copied"));
+        _copyMessage = HubTheme.Action(L10n.T("Copy invite message"));
         _copy.Margin = _copyMessage.Margin = new Thickness(0, 0, 8, 8);
-        _copyMessage.Click += (_, _) => _ = CopyAsync(_invite == null ? null : Message(_invite.Code), "Message copied: paste it into any chat");
-        _newCode = HubTheme.Action("New code");
+        _copyMessage.Click += (_, _) => _ = CopyAsync(_invite == null ? null : Message(_invite.Code), L10n.T("Message copied: paste it into any chat"));
+        _newCode = HubTheme.Action(L10n.T("New code"));
         _newCode.Margin = new Thickness(0, 0, 8, 8);
-        ToolTip.SetTip(_newCode, "Makes a new code. The old one still works until it runs out; friends who already used it stay friends");
+        ToolTip.SetTip(_newCode, L10n.T("The old code works until it expires."));
         _newCode.Click += async (_, _) => await LoadInvite(fresh: true);
         buttons.Children.Add(_copy);
         buttons.Children.Add(_copyMessage);
@@ -63,10 +63,10 @@ internal sealed class AddFriendPage : HubView
         halves.Children.Add(Card(mine));
 
         var theirs = new StackPanel();
-        theirs.Children.Add(Heading(NotchWindowGlyphs.Friend, HubTheme.Green, "Got a friend's code?"));
+        theirs.Children.Add(Heading(NotchWindowGlyphs.Friend, HubTheme.Green, L10n.T("Got a friend's code?")));
         theirs.Children.Add(new TextBlock
         {
-            Text = "Type or paste it here. You're friends right away: nobody has to accept anything.",
+            Text = L10n.T("Invite codes add friends immediately."),
             Foreground = HubTheme.Dim, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 14),
         });
         var entry = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -87,7 +87,7 @@ internal sealed class AddFriendPage : HubView
             RefreshAdd();
         };
         entry.Children.Add(_input);
-        _add = HubTheme.Action("Add friend", primary: true);
+        _add = HubTheme.Action(L10n.T("Add friend"), primary: true);
         _add.Margin = new Thickness(10, 0, 0, 0);
         _add.Click += (_, _) => _ = Add();
         Grid.SetColumn(_add, 1);
@@ -102,20 +102,19 @@ internal sealed class AddFriendPage : HubView
 
         // ── requests still open ──
         var requests = new StackPanel();
-        requests.Children.Add(HubTheme.Caption("Requests"));
+        requests.Children.Add(HubTheme.Caption(L10n.T("Requests")));
         requests.Children.Add(_requests);
         _requestsCard = new Border { Margin = new Thickness(0, 22, 0, 0), Child = requests };
         layout.Children.Add(_requestsCard);
 
         // ── friends on an older Holm ──
-        var older = HubTheme.Action("Copy my long friend code");
+        var older = HubTheme.Action(L10n.T("Copy my long friend code"));
         older.HorizontalAlignment = HorizontalAlignment.Left;
-        older.Click += (_, _) => _ = CopyAsync(_social.LongCode(), "Long friend code copied");
+        older.Click += (_, _) => _ = CopyAsync(_social.LongCode(), L10n.T("Long friend code copied"));
         var olderRow = new StackPanel { Margin = new Thickness(2, 26, 0, 0) };
         olderRow.Children.Add(new TextBlock
         {
-            Text = "A friend on Holm 1.9.5 or older doesn't know invite codes yet. Send them your long friend code instead; " +
-                   "their long code works in the box above too.",
+            Text = L10n.T("For Holm 1.9.5 or earlier, exchange long friend codes."),
             Foreground = HubTheme.Faint, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10),
         });
         olderRow.Children.Add(older);
@@ -132,7 +131,7 @@ internal sealed class AddFriendPage : HubView
 
     public override void Detach() => _social.Changed -= OnChanged;
 
-    static string Message(string code) => $"Add me as a friend on Holm: {code} (get Holm at github.com/ademerci/Holm)";
+    static string Message(string code) => L10n.Format("Add me as a friend on Holm: {0} (get Holm at github.com/ademerci/Holm)", code);
 
     static Border Card(Control content) => new()
     {
@@ -150,22 +149,22 @@ internal sealed class AddFriendPage : HubView
     async Task LoadInvite(bool fresh)
     {
         _newCode.IsEnabled = _copy.IsEnabled = _copyMessage.IsEnabled = false;
-        if (fresh || _invite == null) _code.Text = "Making your code…";
+        if (fresh || _invite == null) _code.Text = L10n.T("Making your code…");
         var (invite, error) = await _social.Invite(fresh);
         _invite = invite ?? _invite;
         if (_invite == null)
         {
-            _code.Text = "No code yet";
-            _codeNote.Text = error != null ? error + ". Try again in a moment." : "The invite server couldn't be reached. Check your connection and try again.";
-            _newCode.Content = "Try again";
+            _code.Text = L10n.T("No code yet");
+            _codeNote.Text = error != null ? error + ". Try again in a moment." : L10n.T("The invite server couldn't be reached. Check your connection and try again.");
+            _newCode.Content = L10n.T("Try again");
             _newCode.IsEnabled = true;
             return;
         }
         _code.Text = _invite.Code;
         var until = DateTimeOffset.FromUnixTimeSeconds(_invite.Expires).LocalDateTime;
-        string when = until.Date == DateTime.Today ? until.ToString("t", CultureInfo.CurrentCulture) : "tomorrow, " + until.ToString("t", CultureInfo.CurrentCulture);
-        _codeNote.Text = $"Send it to a friend, or read it out. It works for everyone you give it to until {when}. Anyone with this code becomes your friend and can see what you share with friends – only give it to people you trust.";
-        _newCode.Content = "New code";
+        string when = until.Date == DateTime.Today ? until.ToString("t", CultureInfo.CurrentCulture) : L10n.T("tomorrow, ") + until.ToString("t", CultureInfo.CurrentCulture);
+        _codeNote.Text = L10n.Format("Valid until {0}. Only share with people you trust.", when);
+        _newCode.Content = L10n.T("New code");
         _newCode.IsEnabled = _copy.IsEnabled = _copyMessage.IsEnabled = true;
     }
 
@@ -173,7 +172,7 @@ internal sealed class AddFriendPage : HubView
     {
         if (text == null) return;
         if (await _social.Copy(text)) Say(done, HubTheme.Green, onMine: true);
-        else Say("The clipboard is busy, try again", HubTheme.Red, onMine: true);
+        else Say(L10n.T("The clipboard is busy, try again"), HubTheme.Red, onMine: true);
     }
 
     /// <summary>Feedback for the buttons on the left goes under the code; for adding, under the box.</summary>
@@ -208,7 +207,7 @@ internal sealed class AddFriendPage : HubView
         }
         catch (Exception ex) when (ex is CryptographicException or ArgumentException)
         {
-            Say("That code isn't valid.", HubTheme.Red);
+            Say(L10n.T("That code isn't valid."), HubTheme.Red);
         }
         finally
         {
@@ -224,24 +223,24 @@ internal sealed class AddFriendPage : HubView
         _requests.Children.Clear();
         foreach (var card in _social.AddBackOffers())
         {
-            var addBack = HubTheme.Action("Add back", primary: true);
+            var addBack = HubTheme.Action(L10n.T("Add back"), primary: true);
             addBack.Click += (_, _) => _social.AddBack(card);
-            _requests.Children.Add(RequestRow(card, "Added you as a friend", addBack));
+            _requests.Children.Add(RequestRow(card, L10n.T("Added you as a friend"), addBack));
         }
         foreach (var (card, requestId) in _social.Incoming())
         {
-            var accept = HubTheme.Action("Accept", primary: true);
+            var accept = HubTheme.Action(L10n.T("Accept"), primary: true);
             accept.Click += (_, _) => _social.Answer(card, requestId, true);
-            var decline = HubTheme.Action("Decline");
+            var decline = HubTheme.Action(L10n.T("Decline"));
             decline.Margin = new Thickness(8, 0, 0, 0);
             decline.Click += (_, _) => _social.Answer(card, requestId, false);
-            _requests.Children.Add(RequestRow(card, "wants to be your friend", accept, decline));
+            _requests.Children.Add(RequestRow(card, L10n.T("wants to be your friend"), accept, decline));
         }
         foreach (var pending in _social.Pending())
         {
-            var withdraw = HubTheme.Action("Withdraw");
+            var withdraw = HubTheme.Action(L10n.T("Withdraw"));
             withdraw.Click += (_, _) => _social.Withdraw(pending);
-            string line = pending.ByInvite ? "joins as soon as their Holm is on" : "still has to accept your request";
+            string line = pending.ByInvite ? L10n.T("joins as soon as their Holm is on") : L10n.T("still has to accept your request");
             _requests.Children.Add(RequestRow(pending.Card, line, withdraw));
         }
         _requestsCard.IsVisible = _requests.Children.Count > 0;
@@ -268,7 +267,7 @@ internal sealed class AddFriendPage : HubView
     public static Control EmptyWithAdd(SocialContext social, string glyph, string title, string text)
     {
         var stack = ChatPage.Empty(glyph, title, text);
-        var add = HubTheme.Action("Add a friend", primary: true);
+        var add = HubTheme.Action(L10n.T("Add a friend"), primary: true);
         add.HorizontalAlignment = HorizontalAlignment.Center;
         add.Margin = new Thickness(0, 18, 0, 0);
         add.Click += (_, _) => social.Open?.Invoke("add", null);

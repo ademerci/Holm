@@ -86,19 +86,18 @@ public sealed partial class NotchWindow
     HubView UpdatesPage()
     {
         var content = new StackPanel { Margin = new Thickness(20) };
-        content.Children.Add(new TextBlock { Text = $"Holm {RunningVersion.ToString(3)}", FontSize = 17, FontWeight = FontWeight.SemiBold });
-        content.Children.Add(new TextBlock { Text = "Check for a new release and update Holm when you're ready.", Foreground = HubTheme.Dim, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap });
-        var automatic = new CheckBox { Content = "Check for updates automatically", IsChecked = _settings.CheckForUpdatesAutomatically, Foreground = Look.Ink, Margin = new Thickness(0, 18, 0, 0) };
-        ToolTip.SetTip(automatic, "Checks shortly after Holm starts and every two hours. Updates are installed only when you choose.");
+        content.Children.Add(new TextBlock { Text = L10n.Format("Holm {0}", RunningVersion.ToString(3)), FontSize = 17, FontWeight = FontWeight.SemiBold });
+        var automatic = new CheckBox { Content = L10n.T("Check for updates automatically"), IsChecked = _settings.CheckForUpdatesAutomatically, Foreground = Look.Ink, Margin = new Thickness(0, 18, 0, 0) };
+        ToolTip.SetTip(automatic, L10n.T("Checks at startup and every two hours. You choose when to install."));
         automatic.IsCheckedChanged += (_, _) => SetAutomaticUpdateChecks(automatic.IsChecked == true);
         content.Children.Add(automatic);
         _updatesStatusText = new TextBlock { Margin = new Thickness(0, 22, 0, 16), TextWrapping = TextWrapping.Wrap };
         content.Children.Add(_updatesStatusText);
         var actions = new StackPanel { Orientation = Orientation.Horizontal };
-        _checkUpdatesButton = HubTheme.Action("Check for updates", primary: true);
+        _checkUpdatesButton = HubTheme.Action(L10n.T("Check for updates"), primary: true);
         _checkUpdatesButton.Click += async (_, _) => await CheckForUpdatesAsync(manual: true);
         actions.Children.Add(_checkUpdatesButton);
-        _installUpdateButton = HubTheme.Action("Update and restart");
+        _installUpdateButton = HubTheme.Action(L10n.T("Update and restart"));
         _installUpdateButton.Margin = new Thickness(10, 0, 0, 0);
         _installUpdateButton.Click += async (_, _) => await InstallUpdateAsync();
         actions.Children.Add(_installUpdateButton);
@@ -119,15 +118,16 @@ public sealed partial class NotchWindow
         }
         if (_updatesStatusText == null || _checkUpdatesButton == null || _installUpdateButton == null) return;
         string? unavailable = InstallsItself ? UpdateInstaller.UnavailableReason : null;
-        _updatesStatusText.Text = _updateStatus ?? "Check for updates when you want to see if a new version is available.";
-        _checkUpdatesButton.Content = _checkingUpdates ? "Checking…" : "Check for updates";
+        _updatesStatusText.Text = _updateStatus;
+        _updatesStatusText.IsVisible = !string.IsNullOrEmpty(_updateStatus);
+        _checkUpdatesButton.Content = _checkingUpdates ? L10n.T("Checking…") : L10n.T("Check for updates");
         _checkUpdatesButton.IsEnabled = !_checkingUpdates && !_installingUpdate;
         _installUpdateButton.IsVisible = _availableUpdate != null;
-        _installUpdateButton.Content = _installingUpdate ? "Updating…"
-            : _availableUpdate is { } release ? (InstallsItself ? $"Update to {release.Version.ToString(3)} and restart" : $"Get {release.Version.ToString(3)}")
-            : "Update and restart";
+        _installUpdateButton.Content = _installingUpdate ? L10n.T("Updating…")
+            : _availableUpdate is { } release ? (InstallsItself ? L10n.Format("Update to {0} and restart", release.Version.ToString(3)) : L10n.Format("Get {0}", release.Version.ToString(3)))
+            : L10n.T("Update and restart");
         _installUpdateButton.IsEnabled = !_checkingUpdates && !_installingUpdate && unavailable == null;
-        ToolTip.SetTip(_installUpdateButton, unavailable ?? (InstallsItself ? "Downloads the update and restarts Holm. Your settings stay." : "Opens the release page to download it."));
+        ToolTip.SetTip(_installUpdateButton, unavailable ?? (InstallsItself ? L10n.T("Downloads the update and restarts Holm. Your settings stay.") : L10n.T("Opens the release page to download it.")));
         if (unavailable != null && _availableUpdate != null) _updatesStatusText.Text += "\n" + unavailable;
     }
 
@@ -143,14 +143,14 @@ public sealed partial class NotchWindow
             var release = await _updates.CheckAsync(RunningVersion, _updateLifetime.Token);
             if (_updatesClosing) return;
             _availableUpdate = release;
-            _updateStatus = release != null ? $"Version {release.Version.ToString(3)} is ready to download"
-                : manual ? $"You're up to date · {RunningVersion.ToString(3)}" : null;
+            _updateStatus = release != null ? L10n.Format("Version {0} is ready to download", release.Version.ToString(3))
+                : manual ? L10n.Format("You're up to date · {0}", RunningVersion.ToString(3)) : null;
         }
         catch (OperationCanceledException) when (_updatesClosing) { }
         catch (Exception ex)
         {
             Diag.Log("Update check failed: " + ex.Message);
-            if (manual) _updateStatus = "Couldn't check for updates. Please try again.";
+            if (manual) _updateStatus = L10n.T("Couldn't check for updates. Please try again.");
         }
         finally
         {
@@ -174,8 +174,8 @@ public sealed partial class NotchWindow
             || _hiddenForFullscreen || _hovered || _busy || _sharing || _taskVisible
             || _peekActive || _installingUpdate || _updatesClosing) return;
         _messageLogoHost.Child = UpdateNotificationIcon(28);
-        _messageTitle.Text = $"Holm {release.Version.ToString(3)} is available";
-        _messageText.Text = InstallsItself ? "Click to update and restart Holm" : "Click to get it";
+        _messageTitle.Text = L10n.Format("Holm {0} is available", release.Version.ToString(3));
+        _messageText.Text = InstallsItself ? L10n.T("Click to update and restart Holm") : L10n.T("Click to get it");
         _messageText.IsVisible = true;
         _updateNotification = true;
         _notifiedUpdateVersion = release.Version;
@@ -247,8 +247,8 @@ public sealed partial class NotchWindow
         var row = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*") };
         row.Children.Add(UpdateNotificationIcon(28));
         var text = new StackPanel { Margin = new Thickness(10, 0, 10, 0) };
-        text.Children.Add(new TextBlock { Text = $"Holm {release.Version.ToString(3)} is available", FontSize = 13, FontWeight = FontWeight.SemiBold });
-        _updateRowStatus = new TextBlock { Text = _installingUpdate ? _updateStatus : InstallsItself ? "Click to update and restart Holm" : "Click to get it", FontSize = 12, Foreground = Dim };
+        text.Children.Add(new TextBlock { Text = L10n.Format("Holm {0} is available", release.Version.ToString(3)), FontSize = 13, FontWeight = FontWeight.SemiBold });
+        _updateRowStatus = new TextBlock { Text = _installingUpdate ? _updateStatus : InstallsItself ? L10n.T("Click to update and restart Holm") : L10n.T("Click to get it"), FontSize = 12, Foreground = Dim };
         text.Children.Add(_updateRowStatus);
         Grid.SetColumn(text, 1);
         row.Children.Add(text);
@@ -256,7 +256,7 @@ public sealed partial class NotchWindow
         row.HorizontalAlignment = HorizontalAlignment.Stretch;
         button.Margin = new Thickness(0, 0, 0, 8);
         button.IsEnabled = !_installingUpdate;
-        ToolTip.SetTip(button, "Update and restart Holm");
+        ToolTip.SetTip(button, L10n.T("Update and restart Holm"));
         button.Click += async () =>
         {
             SetExpanded(false);
@@ -282,7 +282,7 @@ public sealed partial class NotchWindow
         }
         if (_busy || _sharing || _taskVisible)
         {
-            _updateStatus = "Finish or dismiss the current activity, then try again.";
+            _updateStatus = L10n.T("Finish or dismiss the current activity, then try again.");
             RefreshUpdateMenu();
             return;
         }
@@ -295,7 +295,7 @@ public sealed partial class NotchWindow
         _installingUpdate = true;
         _dismissedUpdateVersion = null;
         _updatePercent = 0;
-        _updateStatus = "Downloading update…";
+        _updateStatus = L10n.T("Downloading update…");
         RefreshUpdateMenu();
         StopSharing(); // no new transfers while preparing to restart
         string staging = Path.Combine(Path.GetTempPath(), "Holm-update-" + Guid.NewGuid().ToString("N"));
@@ -309,7 +309,7 @@ public sealed partial class NotchWindow
                 _updatePercent = percent;
                 _closedUpdateBadge?.SetProgress(percent);
                 _mediaUpdateBadge?.SetProgress(percent);
-                _updateStatus = $"Downloading update… {percent}%";
+                _updateStatus = L10n.Format("Downloading update… {0}%", percent);
                 if (_updateRowStatus != null) _updateRowStatus.Text = _updateStatus;
                 RefreshUpdateMenu(refreshNotification: false);
             });
@@ -317,10 +317,10 @@ public sealed partial class NotchWindow
             if (_updatesClosing) return;
             if (_busy || _sharing || _taskVisible)
             {
-                _updateStatus = "Finish or dismiss the current activity, then try updating again.";
+                _updateStatus = L10n.T("Finish or dismiss the current activity, then try updating again.");
                 return;
             }
-            _updateStatus = "Preparing to restart…";
+            _updateStatus = L10n.T("Preparing to restart…");
             RefreshUpdateMenu();
             await UpdateInstaller.BeginInstallAsync(executable, release.Version, _updateLifetime.Token);
             handedOff = true;
@@ -331,7 +331,7 @@ public sealed partial class NotchWindow
         catch (Exception ex)
         {
             Diag.Error(ex);
-            _updateStatus = "Update couldn't finish. Your current version is unchanged; try again.";
+            _updateStatus = L10n.T("Update couldn't finish. Your current version is unchanged; try again.");
         }
         finally
         {

@@ -40,7 +40,7 @@ public sealed partial class NotchWindow
         for (int i = 0; i < screens.Count; i++)
         {
             var screen = screens[i];
-            string name = places.Length > 0 ? $"{places[i]} screen" : $"Screen {i + 1}";
+            string name = places.Length > 0 ? L10n.Format("{0} screen", places[i]) : L10n.Format("Screen {0}", i + 1);
             var item = new MenuItem
             {
                 Header = screen.IsPrimary ? name + " (main display)" : name, ToggleType = MenuItemToggleType.Radio,

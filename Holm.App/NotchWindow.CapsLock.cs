@@ -23,7 +23,7 @@ public sealed partial class NotchWindow
     void ShowCapsLock(bool on)
     {
         if (!_settings.CapsLock) return;
-        ShowPeek(null, on ? "Caps Lock on" : "Caps Lock off", on ? "ABC" : "abc", on ? TimerOrange : Dim, seconds: on ? 2 : 1.5);
+        ShowPeek(null, on ? L10n.T("Caps Lock on") : L10n.T("Caps Lock off"), on ? "ABC" : "abc", on ? TimerOrange : Dim, seconds: on ? 2 : 1.5);
     }
 
     void SetCapsLock(bool on)

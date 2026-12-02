@@ -80,14 +80,14 @@ public sealed partial class NotchWindow
             return;
         }
         var first = unlocked[0];
-        string title = unlocked.Count == 1 ? "Achievement unlocked" : $"{unlocked.Count} achievements unlocked";
-        string subtitle = $"{first.Title} · {first.Description}";
+        string title = unlocked.Count == 1 ? L10n.T("Achievement unlocked") : L10n.Format("{0} achievements unlocked", unlocked.Count);
+        string subtitle = $"{first.Title} · {L10n.T(first.Description)}";
         if (_busy || _taskVisible || _sharing || _installingUpdate || _hiddenForFullscreen)
         {
             ShowPeek(first.Glyph, title, first.Title, null, seconds: 5, glyphBrush: ColorOf(first));
             return;
         }
-        ShowTask(first.Glyph, ColorOf(first), title, subtitle, null, ("Show", () => { HideTask(); ShowHub("achievements"); }), ("OK", HideTask));
+        ShowTask(first.Glyph, ColorOf(first), title, subtitle, null, (L10n.T("Show"), () => { HideTask(); ShowHub("achievements"); }), ("OK", HideTask));
         _taskHide.Interval = TimeSpan.FromSeconds(8);
         _taskHide.Start();
     }
@@ -99,11 +99,11 @@ public sealed partial class NotchWindow
         Diag.Log("A friend waved");
         if (_busy || _taskVisible || _sharing || _hiddenForFullscreen)
         {
-            ShowPeek(null, $"{friend.Name} waves at you", "", null, seconds: 4);
+            ShowPeek(null, L10n.Format("{0} waves at you", friend.Name), "", null, seconds: 4);
             return;
         }
-        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), $"{friend.Name} waves at you", "Just saying hi", null,
-                 ("Wave back", () => { HideTask(); WaveAt(friend); }), ("OK", HideTask), textIcon: true);
+        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0} waves at you", friend.Name), "Just saying hi", null,
+                 (L10n.T("Wave back"), () => { HideTask(); WaveAt(friend); }), ("OK", HideTask), textIcon: true);
         _taskHide.Interval = TimeSpan.FromSeconds(12);
         _taskHide.Start();
     }
@@ -112,10 +112,10 @@ public sealed partial class NotchWindow
     {
         if (_friends.Wave(friend))
         {
-            ShowPeek(null, $"You waved at {friend.Name}", "", null);
+            ShowPeek(null, L10n.Format("You waved at {0}", friend.Name), "", null);
             Achieve(AchievementBook.Waves);
         }
-        else ShowPeek(null, $"You just waved at {friend.Name}", $"again in {Math.Ceiling(_friends.WaveWait(friend).TotalSeconds)} s", Dim);
+        else ShowPeek(null, L10n.Format("You just waved at {0}", friend.Name), L10n.Format("again in {0} s", Math.Ceiling(_friends.WaveWait(friend).TotalSeconds)), Dim);
     }
 }
 
@@ -147,13 +147,13 @@ public sealed partial class NotchWindow
     FriendActivity? CurrentActivity()
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        if (StreamingTo() is { } audience) return new FriendActivity(FriendActivity.Stream, "Streaming their screen", audience, now);
-        if (_call is { } call) return new FriendActivity(FriendActivity.Call, "In a call", call.Name, now);
+        if (StreamingTo() is { } audience) return new FriendActivity(FriendActivity.Stream, L10n.T("Streaming their screen"), audience, now);
+        if (_call is { } call) return new FriendActivity(FriendActivity.Call, L10n.T("In a call"), call.Name, now);
         if (GameInFront() is { } game) return new FriendActivity(FriendActivity.Game, game, null, now);
         if (_info is { IsPlaying: true } media && media.Title.Length > 0)
             return new FriendActivity(FriendActivity.Music, media.Title, media.Artist.Length > 0 ? media.Artist : media.App, now);
         if (_timer is { Paused: false } timer)
-            return new FriendActivity(FriendActivity.Timer, "On a timer", Countdown.Format(timer.Remaining(DateTime.UtcNow)) + " left", now);
+            return new FriendActivity(FriendActivity.Timer, L10n.T("On a timer"), Countdown.Format(timer.Remaining(DateTime.UtcNow)) + " left", now);
         return null;
     }
 
@@ -215,7 +215,7 @@ public sealed partial class NotchWindow
         words.Children.Add(new Avalonia.Controls.TextBlock { Text = name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
         words.Children.Add(new Avalonia.Controls.TextBlock
         {
-            Text = FriendProfile.CleanText(profile.Status, FriendProfile.MaxStatus) ?? "Set a status", FontSize = 11,
+            Text = FriendProfile.CleanText(profile.Status, FriendProfile.MaxStatus) ?? L10n.T("Set a status"), FontSize = 11,
             Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis,
         });
         Avalonia.Controls.Grid.SetColumn(words, 1);
