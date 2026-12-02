@@ -10,6 +10,7 @@ pub fn ensure_rustls_provider() {
     });
 }
 
+pub mod account;
 pub mod audio_math;
 pub mod cover_math;
 pub mod design;
@@ -18,6 +19,7 @@ pub mod layout;
 pub mod notify;
 pub mod security;
 pub mod settings;
+pub mod sharing;
 pub mod spring;
 pub mod system;
 pub mod tools;

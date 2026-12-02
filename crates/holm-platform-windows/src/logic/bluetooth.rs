@@ -125,7 +125,8 @@ pub fn extract_address_from_instance_id(id: &str) -> Option<String> {
     let bytes = id.as_bytes();
     let len = bytes.len();
     for (i, _) in id.char_indices() {
-        let prefix_len = if id[i..].len() >= 4 && id[i..i + 4].eq_ignore_ascii_case("DEV_") {
+        let prefix_len = if bytes[i..].len() >= 4 && bytes[i..i + 4].eq_ignore_ascii_case(b"DEV_")
+        {
             4
         } else if bytes[i] == b'&' || bytes[i] == b'_' {
             1
@@ -137,13 +138,15 @@ pub fn extract_address_from_instance_id(id: &str) -> Option<String> {
         if end > len {
             continue;
         }
-        let candidate = &id[start..end];
-        if !candidate.bytes().all(|b| b.is_ascii_hexdigit()) {
+        let candidate = &bytes[start..end];
+        if !candidate.iter().all(u8::is_ascii_hexdigit) {
             continue;
         }
         let trailing_ok = end == len || matches!(bytes[end], b'_' | b'\\');
         if trailing_ok {
-            return Some(candidate.to_ascii_uppercase());
+            return std::str::from_utf8(candidate)
+                .ok()
+                .map(|s| s.to_ascii_uppercase());
         }
     }
     None
@@ -154,20 +157,28 @@ pub fn is_zero_address(addr: &str) -> bool {
 }
 
 pub fn is_device_node(instance_id: &str) -> bool {
-    let prefix_bthenum = "BTHENUM\\DEV_";
-    let prefix_bthle = "BTHLE\\DEV_";
-    (instance_id.len() >= prefix_bthenum.len()
-        && instance_id[..prefix_bthenum.len()].eq_ignore_ascii_case(prefix_bthenum))
-        || (instance_id.len() >= prefix_bthle.len()
-            && instance_id[..prefix_bthle.len()].eq_ignore_ascii_case(prefix_bthle))
+    let bytes = instance_id.as_bytes();
+    let prefix_bthenum = b"BTHENUM\\DEV_";
+    let prefix_bthle = b"BTHLE\\DEV_";
+    bytes
+        .get(..prefix_bthenum.len())
+        .is_some_and(|p| p.eq_ignore_ascii_case(prefix_bthenum))
+        || bytes
+            .get(..prefix_bthle.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(prefix_bthle))
 }
 
 pub fn clean_noise_suffix(name: &str) -> String {
+    let bytes = name.as_bytes();
     for suffix in NOISE_SUFFIXES {
-        if name.len() >= suffix.len()
-            && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        let sbytes = suffix.as_bytes();
+        if bytes.len() >= sbytes.len()
+            && bytes[bytes.len() - sbytes.len()..].eq_ignore_ascii_case(sbytes)
         {
-            return name[..name.len() - suffix.len()].to_string();
+            return name
+                .get(..name.len() - sbytes.len())
+                .unwrap_or(name)
+                .to_string();
         }
     }
     name.to_string()
@@ -349,5 +360,16 @@ mod tests {
         assert!(!belongs_to_bt_device(r"{2}.\\?\hdaudio#func_01", [1u8; 16], &dev));
         assert!(is_bluetooth_filter(r"{2}.\\?\bthenum#dev_aabbccddeeff"));
         assert!(!is_bluetooth_filter(r"{2}.\\?\hdaudio#func_01"));
+    }
+
+    #[test]
+    fn bluetooth_parsers_handle_multibyte_utf8_without_panicking() {
+        for input in ["€€", "€€€", "a€€€€", "€€€€€", "_€€€€€", "DEV_€€€€€"] {
+            assert_eq!(extract_address_from_instance_id(input), None);
+            assert!(!is_device_node(input));
+            assert_eq!(clean_noise_suffix(input), input);
+        }
+        assert_eq!(clean_noise_suffix("€€ Hands-Free"), "€€");
+        assert_eq!(clean_noise_suffix("€€€ Stereo"), "€€€");
     }
 }

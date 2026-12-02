@@ -268,7 +268,7 @@
         "ShowVerity": false,
         "must_not_serialize_key": "Scale",
         "must_serialize_keys": ["TeamsMessages", "AirDrop", "CollapsedScale", "ExpandedScale"],
-        "home_layout_tool_order": ["notes", "beam", "reminders", "calculator", "chats", "clipboard", "mixer", "ai", "color"],
+        "home_layout_tool_order": ["notes", "reminders", "calculator", "chats", "clipboard", "mixer", "ai", "color", "beam"],
         "home_layout_hidden_tools": []
       }
     },
@@ -340,7 +340,7 @@
       { "case": "bad_font", "raw_json": "{ \"name\": \"x\", \"font\": \"Comic Sans\" }", "error_hint": "font" },
       { "case": "bad_base", "raw_json": "{ \"name\": \"x\", \"base\": \"nope\" }", "error_hint": "base" },
       { "case": "low_contrast_1_0", "raw_json": "{ \"name\": \"x\", \"ink\": \"#1E1E20\", \"panel\": \"#1E1E20\" }", "error_hint": "read" },
-      { "case": "low_contrast_under_2_5", "raw_json": "{ \"name\": \"x\", \"ink\": \"#777777\", \"panel\": \"#333333\" }", "error_hint": "read" },
+      { "case": "low_contrast_under_2_5", "raw_json": "{ \"name\": \"x\", \"ink\": \"#666666\", \"panel\": \"#333333\" }", "error_hint": "read" },
       { "case": "non_object_root", "raw_json": "[1, 2]", "error_hint": "object" },
       { "case": "truncated_json", "raw_json": "{ \"name\": ", "error_hint": "JSON" },
       { "case": "exceeds_max_depth_8", "raw_json": "{\"name\":\"deep\",\"x\":[[[[[[[[[1]]]]]]]]]}", "error_hint": "JSON" }

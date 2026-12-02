@@ -1,0 +1,1134 @@
+//! AI usage closed-notch wings (`UsageRing(18)`), `OpenFromAiRing`, `LimitBar` AI page,
+//! `AiUsageReader`/`ClaudeLimits` background worker, and status-bar AI launcher button.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use holm_core::settings::AppSettings;
+use holm_core::system::ai_usage::{AiTool, AiUsageLimit, AiUsageReader, AiUsageSnapshot};
+use holm_core::system::claude_limits::ClaudeLimits;
+use holm_platform::UiDispatcher;
+use holm_ui::display_list::{Brush, Color32};
+use holm_ui::text::{TextStyle, TextTrimming};
+use holm_ui::{
+    AMPLE_COLOR, DirtyFlags, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
+    NotchButtonContent, PointerButton, Scene, TextureFilter, TextureId,
+    TextureStore, UiEngine, UsageRing, ai_launcher_png,
+};
+use image::ImageReader;
+use jiff::SignedDuration;
+use taffy::prelude::*;
+
+use crate::state::{AI_WING_WIDTH, NotchState, timers};
+use crate::windows::notch::motion::NotchMotion;
+
+#[derive(Debug, Clone, Default)]
+pub struct AiSnapshotBundle {
+    pub claude: Option<AiUsageSnapshot>,
+    pub codex: Option<AiUsageSnapshot>,
+}
+
+impl AiSnapshotBundle {
+    pub fn as_vec(&self) -> Vec<AiUsageSnapshot> {
+        let mut out = Vec::with_capacity(2);
+        if let Some(ref c) = self.claude {
+            out.push(c.clone());
+        }
+        if let Some(ref x) = self.codex {
+            out.push(x.clone());
+        }
+        out
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.claude.is_none() && self.codex.is_none()
+    }
+}
+
+/// Manages left/right AI wings in the closed notch, background `AiUsageReader`/`ClaudeLimits`,
+/// and the inline AI Usage page (`NotchWindow.AiUsage.cs` + `NotchWindow.Ai.cs`).
+pub struct AiWingsController {
+    pub left_wing_node: NodeId,
+    pub right_wing_node: NodeId,
+    pub left_ring: UsageRing,
+    pub right_ring: UsageRing,
+    pub left_pct_node: NodeId,
+    pub right_pct_node: NodeId,
+    pub ai_page_node: NodeId,
+    pub launcher_btn_node: NodeId,
+    pub launcher_btn: NotchButton,
+    pub launcher_clicked: Arc<AtomicBool>,
+    pub snapshots: AiSnapshotBundle,
+    pub ai_left_active: bool,
+    pub ai_right_active: bool,
+    pub ai_ring_hot: bool,
+    wing_hot_atomic: Arc<AtomicBool>,
+    wing_click_atomic: Arc<AtomicBool>,
+    pub pending_refresh: Arc<Mutex<Option<AiSnapshotBundle>>>,
+    pub claude_dir: PathBuf,
+    pub codex_dir: PathBuf,
+    pub launcher_tex: Option<(String, TextureId)>,
+    refreshing: Arc<AtomicBool>,
+}
+
+impl AiWingsController {
+    pub fn build(
+        scene: &mut Scene,
+        island_content: NodeId,
+        ai_page_node: NodeId,
+        status_sound_panel: NodeId,
+        look: &Look,
+    ) -> Self {
+        let left_ring = UsageRing::new(18.0, look.ink);
+        let right_ring = UsageRing::new(18.0, look.ink);
+        let wing_hot_atomic = Arc::new(AtomicBool::new(false));
+        let wing_click_atomic = Arc::new(AtomicBool::new(false));
+
+        let build_wing = |scene: &mut Scene, ring: &UsageRing, is_left: bool| -> (NodeId, NodeId) {
+            let margin = if is_left {
+                taffy::Rect {
+                    left: length(10.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                }
+            } else {
+                taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(10.0),
+                    bottom: length(0.0),
+                }
+            };
+            let wing = scene.add_node(
+                island_content,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: if is_left { length(0.0) } else { auto() },
+                        right: if is_left { auto() } else { length(0.0) },
+                        top: length(0.0),
+                        bottom: length(0.0),
+                    },
+                    size: Size {
+                        width: auto(),
+                        height: percent(1.0),
+                    },
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    margin,
+                    display: Display::None,
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            if let Some(n) = scene.nodes.get_mut(wing) {
+                n.transform.opacity = 0.0;
+                n.hit_test_visible = false;
+            }
+
+            let ring_node = scene.add_node(
+                wing,
+                Style {
+                    size: Size {
+                        width: length(18.0),
+                        height: length(18.0),
+                    },
+                    margin: taffy::Rect {
+                        left: length(0.0),
+                        top: length(0.0),
+                        right: length(5.0),
+                        bottom: length(0.0),
+                    },
+                    flex_shrink: 0.0,
+                    ..Default::default()
+                },
+                NodeKind::Custom(Box::new(ring.clone())),
+            );
+            if let Some(n) = scene.nodes.get_mut(ring_node) {
+                n.handlers.transparent_to_hit = true;
+            }
+
+            let pct = scene.add_node(
+                wing,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    "–",
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 11.0,
+                        weight: 600,
+                        color: look.ink,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            if let Some(n) = scene.nodes.get_mut(pct) {
+                n.handlers.transparent_to_hit = true;
+            }
+
+            (wing, pct)
+        };
+
+        let (left_wing_node, left_pct_node) = build_wing(scene, &left_ring, true);
+        let (right_wing_node, right_pct_node) = build_wing(scene, &right_ring, false);
+
+        for node in [left_wing_node, right_wing_node] {
+            let h_enter = Arc::clone(&wing_hot_atomic);
+            let h_exit = Arc::clone(&wing_hot_atomic);
+            let h_down = Arc::clone(&wing_hot_atomic);
+            let c_click = Arc::clone(&wing_click_atomic);
+            if let Some(n) = scene.nodes.get_mut(node) {
+                n.handlers.on_pointer_enter = Some(Arc::new(move |_| {
+                    h_enter.store(true, Ordering::Release);
+                }));
+                n.handlers.on_pointer_exit = Some(Arc::new(move |_| {
+                    h_exit.store(false, Ordering::Release);
+                }));
+                n.handlers.on_pointer_down = Some(Arc::new(move |_, ev| {
+                    if ev.button == Some(PointerButton::Left) {
+                        h_down.store(true, Ordering::Release);
+                        c_click.store(true, Ordering::Release);
+                        ev.handled = true;
+                    }
+                }));
+            }
+        }
+
+        let launcher_btn =
+            NotchButton::default_round(look, NotchButtonContent::Icon('\u{E9D9}', 14.0));
+        let launcher_clicked = Arc::new(AtomicBool::new(false));
+        let lc = Arc::clone(&launcher_clicked);
+        launcher_btn.set_on_click(Some(Arc::new(move || {
+            lc.store(true, Ordering::Release);
+        })));
+        let launcher_btn_node = scene.add_node(
+            status_sound_panel,
+            Style {
+                size: Size {
+                    width: length(28.0),
+                    height: length(28.0),
+                },
+                margin: taffy::Rect {
+                    left: length(6.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(launcher_btn.clone())),
+        );
+        wire_notch_button(scene, launcher_btn_node, &launcher_btn);
+
+        let ctrl = Self {
+            left_wing_node,
+            right_wing_node,
+            left_ring,
+            right_ring,
+            left_pct_node,
+            right_pct_node,
+            ai_page_node,
+            launcher_btn_node,
+            launcher_btn,
+            launcher_clicked,
+            snapshots: AiSnapshotBundle::default(),
+            ai_left_active: false,
+            ai_right_active: false,
+            ai_ring_hot: false,
+            wing_hot_atomic,
+            wing_click_atomic,
+            pending_refresh: Arc::new(Mutex::new(None)),
+            claude_dir: default_claude_dir(),
+            codex_dir: default_codex_dir(),
+            launcher_tex: None,
+            refreshing: Arc::new(AtomicBool::new(false)),
+        };
+        ctrl.build_ai_page(scene, look);
+        ctrl
+    }
+
+    pub fn is_wing_hot(&self) -> bool {
+        self.ai_ring_hot || self.wing_hot_atomic.load(Ordering::Acquire)
+    }
+
+    pub fn clear_wing_hot(&mut self) {
+        self.ai_ring_hot = false;
+        self.wing_hot_atomic.store(false, Ordering::Release);
+    }
+
+    pub fn take_wing_click(&self) -> bool {
+        self.wing_click_atomic.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_launcher_click(&self) -> bool {
+        self.launcher_clicked.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn set_snapshots(
+        &mut self,
+        scene: &mut Scene,
+        look: &Look,
+        settings: &AppSettings,
+        bundle: AiSnapshotBundle,
+    ) {
+        self.snapshots = bundle;
+        self.sync_wing_widgets(scene, look, settings.animations);
+        self.build_ai_page(scene, look);
+    }
+
+    pub fn drain_pending(&mut self, scene: &mut Scene, look: &Look, settings: &AppSettings) -> bool {
+        let next = self
+            .pending_refresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        if let Some(bundle) = next {
+            self.set_snapshots(scene, look, settings, bundle);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn sync_wing_widgets(&self, scene: &mut Scene, look: &Look, animations: bool) {
+        let (left_snap, right_snap) = match (&self.snapshots.claude, &self.snapshots.codex) {
+            (Some(c), Some(x)) => (Some(c), Some(x)),
+            (Some(c), None) => (None, Some(c)),
+            (None, Some(x)) => (None, Some(x)),
+            (None, None) => (None, None),
+        };
+        if let Some(snap) = left_snap {
+            self.left_ring.update(snap, animations);
+            let txt = format_pct(snap.percent);
+            scene.set_text(self.left_pct_node, txt);
+            set_text_color(
+                scene,
+                self.left_pct_node,
+                if snap.is_stale {
+                    look.dim_notch
+                } else {
+                    look.ink
+                },
+            );
+            scene.mark_dirty(self.left_wing_node, DirtyFlags::PAINT);
+        }
+        if let Some(snap) = right_snap {
+            self.right_ring.update(snap, animations);
+            let txt = format_pct(snap.percent);
+            scene.set_text(self.right_pct_node, txt);
+            set_text_color(
+                scene,
+                self.right_pct_node,
+                if snap.is_stale {
+                    look.dim_notch
+                } else {
+                    look.ink
+                },
+            );
+            scene.mark_dirty(self.right_wing_node, DirtyFlags::PAINT);
+        }
+    }
+
+    /// Computes AI wing placement & fades wings in/out (`NotchWindow.AiUsage.cs:238-257`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn place(
+        &mut self,
+        engine: &mut UiEngine,
+        motion: &mut NotchMotion,
+        settings: &AppSettings,
+        state: NotchState,
+        mini: bool,
+        hidden_for_fullscreen: bool,
+        animate: bool,
+        now_s: f64,
+    ) -> (bool, bool, f64) {
+        let ai_on = settings.ai_usage
+            && settings.ai_rings
+            && !mini
+            && !hidden_for_fullscreen
+            && !self.snapshots.is_empty()
+            && matches!(
+                state,
+                NotchState::Idle
+                    | NotchState::Media
+                    | NotchState::Badge
+                    | NotchState::Timer
+                    | NotchState::Focumon
+                    | NotchState::Call
+                    | NotchState::Dictation
+            );
+        let left_on = ai_on && self.snapshots.claude.is_some() && self.snapshots.codex.is_some();
+        let right_on = ai_on;
+
+        if left_on != self.ai_left_active {
+            self.ai_left_active = left_on;
+            motion.fade_wing(engine, self.left_wing_node, left_on, animate, now_s);
+        }
+        if right_on != self.ai_right_active {
+            self.ai_right_active = right_on;
+            motion.fade_wing(engine, self.right_wing_node, right_on, animate, now_s);
+        }
+
+        let extra_w = (if left_on { AI_WING_WIDTH } else { 0.0 })
+            + (if right_on { AI_WING_WIDTH } else { 0.0 });
+        (left_on, right_on, extra_w)
+    }
+
+    pub fn step_rings(&self, scene: &mut Scene, now_s: f64) -> bool {
+        let mut any = false;
+        if self.ai_left_active && self.left_ring.step(now_s) {
+            scene.mark_dirty(self.left_wing_node, DirtyFlags::PAINT);
+            any = true;
+        }
+        if self.ai_right_active && self.right_ring.step(now_s) {
+            scene.mark_dirty(self.right_wing_node, DirtyFlags::PAINT);
+            any = true;
+        }
+        any
+    }
+
+    pub fn any_spinning(&self) -> bool {
+        (self.ai_left_active && self.left_ring.is_spinning())
+            || (self.ai_right_active && self.right_ring.is_spinning())
+    }
+
+    pub fn schedule_timer(&self, motion: &mut MotionScheduler, enabled: bool, now_s: f64) {
+        let interval = if self.snapshots.is_empty() {
+            900.0
+        } else {
+            60.0
+        };
+        motion.set_timer(timers::TIMER_AI_REFRESH, interval, enabled, now_s);
+    }
+
+    /// Reads local Claude Code & Codex logs on a Tokio worker without blocking UI thread.
+    pub fn refresh_async(
+        &self,
+        rt: &tokio::runtime::Handle,
+        dispatcher: &Arc<dyn UiDispatcher>,
+    ) {
+        if self
+            .refreshing
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return;
+        }
+        let claude_dir = self.claude_dir.clone();
+        let codex_dir = self.codex_dir.clone();
+        let pending = Arc::clone(&self.pending_refresh);
+        let refreshing = Arc::clone(&self.refreshing);
+        let disp = Arc::clone(dispatcher);
+
+        rt.spawn(async move {
+            let mut limits = ClaudeLimits::new(&claude_dir);
+            let now_utc = jiff::Timestamp::now();
+            limits.refresh_async(now_utc).await;
+            let claude_limits = limits.limits.clone();
+
+            let claude_dir_bg = claude_dir.clone();
+            let codex_dir_bg = codex_dir.clone();
+            let bundle = tokio::task::spawn_blocking(move || {
+                let mut c_reader = AiUsageReader::new(AiTool::ClaudeCode, &claude_dir_bg);
+                let mut claude = c_reader.read(now_utc);
+                if let Some(ref mut c) = claude
+                    && !claude_limits.is_empty()
+                {
+                    c.limits = claude_limits;
+                    c.is_limit = true;
+                    c.is_stale = false;
+                    if let Some(first) = c.limits.first() {
+                        c.percent = Some(first.used_percent);
+                        c.resets_at = first.resets_at;
+                    }
+                }
+                let mut x_reader = AiUsageReader::new(AiTool::Codex, &codex_dir_bg);
+                let codex = x_reader.read(now_utc);
+                AiSnapshotBundle { claude, codex }
+            })
+            .await
+            .unwrap_or_default();
+
+            *pending.lock().unwrap_or_else(|e| e.into_inner()) = Some(bundle);
+            refreshing.store(false, Ordering::Release);
+            disp.post(Box::new(|| {}));
+        });
+    }
+
+    pub fn update_launcher(
+        &mut self,
+        scene: &mut Scene,
+        textures: &mut TextureStore,
+        look: &Look,
+        settings: &AppSettings,
+    ) {
+        let Some(ref ai_id) = settings.ai else {
+            scene.set_visible(self.launcher_btn_node, false);
+            return;
+        };
+        let trimmed = ai_id.trim().to_lowercase();
+        if trimmed.is_empty() || trimmed == "off" {
+            scene.set_visible(self.launcher_btn_node, false);
+            return;
+        }
+        scene.set_visible(self.launcher_btn_node, true);
+
+        if let Some(bytes) = ai_launcher_png(&trimmed) {
+            let need_upload = self
+                .launcher_tex
+                .as_ref()
+                .is_none_or(|(k, _)| k != &trimmed);
+            if need_upload {
+                if let Some((_, old_id)) = self.launcher_tex.take() {
+                    textures.remove(old_id);
+                }
+                if let Some(tex_id) = upload_png_bytes(textures, bytes, 0x5100_0000_0000_0001) {
+                    self.launcher_tex = Some((trimmed.clone(), tex_id));
+                }
+            }
+            if let Some((_, tex_id)) = self.launcher_tex {
+                // Keep NotchButton wrapper for click/hover, with child Image if desired,
+                // or render fallback glyph when PNG decode fails.
+                let _ = tex_id;
+                let children = scene
+                    .nodes
+                    .get(self.launcher_btn_node)
+                    .map(|n| n.children.clone())
+                    .unwrap_or_default();
+                for c in children {
+                    scene.remove_node(c);
+                }
+                self.launcher_btn.set_label("");
+                let img = scene.add_node(
+                    self.launcher_btn_node,
+                    Style {
+                        size: Size {
+                            width: length(16.0),
+                            height: length(16.0),
+                        },
+                        margin: taffy::Rect {
+                            left: length(6.0),
+                            top: length(6.0),
+                            right: length(6.0),
+                            bottom: length(6.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Image(holm_ui::ImageNodeData {
+                        texture: tex_id,
+                        intrinsic_size: [16.0, 16.0],
+                        uv: holm_ui::display_list::Rect::new(0.0, 0.0, 1.0, 1.0),
+                        tint: Color32::WHITE,
+                        filter: TextureFilter::Linear,
+                        radii: [3.0; 4],
+                    }),
+                );
+                if let Some(n) = scene.nodes.get_mut(img) {
+                    n.handlers.transparent_to_hit = true;
+                }
+                let _ = look;
+                return;
+            }
+        }
+        // Fallback glyph
+        let children = scene
+            .nodes
+            .get(self.launcher_btn_node)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+        for c in children {
+            scene.remove_node(c);
+        }
+        self.launcher_btn.set_label("");
+    }
+
+    pub fn build_ai_page(&self, scene: &mut Scene, look: &Look) {
+        let children = scene
+            .nodes
+            .get(self.ai_page_node)
+            .map(|n| n.children.clone())
+            .unwrap_or_default();
+        for c in children {
+            scene.remove_node(c);
+        }
+
+        // Title: "AI usage" 11px dim
+        scene.add_node(
+            self.ai_page_node,
+            Style {
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(8.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                look.heading("AI usage"),
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: look.dim_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+
+        let items = self.snapshots.as_vec();
+        if items.is_empty() {
+            let msg = if cfg!(windows) {
+                "Claude Code and Codex show up here once you use them on this PC"
+            } else {
+                "Claude Code and Codex show up here once you use them on this computer"
+            };
+            scene.add_node(
+                self.ai_page_node,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    msg,
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 12.0,
+                        color: look.dim_notch,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            return;
+        }
+
+        let cols_row = scene.add_node(
+            self.ai_page_node,
+            Style {
+                display: Display::Flex,
+                flex_direction: FlexDirection::Row,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                gap: Size {
+                    width: length(10.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+
+        let now_utc = jiff::Timestamp::now();
+        for snap in items {
+            let col = scene.add_node(
+                cols_row,
+                Style {
+                    flex_grow: 1.0,
+                    flex_basis: length(0.0),
+                    flex_direction: FlexDirection::Column,
+                    padding: taffy::Rect {
+                        left: length(10.0),
+                        top: length(10.0),
+                        right: length(10.0),
+                        bottom: length(10.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: Some(Brush::Solid(look.ink_a(0x14))),
+                    border: None,
+                    radii: [look.pick(3.0, 12.0); 4],
+                    shadow: None,
+                },
+            );
+
+            // Header row: UsageRing(34.0) + 10px + (tool name 12px SemiBold + big % 22px Light)
+            let header = scene.add_node(
+                col,
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    margin: taffy::Rect {
+                        left: length(0.0),
+                        top: length(0.0),
+                        right: length(0.0),
+                        bottom: length(8.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            let ring = UsageRing::new(34.0, look.ink);
+            // Non-spinning on the AI page
+            let mut static_snap = snap.clone();
+            static_snap.active.clear();
+            ring.update(&static_snap, false);
+            scene.add_node(
+                header,
+                Style {
+                    size: Size {
+                        width: length(34.0),
+                        height: length(34.0),
+                    },
+                    margin: taffy::Rect {
+                        left: length(0.0),
+                        top: length(0.0),
+                        right: length(10.0),
+                        bottom: length(0.0),
+                    },
+                    flex_shrink: 0.0,
+                    ..Default::default()
+                },
+                NodeKind::Custom(Box::new(ring)),
+            );
+
+            let title_col = scene.add_node(
+                header,
+                Style {
+                    flex_direction: FlexDirection::Column,
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            scene.add_node(
+                title_col,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    UsageRing::name_of(snap.tool),
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 12.0,
+                        weight: 600,
+                        color: look.ink,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            scene.add_node(
+                title_col,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    format_pct(snap.percent),
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 22.0,
+                        weight: 300,
+                        color: if snap.is_stale {
+                            look.dim_notch
+                        } else {
+                            look.ink
+                        },
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+
+            // Up to 3 LimitBars (or 1 "Estimate · 5 hours" + note)
+            if snap.limits.is_empty() {
+                let est = AiUsageLimit::new(
+                    snap.percent.unwrap_or(0.0),
+                    Some(300),
+                    snap.resets_at,
+                )
+                .with_label("Estimate · 5 hours");
+                add_limit_bar(scene, col, look, &est, now_utc);
+            } else {
+                for lim in snap.limits.iter().take(3) {
+                    add_limit_bar(scene, col, look, lim, now_utc);
+                }
+            }
+
+            // Active sessions (up to 2)
+            let active_count = snap.active.len();
+            for sess in snap.active.iter().take(2) {
+                let row = scene.add_node(
+                    col,
+                    Style {
+                        flex_direction: FlexDirection::Row,
+                        align_items: AlignItems::CENTER,
+                        margin: taffy::Rect {
+                            left: length(0.0),
+                            top: length(4.0),
+                            right: length(0.0),
+                            bottom: length(0.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Container {
+                        bg: None,
+                        border: None,
+                        radii: [0.0; 4],
+                        shadow: None,
+                    },
+                );
+                scene.add_node(
+                    row,
+                    Style {
+                        size: Size {
+                            width: length(6.0),
+                            height: length(6.0),
+                        },
+                        margin: taffy::Rect {
+                            left: length(0.0),
+                            top: length(0.0),
+                            right: length(6.0),
+                            bottom: length(0.0),
+                        },
+                        flex_shrink: 0.0,
+                        ..Default::default()
+                    },
+                    NodeKind::Container {
+                        bg: Some(Brush::Solid(AMPLE_COLOR)),
+                        border: None,
+                        radii: [3.0; 4],
+                        shadow: None,
+                    },
+                );
+                let step = sess
+                    .step
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("working");
+                scene.add_node(
+                    row,
+                    Style {
+                        flex_grow: 1.0,
+                        flex_shrink: 1.0,
+                        ..Default::default()
+                    },
+                    NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                        format!("{} · {}", sess.project, step),
+                        TextStyle {
+                            font_family: look.font_key().to_string(),
+                            font_size: 11.0,
+                            color: look.dim_notch,
+                            trimming: TextTrimming::CharacterEllipsis,
+                            ..TextStyle::default()
+                        },
+                    ))),
+                );
+            }
+            if active_count > 2 {
+                scene.add_node(
+                    col,
+                    Style {
+                        margin: taffy::Rect {
+                            left: length(0.0),
+                            top: length(3.0),
+                            right: length(0.0),
+                            bottom: length(0.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                        format!("and {} more at work", active_count - 2),
+                        TextStyle {
+                            font_family: look.font_key().to_string(),
+                            font_size: 10.5,
+                            color: look.faint_notch,
+                            ..TextStyle::default()
+                        },
+                    ))),
+                );
+            }
+        }
+    }
+}
+
+fn add_limit_bar(
+    scene: &mut Scene,
+    parent: NodeId,
+    look: &Look,
+    limit: &AiUsageLimit,
+    now_utc: jiff::Timestamp,
+) {
+    let wrap = scene.add_node(
+        parent,
+        Style {
+            flex_direction: FlexDirection::Column,
+            size: Size {
+                width: percent(1.0),
+                height: auto(),
+            },
+            margin: taffy::Rect {
+                left: length(0.0),
+                top: length(0.0),
+                right: length(0.0),
+                bottom: length(7.0),
+            },
+            ..Default::default()
+        },
+        NodeKind::Container {
+            bg: None,
+            border: None,
+            radii: [0.0; 4],
+            shadow: None,
+        },
+    );
+
+    let top = scene.add_node(
+        wrap,
+        Style {
+            flex_direction: FlexDirection::Row,
+            justify_content: JustifyContent::SPACE_BETWEEN,
+            align_items: AlignItems::CENTER,
+            size: Size {
+                width: percent(1.0),
+                height: auto(),
+            },
+            margin: taffy::Rect {
+                left: length(0.0),
+                top: length(0.0),
+                right: length(0.0),
+                bottom: length(3.0),
+            },
+            ..Default::default()
+        },
+        NodeKind::Container {
+            bg: None,
+            border: None,
+            radii: [0.0; 4],
+            shadow: None,
+        },
+    );
+    scene.add_node(
+        top,
+        Style {
+            flex_shrink: 1.0,
+            ..Default::default()
+        },
+        NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+            limit.name(),
+            TextStyle {
+                font_family: look.font_key().to_string(),
+                font_size: 11.0,
+                color: look.ink,
+                trimming: TextTrimming::CharacterEllipsis,
+                ..TextStyle::default()
+            },
+        ))),
+    );
+
+    let reset_txt = format_reset_text(limit.resets_at, now_utc);
+    if !reset_txt.is_empty() {
+        scene.add_node(
+            top,
+            Style {
+                flex_shrink: 0.0,
+                margin: taffy::Rect {
+                    left: length(6.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                reset_txt,
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 10.5,
+                    color: look.faint_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+    }
+
+    let pct = limit.used_percent.clamp(0.0, 100.0);
+    let track = scene.add_node(
+        wrap,
+        Style {
+            size: Size {
+                width: percent(1.0),
+                height: length(4.0),
+            },
+            margin: taffy::Rect {
+                left: length(0.0),
+                top: length(0.0),
+                right: length(0.0),
+                bottom: length(3.0),
+            },
+            ..Default::default()
+        },
+        NodeKind::Container {
+            bg: Some(Brush::Solid(Color32(0xFF2D_2D2D))),
+            border: None,
+            radii: [2.0; 4],
+            shadow: None,
+        },
+    );
+    if pct > 0.0 {
+        let fill_color = UsageRing::color_of(Some(pct));
+        scene.add_node(
+            track,
+            Style {
+                size: Size {
+                    width: percent((pct / 100.0) as f32),
+                    height: percent(1.0),
+                },
+                min_size: Size {
+                    width: length(4.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(fill_color)),
+                border: None,
+                radii: [2.0; 4],
+                shadow: None,
+            },
+        );
+    }
+
+    scene.add_node(
+        wrap,
+        Style::default(),
+        NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+            format!("{pct:.0}% used"),
+            TextStyle {
+                font_family: look.font_key().to_string(),
+                font_size: 10.5,
+                color: look.dim_notch,
+                ..TextStyle::default()
+            },
+        ))),
+    );
+}
+
+pub fn format_pct(pct: Option<f64>) -> String {
+    match pct {
+        Some(p) if p.is_finite() => format!("{:.0}%", p.clamp(0.0, 100.0)),
+        _ => "–".to_string(),
+    }
+}
+
+pub fn format_reset_text(resets_at: Option<jiff::Timestamp>, now_utc: jiff::Timestamp) -> String {
+    let Some(at) = resets_at else {
+        return String::new();
+    };
+    let rem = now_utc.duration_until(at);
+    if rem <= SignedDuration::ZERO {
+        return "resets soon".to_string();
+    }
+    let mins = rem.as_mins();
+    if mins < 60 {
+        format!("resets in {}m", mins.max(1))
+    } else if mins < 24 * 60 {
+        format!("resets in {}h {}m", mins / 60, mins % 60)
+    } else {
+        format!("resets in {}d", mins / (24 * 60))
+    }
+}
+
+fn default_claude_dir() -> PathBuf {
+    if let Some(v) = std::env::var_os("CLAUDE_CONFIG_DIR").filter(|s| !s.is_empty()) {
+        return PathBuf::from(v);
+    }
+    home_dir().join(".claude")
+}
+
+fn default_codex_dir() -> PathBuf {
+    if let Some(v) = std::env::var_os("CODEX_HOME").filter(|s| !s.is_empty()) {
+        return PathBuf::from(v);
+    }
+    home_dir().join(".codex")
+}
+
+fn home_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(v) = std::env::var_os("USERPROFILE").filter(|s| !s.is_empty()) {
+            return PathBuf::from(v);
+        }
+    }
+    std::env::var_os("HOME")
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_default()
+}
+
+pub fn wire_notch_button(scene: &mut Scene, node_id: NodeId, btn: &NotchButton) {
+    let b_enter = btn.clone();
+    let b_exit = btn.clone();
+    let b_down = btn.clone();
+    let b_up = btn.clone();
+    if let Some(n) = scene.nodes.get_mut(node_id) {
+        n.cursor = holm_ui::CursorKind::Pointer;
+        n.handlers.on_pointer_enter = Some(Arc::new(move |_| {
+            b_enter.pointer_enter();
+        }));
+        n.handlers.on_pointer_exit = Some(Arc::new(move |_| {
+            b_exit.pointer_exit();
+        }));
+        n.handlers.on_pointer_down = Some(Arc::new(move |_, ev| {
+            if ev.button == Some(PointerButton::Left) {
+                b_down.pointer_down();
+                ev.capture = Some(true);
+                ev.handled = true;
+            }
+        }));
+        n.handlers.on_pointer_up = Some(Arc::new(move |_, ev| {
+            if ev.button == Some(PointerButton::Left) {
+                let inside = ev.target_rect.contains(ev.x, ev.y);
+                b_up.pointer_up(inside);
+                ev.capture = Some(false);
+                ev.handled = true;
+            }
+        }));
+    }
+}
+
+pub fn set_text_color(scene: &mut Scene, node_id: NodeId, color: Color32) {
+    if let Some(n) = scene.nodes.get_mut(node_id)
+        && let NodeKind::Text(ref mut data) = n.kind
+        && data.style.color != color
+    {
+        data.style.color = color;
+        data.cached_layout = None;
+        scene.mark_dirty(node_id, DirtyFlags::PAINT);
+    }
+}
+
+fn upload_png_bytes(textures: &mut TextureStore, bytes: &[u8], id_hint: u64) -> Option<TextureId> {
+    let img = ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?
+        .to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut premul = img.into_raw();
+    for px in premul.as_chunks_mut::<4>().0 {
+        let a = px[3] as u16;
+        px[0] = ((px[0] as u16 * a + 127) / 255) as u8;
+        px[1] = ((px[1] as u16 * a + 127) / 255) as u8;
+        px[2] = ((px[2] as u16 * a + 127) / 255) as u8;
+    }
+    let id = TextureId(id_hint);
+    textures.insert_rgba_premul(id, w, h, premul);
+    Some(id)
+}

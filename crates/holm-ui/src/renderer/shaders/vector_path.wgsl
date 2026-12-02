@@ -69,6 +69,36 @@ fn sample_stops(t_raw: f32) -> vec4<f32> {
     return u_path.stop_colors[count - 1u];
 }
 
+fn eval_radial_gradient(uv: vec2<f32>) -> vec4<f32> {
+    let center = u_path.grad_p0_p1.xy;
+    let rad = max(u_path.grad_p0_p1.zw, vec2<f32>(1e-4, 1e-4));
+    let origin = u_path.stop_offsets_4_5.zw;
+    let q = (uv - center) / rad;
+    let f = (origin - center) / rad;
+    if dot(f, f) < 1e-8 {
+        return sample_stops(length(q));
+    }
+    let d = q - f;
+    let a = 1.0 - dot(f, f);
+    let b = dot(d, f);
+    let c = dot(d, d);
+    if abs(a) <= 1e-5 {
+        if b >= -1e-6 {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
+        return sample_stops(-c / (2.0 * b));
+    }
+    let disc = b * b + a * c;
+    if disc < 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    let t = select((b - sqrt(disc)) / a, (b + sqrt(disc)) / a, a > 0.0);
+    if a < 0.0 && t <= 0.0 {
+        return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+    }
+    return sample_stops(t);
+}
+
 @fragment
 fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
     let kind = u_path.brush_meta.x;
@@ -83,9 +113,7 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
             let t = dot(uv - p0, dir) / max(dot(dir, dir), 1e-6);
             col = sample_stops(t);
         } else if kind == 2u {
-            let center = u_path.grad_p0_p1.xy;
-            let rad = max(u_path.grad_p0_p1.zw, vec2<f32>(1e-4, 1e-4));
-            col = sample_stops(length((uv - center) / rad));
+            col = eval_radial_gradient(uv);
         } else {
             let center = u_path.grad_p0_p1.xy;
             let angle_offset = u_path.grad_p0_p1.z;

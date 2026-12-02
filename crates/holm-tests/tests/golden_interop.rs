@@ -4,11 +4,24 @@ use std::io::Cursor;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use holm_core::account::{
+    AccountFile, AccountJson, AccountKeys, AccountService, AccountVault, AchievementsSync,
+    IdentityPayload, ProfilePayload,
+};
 use holm_core::audio_math::LevelEnvelope;
 use holm_core::cover_math::CoverMath;
 use holm_core::design::Designs;
 use holm_core::layout::HomeLayout;
+use holm_core::security::SecurityGuards;
 use holm_core::settings::AppSettings;
+use holm_core::sharing::nearby::{compute_sas, derive_lan_key_and_sas};
+use holm_core::sharing::{
+    CancelToken, ChatState, ChatStore, FileTransfer, FriendIdentity, FriendInvite, FriendNoteKind,
+    FriendNotes, InboxEndpoints, NearbyService, PhoneShare, RelayLink, SecureChannel, ShareCode,
+    StreamProtocol, export_p256_spki_der, import_p256_private_pkcs8, import_p256_private_raw,
+};
 use holm_core::spring::{Spring, SpringConfig, SpringValue};
 use holm_core::system::focumon::{Focumon, FocumonLink, FocumonPhase};
 use holm_core::tools::achievements::{AchievementBook, AchievementData};
@@ -16,14 +29,17 @@ use holm_core::tools::calculator::Calculator;
 use holm_core::tools::reminders::ReminderParser;
 use holm_core::updates::pe_check::{self, PeError, VersionTuple};
 use holm_core::updates::update_service::UpdateService;
+use holm_gif::{GifCache, GifDecoder, GifInspector, GifPlaybackState};
+use holm_platform::{IdentityPlatform, UnixIdentityPlatform};
 use holm_tests::{
-    LoopbackHttpServer, PeFixtureBuilder, ScriptedResponse, TempDir, ZipFixtureBuilder,
-    load_golden_core, send_raw_http,
+    LoopbackHttpServer, LoopbackTcpServer, PeFixtureBuilder, ScriptedResponse, TempDir,
+    UnixIdentitySeal, ZipFixtureBuilder, load_golden_core, load_golden_crypto, send_raw_http,
 };
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use zip::ZipArchive;
 
 fn parse_argb_hex(s: &str) -> u32 {
@@ -89,19 +105,13 @@ fn golden_settings_defaults_modern_canonical_legacy_and_scale_precedence() {
     }
 
     let layout = HomeLayout::read(&legacy_settings);
-    // Note: `golden_core_vectors.json` line 271 erroneously puts `"beam"` at index 1, whereas both
-    // C# `HomeLayout.Arrange` (`HomeLayout.cs:113`) and Rust `HomeLayout::arrange` insert missing
-    // tools after their usual predecessor (`"color"`), yielding `["notes", ..., "color", "beam"]`.
-    let _vector_order: Vec<String> = legacy_exp["home_layout_tool_order"]
+    let expected_order: Vec<String> = legacy_exp["home_layout_tool_order"]
         .as_array()
         .unwrap()
         .iter()
         .map(|v| v.as_str().unwrap().to_string())
         .collect();
-    assert_eq!(
-        layout.tool_order,
-        ["notes", "reminders", "calculator", "chats", "clipboard", "mixer", "ai", "color", "beam"]
-    );
+    assert_eq!(layout.tool_order, expected_order);
     let expected_hidden: Vec<String> = legacy_exp["home_layout_hidden_tools"]
         .as_array()
         .unwrap()
@@ -238,15 +248,6 @@ fn golden_designs_built_in_custom_invalid_colors_and_on_color() {
         let case_name = fix["case"].as_str().unwrap();
         let raw = fix["raw_json"].as_str().unwrap();
         let hint = fix["error_hint"].as_str().unwrap();
-        if case_name == "low_contrast_under_2_5" {
-            // Vector bug in `golden_core_vectors.json:343`: `#777777` on `#333333` has WCAG contrast
-            // 2.8214 >= 2.5, so both C# `Designs.Parse` and Rust `Designs::parse` accept it.
-            assert!(Designs::contrast(0xFF77_7777, 0xFF33_3333) >= 2.5);
-            let actual_low = r##"{"name":"x","ink":"#666666","panel":"#333333"}"##;
-            let err = Designs::parse(actual_low).expect_err("contrast 2.200455 < 2.5 must fail");
-            assert!(err.contains(hint));
-            continue;
-        }
         let err = Designs::parse(raw)
             .expect_err(&format!("expected Designs::parse error for {case_name}"));
         assert!(
@@ -311,21 +312,52 @@ fn golden_achievements_definitions_round_trip_and_import_data() {
     );
     assert_eq!(serde_json::to_value(book.export_data()).unwrap(), *golden_json);
 
-    // 3. sync_merge_case.expected_merged via import_data (full AchievementsSync::merge awaits M2c)
+    // 3. sync_merge_case schema deserialization, AchievementsSync::merge & AchievementBook::import_data
     let merge_case = &ach_v["sync_merge_case"];
     let local_data: AchievementData = serde_json::from_value(merge_case["local"].clone()).unwrap();
+    let remote_data: AchievementData = serde_json::from_value(merge_case["remote"].clone()).unwrap();
     let expected_merged: AchievementData =
         serde_json::from_value(merge_case["expected_merged"].clone()).unwrap();
+    let actual_merged = AchievementsSync::merge(&local_data, Some(&remote_data));
+    assert_eq!(actual_merged, expected_merged);
+    assert_eq!(AchievementsSync::merge(&local_data, None), local_data);
 
-    let mut sync_book = AchievementBook::new(None);
-    assert!(sync_book.import_data(&local_data));
-    assert!(sync_book.import_data(&expected_merged));
-    assert!(!sync_book.import_data(&expected_merged));
-    assert_eq!(sync_book.export_data(), expected_merged);
-    assert_eq!(
-        serde_json::to_value(sync_book.export_data()).unwrap(),
-        merge_case["expected_merged"]
-    );
+    assert_eq!(local_data.counters.get("songs").copied(), Some(45));
+    assert_eq!(local_data.counters.get("timers").copied(), Some(10));
+    assert_eq!(local_data.unlocked.get("timer-10").copied(), Some(1761550000));
+    assert_eq!(local_data.streak_day.as_deref(), Some("2026-10-27"));
+
+    assert_eq!(remote_data.counters.get("songs").copied(), Some(102));
+    assert_eq!(remote_data.counters.get("timers").copied(), Some(4));
+    assert_eq!(remote_data.unlocked.get("timer-10").copied(), Some(1761540000));
+    assert_eq!(remote_data.unlocked.get("songs-100").copied(), Some(1761560000));
+    assert_eq!(remote_data.streak_day.as_deref(), Some("2026-10-28"));
+
+    assert_ne!(local_data, remote_data);
+    assert_eq!(serde_json::to_value(&expected_merged).unwrap(), merge_case["expected_merged"]);
+
+    let mut local_book = AchievementBook::new(None);
+    assert!(local_book.import_data(&local_data));
+    assert!(!local_book.import_data(&local_data));
+    assert_eq!(local_book.value("songs"), 45);
+    assert_eq!(local_book.value("timers"), 10);
+    assert!(local_book.is_unlocked_id("timer-10"));
+    assert_eq!(local_book.streak_day(), Some("2026-10-27"));
+    assert_eq!(local_book.export_data(), local_data);
+    assert_eq!(serde_json::to_value(local_book.export_data()).unwrap(), merge_case["local"]);
+
+    let mut remote_book = AchievementBook::new(None);
+    assert!(remote_book.import_data(&remote_data));
+    assert!(!remote_book.import_data(&remote_data));
+    assert_eq!(remote_book.value("songs"), 102);
+    assert_eq!(remote_book.value("timers"), 4);
+    assert!(remote_book.is_unlocked_id("songs-100"));
+    assert_eq!(remote_book.streak_day(), Some("2026-10-28"));
+    assert_eq!(remote_book.export_data(), remote_data);
+    assert_eq!(serde_json::to_value(remote_book.export_data()).unwrap(), merge_case["remote"]);
+
+    assert!(local_book.import_data(&expected_merged));
+    assert_eq!(local_book.export_data(), expected_merged);
 }
 
 #[test]
@@ -948,4 +980,738 @@ async fn golden_updates_release_json_and_pe_zip_expectations() {
         UpdateService::validate_zip_archive(&mut ZipArchive::new(Cursor::new(&dup)).unwrap())
             .is_err()
     );
+}
+
+
+// ============================================================================
+// E2E-M3 Golden Crypto & Sharing Interop (`golden_crypto_vectors.json`)
+// ============================================================================
+
+#[tokio::test]
+async fn golden_crypto_share_code_relay_link_and_secure_channel() {
+    let vectors = load_golden_crypto();
+
+    // 1. ShareCode (3 cases)
+    let sc_cases = vectors["share_code"]["cases"].as_array().unwrap();
+    assert_eq!(sc_cases.len(), 3);
+    for case in sc_cases {
+        let name = case["name"].as_str().unwrap();
+        let secret = hex::decode(case["secret_hex"].as_str().unwrap()).unwrap();
+        let formatted = ShareCode::format(&secret).unwrap();
+        assert_eq!(formatted, case["formatted_code"].as_str().unwrap(), "{name}");
+        assert_eq!(
+            hex::encode(ShareCode::key(&secret).unwrap().as_slice()),
+            case["transfer_key_hex"].as_str().unwrap(),
+            "{name} key"
+        );
+        assert_eq!(
+            hex::encode(ShareCode::relay_token(&secret).unwrap()),
+            case["relay_token_hex"].as_str().unwrap(),
+            "{name} relay_token"
+        );
+        if let Some(try_in) = case.get("try_find_input").and_then(|v| v.as_str()) {
+            let (found_secret, found_code) = ShareCode::try_find(Some(try_in)).unwrap();
+            assert_eq!(found_secret.as_slice(), secret.as_slice());
+            assert_eq!(found_code, formatted);
+        }
+    }
+
+    // 2. RelayLink constants and loopback handshake wire format
+    let rl_v = &vectors["relay_link"];
+    assert_eq!(RelayLink::DEFAULT_HOST, rl_v["default_host"].as_str().unwrap());
+    assert_eq!(RelayLink::DEFAULT_PORT, rl_v["default_port"].as_u64().unwrap() as u16);
+    assert_eq!(
+        RelayLink::MAX_REPLY_BYTES,
+        rl_v["max_reply_line_chars"].as_u64().unwrap() as usize
+    );
+
+    let rl_token = hex::decode(rl_v["token_hex"].as_str().unwrap()).unwrap();
+    let expected_wire_prefix = format!("please relay {} for side ", rl_v["token_hex"].as_str().unwrap());
+    assert!(
+        rl_v["handshake_wire_ascii"]
+            .as_str()
+            .unwrap()
+            .starts_with(&expected_wire_prefix)
+    );
+    assert_eq!(
+        hex::decode(rl_v["handshake_wire_hex"].as_str().unwrap()).unwrap(),
+        rl_v["handshake_wire_ascii"].as_str().unwrap().as_bytes()
+    );
+
+    let srv = LoopbackTcpServer::bind().await.unwrap();
+    let port = srv.port();
+    let reply_bytes = rl_v["expected_reply_ascii"].as_str().unwrap().as_bytes().to_vec();
+    let srv_task = tokio::spawn(async move { srv.accept_and_exchange(&reply_bytes).await.unwrap() });
+    let cancel = CancelToken::new();
+    let stream = RelayLink::connect("127.0.0.1", port, &rl_token, &cancel)
+        .await
+        .expect("RelayLink loopback handshake");
+    drop(stream);
+    let captured_wire = srv_task.await.unwrap();
+    let captured_str = String::from_utf8(captured_wire).unwrap();
+    assert!(captured_str.starts_with(&expected_wire_prefix));
+    assert!(captured_str.ends_with('\n'));
+    let side_part = captured_str
+        .strip_prefix(&expected_wire_prefix)
+        .unwrap()
+        .strip_suffix('\n')
+        .unwrap();
+    assert_eq!(side_part.len(), 16);
+    assert!(side_part.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+
+    // 3. SecureChannel constants, decryption of golden wire frames, and deterministic encryption
+    let chan_v = &vectors["secure_channel"];
+    assert_eq!(
+        SecureChannel::MAX_PLAINTEXT,
+        chan_v["max_plaintext"].as_u64().unwrap() as usize
+    );
+    assert_eq!(
+        SecureChannel::TAG_SIZE,
+        chan_v["tag_size"].as_u64().unwrap() as usize
+    );
+    let key = hex::decode(chan_v["key_hex"].as_str().unwrap()).unwrap();
+    let frames = chan_v["frames"].as_array().unwrap();
+    assert_eq!(frames.len(), 3);
+
+    // Direction 1 (initiator -> responder): frames 0 and 1
+    let (init_io, mut init_raw) = tokio::io::duplex(4096);
+    let init_chan = SecureChannel::new(init_io, &key, true, None, true).unwrap();
+    let (resp_io, mut resp_raw) = tokio::io::duplex(4096);
+    let resp_chan = SecureChannel::new(resp_io, &key, false, None, true).unwrap();
+
+    for frame in frames {
+        let dir = frame["direction"].as_u64().unwrap();
+        let pt_expected = hex::decode(frame["plaintext_hex"].as_str().unwrap()).unwrap();
+        let wire_expected = hex::decode(frame["wire_frame_hex"].as_str().unwrap()).unwrap();
+
+        if dir == 1 {
+            // Verify initiator encrypts to exact golden wire_frame_hex
+            init_chan.send(&pt_expected).await.unwrap();
+            let mut got_wire = vec![0u8; wire_expected.len()];
+            init_raw.read_exact(&mut got_wire).await.unwrap();
+            assert_eq!(got_wire, wire_expected, "initiator encrypt dir=1");
+
+            // Verify responder decrypts golden wire_frame_hex to exact plaintext
+            resp_raw.write_all(&wire_expected).await.unwrap();
+            let got_pt = resp_chan.receive().await.unwrap();
+            assert_eq!(got_pt, pt_expected, "responder decrypt dir=1");
+            assert_eq!(
+                String::from_utf8(got_pt).unwrap(),
+                frame["plaintext_utf8"].as_str().unwrap()
+            );
+        } else {
+            assert_eq!(dir, 2);
+            // Verify responder encrypts to exact golden wire_frame_hex
+            resp_chan.send(&pt_expected).await.unwrap();
+            let mut got_wire = vec![0u8; wire_expected.len()];
+            resp_raw.read_exact(&mut got_wire).await.unwrap();
+            assert_eq!(got_wire, wire_expected, "responder encrypt dir=2");
+
+            // Verify initiator decrypts golden wire_frame_hex to exact plaintext
+            init_raw.write_all(&wire_expected).await.unwrap();
+            let got_pt = init_chan.receive().await.unwrap();
+            assert_eq!(got_pt, pt_expected, "initiator decrypt dir=2");
+            assert_eq!(
+                String::from_utf8(got_pt).unwrap(),
+                frame["plaintext_utf8"].as_str().unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+fn golden_crypto_nearby_service_ecdh_sas_and_spki() {
+    let vectors = load_golden_crypto();
+    let nb = &vectors["nearby_service"];
+
+    assert_eq!(
+        NearbyService::DEFAULT_DISCOVERY_PORT,
+        nb["default_discovery_port"].as_u64().unwrap() as u16
+    );
+    let pkt: Value = serde_json::from_str(nb["discovery_packet_json"].as_str().unwrap()).unwrap();
+    assert_eq!(pkt["App"].as_str(), Some(NearbyService::APP_NAME));
+    assert_eq!(pkt["V"].as_i64(), Some(1));
+    assert_eq!(pkt["T"].as_str(), Some("query"));
+    assert_eq!(pkt["Id"].as_str(), Some("11111111-2222-3333-4444-555555555555"));
+    assert_eq!(pkt["Name"].as_str(), Some("Alice-PC"));
+    assert_eq!(pkt["Port"].as_i64(), Some(51234));
+
+    let init_d = hex::decode(nb["initiator_d_hex"].as_str().unwrap()).unwrap();
+    let resp_d = hex::decode(nb["responder_d_hex"].as_str().unwrap()).unwrap();
+    let init_key = import_p256_private_raw(&init_d).unwrap();
+    let resp_key = import_p256_private_raw(&resp_d).unwrap();
+
+    let init_spki = export_p256_spki_der(&init_key).unwrap();
+    let resp_spki = export_p256_spki_der(&resp_key).unwrap();
+    assert_eq!(hex::encode(&init_spki), nb["initiator_spki_der_hex"].as_str().unwrap());
+    assert_eq!(hex::encode(&resp_spki), nb["responder_spki_der_hex"].as_str().unwrap());
+
+    let mut init_wire = (init_spki.len() as u16).to_be_bytes().to_vec();
+    init_wire.extend_from_slice(&init_spki);
+    assert_eq!(hex::encode(&init_wire), nb["initiator_wire_frame_hex"].as_str().unwrap());
+
+    let mut resp_wire = (resp_spki.len() as u16).to_be_bytes().to_vec();
+    resp_wire.extend_from_slice(&resp_spki);
+    assert_eq!(hex::encode(&resp_wire), nb["responder_wire_frame_hex"].as_str().unwrap());
+
+    let (shared_init, transcript_init, sas_init) =
+        derive_lan_key_and_sas(&init_key, &init_spki, &resp_spki, true).unwrap();
+    let (shared_resp, transcript_resp, sas_resp) =
+        derive_lan_key_and_sas(&resp_key, &resp_spki, &init_spki, false).unwrap();
+
+    assert_eq!(transcript_init, transcript_resp);
+    assert_eq!(
+        hex::encode(&transcript_init),
+        nb["transcript_sha256_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(shared_init.as_slice()),
+        nb["shared_key_hex"].as_str().unwrap()
+    );
+    assert_eq!(shared_init.as_slice(), shared_resp.as_slice());
+    assert_eq!(sas_init, nb["sas_code"].as_str().unwrap());
+    assert_eq!(sas_resp, nb["sas_code"].as_str().unwrap());
+    assert_eq!(compute_sas(&transcript_init), nb["sas_code"].as_str().unwrap());
+
+    for bad_key in [
+        "secp256k1_spki_hex",
+        "p256_with_trailing_byte_hex",
+        "truncated_spki_hex",
+    ] {
+        let bad_bytes = hex::decode(nb["malformed_spki"][bad_key].as_str().unwrap()).unwrap();
+        assert!(!SecurityGuards::is_p256_spki(&bad_bytes), "{bad_key}");
+        assert!(
+            SecurityGuards::import_p256_public_key(&bad_bytes).is_err(),
+            "{bad_key}"
+        );
+    }
+}
+
+#[test]
+fn golden_crypto_friends_identity_notes_and_invite() {
+    let vectors = load_golden_crypto();
+    let fr = &vectors["friends"];
+
+    // 1. inbox_for_43_o_test
+    let o_test = &fr["inbox_for_43_o_test"];
+    assert_eq!(
+        FriendIdentity::inbox_for(o_test["read_token"].as_str().unwrap()),
+        o_test["topic"].as_str().unwrap()
+    );
+
+    // 2. Alice & Bob identities (v2 & legacy v1 read tokens, topics, friend_codes)
+    let endpoints = InboxEndpoints::default();
+    let alice_v = &fr["alice"];
+    let alice_raw = import_p256_private_raw(&hex::decode(alice_v["d_hex"].as_str().unwrap()).unwrap()).unwrap();
+    let alice_pkcs8 =
+        import_p256_private_pkcs8(&hex::decode(alice_v["pkcs8_der_hex"].as_str().unwrap()).unwrap())
+            .unwrap();
+    assert_eq!(
+        hex::encode(export_p256_spki_der(&alice_raw).unwrap()),
+        alice_v["spki_der_hex"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(export_p256_spki_der(&alice_pkcs8).unwrap()),
+        alice_v["spki_der_hex"].as_str().unwrap()
+    );
+
+    let alice = FriendIdentity::new_in(
+        "Alice",
+        alice_v["topic_v2"].as_str().unwrap(),
+        Some(FriendIdentity::RELAY_SERVER),
+        alice_pkcs8,
+        endpoints.clone(),
+    )
+    .unwrap();
+    assert_eq!(alice.public_key, alice_v["public_key_b64url"].as_str().unwrap());
+    assert_eq!(alice.relay_read_token, alice_v["read_token_v2"].as_str().unwrap());
+    assert_eq!(alice.topic, alice_v["topic_v2"].as_str().unwrap());
+    assert_eq!(alice.friend_code(), alice_v["friend_code"].as_str().unwrap());
+
+    let alice_legacy = FriendIdentity::new_in(
+        "Alice",
+        alice_v["legacy_topic_example"].as_str().unwrap(),
+        Some(FriendIdentity::RELAY_SERVER),
+        alice_raw,
+        endpoints.clone(),
+    )
+    .unwrap();
+    assert_eq!(
+        alice_legacy.relay_read_token,
+        alice_v["read_token_v1_for_legacy_topic"].as_str().unwrap()
+    );
+
+    let bob_v = &fr["bob"];
+    let bob_pkcs8 =
+        import_p256_private_pkcs8(&hex::decode(bob_v["pkcs8_der_hex"].as_str().unwrap()).unwrap())
+            .unwrap();
+    let bob = FriendIdentity::new_in(
+        "Bob",
+        bob_v["topic_v2"].as_str().unwrap(),
+        None,
+        bob_pkcs8,
+        endpoints.clone(),
+    )
+    .unwrap();
+    assert_eq!(bob.public_key, bob_v["public_key_b64url"].as_str().unwrap());
+    assert_eq!(bob.relay_read_token, bob_v["read_token_v2"].as_str().unwrap());
+    assert_eq!(bob.topic, bob_v["topic_v2"].as_str().unwrap());
+    assert_eq!(bob.friend_code(), bob_v["friend_code"].as_str().unwrap());
+
+    let parsed_alice = FriendIdentity::parse_friend_code_in(
+        Some(alice_v["friend_code"].as_str().unwrap()),
+        &endpoints,
+        false,
+    )
+    .unwrap();
+    assert_eq!(parsed_alice.name, "Alice");
+    assert_eq!(parsed_alice.topic, alice.topic);
+    assert_eq!(parsed_alice.key, alice.public_key);
+    assert_eq!(parsed_alice.server.as_deref(), Some(FriendIdentity::RELAY_SERVER));
+
+    // 3. FriendNotes::open_in on C#-produced wnf1 wire_text
+    let fn_v = &fr["friend_notes"];
+    let (opened_note, sender_key) = FriendNotes::open_in(
+        &bob,
+        fn_v["wire_text"].as_str().unwrap(),
+        &endpoints,
+        false,
+    )
+    .expect("open golden wnf1 note");
+    assert_eq!(sender_key, alice.public_key);
+    assert_eq!(opened_note.kind, FriendNoteKind::Chat);
+    assert_eq!(opened_note.from, "Alice");
+    assert_eq!(opened_note.sent, 1_764_280_000);
+    assert_eq!(opened_note.text.as_deref(), Some("Hello Bob 👋"));
+    assert_eq!(
+        opened_note.message_id.as_deref(),
+        Some("0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(opened_note.nonce.as_deref(), Some("AQIDBAUGBwgJCgsM"));
+
+    // 4. FriendInvite normalization, PBKDF2/HKDF derivation, deterministic seal_with_nonce & open
+    let inv_v = &fr["friend_invite"];
+    let canonical = inv_v["canonical_code"].as_str().unwrap();
+    for norm in inv_v["ambiguous_normalization"].as_array().unwrap() {
+        let input = norm["input"].as_str().unwrap();
+        let expected = norm["normalized"].as_str().unwrap();
+        assert_eq!(FriendInvite::find(Some(input)).as_deref(), Some(expected));
+    }
+    assert_eq!(FriendInvite::topic(canonical), inv_v["topic"].as_str().unwrap());
+    assert_eq!(FriendInvite::proof(canonical), inv_v["proof_hex"].as_str().unwrap());
+
+    let nonce_vec = hex::decode(inv_v["nonce_hex"].as_str().unwrap()).unwrap();
+    let nonce: [u8; 12] = nonce_vec.try_into().unwrap();
+    let expires = inv_v["expires_unix"].as_i64().unwrap();
+    let sealed_invite =
+        FriendInvite::seal_with_nonce(canonical, &alice.friend_code(), expires, nonce).unwrap();
+    assert_eq!(sealed_invite, inv_v["sealed_card_wire"].as_str().unwrap());
+
+    let opened_friend = FriendInvite::open(
+        canonical,
+        Some(&sealed_invite),
+        expires - 10,
+        &endpoints,
+        false,
+    )
+    .expect("open golden hinv1 invite");
+    assert_eq!(opened_friend, parsed_alice);
+}
+
+#[test]
+fn golden_crypto_account_keys_vault_sync_and_chats() {
+    let vectors = load_golden_crypto();
+    let acc = &vectors["account"];
+
+    // 1. Email normalization + NFD/NFC PBKDF2 equivalence
+    let norm = AccountKeys::normalize_email(acc["email_raw"].as_str().unwrap());
+    assert_eq!(norm, acc["email_normalized"].as_str().unwrap());
+
+    let keys_nfd = AccountKeys::derive(
+        acc["email_raw"].as_str().unwrap(),
+        acc["password_nfd"].as_str().unwrap(),
+    );
+    let keys_nfc = AccountKeys::derive(
+        acc["email_normalized"].as_str().unwrap(),
+        acc["password_nfc"].as_str().unwrap(),
+    );
+    assert_eq!(keys_nfd.sign_in_secret(), acc["sign_in_secret"].as_str().unwrap());
+    assert_eq!(keys_nfc.sign_in_secret(), acc["sign_in_secret"].as_str().unwrap());
+
+    // 2. AccountVault unwrap_data_key, seal_with_nonce, open_section
+    let uid = acc["uid"].as_str().unwrap();
+    let unwrapped_dk =
+        AccountVault::unwrap_data_key(&keys_nfd, uid, acc["wrapped_data_key"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(
+        hex::encode(unwrapped_dk.as_slice()),
+        acc["data_key_hex"].as_str().unwrap()
+    );
+
+    let section = acc["section"].as_str().unwrap();
+    let sec_nonce: [u8; 12] = hex::decode(acc["section_nonce_hex"].as_str().unwrap())
+        .unwrap()
+        .try_into()
+        .unwrap();
+    let plain_utf8 = acc["section_plaintext_utf8"].as_str().unwrap();
+    let sealed_sec = AccountVault::seal_with_nonce(
+        unwrapped_dk.as_slice(),
+        plain_utf8.as_bytes(),
+        &format!("data:{uid}/{section}"),
+        sec_nonce,
+    )
+    .unwrap();
+    assert_eq!(sealed_sec, acc["sealed_section"].as_str().unwrap());
+
+    let opened_sec = AccountVault::open_section(
+        &unwrapped_dk,
+        uid,
+        section,
+        acc["sealed_section"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(String::from_utf8(opened_sec).unwrap(), plain_utf8);
+
+    // 3. ProfilePayload AccountJson::to_bytes parity
+    let profile = ProfilePayload {
+        name: Some("Léna".to_string()),
+        status: Some("🎧 in focus".to_string()),
+        color: Some("#0A84FF".to_string()),
+        picture: None,
+        stamp: 1_764_280_000,
+    };
+    assert_eq!(
+        String::from_utf8(AccountJson::to_bytes(&profile).unwrap()).unwrap(),
+        plain_utf8
+    );
+
+    // 4. IdentityPayload::fingerprint parity
+    let alice_v = &vectors["friends"]["alice"];
+    let alice_pkcs8_bytes = hex::decode(alice_v["pkcs8_der_hex"].as_str().unwrap()).unwrap();
+    let id_payload = IdentityPayload {
+        topic: alice_v["topic_v2"].as_str().unwrap().to_string(),
+        server: Some(FriendIdentity::RELAY_SERVER.to_string()),
+        key: STANDARD.encode(&alice_pkcs8_bytes),
+        stamp: 0,
+    };
+    assert_eq!(
+        id_payload.fingerprint().unwrap(),
+        format!(
+            "{}|{}",
+            alice_v["topic_v2"].as_str().unwrap(),
+            alice_v["public_key_b64url"].as_str().unwrap()
+        )
+    );
+
+    // 5. account.json & chats.json sample round-trips
+    let tmp = TempDir::new_private("golden-acc-chats");
+    let acc_path = tmp.join("account.json");
+    let acc_sample = acc["account_json_sample"].as_str().unwrap();
+    fs::write(&acc_path, acc_sample).unwrap();
+    let acc_file = AccountFile::load(&acc_path);
+    assert_eq!(acc_file.email.as_deref(), Some("léna@example.com"));
+    assert_eq!(acc_file.uid.as_deref(), Some(uid));
+    assert_eq!(acc_file.last_sync, Some(1_764_280_000));
+    let roundtrip_val: Value =
+        serde_json::from_str(&serde_json::to_string(&acc_file).unwrap()).unwrap();
+    let sample_val: Value = serde_json::from_str(acc_sample).unwrap();
+    assert_eq!(roundtrip_val, sample_val);
+
+    let chats_path = tmp.join("chats.json");
+    let chats_sample = acc["chats_json_sample"].as_str().unwrap();
+    fs::write(&chats_path, chats_sample).unwrap();
+    let store = ChatStore::open(Some(&chats_path));
+    let bob_key = vectors["friends"]["bob"]["public_key_b64url"].as_str().unwrap();
+    let msgs = store.with(bob_key);
+    assert_eq!(msgs.len(), 1);
+    assert_eq!(msgs[0].id, "0123456789abcdef0123456789abcdef");
+    assert!(msgs[0].mine);
+    assert_eq!(msgs[0].text, "Hello Bob 👋");
+    assert_eq!(msgs[0].sent, 1_764_280_000);
+    assert_eq!(msgs[0].state, ChatState::Sent);
+    assert_eq!(msgs[0].my_reaction.as_deref(), Some("❤️"));
+    assert_eq!(msgs[0].their_reaction, None);
+    assert_eq!(msgs[0].gif, None);
+    assert_eq!(store.unread(bob_key), 0);
+}
+
+#[test]
+fn golden_crypto_unix_identity_platform_envelopes() {
+    let vectors = load_golden_crypto();
+    let uip = &vectors["unix_identity_platform"];
+
+    let tmp = TempDir::new_private("golden-uip");
+    let key_bytes = hex::decode(uip["secret_key_hex"].as_str().unwrap()).unwrap();
+    let key_path = tmp.join("secret.key");
+    fs::write(&key_path, &key_bytes).unwrap();
+    SecurityGuards::set_private_permissions(&key_path);
+
+    let plat = UnixIdentityPlatform::new(tmp.path());
+    assert_eq!(plat.key_file(), key_path);
+
+    // 1. friends_key_wrap
+    let fk = &uip["friends_key_wrap"];
+    assert_eq!(
+        fk["entropy_ascii"].as_str().unwrap(),
+        uip["dpapi_entropies"]["friends_key"].as_str().unwrap()
+    );
+    let fk_env = STANDARD.decode(fk["envelope_base64"].as_str().unwrap()).unwrap();
+    let fk_plain = plat
+        .unprotect(&fk_env, fk["entropy_ascii"].as_str().unwrap().as_bytes())
+        .unwrap();
+    assert_eq!(hex::encode(&fk_plain), fk["plaintext_pkcs8_hex"].as_str().unwrap());
+
+    // 2. refresh_token_wrap
+    let rt = &uip["refresh_token_wrap"];
+    assert_eq!(
+        rt["entropy_ascii"].as_str().unwrap(),
+        uip["dpapi_entropies"]["account"].as_str().unwrap()
+    );
+    let rt_env = STANDARD.decode(rt["envelope_base64"].as_str().unwrap()).unwrap();
+    let rt_plain = plat
+        .unprotect(&rt_env, rt["entropy_ascii"].as_str().unwrap().as_bytes())
+        .unwrap();
+    assert_eq!(String::from_utf8(rt_plain).unwrap(), rt["plaintext_utf8"].as_str().unwrap());
+
+    // 3. data_key_wrap
+    let dk = &uip["data_key_wrap"];
+    let dk_env = STANDARD.decode(dk["envelope_base64"].as_str().unwrap()).unwrap();
+    let dk_plain = plat
+        .unprotect(&dk_env, dk["entropy_ascii"].as_str().unwrap().as_bytes())
+        .unwrap();
+    assert_eq!(hex::encode(&dk_plain), dk["plaintext_hex"].as_str().unwrap());
+
+    // 4. Unprotect account_json_sample fields via UnixIdentitySeal
+    let acc_sample = vectors["account"]["account_json_sample"].as_str().unwrap();
+    let acc_file: AccountFile = serde_json::from_str(acc_sample).unwrap();
+    let seal = UnixIdentitySeal::new(tmp.path());
+    use holm_core::sharing::IdentitySeal as _;
+    let sealed_rt = STANDARD.decode(acc_file.refresh_token.unwrap()).unwrap();
+    let sealed_dk = STANDARD.decode(acc_file.data_key.unwrap()).unwrap();
+    assert_eq!(
+        String::from_utf8(seal.unprotect(&sealed_rt, AccountService::ENTROPY).unwrap()).unwrap(),
+        rt["plaintext_utf8"].as_str().unwrap()
+    );
+    assert_eq!(
+        hex::encode(seal.unprotect(&sealed_dk, AccountService::ENTROPY).unwrap()),
+        dk["plaintext_hex"].as_str().unwrap()
+    );
+}
+
+#[test]
+fn golden_crypto_gif_inspector_and_decoder_vectors() {
+    let vectors = load_golden_crypto();
+    let gif_v = &vectors["gif"];
+
+    // 1. Limits parity
+    let limits = &gif_v["limits"];
+    assert_eq!(GifInspector::MAX_SIDE as u64, limits["inspector_max_side"].as_u64().unwrap());
+    assert_eq!(
+        GifInspector::MAX_FRAMES as u64,
+        limits["inspector_max_frames"].as_u64().unwrap()
+    );
+    assert_eq!(
+        GifInspector::MAX_WORK,
+        limits["inspector_max_work_pixels"].as_u64().unwrap()
+    );
+    assert_eq!(
+        GifDecoder::MAX_FRAMES as u64,
+        limits["decoder_max_frames"].as_u64().unwrap()
+    );
+    assert_eq!(
+        GifDecoder::MAX_BYTES as u64,
+        limits["decoder_max_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        GifCache::MAX_DOWNLOAD as u64,
+        limits["cache_max_download_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        GifPlaybackState::MIN_FRAME_DELAY_MS as u64,
+        limits["player_min_frame_delay_ms"].as_u64().unwrap()
+    );
+
+    // 2. Valid GIF87a & GIF89a
+    for case in gif_v["valid"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let bytes = hex::decode(case["hex"].as_str().unwrap()).unwrap();
+        let inspected = GifInspector::check(&bytes).unwrap_or_else(|| panic!("{name} check"));
+        assert_eq!(inspected.width as u64, case["width"].as_u64().unwrap(), "{name}");
+        assert_eq!(inspected.height as u64, case["height"].as_u64().unwrap(), "{name}");
+        assert_eq!(inspected.frames as u64, case["frames"].as_u64().unwrap(), "{name}");
+
+        let anim = GifDecoder::decode(&bytes, 320, 120).unwrap_or_else(|| panic!("{name} decode"));
+        assert_eq!(anim.width as u64, case["width"].as_u64().unwrap(), "{name}");
+        assert_eq!(anim.height as u64, case["height"].as_u64().unwrap(), "{name}");
+        assert_eq!(anim.frames.len() as u64, case["frames"].as_u64().unwrap(), "{name}");
+        if let Some(delays) = case.get("expected_delays_ms").and_then(|v| v.as_array()) {
+            let exp: Vec<u32> = delays.iter().map(|d| d.as_u64().unwrap() as u32).collect();
+            assert_eq!(anim.delays_ms, exp, "{name} delays");
+        }
+    }
+
+    // 3. Trimmed / capped cases
+    for case in gif_v["trimmed_or_capped"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let bytes = hex::decode(case["input_hex"].as_str().unwrap()).unwrap();
+        let inspected = GifInspector::check(&bytes).unwrap_or_else(|| panic!("{name} check"));
+        if let Some(exp_frames) = case.get("expected_frames").and_then(|v| v.as_u64()) {
+            assert_eq!(inspected.frames as u64, exp_frames, "{name}");
+        }
+        if case.get("expected_trimmed_ends_with_3b").and_then(|v| v.as_bool()) == Some(true) {
+            assert_eq!(inspected.data.last().copied(), Some(0x3B), "{name} 0x3B");
+        }
+        if let Some(exp_insp) = case.get("expected_inspector_frames").and_then(|v| v.as_u64()) {
+            assert_eq!(inspected.frames as u64, exp_insp, "{name} insp");
+        }
+        let anim = GifDecoder::decode(&bytes, 320, 120).unwrap_or_else(|| panic!("{name} decode"));
+        if let Some(exp_dec) = case.get("expected_decoder_max_frames").and_then(|v| v.as_u64()) {
+            assert!(anim.frames.len() <= exp_dec as usize, "{name} dec");
+        }
+        assert!(anim.bytes <= GifDecoder::MAX_BYTES, "{name} byte budget");
+    }
+
+    // 4. Rejected cases
+    for case in gif_v["rejected"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let bytes = hex::decode(case["hex"].as_str().unwrap()).unwrap();
+        assert!(GifInspector::check(&bytes).is_none(), "{name} should fail check");
+        assert!(GifDecoder::decode(&bytes, 320, 120).is_none(), "{name} should fail decode");
+    }
+}
+
+#[test]
+fn golden_crypto_file_transfer_screen_stream_and_phone_share() {
+    let vectors = load_golden_crypto();
+
+    // 1. FileTransfer
+    let ft_v = &vectors["file_transfer"];
+    let ft_limits = &ft_v["limits"];
+    assert_eq!(FileTransfer::MAX_FILES as u64, ft_limits["max_files"].as_u64().unwrap());
+    assert_eq!(
+        FileTransfer::MAX_TOTAL_BYTES as u64,
+        ft_limits["max_total_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        FileTransfer::MAX_TEXT_BYTES as u64,
+        ft_limits["max_text_bytes"].as_u64().unwrap()
+    );
+    assert_eq!(
+        FileTransfer::CHUNK_SIZE as u64,
+        ft_limits["chunk_size"].as_u64().unwrap()
+    );
+
+    let offer_frame = hex::decode(ft_v["frames"]["offer_hex"].as_str().unwrap()).unwrap();
+    assert_eq!(offer_frame[0], FileTransfer::OFFER);
+    let offer = FileTransfer::parse_offer(&offer_frame[1..]).unwrap();
+    assert_eq!(offer.sender, "Lena");
+    assert!(!offer.is_text);
+    assert_eq!(offer.files.len(), 2);
+    assert_eq!(offer.files[0].name, "photo.jpg");
+    assert_eq!(offer.files[0].size, 5);
+    assert_eq!(offer.files[1].name, "empty.txt");
+    assert_eq!(offer.files[1].size, 0);
+
+    let text_frame = hex::decode(ft_v["frames"]["text_offer_hex"].as_str().unwrap()).unwrap();
+    let text_offer = FileTransfer::parse_offer(&text_frame[1..]).unwrap();
+    assert!(text_offer.is_text);
+    assert_eq!(text_offer.files.len(), 1);
+    assert_eq!(text_offer.files[0].name, "Beamed text.txt");
+    assert_eq!(text_offer.files[0].size, 12);
+
+    assert_eq!(
+        hex::decode(ft_v["frames"]["answer_accept_hex"].as_str().unwrap()).unwrap(),
+        vec![FileTransfer::ANSWER, 1]
+    );
+    assert_eq!(
+        hex::decode(ft_v["frames"]["answer_decline_hex"].as_str().unwrap()).unwrap(),
+        vec![FileTransfer::ANSWER, 0]
+    );
+    assert_eq!(
+        hex::decode(ft_v["frames"]["data_hello_hex"].as_str().unwrap()).unwrap(),
+        b"\x03hello".to_vec()
+    );
+    assert_eq!(
+        hex::decode(ft_v["frames"]["done_hex"].as_str().unwrap()).unwrap(),
+        vec![FileTransfer::DONE]
+    );
+    assert_eq!(
+        hex::decode(ft_v["frames"]["received_hex"].as_str().unwrap()).unwrap(),
+        vec![FileTransfer::RECEIVED]
+    );
+    assert_eq!(
+        hex::decode(ft_v["frames"]["cancelled_hex"].as_str().unwrap()).unwrap(),
+        vec![FileTransfer::CANCELLED]
+    );
+
+    for case in ft_v["safe_file_name"].as_array().unwrap() {
+        let input = case["input"].as_str().unwrap();
+        let expected = case["expected"].as_str().unwrap();
+        assert_eq!(FileTransfer::safe_file_name(Some(input)), expected, "input={input:?}");
+    }
+
+    // 2. ScreenStream
+    let ss_v = &vectors["screen_stream"];
+    let ss_frames = &ss_v["frames"];
+    assert_eq!(
+        hex::decode(ss_frames["watch_legacy_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::WATCH]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["watch_paced_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::WATCH, StreamProtocol::RECEIPTS]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["decline_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::NO]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["paced_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::PACED]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["ack_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::ACK]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["alive_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::ALIVE]
+    );
+    assert_eq!(
+        hex::decode(ss_frames["end_hex"].as_str().unwrap()).unwrap(),
+        vec![StreamProtocol::END]
+    );
+    assert_eq!(
+        StreamProtocol::frame_message(&[0xFF, 0xD8, 0xFF, 0xE0]).unwrap(),
+        hex::decode(ss_frames["frame_sample_hex"].as_str().unwrap()).unwrap()
+    );
+
+    for case in ss_v["next_quality"].as_array().unwrap() {
+        let q = case["quality"].as_i64().unwrap() as i32;
+        let rtt = case["rtt_ms"].as_f64().unwrap();
+        let exp = case["expected"].as_i64().unwrap() as i32;
+        assert_eq!(StreamProtocol::next_quality(q, rtt), exp, "q={q}, rtt={rtt}");
+    }
+
+    // 3. PhoneShare
+    let ps_v = &vectors["phone_share"];
+    for case in ps_v["range_cases"].as_array().unwrap() {
+        let header = case["header"].as_str().unwrap();
+        let len = case["length"].as_u64().unwrap();
+        let valid = case["valid"].as_bool().unwrap();
+        let got = PhoneShare::try_parse_range(header, len);
+        if valid {
+            let from = case["from"].as_u64().unwrap();
+            let to = case["to"].as_u64().unwrap();
+            assert_eq!(got, Some((from, to)), "header={header}");
+        } else {
+            assert_eq!(got, None, "header={header}");
+        }
+    }
+    for case in ps_v["disposition_cases"].as_array().unwrap() {
+        let name = case["name"].as_str().unwrap();
+        let inline = case["inline"].as_bool().unwrap();
+        let expected = case["expected"].as_str().unwrap();
+        assert_eq!(PhoneShare::disposition(name, inline), expected, "name={name}");
+    }
 }

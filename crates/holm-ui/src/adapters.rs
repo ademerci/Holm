@@ -1,11 +1,10 @@
 //! Direct re-exports of `holm-platform` types/traits, `raw-window-handle 0.6` bridge
-//! (`RwhPlatformWindow` / `native_window_from_rwh`), `QueueUiDispatcher`, and temporary
-//! `holm-gif` cache adapters until M2a gate integration.
+//! (`RwhPlatformWindow` / `native_window_from_rwh`), and `QueueUiDispatcher`.
 
 use std::ffi::c_void;
 use std::num::{NonZeroIsize, NonZeroU32, NonZeroUsize};
 use std::ptr::NonNull;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub use holm_platform::{
     AnimationTimingLease, BoxFuture, HitRect, MediaPlatform, MediaState, MediaTimeline,
@@ -230,47 +229,4 @@ pub fn native_win32_window(hwnd: isize, hinstance: Option<isize>) -> Option<Nati
         hwnd: NonZeroIsize::new(hwnd)?,
         hinstance: hinstance.and_then(NonZeroIsize::new),
     })
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GifFrame {
-    pub width: u32,
-    pub height: u32,
-    /// Premultiplied RGBA8888 pixels.
-    pub pixels: Vec<u8>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GifAnimation {
-    pub width: u32,
-    pub height: u32,
-    pub frames: Vec<GifFrame>,
-    pub delays_ms: Vec<u32>,
-    pub total_duration_ms: u64,
-    pub bytes: usize,
-}
-
-pub trait GifCacheBackend: Send + Sync {
-    fn load(
-        &self,
-        url: &str,
-        max_side: u32,
-        max_frames: usize,
-    ) -> BoxFuture<'_, Option<Arc<GifAnimation>>>;
-    fn release_decoded(&self);
-}
-
-#[derive(Default)]
-pub struct NoGifCacheBackend;
-
-impl GifCacheBackend for NoGifCacheBackend {
-    fn load(
-        &self,
-        _url: &str,
-        _max_side: u32,
-        _max_frames: usize,
-    ) -> BoxFuture<'_, Option<Arc<GifAnimation>>> {
-        Box::pin(std::future::ready(None))
-    }
-    fn release_decoded(&self) {}
 }

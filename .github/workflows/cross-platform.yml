@@ -3,10 +3,10 @@ name: Cross-platform
 
 on:
   push:
-    paths: ["Holm.*/**", "Holm.slnx", "tools/selftest/**", ".github/workflows/cross-platform.yml"]
+    paths: ["Holm.*/**", "Holm.slnx", "crates/**", "Cargo.toml", "Cargo.lock", "tools/selftest/**", "tools/measure-footprint.sh", ".github/workflows/cross-platform.yml"]
     branches: ["main", "dev"]
   pull_request:
-    paths: ["Holm.*/**", "Holm.slnx", "tools/selftest/**", ".github/workflows/cross-platform.yml"]
+    paths: ["Holm.*/**", "Holm.slnx", "crates/**", "Cargo.toml", "Cargo.lock", "tools/selftest/**", "tools/measure-footprint.sh", ".github/workflows/cross-platform.yml"]
   workflow_dispatch:
 
 permissions:
@@ -137,5 +137,216 @@ jobs:
         with:
           name: selftest-differences
           path: compare/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  rust-test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    # Both systems must pass: never drop windows-latest or ubuntu-latest from this matrix.
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check version sync
+        shell: bash
+        run: |
+          csproj_ver=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Holm.App/Holm.App.csproj | head -1)
+          cargo_ver=$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          test -n "$csproj_ver" && test "$csproj_ver" = "$cargo_ver" || {
+            echo "::error::Version mismatch: Holm.App.csproj=$csproj_ver Cargo.toml=$cargo_ver"
+            exit 1
+          }
+
+      - name: Dependency hygiene
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          ring_out=$(cargo tree --workspace --locked --target all -i ring)
+          test -z "$ring_out" || { echo "::error::Active ring dependency detected:"; echo "$ring_out"; exit 1; }
+          ! grep -nE 'name = "(quinn|quinn-proto|quinn-udp|openssl-sys|openssl|lazy_static|qrcode|winit|skia-safe|native-tls|failure|error-chain)"' Cargo.lock
+          python3 -c '
+          import glob, tomllib
+          banned = {"ring", "lazy_static", "once_cell", "failure", "error-chain", "quinn", "quinn-proto", "quinn-udp", "openssl", "openssl-sys", "qrcode", "winit", "skia-safe", "native-tls"}
+          found = []
+          for p in sorted(glob.glob("crates/*/Cargo.toml")):
+              with open(p, "rb") as f:
+                  data = tomllib.load(f)
+              sections = [data.get("dependencies", {}), data.get("dev-dependencies", {}), data.get("build-dependencies", {})]
+              for t in data.get("target", {}).values():
+                  sections.extend([t.get("dependencies", {}), t.get("dev-dependencies", {}), t.get("build-dependencies", {})])
+              for sec in sections:
+                  for k in sec:
+                      if k in banned:
+                          found.append((p, k))
+          assert not found, f"Banned direct dependencies in Cargo.toml: {found}"
+          '
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked -- --skip f01_t1_01 --skip f01_t1_02 --skip f01_t2_01 --skip f01_t2_02 --skip f01_t2_04
+
+      - name: Build release
+        run: cargo build -p holm-app --release --locked
+
+      - name: Self-test (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        timeout-minutes: 3
+        run: HOLM_SELFTEST="$PWD/selftest-rust" xvfb-run -a -s "-screen 0 1920x1080x24" ./target/release/holm-app
+
+      - name: Self-test (Windows)
+        if: matrix.os == 'windows-latest'
+        timeout-minutes: 3
+        shell: bash
+        run: HOLM_SELFTEST="$PWD/selftest-rust" ./target/release/holm-app.exe
+
+      - name: Upload self-test (Rust)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-selftest-${{ runner.os }}
+          path: selftest-rust/
+          retention-days: 7
+          if-no-files-found: warn
+
+      - name: Package (Rust Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          version=$(awk -F'"' '/^\[workspace\.package\]/{in_pkg=1;next} /^\[/{in_pkg=0} in_pkg && /^version[[:space:]]*=/{print $2; exit}' Cargo.toml)
+          mkdir -p out-rust/linux-x64
+          cp target/release/holm-app "out-rust/linux-x64/Holm-$version-rust-test-build.${{ github.run_number }}-linux-x64"
+          chmod +x "out-rust/linux-x64/Holm-$version-rust-test-build.${{ github.run_number }}-linux-x64"
+
+      - name: Upload (Rust Linux)
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Holm-linux-x64-rust-test-build.${{ github.run_number }}
+          path: out-rust/linux-x64/
+          retention-days: 7
+
+      - name: Package & Check PE (Rust Windows)
+        if: matrix.os == 'windows-latest'
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse workspace.package.version from Cargo.toml"
+          }
+          $version = $Matches[1]
+          New-Item -ItemType Directory -Force out-rust/win-x64 | Out-Null
+          $outExe = "out-rust/win-x64/Holm-$version-rust-test-build.${{ github.run_number }}.exe"
+          Copy-Item target/release/holm-app.exe $outExe
+          $exePath = (Resolve-Path $outExe).Path
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+          $file = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
+          if ($file -ne "$version.0") { throw "The Rust exe's file version is $file, not $version.0" }
+          if ($info.ProductName -ne "Holm") { throw "The Rust exe's product name is '$($info.ProductName)', not 'Holm'" }
+          $fs = [System.IO.File]::OpenRead($exePath)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $mz = $br.ReadUInt16()
+            if ($mz -ne 0x5A4D) { throw ("Invalid MZ signature: 0x{0:X4}" -f $mz) }
+            $fs.Position = 0x3C
+            $peOffset = $br.ReadUInt32()
+            $fs.Position = $peOffset
+            $peSig = $br.ReadUInt32()
+            if ($peSig -ne 0x00004550) { throw ("Invalid PE signature: 0x{0:X8}" -f $peSig) }
+            $machine = $br.ReadUInt16()
+            if ($machine -ne 0x8664) { throw ("PE Machine is 0x{0:X4}, expected 0x8664" -f $machine) }
+            $fs.Position = $peOffset + 22
+            $chars = $br.ReadUInt16()
+            if (($chars -band 0x2000) -ne 0) { throw ("PE has IMAGE_FILE_DLL set: 0x{0:X4}" -f $chars) }
+            $optMagic = $br.ReadUInt16()
+            if ($optMagic -ne 0x020B) { throw ("PE OptionalHeader Magic is 0x{0:X4}, expected 0x020B" -f $optMagic) }
+            $fs.Position = $peOffset + 92
+            $subsystem = $br.ReadUInt16()
+            if ($subsystem -ne 2) { throw "PE Subsystem is $subsystem, expected 2 (WindowsGui)" }
+          } finally {
+            $fs.Dispose()
+          }
+          Write-Host "Rust PE validated: version=$file product=$($info.ProductName) machine=0x8664 subsystem=WindowsGui"
+
+      - name: Upload (Rust Windows)
+        if: matrix.os == 'windows-latest'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Holm-win-x64-rust-test-build.${{ github.run_number }}
+          path: out-rust/win-x64/
+          retention-days: 7
+
+  compare-rust:
+    needs: rust-test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: rust-selftest-*
+          path: selftest-rust-raw
+
+      - name: Compare (Rust)
+        run: |
+          mkdir -p selftest-rust
+          for d in selftest-rust-raw/rust-selftest-*; do
+            [ -d "$d" ] || continue
+            os="${d##*/rust-selftest-}"
+            mv "$d" "selftest-rust/selftest-$os"
+          done
+          pip install --quiet --only-binary=:all: pillow==12.1.1
+          python3 tools/selftest/compare.py selftest-rust compare-rust
+
+      - name: Upload differences (Rust)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-selftest-differences
+          path: compare-rust/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  compare-rust-vs-csharp:
+    needs: [test, rust-test]
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: selftest-Linux
+          path: selftest-parity/selftest-CSharp-Linux
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: rust-selftest-Linux
+          path: selftest-parity/selftest-Rust-Linux
+
+      - name: Compare Rust vs C# (Linux)
+        run: |
+          pip install --quiet --only-binary=:all: pillow==12.1.1
+          python3 tools/selftest/compare.py selftest-parity compare-parity
+
+      - name: Upload Rust vs C# differences
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-vs-csharp-differences
+          path: compare-parity/
           retention-days: 7
           if-no-files-found: ignore

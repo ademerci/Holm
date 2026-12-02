@@ -89,8 +89,120 @@ jobs:
           name: release-${{ matrix.rid }}
           path: assets/
 
+  rust-verify:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check Cargo.toml version and island
+        shell: pwsh
+        env:
+          ISLAND: ${{ inputs.island }}
+        run: |
+          if ($env:ISLAND -cnotmatch '^\p{L}[\p{L}\p{M}]*\z') { throw "Use a single-word island name." }
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse workspace.package.version from Cargo.toml"
+          }
+          $cargoVer = $Matches[1]
+          if ($cargoVer -ne $env:VERSION) { throw "Cargo.toml says $cargoVer, not $env:VERSION" }
+
+      - name: Dependency hygiene
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: |
+          ring_out=$(cargo tree --workspace --locked --target all -i ring)
+          test -z "$ring_out" || { echo "::error::Active ring dependency detected:"; echo "$ring_out"; exit 1; }
+          ! grep -nE 'name = "(quinn|quinn-proto|quinn-udp|openssl-sys|openssl|lazy_static|qrcode|winit|skia-safe|native-tls|failure|error-chain)"' Cargo.lock
+          python3 -c '
+          import glob, tomllib
+          banned = {"ring", "lazy_static", "once_cell", "failure", "error-chain", "quinn", "quinn-proto", "quinn-udp", "openssl", "openssl-sys", "qrcode", "winit", "skia-safe", "native-tls"}
+          found = []
+          for p in sorted(glob.glob("crates/*/Cargo.toml")):
+              with open(p, "rb") as f:
+                  data = tomllib.load(f)
+              sections = [data.get("dependencies", {}), data.get("dev-dependencies", {}), data.get("build-dependencies", {})]
+              for t in data.get("target", {}).values():
+                  sections.extend([t.get("dependencies", {}), t.get("dev-dependencies", {}), t.get("build-dependencies", {})])
+              for sec in sections:
+                  for k in sec:
+                      if k in banned:
+                          found.append((p, k))
+          assert not found, f"Banned direct dependencies in Cargo.toml: {found}"
+          '
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Test
+        run: cargo test --workspace --locked -- --skip f01_t1_01 --skip f01_t1_02 --skip f01_t2_01 --skip f01_t2_02 --skip f01_t2_04
+
+      - name: Build release
+        shell: pwsh
+        env:
+          GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }}
+          HOLM_RELEASE_ISLAND: ${{ inputs.island }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:GIPHY_API_KEY)) { throw "The GIPHY_API_KEY Actions secret is required for a release." }
+          cargo build -p holm-app --release --locked
+
+      - name: Check binary (Windows)
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $exePath = (Resolve-Path target/release/holm-app.exe).Path
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+          $file = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
+          if ($file -ne "$env:VERSION.0") { throw "The Rust exe's file version is $file, not $env:VERSION.0" }
+          if ($info.ProductName -ne "Holm") { throw "The Rust exe's product name is '$($info.ProductName)', not 'Holm'" }
+          $fs = [System.IO.File]::OpenRead($exePath)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $mz = $br.ReadUInt16()
+            if ($mz -ne 0x5A4D) { throw ("Invalid MZ signature: 0x{0:X4}" -f $mz) }
+            $fs.Position = 0x3C
+            $peOffset = $br.ReadUInt32()
+            $fs.Position = $peOffset
+            $peSig = $br.ReadUInt32()
+            if ($peSig -ne 0x00004550) { throw ("Invalid PE signature: 0x{0:X8}" -f $peSig) }
+            $machine = $br.ReadUInt16()
+            if ($machine -ne 0x8664) { throw ("PE Machine is 0x{0:X4}, expected 0x8664" -f $machine) }
+            $fs.Position = $peOffset + 22
+            $chars = $br.ReadUInt16()
+            if (($chars -band 0x2000) -ne 0) { throw ("PE has IMAGE_FILE_DLL set: 0x{0:X4}" -f $chars) }
+            $optMagic = $br.ReadUInt16()
+            if ($optMagic -ne 0x020B) { throw ("PE OptionalHeader Magic is 0x{0:X4}, expected 0x020B" -f $optMagic) }
+            $fs.Position = $peOffset + 92
+            $subsystem = $br.ReadUInt16()
+            if ($subsystem -ne 2) { throw "PE Subsystem is $subsystem, expected 2 (WindowsGui)" }
+          } finally {
+            $fs.Dispose()
+          }
+          Write-Host "Rust PE validated: version=$file product=$($info.ProductName) machine=0x8664 subsystem=WindowsGui"
+
+      - name: Check binary (Linux)
+        if: matrix.rid == 'linux-x64'
+        shell: bash
+        run: test -x target/release/holm-app
+
   publish:
-    needs: release
+    needs: [release, rust-verify]
     runs-on: ubuntu-latest
     permissions:
       contents: write

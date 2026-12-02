@@ -109,6 +109,15 @@ pub fn build_snapshot_from_rows(
     (snapshot, toast_print)
 }
 
+/// Converts a WinRT notification `CreationTime.UniversalTime` to `jiff::Timestamp`,
+/// falling back to `fallback` if zero/negative/out of range.
+pub fn notification_time_or_now(
+    universal_time: i64,
+    fallback: jiff::Timestamp,
+) -> jiff::Timestamp {
+    crate::logic::sensors::filetime_to_timestamp(universal_time).unwrap_or(fallback)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,5 +198,15 @@ mod tests {
         assert_eq!(badges.get("whatsapp.app").map(String::as_str), Some("5"));
         assert_eq!(revisions.get("whatsapp.app").map(String::as_str), Some("11:2000"));
         assert!(fp.starts_with("1:100:5000:"));
+
+        let fallback: jiff::Timestamp = "2026-11-30T12:00:00Z".parse().unwrap();
+        assert_eq!(notification_time_or_now(0, fallback), fallback);
+        assert_eq!(notification_time_or_now(-5, fallback), fallback);
+        assert_eq!(notification_time_or_now(i64::MAX, fallback), fallback);
+        let unix_epoch_ft = 11_644_473_600_i64 * 10_000_000_i64;
+        assert_eq!(
+            notification_time_or_now(unix_epoch_ft, fallback),
+            jiff::Timestamp::UNIX_EPOCH
+        );
     }
 }

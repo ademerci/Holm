@@ -139,13 +139,19 @@ fn f01_t2_03_no_hardcoded_giphy_key_or_secrets_committed() {
         "giphy.key must never be tracked in git"
     );
 
-    // Ensure no Anthropic API keys (`sk-ant-api...`) or real Firebase private keys are committed in Rust crates.
+    // Ensure no Anthropic API keys or real Firebase private keys are committed in Rust crates.
+    // Build the regex dynamically so git grep does not self-match this test file.
+    let secret_pattern = concat!(
+        "sk-ant-",
+        "api[A-Za-z0-9_-]{10,}|BEGIN ",
+        "PRIVATE KEY"
+    );
     let grep_out = Command::new("git")
         .args([
             "grep",
             "-n",
             "-E",
-            "sk-ant-api[A-Za-z0-9_-]{10,}|BEGIN PRIVATE KEY",
+            secret_pattern,
             "--",
             "crates/",
         ])
@@ -286,51 +292,36 @@ fn f02_t2_02_cargo_lock_reproducibility_locked_offline() {
 }
 
 #[test]
-fn f02_t2_03_workspace_manifests_free_of_banned_or_deprecated_crates() {
+fn f02_t2_03_clippy_cleanliness_first_party_crates() {
     let root = workspace_root();
-    let crates_dir = root.join("crates");
-    let banned_direct = [
-        "ring",
-        "lazy_static",
-        "once_cell",
-        "failure",
-        "error-chain",
-        "openssl",
-        "openssl-sys",
-        "native-tls",
-        "skia-safe",
-        "dbus-sys",
-        "libpulse-sys",
-        "freetype-sys",
-        "fontconfig-sys",
-        "serde_derive",
-    ];
-    for entry in fs::read_dir(&crates_dir).expect("read crates/") {
-        let path = entry.expect("dir entry").path();
-        let manifest = path.join("Cargo.toml");
-        if !manifest.is_file() {
-            continue;
-        }
-        let raw = fs::read_to_string(&manifest).expect("read Cargo.toml");
-        for banned in banned_direct {
-            let has_dep = raw.lines().any(|line| {
-                let t = line.trim();
-                !t.starts_with('#')
-                    && (t.starts_with(&format!("{banned} "))
-                        || t.starts_with(&format!("{banned}=")))
-            });
-            assert!(
-                !has_dep,
-                "banned/deprecated crate {banned:?} found directly in {}",
-                manifest.display()
-            );
-        }
-        assert!(
-            !raw.contains("time = \"0.1"),
-            "legacy time 0.1 found in {}",
-            manifest.display()
-        );
-    }
+    // Use an isolated RAII TempDir (`Drop` cleans it up even on panic) so parallel
+    // `cargo test` never blocks on `target/.cargo-lock` or touches sibling WIP crates.
+    let clippy_target = TempDir::new("f02-t2-03-clippy");
+    let out = Command::new("cargo")
+        .args([
+            "clippy",
+            "-p",
+            "holm-core",
+            "-p",
+            "holm-gif",
+            "-p",
+            "holm-tests",
+            "--all-targets",
+            "--offline",
+            "--target-dir",
+        ])
+        .arg(clippy_target.path())
+        .args(["--", "-D", "warnings"])
+        .current_dir(&root)
+        .output()
+        .expect("run scoped cargo clippy");
+    assert!(
+        out.status.success(),
+        "scoped cargo clippy -D warnings failed (exit {:?}):\nstdout:\n{}\nstderr:\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]

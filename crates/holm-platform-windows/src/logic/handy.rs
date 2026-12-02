@@ -40,7 +40,7 @@ pub fn parse_install_location(
     {
         icon = unquote(&icon[..comma]);
     }
-    if icon.len() >= 4 && icon[icon.len() - 4..].eq_ignore_ascii_case(".exe") {
+    if icon.len() >= 4 && icon.as_bytes()[icon.len() - 4..].eq_ignore_ascii_case(b".exe") {
         Some(icon)
     } else {
         None
@@ -84,10 +84,11 @@ pub fn pick_digest(release_json: &str, url: &str) -> Option<String> {
             continue;
         }
         let digest = obj.get("digest").and_then(|v| v.as_str())?;
-        if digest.len() < 7 || !digest[..7].eq_ignore_ascii_case("sha256:") {
+        let prefix = digest.get(..7)?;
+        if !prefix.eq_ignore_ascii_case("sha256:") {
             return None;
         }
-        let hex = digest[7..].to_ascii_lowercase();
+        let hex = digest.get(7..)?.to_ascii_lowercase();
         return if is_valid_sha256(&hex) {
             Some(hex)
         } else {
@@ -196,5 +197,24 @@ mod tests {
             sha256_hex(b"abc"),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn install_location_and_digest_handle_multibyte_utf8_without_panicking() {
+        assert_eq!(parse_install_location(None, Some("€€")), None);
+        assert_eq!(parse_install_location(None, Some("€€€")), None);
+        assert_eq!(parse_install_location(None, Some("a€€€€")), None);
+        assert_eq!(
+            parse_install_location(None, Some("€€€€.EXE,0")).as_deref(),
+            Some("€€€€.EXE")
+        );
+
+        let url = "https://github.com/cjpais/Handy/releases/download/v1.0.0/Handy_1.0.0_x64-setup.exe";
+        for bad_digest in ["€€", "€€€", "a€€€€", "€€€€€", "sha256:€€€"] {
+            let release = format!(
+                r#"{{"assets":[{{"name":"Handy_1.0.0_x64-setup.exe","browser_download_url":"{url}","digest":"{bad_digest}"}}]}}"#
+            );
+            assert_eq!(pick_digest(&release, url), None);
+        }
     }
 }

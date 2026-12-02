@@ -1,7 +1,8 @@
+use std::ffi::OsStr;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -11,8 +12,11 @@ use crate::security::SecurityGuards;
 static READ_ONLY: AtomicBool = AtomicBool::new(false);
 pub static TEST_READ_ONLY_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 static SAVE_GATE: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
-type SavedCallback = Box<dyn Fn() + Send + Sync>;
+type SavedCallback = Arc<dyn Fn() + Send + Sync>;
+type ScopedSavedCallback = (PathBuf, SavedCallback);
 static SAVED_CALLBACKS: LazyLock<Mutex<Vec<SavedCallback>>> =
+    LazyLock::new(|| Mutex::new(Vec::new()));
+static SCOPED_SAVED_CALLBACKS: LazyLock<Mutex<Vec<ScopedSavedCallback>>> =
     LazyLock::new(|| Mutex::new(Vec::new()));
 
 /// Default quick reactions matching `ChatReaction.Defaults`.
@@ -382,7 +386,15 @@ impl AppSettings {
         SAVED_CALLBACKS
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .push(Box::new(cb));
+            .push(Arc::new(cb));
+    }
+
+    pub fn on_saved_in(folder: PathBuf, cb: impl Fn() + Send + Sync + 'static) {
+        let normalized = normalize_settings_folder(&folder);
+        SCOPED_SAVED_CALLBACKS
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push((normalized, Arc::new(cb)));
     }
 
     pub fn load() -> Self {
@@ -431,11 +443,75 @@ impl AppSettings {
                 return;
             }
         }
-        let cbs = SAVED_CALLBACKS.lock().unwrap_or_else(|p| p.into_inner());
-        for cb in cbs.iter() {
+        let cbs: Vec<SavedCallback> = {
+            let mut list: Vec<SavedCallback> = SAVED_CALLBACKS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .iter()
+                .map(Arc::clone)
+                .collect();
+            let normalized = normalize_settings_folder(folder);
+            let scoped = SCOPED_SAVED_CALLBACKS
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            for (registered_folder, cb) in scoped.iter() {
+                if *registered_folder == normalized {
+                    list.push(Arc::clone(cb));
+                }
+            }
+            list
+        };
+        for cb in cbs {
             cb();
         }
     }
+}
+
+fn normalize_settings_folder(path: &Path) -> PathBuf {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut lexical = PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            Component::Prefix(p) => lexical.push(p.as_os_str()),
+            Component::RootDir => lexical.push(comp.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(lexical.components().next_back(), Some(Component::Normal(_))) {
+                    lexical.pop();
+                } else if !lexical.has_root() {
+                    lexical.push(comp.as_os_str());
+                }
+            }
+            Component::Normal(c) => lexical.push(c),
+        }
+    }
+
+    let mut probe = lexical.clone();
+    let mut tail = Vec::new();
+    loop {
+        if let Ok(canon) = fs::canonicalize(&probe) {
+            let mut resolved = canon;
+            for seg in tail.into_iter().rev() {
+                resolved.push(seg);
+            }
+            return resolved;
+        }
+        let Some(name) = probe.file_name().map(OsStr::to_os_string) else {
+            break;
+        };
+        tail.push(name);
+        if !probe.pop() {
+            break;
+        }
+    }
+    lexical
 }
 
 #[derive(Deserialize)]
@@ -1326,5 +1402,50 @@ mod tests {
         assert_eq!(saved_calls.load(Ordering::SeqCst), 1);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn on_saved_in_only_fires_for_matching_normalized_folder() {
+        use std::sync::atomic::AtomicUsize;
+
+        let _ro_guard = TEST_READ_ONLY_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let root = std::env::temp_dir().join(format!(
+            "holm-settings-scoped-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&root).unwrap();
+
+        // Register before leaf directories exist on disk.
+        let dir_a = root.join("pc1");
+        let dir_b = root.join("pc2");
+
+        let hits_a = Arc::new(AtomicUsize::new(0));
+        let hits_b = Arc::new(AtomicUsize::new(0));
+        let hits_a_cb = Arc::clone(&hits_a);
+        let hits_b_cb = Arc::clone(&hits_b);
+
+        AppSettings::on_saved_in(dir_a.clone(), move || {
+            hits_a_cb.fetch_add(1, Ordering::SeqCst);
+        });
+        AppSettings::on_saved_in(dir_b.clone(), move || {
+            hits_b_cb.fetch_add(1, Ordering::SeqCst);
+        });
+
+        let s = AppSettings::default();
+        s.save_in(&dir_a);
+        assert_eq!(hits_a.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 0);
+
+        // Lexically equivalent path with `.` and `..` still matches dir_a only.
+        s.save_in(&root.join("pc2").join("..").join("pc1").join("."));
+        assert_eq!(hits_a.load(Ordering::SeqCst), 2);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 0);
+
+        s.save_in(&dir_b);
+        assert_eq!(hits_a.load(Ordering::SeqCst), 2);
+        assert_eq!(hits_b.load(Ordering::SeqCst), 1);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

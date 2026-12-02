@@ -1,0 +1,765 @@
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
+use std::pin::Pin;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
+
+use aws_lc_rs::digest;
+use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, SockAddr, Socket, Type};
+use thiserror::Error;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream, UdpSocket};
+use tokio::sync::Semaphore;
+use zeroize::Zeroizing;
+
+use crate::diag::Diag;
+
+use super::crypto::{
+    CryptoError, derive_key_from_hash, derive_key_from_hash_ephemeral,
+    export_p256_ephemeral_spki_der, generate_p256_ephemeral, is_guid_d, is_guid_n, new_guid_d,
+};
+use super::secure_channel::{ChannelError, SecureChannel};
+use super::{CancelToken, SharingSystem};
+
+#[derive(Debug, Error)]
+pub enum NearbyError {
+    #[error("already running")]
+    AlreadyRunning,
+    #[error("bad key")]
+    BadKey,
+    #[error("unexpected end of stream")]
+    UnexpectedEof,
+    #[error("handshake timed out")]
+    Timeout,
+    #[error("operation cancelled")]
+    Cancelled,
+    #[error("crypto error: {0}")]
+    Crypto(#[from] CryptoError),
+    #[error("channel error: {0}")]
+    Channel(#[from] ChannelError),
+    #[error("io error: {0}")]
+    Io(#[from] std::io::Error),
+}
+
+pub type PeersChangedCallback = Arc<dyn Fn() + Send + Sync>;
+pub type IncomingTransferCallback =
+    Arc<dyn Fn(SecureChannel, String) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// Another Holm on the same network (unauthenticated LAN announcement unless verified via SAS).
+#[derive(Debug, Clone)]
+pub struct NearbyPeer {
+    pub id: String,
+    pub name: String,
+    pub endpoint: SocketAddr,
+    pub last_seen: Instant,
+    pub authenticated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Packet {
+    app: String,
+    v: i32,
+    t: String,
+    id: String,
+    name: String,
+    port: i32,
+}
+
+struct RunningState {
+    cancel: CancelToken,
+    udp: Arc<UdpSocket>,
+    tcp_port: u16,
+}
+
+/// Finds other Holm apps on the local network (UDP broadcast) and accepts their transfers (TCP).
+pub struct NearbyService {
+    id: String,
+    name: String,
+    discovery_port: u16,
+    extra_targets: Vec<SocketAddr>,
+    system: Arc<dyn SharingSystem>,
+    peers: Arc<RwLock<HashMap<String, NearbyPeer>>>,
+    incoming_slot: Arc<Semaphore>,
+    state: Mutex<Option<RunningState>>,
+    on_peers_changed: RwLock<Option<PeersChangedCallback>>,
+    incoming: RwLock<Option<IncomingTransferCallback>>,
+}
+
+impl NearbyService {
+    pub const DEFAULT_DISCOVERY_PORT: u16 = 47811;
+    pub const APP_NAME: &'static str = "WinNotch";
+    pub const PEER_LIFETIME: Duration = Duration::from_secs(180);
+    pub const MAX_PACKET_BYTES: usize = 2048;
+
+    pub fn new(
+        name: impl Into<String>,
+        discovery_port: u16,
+        extra_targets: Vec<SocketAddr>,
+        system: Arc<dyn SharingSystem>,
+    ) -> Self {
+        Self {
+            id: new_guid_d(),
+            name: name.into(),
+            discovery_port,
+            extra_targets,
+            system,
+            peers: Arc::new(RwLock::new(HashMap::new())),
+            incoming_slot: Arc::new(Semaphore::new(1)),
+            state: Mutex::new(None),
+            on_peers_changed: RwLock::new(None),
+            incoming: RwLock::new(None),
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.state.lock().unwrap_or_else(|p| p.into_inner()).is_some()
+    }
+
+    pub fn tcp_port(&self) -> Option<u16> {
+        self.state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .map(|s| s.tcp_port)
+    }
+
+    pub fn set_on_peers_changed(&self, cb: Option<PeersChangedCallback>) {
+        *self
+            .on_peers_changed
+            .write()
+            .unwrap_or_else(|p| p.into_inner()) = cb;
+    }
+
+    pub fn set_incoming(&self, cb: Option<IncomingTransferCallback>) {
+        *self.incoming.write().unwrap_or_else(|p| p.into_inner()) = cb;
+    }
+
+    pub fn peers(&self) -> Vec<NearbyPeer> {
+        let now = Instant::now();
+        let guard = self.peers.read().unwrap_or_else(|p| p.into_inner());
+        let mut list: Vec<NearbyPeer> = guard
+            .values()
+            .filter(|p| now.saturating_duration_since(p.last_seen) < Self::PEER_LIFETIME)
+            .cloned()
+            .collect();
+        list.sort_by(|a, b| {
+            a.name
+                .to_lowercase()
+                .cmp(&b.name.to_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        list
+    }
+
+    pub fn start(self: &Arc<Self>) -> Result<(), NearbyError> {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.is_some() {
+            return Ok(());
+        }
+
+        // TCP listener on 0.0.0.0:0 with backlog 4
+        let tcp_sock = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
+        tcp_sock.set_reuse_address(true)?;
+        tcp_sock.set_nonblocking(true)?;
+        tcp_sock.bind(&SockAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)))?;
+        tcp_sock.listen(4)?;
+        let tcp_listener = TcpListener::from_std(tcp_sock.into())?;
+        let tcp_port = tcp_listener.local_addr()?.port();
+
+        // UDP discovery socket on 0.0.0.0:discovery_port with SO_REUSEADDR & SO_BROADCAST
+        let udp_sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+        udp_sock.set_reuse_address(true)?;
+        udp_sock.set_broadcast(true)?;
+        udp_sock.set_nonblocking(true)?;
+        udp_sock.bind(&SockAddr::from(SocketAddrV4::new(
+            Ipv4Addr::UNSPECIFIED,
+            self.discovery_port,
+        )))?;
+        let udp = Arc::new(UdpSocket::from_std(udp_sock.into())?);
+
+        let cancel = CancelToken::new();
+        *guard = Some(RunningState {
+            cancel: cancel.clone(),
+            udp: Arc::clone(&udp),
+            tcp_port,
+        });
+        drop(guard);
+
+        let svc_listen = Arc::clone(self);
+        let udp_listen = Arc::clone(&udp);
+        let c_listen = cancel.clone();
+        tokio::spawn(async move {
+            svc_listen.listen_loop(udp_listen, c_listen).await;
+        });
+
+        let svc_accept = Arc::clone(self);
+        let c_accept = cancel.clone();
+        tokio::spawn(async move {
+            svc_accept.accept_loop(tcp_listener, c_accept).await;
+        });
+
+        let svc_announce = Arc::clone(self);
+        let c_announce = cancel;
+        tokio::spawn(async move {
+            svc_announce.announce_loop(c_announce).await;
+        });
+
+        Ok(())
+    }
+
+    pub fn stop(&self) {
+        let running = {
+            let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard.take()
+        };
+        let Some(running) = running else {
+            return;
+        };
+
+        self.broadcast_with(&running.udp, running.tcp_port, "bye");
+        running.cancel.cancel();
+
+        let had_peers = {
+            let mut peers = self.peers.write().unwrap_or_else(|p| p.into_inner());
+            let was_non_empty = !peers.is_empty();
+            peers.clear();
+            was_non_empty
+        };
+        if had_peers {
+            self.notify_peers_changed();
+        }
+    }
+
+    pub async fn refresh(&self, cancel: &CancelToken) {
+        let maybe = {
+            let guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .as_ref()
+                .map(|s| (Arc::clone(&s.udp), s.tcp_port))
+        };
+        let Some((udp, tcp_port)) = maybe else {
+            return;
+        };
+        self.broadcast_with(&udp, tcp_port, "query");
+        tokio::select! {
+            _ = cancel.cancelled() => {}
+            _ = tokio::time::sleep(Duration::from_millis(700)) => {}
+        }
+    }
+
+    /// Connects to a peer for sending; returns an encrypted `SecureChannel` with a 6-digit SAS.
+    pub async fn connect(
+        peer: &NearbyPeer,
+        cancel: &CancelToken,
+    ) -> Result<SecureChannel, NearbyError> {
+        if cancel.is_cancelled() {
+            return Err(NearbyError::Cancelled);
+        }
+        let endpoint = peer.endpoint;
+        let timeout_fut = tokio::time::timeout(Duration::from_secs(8), async move {
+            let mut stream = TcpStream::connect(endpoint).await?;
+            let _ = stream.set_nodelay(true);
+            let (key, sas) = agree_key_with_sas(&mut stream, true).await?;
+            let ch = SecureChannel::new(stream, key.as_ref(), true, Some(sas), false)?;
+            Ok::<SecureChannel, NearbyError>(ch)
+        });
+
+        tokio::select! {
+            _ = cancel.cancelled() => Err(NearbyError::Cancelled),
+            res = timeout_fut => match res {
+                Ok(inner) => inner,
+                Err(_) => Err(NearbyError::Timeout),
+            },
+        }
+    }
+
+    fn notify_peers_changed(&self) {
+        let cb = self
+            .on_peers_changed
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
+
+    fn serialize_packet(&self, kind: &str, tcp_port: u16) -> Vec<u8> {
+        let pkt = Packet {
+            app: Self::APP_NAME.to_string(),
+            v: 1,
+            t: kind.to_string(),
+            id: self.id.clone(),
+            name: self.name.clone(),
+            port: i32::from(tcp_port),
+        };
+        serde_json::to_vec(&pkt).unwrap_or_default()
+    }
+
+    fn targets(&self) -> Vec<SocketAddr> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let global = SocketAddr::V4(SocketAddrV4::new(
+            Ipv4Addr::BROADCAST,
+            self.discovery_port,
+        ));
+        seen.insert(global);
+        out.push(global);
+
+        for target in self.system.ipv4_broadcast_targets(self.discovery_port) {
+            let sa = SocketAddr::V4(target);
+            if seen.insert(sa) {
+                out.push(sa);
+            }
+        }
+        for &extra in &self.extra_targets {
+            if seen.insert(extra) {
+                out.push(extra);
+            }
+        }
+        out
+    }
+
+    fn broadcast_with(&self, udp: &UdpSocket, tcp_port: u16, kind: &str) {
+        let bytes = self.serialize_packet(kind, tcp_port);
+        for target in self.targets() {
+            let _ = udp.try_send_to(&bytes, target);
+        }
+    }
+
+    async fn announce_loop(&self, cancel: CancelToken) {
+        if let Some((udp, tcp_port)) = {
+            let g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+            g.as_ref().map(|s| (Arc::clone(&s.udp), s.tcp_port))
+        } {
+            self.broadcast_with(&udp, tcp_port, "query");
+        }
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => return,
+                _ = tokio::time::sleep(Duration::from_secs(60)) => {
+                    if let Some((udp, tcp_port)) = {
+                        let g = self.state.lock().unwrap_or_else(|p| p.into_inner());
+                        g.as_ref().map(|s| (Arc::clone(&s.udp), s.tcp_port))
+                    } {
+                        self.broadcast_with(&udp, tcp_port, "hello");
+                    }
+                }
+            }
+        }
+    }
+
+    async fn listen_loop(&self, udp: Arc<UdpSocket>, cancel: CancelToken) {
+        let mut buf = vec![0u8; Self::MAX_PACKET_BYTES + 1];
+        loop {
+            let (len, remote) = tokio::select! {
+                _ = cancel.cancelled() => return,
+                res = udp.recv_from(&mut buf) => match res {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+            };
+
+            if len > Self::MAX_PACKET_BYTES {
+                continue;
+            }
+            let Ok(pkt) = serde_json::from_slice::<Packet>(&buf[..len]) else {
+                continue;
+            };
+            if pkt.app != Self::APP_NAME || pkt.v != 1 {
+                continue;
+            }
+            let Some(peer_id) = canonicalize_guid(&pkt.id) else {
+                continue;
+            };
+            if peer_id == self.id {
+                continue;
+            }
+
+            let sender_ip: IpAddr = remote.ip();
+            if pkt.t == "bye" {
+                let removed = {
+                    let mut peers = self.peers.write().unwrap_or_else(|p| p.into_inner());
+                    if peers
+                        .get(&peer_id)
+                        .is_some_and(|existing| existing.endpoint.ip() == sender_ip)
+                    {
+                        peers.remove(&peer_id).is_some()
+                    } else {
+                        false
+                    }
+                };
+                if removed {
+                    self.notify_peers_changed();
+                }
+                continue;
+            }
+
+            if !(1..=65535).contains(&pkt.port) {
+                continue;
+            }
+
+            let now = Instant::now();
+            let clean_name: String = pkt
+                .name
+                .chars()
+                .filter(|c| !c.is_control())
+                .take(40)
+                .collect::<String>()
+                .trim()
+                .to_string();
+            let display_name = if clean_name.is_empty() {
+                "Holm".to_string()
+            } else {
+                clean_name
+            };
+
+            let (pinned_reject, is_new) = {
+                let mut peers = self.peers.write().unwrap_or_else(|p| p.into_inner());
+                if let Some(existing) = peers.get(&peer_id)
+                    && now.saturating_duration_since(existing.last_seen) < Self::PEER_LIFETIME
+                    && existing.endpoint.ip() != sender_ip
+                {
+                    (true, false)
+                } else {
+                    let is_new = !peers.contains_key(&peer_id);
+                    peers.insert(
+                        peer_id.clone(),
+                        NearbyPeer {
+                            id: peer_id,
+                            name: display_name,
+                            endpoint: SocketAddr::new(sender_ip, pkt.port as u16),
+                            last_seen: now,
+                            authenticated: false,
+                        },
+                    );
+                    (false, is_new)
+                }
+            };
+
+            if pinned_reject {
+                continue;
+            }
+            if is_new {
+                self.notify_peers_changed();
+            }
+
+            if pkt.t == "query" {
+                let tcp_port = self.tcp_port().unwrap_or(0);
+                if tcp_port > 0 {
+                    let reply = self.serialize_packet("hello", tcp_port);
+                    let _ = udp.send_to(&reply, remote).await;
+                }
+            }
+        }
+    }
+
+    async fn accept_loop(self: &Arc<Self>, listener: TcpListener, cancel: CancelToken) {
+        loop {
+            let (stream, remote) = tokio::select! {
+                _ = cancel.cancelled() => return,
+                res = listener.accept() => match res {
+                    Ok(v) => v,
+                    Err(_) => continue,
+                },
+            };
+            let svc = Arc::clone(self);
+            let c = cancel.clone();
+            tokio::spawn(async move {
+                svc.handle_incoming(stream, remote, c).await;
+            });
+        }
+    }
+
+    async fn handle_incoming(
+        self: &Arc<Self>,
+        mut stream: TcpStream,
+        remote: SocketAddr,
+        cancel: CancelToken,
+    ) {
+        let Ok(_permit) = self.incoming_slot.clone().try_acquire_owned() else {
+            return;
+        };
+        let _ = stream.set_nodelay(true);
+
+        let handshake = tokio::time::timeout(
+            Duration::from_secs(10),
+            agree_key_with_sas(&mut stream, false),
+        );
+        let (key, sas) = tokio::select! {
+            _ = cancel.cancelled() => return,
+            res = handshake => match res {
+                Ok(Ok(pair)) => pair,
+                Ok(Err(e)) => {
+                    Diag::log(&format!("Incoming transfer failed: {e}"));
+                    return;
+                }
+                Err(_) => {
+                    Diag::log("Incoming transfer failed: handshake timed out");
+                    return;
+                }
+            }
+        };
+
+        let Ok(channel) = SecureChannel::new(stream, key.as_ref(), false, Some(sas), false) else {
+            return;
+        };
+        let handler = self.incoming.read().unwrap_or_else(|p| p.into_inner()).clone();
+        if let Some(cb) = handler {
+            cb(channel, remote.ip().to_string()).await;
+        }
+    }
+}
+
+impl Drop for NearbyService {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// Ephemeral P-256 ECDH over `stream` returning `(32-byte key, 6-digit SAS)`.
+pub async fn agree_key_with_sas<S>(
+    stream: &mut S,
+    initiator: bool,
+) -> Result<(Zeroizing<[u8; 32]>, String), NearbyError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let ecdh = generate_p256_ephemeral()?;
+    let mine = export_p256_ephemeral_spki_der(&ecdh)?;
+    let len_prefix = [(mine.len() >> 8) as u8, (mine.len() & 0xff) as u8];
+    stream.write_all(&len_prefix).await?;
+    stream.write_all(&mine).await?;
+    stream.flush().await?;
+
+    let mut header = [0u8; 2];
+    match stream.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(NearbyError::UnexpectedEof);
+        }
+        Err(e) => return Err(NearbyError::Io(e)),
+    }
+    let length = ((header[0] as usize) << 8) | (header[1] as usize);
+    if !(32..=512).contains(&length) {
+        return Err(NearbyError::BadKey);
+    }
+    let mut theirs = vec![0u8; length];
+    match stream.read_exact(&mut theirs).await {
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
+            return Err(NearbyError::UnexpectedEof);
+        }
+        Err(e) => return Err(NearbyError::Io(e)),
+    }
+
+    let mut t_ctx = digest::Context::new(&digest::SHA256);
+    if initiator {
+        t_ctx.update(&mine);
+        t_ctx.update(&theirs);
+    } else {
+        t_ctx.update(&theirs);
+        t_ctx.update(&mine);
+    }
+    let transcript_digest = t_ctx.finish();
+    let transcript = transcript_digest.as_ref();
+
+    let key = derive_key_from_hash_ephemeral(ecdh, &theirs, b"WinNotch LAN v1", transcript)
+        .map_err(|_| NearbyError::BadKey)?;
+    let sas = compute_sas(transcript);
+    Ok((key, sas))
+}
+
+pub type LanKeyAndSas = (Zeroizing<[u8; 32]>, Vec<u8>, String);
+
+/// Deterministic helper for deriving the Nearby LAN shared key & 6-digit SAS from static keys.
+pub fn derive_lan_key_and_sas(
+    my_key: &aws_lc_rs::agreement::PrivateKey,
+    mine_spki: &[u8],
+    their_spki: &[u8],
+    initiator: bool,
+) -> Result<LanKeyAndSas, NearbyError> {
+    let mut t_ctx = digest::Context::new(&digest::SHA256);
+    if initiator {
+        t_ctx.update(mine_spki);
+        t_ctx.update(their_spki);
+    } else {
+        t_ctx.update(their_spki);
+        t_ctx.update(mine_spki);
+    }
+    let transcript = t_ctx.finish().as_ref().to_vec();
+    let key = derive_key_from_hash(my_key, their_spki, b"WinNotch LAN v1", &transcript)
+        .map_err(|_| NearbyError::BadKey)?;
+    let sas = compute_sas(&transcript);
+    Ok((key, transcript, sas))
+}
+
+pub fn compute_sas(transcript: &[u8]) -> String {
+    let mut ctx = digest::Context::new(&digest::SHA256);
+    ctx.update(transcript);
+    ctx.update(b"Holm LAN SAS v1");
+    let hash = ctx.finish();
+    let bytes = hash.as_ref();
+    let code = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) % 1_000_000;
+    format!("{code:06}")
+}
+
+fn canonicalize_guid(raw: &str) -> Option<String> {
+    let trimmed = raw
+        .trim()
+        .strip_prefix('{')
+        .and_then(|s| s.strip_suffix('}'))
+        .unwrap_or_else(|| raw.trim());
+    if is_guid_d(trimmed) {
+        Some(trimmed.to_ascii_lowercase())
+    } else if is_guid_n(trimmed) {
+        let lower = trimmed.to_ascii_lowercase();
+        Some(format!(
+            "{}-{}-{}-{}-{}",
+            &lower[0..8],
+            &lower[8..12],
+            &lower[12..16],
+            &lower[16..20],
+            &lower[20..32]
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sharing::NoopSharingSystem;
+    use tokio::io::duplex;
+
+    fn pick_two_free_udp_ports() -> (u16, u16) {
+        let sa = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        let sb = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+        (sa.local_addr().unwrap().port(), sb.local_addr().unwrap().port())
+    }
+
+    #[tokio::test]
+    async fn agree_key_with_sas_matches_both_sides_and_rejects_bad_spki() {
+        let (mut a, mut b) = duplex(4096);
+        let h1 = tokio::spawn(async move { agree_key_with_sas(&mut a, true).await });
+        let h2 = tokio::spawn(async move { agree_key_with_sas(&mut b, false).await });
+        let (k1, sas1) = h1.await.unwrap().unwrap();
+        let (k2, sas2) = h2.await.unwrap().unwrap();
+        assert_eq!(*k1, *k2);
+        assert_eq!(sas1, sas2);
+        assert_eq!(sas1.len(), 6);
+        assert!(sas1.bytes().all(|c| c.is_ascii_digit()));
+
+        // Reject length < 32
+        let (mut bad_w, mut bad_r) = duplex(1024);
+        bad_w.write_all(&[0, 10]).await.unwrap();
+        assert!(matches!(
+            agree_key_with_sas(&mut bad_r, false).await,
+            Err(NearbyError::BadKey)
+        ));
+    }
+
+    #[tokio::test]
+    async fn udp_discovery_ip_pinning_bye_and_single_slot() {
+        let (port_a, port_b) = pick_two_free_udp_ports();
+        let target_a: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port_a));
+        let target_b: SocketAddr = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port_b));
+        let sys: Arc<dyn SharingSystem> = Arc::new(NoopSharingSystem);
+
+        let a = Arc::new(NearbyService::new(
+            "Alice",
+            port_a,
+            vec![target_b],
+            Arc::clone(&sys),
+        ));
+        let b = Arc::new(NearbyService::new(
+            "Bob",
+            port_b,
+            vec![target_a],
+            Arc::clone(&sys),
+        ));
+
+        a.start().unwrap();
+        b.start().unwrap();
+
+        let cancel = CancelToken::new();
+        for _ in 0..10 {
+            a.refresh(&cancel).await;
+            if !a.peers().is_empty() && !b.peers().is_empty() {
+                break;
+            }
+        }
+        assert!(a.peers().iter().any(|p| p.name == "Bob"));
+        assert!(b.peers().iter().any(|p| p.name == "Alice"));
+        assert!(!a.peers().iter().any(|p| p.id == a.id()));
+
+        // Inject a forged packet from 127.0.0.2 for Bob's id (both exact and uppercase) — must NOT overwrite active peer
+        let bob_id = b.id().to_string();
+        for spoof_id in [bob_id.clone(), bob_id.to_ascii_uppercase()] {
+            let forged_pkt = serde_json::to_vec(&Packet {
+                app: NearbyService::APP_NAME.to_string(),
+                v: 1,
+                t: "hello".to_string(),
+                id: spoof_id.clone(),
+                name: "EvilBob".to_string(),
+                port: 55555,
+            })
+            .unwrap();
+            // Also test direct packet validation & IP pinning via a second socket bound to 127.0.0.2
+            let spoof_sock = UdpSocket::bind("127.0.0.2:0").await.unwrap();
+            spoof_sock.send_to(&forged_pkt, target_a).await.unwrap();
+            let forged_bye = serde_json::to_vec(&Packet {
+                app: NearbyService::APP_NAME.to_string(),
+                v: 1,
+                t: "bye".to_string(),
+                id: spoof_id,
+                name: "Bob".to_string(),
+                port: 0,
+            })
+            .unwrap();
+            spoof_sock.send_to(&forged_bye, target_a).await.unwrap();
+        }
+        tokio::time::sleep(Duration::from_millis(80)).await;
+
+        let peers = a.peers();
+        let bob_peer = peers.iter().find(|p| p.id == bob_id).expect("Bob pinned");
+        assert_eq!(bob_peer.name, "Bob");
+        assert_eq!(bob_peer.endpoint.ip(), IpAddr::V4(Ipv4Addr::LOCALHOST));
+
+        // Connect over TCP and verify SAS matches on both sides
+        let received_sas = Arc::new(Mutex::new(None));
+        let rs_clone = Arc::clone(&received_sas);
+        let notify = Arc::new(tokio::sync::Notify::new());
+        let notify_cl = Arc::clone(&notify);
+        b.set_incoming(Some(Arc::new(move |ch, _ip| {
+            let rs = Arc::clone(&rs_clone);
+            let n = Arc::clone(&notify_cl);
+            Box::pin(async move {
+                *rs.lock().unwrap() = ch.verification_code().map(str::to_string);
+                ch.send(b"pong").await.unwrap();
+                n.notify_one();
+            })
+        })));
+
+        let ch_a = NearbyService::connect(bob_peer, &cancel).await.unwrap();
+        notify.notified().await;
+        assert_eq!(
+            ch_a.verification_code(),
+            received_sas.lock().unwrap().as_deref()
+        );
+        assert_eq!(ch_a.receive().await.unwrap(), b"pong");
+
+        b.stop();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(!a.peers().iter().any(|p| p.id == bob_id));
+        a.stop();
+    }
+}

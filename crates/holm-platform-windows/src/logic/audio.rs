@@ -13,6 +13,14 @@ pub const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT_LE: [u8; 16] = [
 const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
 const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 
+/// `PROPVARIANT` type tags read from `IPropertyStore::GetValue`.
+pub const VT_UI4: u16 = 19;
+pub const VT_LPWSTR: u16 = 31;
+pub const VT_CLSID: u16 = 72;
+
+/// Vtable slot index of `IPolicyConfig::SetDefaultEndpoint` (`3` `IUnknown` + `10` stub methods).
+pub const SET_DEFAULT_ENDPOINT_SLOT: usize = 13;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WaveFormatDesc {
     pub channels: u16,
@@ -122,6 +130,24 @@ pub fn fix_bgra_icon_alpha(bgra: &mut [u8]) {
     }
 }
 
+/// Parses `AUDIO_VOLUME_NOTIFICATION_DATA` (`0..16` `guidEventContext`, `16..20` `bMuted` `i32` != 0,
+/// `20..24` `fMasterVolume` `f32`), returning `None` if `< 24` bytes, `context == own_context`,
+/// or volume is non-finite.
+pub fn decode_volume_notification(bytes: &[u8], own_context: &[u8; 16]) -> Option<(f32, bool)> {
+    if bytes.len() < 24 {
+        return None;
+    }
+    if &bytes[0..16] == own_context {
+        return None;
+    }
+    let muted = i32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]) != 0;
+    let vol = f32::from_le_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if !vol.is_finite() {
+        return None;
+    }
+    Some((vol.clamp(0.0, 1.0), muted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -191,5 +217,51 @@ mod tests {
         let mut partial = vec![10, 20, 30, 0, 40, 50, 60, 128];
         fix_bgra_icon_alpha(&mut partial);
         assert_eq!(partial, vec![10, 20, 30, 0, 40, 50, 60, 128]);
+    }
+
+    #[test]
+    fn volume_notification_decoding_and_propvariant_constants() {
+        assert_eq!(VT_UI4, 19);
+        assert_eq!(VT_LPWSTR, 31);
+        assert_eq!(VT_CLSID, 72);
+        assert_eq!(SET_DEFAULT_ENDPOINT_SLOT, 13);
+
+        let own = [1u8; 16];
+        let other = [2u8; 16];
+
+        let make_notif = |ctx: &[u8; 16], muted: i32, vol: f32| -> Vec<u8> {
+            let mut buf = Vec::with_capacity(28);
+            buf.extend_from_slice(ctx);
+            buf.extend_from_slice(&muted.to_le_bytes());
+            buf.extend_from_slice(&vol.to_le_bytes());
+            buf.extend_from_slice(&0u32.to_le_bytes()); // nChannels tail
+            buf
+        };
+
+        assert_eq!(decode_volume_notification(&[0u8; 23], &own), None);
+        assert_eq!(
+            decode_volume_notification(&make_notif(&own, 0, 0.5), &own),
+            None
+        );
+        assert_eq!(
+            decode_volume_notification(&make_notif(&other, 1, 0.75), &own),
+            Some((0.75, true))
+        );
+        assert_eq!(
+            decode_volume_notification(&make_notif(&other, 0, 1.5), &own),
+            Some((1.0, false))
+        );
+        assert_eq!(
+            decode_volume_notification(&make_notif(&other, 0, -0.25), &own),
+            Some((0.0, false))
+        );
+        assert_eq!(
+            decode_volume_notification(&make_notif(&other, 0, f32::NAN), &own),
+            None
+        );
+        assert_eq!(
+            decode_volume_notification(&make_notif(&other, 0, f32::INFINITY), &own),
+            None
+        );
     }
 }

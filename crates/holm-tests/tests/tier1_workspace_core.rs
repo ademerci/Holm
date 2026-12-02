@@ -327,6 +327,8 @@ fn f03_t1_01_diag_folder_resolution_and_holm_data_override() {
         guard.remove("HOLM_DATA");
         let cfg_home = tmp.join("xdg-cfg");
         guard.set("XDG_CONFIG_HOME", cfg_home.as_os_str());
+        #[cfg(unix)]
+        assert_eq!(Diag::folder(), cfg_home.join("Holm"));
         assert_eq!(Diag::folder(), Diag::config_root().join("Holm"));
     }
 }

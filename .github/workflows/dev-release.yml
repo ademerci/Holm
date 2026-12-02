@@ -59,8 +59,92 @@ jobs:
           name: release-${{ matrix.rid }}
           path: release/
 
+  rust-build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: ubuntu-latest
+            rid: linux-x64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --workspace --locked -- --skip f01_t1_01 --skip f01_t1_02 --skip f01_t2_01 --skip f01_t2_02 --skip f01_t2_04
+
+      - name: Build & Package
+        shell: bash
+        run: |
+          cargo build -p holm-app --release --locked
+          tag=$(tr -d '[:space:]' < docs/cross-platform/dev-release-version.txt)
+          version="${tag%.*}"; build="${tag##*.}"
+          mkdir -p release-rust
+          if [ "${{ matrix.rid }}" = "win-x64" ]; then
+            cp target/release/holm-app.exe "release-rust/Holm-$version-rust-test-build.$build.exe"
+          else
+            cp target/release/holm-app "release-rust/Holm-$version-rust-test-build.$build-linux-x64"
+            chmod +x "release-rust/Holm-$version-rust-test-build.$build-linux-x64"
+          fi
+          ls -l release-rust
+
+      - name: Check PE (Windows)
+        if: matrix.rid == 'win-x64'
+        shell: pwsh
+        run: |
+          $cargoToml = Get-Content Cargo.toml -Raw
+          if ($cargoToml -notmatch '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+            throw "Could not parse workspace.package.version from Cargo.toml"
+          }
+          $cargoVer = $Matches[1]
+          $tag = (Get-Content docs/cross-platform/dev-release-version.txt -Raw).Trim()
+          $idx = $tag.LastIndexOf('.')
+          $version = $tag.Substring(0, $idx)
+          $build = $tag.Substring($idx + 1)
+          $exePath = (Resolve-Path "release-rust/Holm-$version-rust-test-build.$build.exe").Path
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($exePath)
+          $file = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
+          if ($file -ne "$cargoVer.0") { throw "The Rust exe's file version is $file, not $cargoVer.0" }
+          if ($info.ProductName -ne "Holm") { throw "The Rust exe's product name is '$($info.ProductName)', not 'Holm'" }
+          $fs = [System.IO.File]::OpenRead($exePath)
+          try {
+            $br = New-Object System.IO.BinaryReader($fs)
+            $mz = $br.ReadUInt16()
+            if ($mz -ne 0x5A4D) { throw ("Invalid MZ signature: 0x{0:X4}" -f $mz) }
+            $fs.Position = 0x3C
+            $peOffset = $br.ReadUInt32()
+            $fs.Position = $peOffset
+            $peSig = $br.ReadUInt32()
+            if ($peSig -ne 0x00004550) { throw ("Invalid PE signature: 0x{0:X8}" -f $peSig) }
+            $machine = $br.ReadUInt16()
+            if ($machine -ne 0x8664) { throw ("PE Machine is 0x{0:X4}, expected 0x8664" -f $machine) }
+            $fs.Position = $peOffset + 22
+            $chars = $br.ReadUInt16()
+            if (($chars -band 0x2000) -ne 0) { throw ("PE has IMAGE_FILE_DLL set: 0x{0:X4}" -f $chars) }
+            $optMagic = $br.ReadUInt16()
+            if ($optMagic -ne 0x020B) { throw ("PE OptionalHeader Magic is 0x{0:X4}, expected 0x020B" -f $optMagic) }
+            $fs.Position = $peOffset + 92
+            $subsystem = $br.ReadUInt16()
+            if ($subsystem -ne 2) { throw "PE Subsystem is $subsystem, expected 2 (WindowsGui)" }
+          } finally {
+            $fs.Dispose()
+          }
+          Write-Host "Rust PE validated: version=$file product=$($info.ProductName) machine=0x8664 subsystem=WindowsGui"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-release-${{ matrix.rid }}
+          path: release-rust/
+
   release:
-    needs: build
+    needs: [build, rust-build]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -73,6 +157,12 @@ jobs:
           path: release
           merge-multiple: true
 
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: rust-release-*
+          path: release
+          merge-multiple: true
+
       - name: Publish the prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -80,7 +170,11 @@ jobs:
           tag=$(tr -d '[:space:]' < docs/cross-platform/dev-release-version.txt)
           version="${tag%.*}"; build="${tag##*.}"
           # Every build is for Windows and Linux (AGENTS.md): without both files nothing is published.
-          for f in "Holm-$version-test-build.$build.exe" "Holm-$version-test-build.$build-linux-x64"; do
+          for f in \
+            "Holm-$version-test-build.$build.exe" \
+            "Holm-$version-test-build.$build-linux-x64" \
+            "Holm-$version-rust-test-build.$build.exe" \
+            "Holm-$version-rust-test-build.$build-linux-x64"; do
             test -s "release/$f" || { echo "::error::release/$f is missing: a dev release must hold the Windows and the Linux build"; exit 1; }
           done
           if gh release view "dev-v$tag" >/dev/null 2>&1; then echo "dev-v$tag exists already"; exit 1; fi

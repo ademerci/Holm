@@ -251,7 +251,7 @@ pub fn display_name() -> String {
             let mut buf = vec![0u16; 256];
             let mut size = buf.len() as u32;
             let ok = unsafe { GetUserNameExW(NameDisplay, buf.as_mut_ptr(), &mut size) };
-            let mut name = if ok != 0 && size > 0 {
+            let mut name = if ok && size > 0 {
                 from_wide_nul(&buf[..(size as usize).min(buf.len())])
                     .trim()
                     .to_string()

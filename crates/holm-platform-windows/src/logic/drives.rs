@@ -63,6 +63,30 @@ pub fn to_removable_drive(drive: &UsbDrive) -> RemovableDrive {
     }
 }
 
+pub fn normalize_volume_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        "USB drive".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+/// Skips legacy floppy letters `A:` and `B:` when scanning removable drives (`UsbDrives.Present`).
+pub const fn is_scannable_drive_letter(letter: char) -> bool {
+    let upper = letter.to_ascii_uppercase();
+    upper > 'B' && upper.is_ascii_uppercase()
+}
+
+/// Parses a single ASCII drive letter id (e.g. `"E"` or `"e"` -> `Some('E')`).
+pub fn parse_eject_id(id: &str) -> Option<char> {
+    let mut chars = id.chars();
+    match (chars.next(), chars.next()) {
+        (Some(ch), None) if ch.is_ascii_alphabetic() => Some(ch.to_ascii_uppercase()),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +134,21 @@ mod tests {
         assert_eq!(rem.id, "E");
         assert_eq!(rem.name, "Backup (E:)");
         assert_eq!(rem.root, "E:\\");
+
+        assert_eq!(normalize_volume_label("  MyUSB  "), "MyUSB");
+        assert_eq!(normalize_volume_label("   "), "USB drive");
+        assert_eq!(normalize_volume_label(""), "USB drive");
+
+        assert!(!is_scannable_drive_letter('A'));
+        assert!(!is_scannable_drive_letter('b'));
+        assert!(is_scannable_drive_letter('C'));
+        assert!(is_scannable_drive_letter('z'));
+        assert!(!is_scannable_drive_letter('1'));
+
+        assert_eq!(parse_eject_id("E"), Some('E'));
+        assert_eq!(parse_eject_id("e"), Some('E'));
+        assert_eq!(parse_eject_id("E:"), None);
+        assert_eq!(parse_eject_id(""), None);
+        assert_eq!(parse_eject_id("1"), None);
     }
 }

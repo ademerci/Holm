@@ -14,7 +14,10 @@ use crate::adapters::{
 };
 use crate::display_list::DisplayList;
 use crate::renderer::{ActiveRenderer, CpuRenderer, RenderBackend, RenderError, TextureStore};
-use crate::scene::Scene;
+use crate::scene::{
+    ClipboardBridge, CursorKind, KeyCode, KeyDispatchResult, Modifiers, NodeId, PointerButton,
+    Scene,
+};
 use crate::text::TextEngine;
 
 pub const BASE_WIDTH: f64 = 560.0;
@@ -581,5 +584,244 @@ impl UiEngine {
             height,
             scale,
         )
+    }
+
+    #[inline]
+    pub fn scene(&self, role: SurfaceRole) -> Option<&Scene> {
+        self.surfaces.get(&role).map(|s| &s.scene)
+    }
+
+    #[inline]
+    pub fn scene_mut(&mut self, role: SurfaceRole) -> Option<&mut Scene> {
+        self.surfaces.get_mut(&role).map(|s| &mut s.scene)
+    }
+
+    pub fn dispatch_pointer_move(&mut self, role: SurfaceRole, x: f32, y: f32) -> Option<NodeId> {
+        self.surfaces
+            .get_mut(&role)?
+            .scene
+            .dispatch_pointer_move(x, y)
+    }
+
+    pub fn dispatch_pointer_down(
+        &mut self,
+        role: SurfaceRole,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Option<NodeId> {
+        self.surfaces
+            .get_mut(&role)?
+            .scene
+            .dispatch_pointer_down(x, y, button)
+    }
+
+    pub fn dispatch_pointer_up(
+        &mut self,
+        role: SurfaceRole,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+    ) -> Option<NodeId> {
+        self.surfaces
+            .get_mut(&role)?
+            .scene
+            .dispatch_pointer_up(x, y, button)
+    }
+
+    pub fn dispatch_wheel(
+        &mut self,
+        role: SurfaceRole,
+        x: f32,
+        y: f32,
+        dx: f32,
+        dy: f32,
+    ) -> bool {
+        self.surfaces
+            .get_mut(&role)
+            .is_some_and(|s| s.scene.dispatch_wheel(x, y, dx, dy))
+    }
+
+    pub fn dispatch_key_down(
+        &mut self,
+        role: SurfaceRole,
+        key: KeyCode,
+        modifiers: Modifiers,
+        clipboard: &mut dyn ClipboardBridge,
+    ) -> KeyDispatchResult {
+        self.surfaces
+            .get_mut(&role)
+            .map(|s| s.scene.dispatch_key_down(key, modifiers, clipboard))
+            .unwrap_or_default()
+    }
+
+    pub fn dispatch_text_input(&mut self, role: SurfaceRole, text: &str) -> bool {
+        self.surfaces
+            .get_mut(&role)
+            .is_some_and(|s| s.scene.dispatch_text_input(text))
+    }
+
+    pub fn resolve_cursor(&self, role: SurfaceRole, x: f32, y: f32) -> CursorKind {
+        self.surfaces
+            .get(&role)
+            .map(|s| s.scene.resolve_cursor(x, y))
+            .unwrap_or_default()
+    }
+
+    pub fn set_focus(&mut self, role: SurfaceRole, node: Option<NodeId>) -> bool {
+        self.surfaces
+            .get_mut(&role)
+            .is_some_and(|s| s.scene.set_focus(node))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scene::{NoClipboardBridge, NodeKind, ScrollData, TextInputState};
+    use taffy::prelude::*;
+
+    #[test]
+    fn ui_engine_scene_and_input_forwarding_wrappers() {
+        let mut engine = UiEngine::new_headless(RenderBackend::ForceCpu);
+
+        // Missing surface returns None/false/default cleanly.
+        assert!(engine.scene(SurfaceRole::OverlayNotch).is_none());
+        assert!(engine.scene_mut(SurfaceRole::OverlayNotch).is_none());
+        assert_eq!(
+            engine.resolve_cursor(SurfaceRole::OverlayNotch, 10.0, 10.0),
+            CursorKind::Default
+        );
+        assert!(!engine.dispatch_wheel(SurfaceRole::OverlayNotch, 10.0, 10.0, 0.0, 12.0));
+        assert!(!engine.dispatch_text_input(SurfaceRole::OverlayNotch, "abc"));
+        assert!(!engine.set_focus(SurfaceRole::OverlayNotch, None));
+        let mut clip = NoClipboardBridge;
+        assert_eq!(
+            engine.dispatch_key_down(
+                SurfaceRole::OverlayNotch,
+                KeyCode::Enter,
+                Modifiers::empty(),
+                &mut clip
+            ),
+            KeyDispatchResult::default()
+        );
+
+        engine.attach_headless_surface(SurfaceRole::HubWindow, 300, 200, 1.0);
+        let (scroll_id, input_id, btn_id) = {
+            let scene = engine.scene_mut(SurfaceRole::HubWindow).expect("attached");
+            scene.set_style(
+                scene.root,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: length(200.0),
+                    },
+                    flex_direction: FlexDirection::Column,
+                    ..Default::default()
+                },
+            );
+            let scroll = scene.add_node(
+                scene.root,
+                Style {
+                    size: Size {
+                        width: length(300.0),
+                        height: length(100.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::ScrollView(ScrollData {
+                    offset_x: 0.0,
+                    offset_y: 0.0,
+                    content_width: 300.0,
+                    content_height: 300.0,
+                }),
+            );
+            let input = scene.add_node(
+                scene.root,
+                Style {
+                    size: Size {
+                        width: length(200.0),
+                        height: length(40.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::TextInput(TextInputState::default()),
+            );
+            let btn = scene.add_node(
+                scene.root,
+                Style {
+                    size: Size {
+                        width: length(100.0),
+                        height: length(40.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            scene.nodes.get_mut(btn).unwrap().cursor = CursorKind::Pointer;
+            (scroll, input, btn)
+        };
+        engine.render_surface(SurfaceRole::HubWindow).unwrap();
+
+        assert_eq!(
+            engine.resolve_cursor(SurfaceRole::HubWindow, 20.0, 150.0),
+            CursorKind::Pointer
+        );
+        assert_eq!(
+            engine.resolve_cursor(SurfaceRole::HubWindow, 20.0, 110.0),
+            CursorKind::Text
+        );
+        assert_eq!(
+            engine.dispatch_pointer_move(SurfaceRole::HubWindow, 20.0, 150.0),
+            Some(btn_id)
+        );
+        assert_eq!(
+            engine.dispatch_pointer_down(
+                SurfaceRole::HubWindow,
+                20.0,
+                150.0,
+                PointerButton::Left
+            ),
+            Some(btn_id)
+        );
+        assert_eq!(
+            engine.dispatch_pointer_up(SurfaceRole::HubWindow, 20.0, 150.0, PointerButton::Left),
+            Some(btn_id)
+        );
+        assert!(engine.dispatch_wheel(SurfaceRole::HubWindow, 20.0, 20.0, 0.0, 24.0));
+        if let Some(NodeKind::ScrollView(sv)) = engine
+            .scene(SurfaceRole::HubWindow)
+            .and_then(|s| s.nodes.get(scroll_id))
+            .map(|n| &n.kind)
+        {
+            assert!(sv.offset_y > 0.0);
+        } else {
+            panic!("expected ScrollView");
+        }
+
+        assert!(engine.set_focus(SurfaceRole::HubWindow, Some(input_id)));
+        assert!(engine.dispatch_text_input(SurfaceRole::HubWindow, "holm"));
+        let res = engine.dispatch_key_down(
+            SurfaceRole::HubWindow,
+            KeyCode::Backspace,
+            Modifiers::empty(),
+            &mut clip,
+        );
+        assert!(res.handled);
+        assert!(res.text_changed);
+        if let Some(NodeKind::TextInput(ti)) = engine
+            .scene(SurfaceRole::HubWindow)
+            .and_then(|s| s.nodes.get(input_id))
+            .map(|n| &n.kind)
+        {
+            assert_eq!(ti.text, "hol");
+        } else {
+            panic!("expected TextInput");
+        }
     }
 }

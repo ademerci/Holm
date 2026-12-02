@@ -6,7 +6,12 @@
 //! `Windows.Media.Ocr`, `Windows.Graphics.Imaging`, `Windows.Storage`,
 //! `Windows.UI.Notifications.Management`, `Windows.Networking.Connectivity`).
 
-#![allow(non_snake_case, non_camel_case_types, dead_code, clippy::upper_case_acronyms)]
+#![allow(
+    non_snake_case,
+    non_camel_case_types,
+    dead_code,
+    clippy::upper_case_acronyms
+)]
 
 use std::ffi::c_void;
 use std::marker::PhantomData;
@@ -38,7 +43,8 @@ impl TypeKind for DateTime {
     type TypeKind = windows_core::CopyType;
 }
 impl RuntimeType for DateTime {
-    const SIGNATURE: ConstBuffer = ConstBuffer::from_slice(b"struct(Windows.Foundation.DateTime;i8)");
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::from_slice(b"struct(Windows.Foundation.DateTime;i8)");
 }
 
 #[repr(C)]
@@ -50,7 +56,8 @@ impl TypeKind for TimeSpan {
     type TypeKind = windows_core::CopyType;
 }
 impl RuntimeType for TimeSpan {
-    const SIGNATURE: ConstBuffer = ConstBuffer::from_slice(b"struct(Windows.Foundation.TimeSpan;i8)");
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::from_slice(b"struct(Windows.Foundation.TimeSpan;i8)");
 }
 
 #[repr(C)]
@@ -80,10 +87,15 @@ impl TypeKind for AsyncStatus {
     type TypeKind = windows_core::CopyType;
 }
 impl RuntimeType for AsyncStatus {
-    const SIGNATURE: ConstBuffer = ConstBuffer::from_slice(b"enum(Windows.Foundation.AsyncStatus;i4)");
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::from_slice(b"enum(Windows.Foundation.AsyncStatus;i4)");
 }
 
-define_interface!(IClosable, IClosable_Vtbl, 0x30d5a829_7fa4_4026_83bb_d75bae4ea99e);
+define_interface!(
+    IClosable,
+    IClosable_Vtbl,
+    0x30d5a829_7fa4_4026_83bb_d75bae4ea99e
+);
 interface_hierarchy!(IClosable, IUnknown, IInspectable);
 #[repr(C)]
 pub struct IClosable_Vtbl {
@@ -99,7 +111,11 @@ impl RuntimeType for IClosable {
     const SIGNATURE: ConstBuffer = ConstBuffer::for_interface::<Self>();
 }
 
-define_interface!(IAsyncInfo, IAsyncInfo_Vtbl, 0x00000036_0000_0000_c000_000000000046);
+define_interface!(
+    IAsyncInfo,
+    IAsyncInfo_Vtbl,
+    0x00000036_0000_0000_c000_000000000046
+);
 interface_hierarchy!(IAsyncInfo, IUnknown, IInspectable);
 #[repr(C)]
 pub struct IAsyncInfo_Vtbl {
@@ -136,6 +152,12 @@ impl Waiter {
             Ok((Self(handle), WaiterSignaler(handle)))
         }
     }
+
+    fn wait(&self) {
+        unsafe {
+            WaitForSingleObject(self.0, INFINITE);
+        }
+    }
 }
 impl WaiterSignaler {
     unsafe fn signal(&self) {
@@ -147,7 +169,6 @@ impl WaiterSignaler {
 impl Drop for Waiter {
     fn drop(&mut self) {
         unsafe {
-            WaitForSingleObject(self.0, INFINITE);
             CloseHandle(self.0);
         }
     }
@@ -202,10 +223,7 @@ impl<F: Fn(Ref<'_, IAsyncAction>, AsyncStatus) -> Result<()> + Send + 'static>
                 &mut (*this).vtable as *mut _ as _
             } else if *iid == IMarshal::IID {
                 (*this).count.add_ref();
-                return marshaler(
-                    &mut (*this).vtable as *mut _ as *mut c_void,
-                    interface,
-                );
+                return marshaler(IUnknown::from_raw(this.cast()), interface);
             } else {
                 ptr::null_mut()
             };
@@ -254,7 +272,11 @@ impl AsyncActionCompletedHandler {
     }
 }
 
-define_interface!(IAsyncAction, IAsyncAction_Vtbl, 0x5a648006_843a_4da9_865b_9d26e5dfad7b);
+define_interface!(
+    IAsyncAction,
+    IAsyncAction_Vtbl,
+    0x5a648006_843a_4da9_865b_9d26e5dfad7b
+);
 interface_hierarchy!(IAsyncAction, IUnknown, IInspectable);
 required_hierarchy!(IAsyncAction, IAsyncInfo);
 impl RuntimeType for IAsyncAction {
@@ -283,11 +305,12 @@ impl IAsyncAction {
     }
     pub fn get(&self) -> Result<()> {
         if self.Status()? == AsyncStatus::Started {
-            let (_waiter, signaler) = Waiter::new()?;
+            let (waiter, signaler) = Waiter::new()?;
             self.SetCompleted(&AsyncActionCompletedHandler::new(move |_, _| {
                 unsafe { signaler.signal() };
                 Ok(())
             }))?;
+            waiter.wait();
         }
         self.GetResults()
     }
@@ -357,10 +380,7 @@ impl<
                 &mut (*this).vtable as *mut _ as _
             } else if *iid == IMarshal::IID {
                 (*this).count.add_ref();
-                return marshaler(
-                    &mut (*this).vtable as *mut _ as *mut c_void,
-                    interface,
-                );
+                return marshaler(IUnknown::from_raw(this.cast()), interface);
             } else {
                 ptr::null_mut()
             };
@@ -469,11 +489,14 @@ impl<TResult: RuntimeType + 'static> IAsyncOperation<TResult> {
     }
     pub fn get(&self) -> Result<TResult> {
         if self.Status()? == AsyncStatus::Started {
-            let (_waiter, signaler) = Waiter::new()?;
-            self.SetCompleted(&AsyncOperationCompletedHandler::<TResult>::new(move |_, _| {
-                unsafe { signaler.signal() };
-                Ok(())
-            }))?;
+            let (waiter, signaler) = Waiter::new()?;
+            self.SetCompleted(&AsyncOperationCompletedHandler::<TResult>::new(
+                move |_, _| {
+                    unsafe { signaler.signal() };
+                    Ok(())
+                },
+            ))?;
+            waiter.wait();
         }
         self.GetResults()
     }
@@ -554,10 +577,7 @@ impl<
                 &mut (*this).vtable as *mut _ as _
             } else if *iid == IMarshal::IID {
                 (*this).count.add_ref();
-                return marshaler(
-                    &mut (*this).vtable as *mut _ as *mut c_void,
-                    interface,
-                );
+                return marshaler(IUnknown::from_raw(this.cast()), interface);
             } else {
                 ptr::null_mut()
             };
@@ -634,7 +654,8 @@ pub struct IVectorView_Vtbl<T: RuntimeType + 'static> {
     pub GetAt: unsafe extern "system" fn(*mut c_void, u32, *mut AbiType<T>) -> HRESULT,
     pub Size: unsafe extern "system" fn(*mut c_void, *mut u32) -> HRESULT,
     pub IndexOf: unsafe extern "system" fn(*mut c_void, AbiType<T>, *mut u32, *mut bool) -> HRESULT,
-    pub GetMany: unsafe extern "system" fn(*mut c_void, u32, u32, *mut AbiType<T>, *mut u32) -> HRESULT,
+    pub GetMany:
+        unsafe extern "system" fn(*mut c_void, u32, u32, *mut AbiType<T>, *mut u32) -> HRESULT,
     pub T: PhantomData<T>,
 }
 impl<T: RuntimeType + 'static> IVectorView<T> {
@@ -703,7 +724,11 @@ impl FileAccessMode {
     pub const Read: Self = Self(0);
 }
 
-define_interface!(IBuffer, IBuffer_Vtbl, 0x905a0fe0_bc53_11df_8c49_001e4fc686da);
+define_interface!(
+    IBuffer,
+    IBuffer_Vtbl,
+    0x905a0fe0_bc53_11df_8c49_001e4fc686da
+);
 interface_hierarchy!(IBuffer, IUnknown, IInspectable);
 impl RuntimeType for IBuffer {
     const SIGNATURE: ConstBuffer = ConstBuffer::for_interface::<Self>();
@@ -724,7 +749,11 @@ impl IBuffer {
     }
 }
 
-define_interface!(IBufferByteAccess, IBufferByteAccess_Vtbl, 0x905a0fef_bc53_11df_8c49_001e4fc686da);
+define_interface!(
+    IBufferByteAccess,
+    IBufferByteAccess_Vtbl,
+    0x905a0fef_bc53_11df_8c49_001e4fc686da
+);
 interface_hierarchy!(IBufferByteAccess, IUnknown);
 #[repr(C)]
 pub struct IBufferByteAccess_Vtbl {
@@ -740,7 +769,11 @@ impl IBufferByteAccess {
     }
 }
 
-define_interface!(IBufferFactory, IBufferFactory_Vtbl, 0x71af914d_c10f_484b_bc50_14bc623b3a27);
+define_interface!(
+    IBufferFactory,
+    IBufferFactory_Vtbl,
+    0x71af914d_c10f_484b_bc50_14bc623b3a27
+);
 #[repr(C)]
 pub struct IBufferFactory_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -772,7 +805,11 @@ impl Buffer {
     }
 }
 
-define_interface!(IInputStream, IInputStream_Vtbl, 0x905a0fe2_bc53_11df_8c49_001e4fc686da);
+define_interface!(
+    IInputStream,
+    IInputStream_Vtbl,
+    0x905a0fe2_bc53_11df_8c49_001e4fc686da
+);
 interface_hierarchy!(IInputStream, IUnknown, IInspectable);
 required_hierarchy!(IInputStream, IClosable);
 impl RuntimeType for IInputStream {
@@ -810,7 +847,11 @@ impl IInputStream {
     }
 }
 
-define_interface!(IRandomAccessStream, IRandomAccessStream_Vtbl, 0x905a0fe1_bc53_11df_8c49_001e4fc686da);
+define_interface!(
+    IRandomAccessStream,
+    IRandomAccessStream_Vtbl,
+    0x905a0fe1_bc53_11df_8c49_001e4fc686da
+);
 interface_hierarchy!(IRandomAccessStream, IUnknown, IInspectable);
 required_hierarchy!(IRandomAccessStream, IClosable, IInputStream);
 impl RuntimeType for IRandomAccessStream {
@@ -1001,7 +1042,7 @@ macro_rules! winrt_event_args {
 define_interface!(
     ICurrentSessionChangedEventArgs,
     ICurrentSessionChangedEventArgs_Vtbl,
-    0xf9d821f2_420a_5f7f_9725_a6321899a26d
+    0x6969cb39_0bfa_5fe0_8d73_09cc5e5408e1
 );
 #[repr(C)]
 pub struct ICurrentSessionChangedEventArgs_Vtbl {
@@ -1019,13 +1060,14 @@ impl RuntimeName for CurrentSessionChangedEventArgs {
     const NAME: &'static str = "Windows.Media.Control.CurrentSessionChangedEventArgs";
 }
 impl RuntimeType for CurrentSessionChangedEventArgs {
-    const SIGNATURE: ConstBuffer = ConstBuffer::for_class::<Self, ICurrentSessionChangedEventArgs>();
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::for_class::<Self, ICurrentSessionChangedEventArgs>();
 }
 
 define_interface!(
     ISessionsChangedEventArgs,
     ISessionsChangedEventArgs_Vtbl,
-    0x039b69ba_e468_519a_9a3c_a01d07a6061d
+    0xbbf0cd32_42c4_5a58_b317_f34bbfbd26e0
 );
 #[repr(C)]
 pub struct ISessionsChangedEventArgs_Vtbl {
@@ -1049,7 +1091,7 @@ impl RuntimeType for SessionsChangedEventArgs {
 define_interface!(
     IMediaPropertiesChangedEventArgs,
     IMediaPropertiesChangedEventArgs_Vtbl,
-    0x7d3741cb_adf0_5cef_91ba_2f6188812d78
+    0x7d3741cb_adf0_5cef_91ba_cfabcdd77678
 );
 #[repr(C)]
 pub struct IMediaPropertiesChangedEventArgs_Vtbl {
@@ -1067,7 +1109,8 @@ impl RuntimeName for MediaPropertiesChangedEventArgs {
     const NAME: &'static str = "Windows.Media.Control.MediaPropertiesChangedEventArgs";
 }
 impl RuntimeType for MediaPropertiesChangedEventArgs {
-    const SIGNATURE: ConstBuffer = ConstBuffer::for_class::<Self, IMediaPropertiesChangedEventArgs>();
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::for_class::<Self, IMediaPropertiesChangedEventArgs>();
 }
 
 define_interface!(
@@ -1097,7 +1140,7 @@ impl RuntimeType for PlaybackInfoChangedEventArgs {
 define_interface!(
     ITimelinePropertiesChangedEventArgs,
     ITimelinePropertiesChangedEventArgs_Vtbl,
-    0x29033a2f_c923_5a77_bcaf_055ff4159c87
+    0x29033a2f_c923_5a77_bcaf_055ff415ad32
 );
 #[repr(C)]
 pub struct ITimelinePropertiesChangedEventArgs_Vtbl {
@@ -1155,10 +1198,8 @@ impl RuntimeName for GlobalSystemMediaTransportControlsSessionMediaProperties {
         "Windows.Media.Control.GlobalSystemMediaTransportControlsSessionMediaProperties";
 }
 impl RuntimeType for GlobalSystemMediaTransportControlsSessionMediaProperties {
-    const SIGNATURE: ConstBuffer = ConstBuffer::for_class::<
-        Self,
-        IGlobalSystemMediaTransportControlsSessionMediaProperties,
-    >();
+    const SIGNATURE: ConstBuffer =
+        ConstBuffer::for_class::<Self, IGlobalSystemMediaTransportControlsSessionMediaProperties>();
 }
 unsafe impl Send for GlobalSystemMediaTransportControlsSessionMediaProperties {}
 unsafe impl Sync for GlobalSystemMediaTransportControlsSessionMediaProperties {}
@@ -1477,8 +1518,7 @@ unsafe impl Interface for GlobalSystemMediaTransportControlsSession {
     const IID: GUID = IGlobalSystemMediaTransportControlsSession::IID;
 }
 impl RuntimeName for GlobalSystemMediaTransportControlsSession {
-    const NAME: &'static str =
-        "Windows.Media.Control.GlobalSystemMediaTransportControlsSession";
+    const NAME: &'static str = "Windows.Media.Control.GlobalSystemMediaTransportControlsSession";
 }
 impl RuntimeType for GlobalSystemMediaTransportControlsSession {
     const SIGNATURE: ConstBuffer =
@@ -1725,9 +1765,7 @@ impl GlobalSystemMediaTransportControlsSessionManager {
                 .and_then(|| Type::from_abi(r))
         }
     }
-    pub fn GetSessions(
-        &self,
-    ) -> Result<IVectorView<GlobalSystemMediaTransportControlsSession>> {
+    pub fn GetSessions(&self) -> Result<IVectorView<GlobalSystemMediaTransportControlsSession>> {
         unsafe {
             let mut r = ptr::null_mut();
             (Interface::vtable(self).GetSessions)(Interface::as_raw(self), &mut r)
@@ -1764,6 +1802,17 @@ impl GlobalSystemMediaTransportControlsSessionManager {
             .map(|| r)
         }
     }
+    pub fn RemoveCurrentSessionChanged(&self, token: i64) -> Result<()> {
+        unsafe {
+            (Interface::vtable(self).RemoveCurrentSessionChanged)(Interface::as_raw(self), token)
+                .ok()
+        }
+    }
+    pub fn RemoveSessionsChanged(&self, token: i64) -> Result<()> {
+        unsafe {
+            (Interface::vtable(self).RemoveSessionsChanged)(Interface::as_raw(self), token).ok()
+        }
+    }
 }
 
 // ============================================================================
@@ -1778,7 +1827,11 @@ pub struct BasicGeoposition {
     pub Altitude: f64,
 }
 
-define_interface!(IGeopoint, IGeopoint_Vtbl, 0x6bfa00eb_e56e_49bb_9caf_cbaa78a8bcef);
+define_interface!(
+    IGeopoint,
+    IGeopoint_Vtbl,
+    0x6bfa00eb_e56e_49bb_9caf_cbaa78a8bcef
+);
 #[repr(C)]
 pub struct IGeopoint_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -1801,7 +1854,11 @@ impl Geopoint {
     }
 }
 
-define_interface!(IGeocoordinate, IGeocoordinate_Vtbl, 0xee21a3aa_976a_4c70_803d_083ea55bcbc4);
+define_interface!(
+    IGeocoordinate,
+    IGeocoordinate_Vtbl,
+    0xee21a3aa_976a_4c70_803d_083ea55bcbc4
+);
 #[repr(C)]
 pub struct IGeocoordinate_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -1843,7 +1900,11 @@ impl Geocoordinate {
     }
 }
 
-define_interface!(IGeoposition, IGeoposition_Vtbl, 0xc18d0454_7d41_4ff7_a957_9dffb4ef7f5b);
+define_interface!(
+    IGeoposition,
+    IGeoposition_Vtbl,
+    0xc18d0454_7d41_4ff7_a957_9dffb4ef7f5b
+);
 #[repr(C)]
 pub struct IGeoposition_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -1874,7 +1935,11 @@ impl Geoposition {
     }
 }
 
-define_interface!(IGeolocator, IGeolocator_Vtbl, 0xa9c3bf62_4524_4989_8aa9_de019d2e551f);
+define_interface!(
+    IGeolocator,
+    IGeolocator_Vtbl,
+    0xa9c3bf62_4524_4989_8aa9_de019d2e551f
+);
 #[repr(C)]
 pub struct IGeolocator_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -1893,7 +1958,11 @@ pub struct IGeolocator_Vtbl {
     pub StatusChanged: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut i64) -> HRESULT,
     pub RemoveStatusChanged: unsafe extern "system" fn(*mut c_void, i64) -> HRESULT,
 }
-define_interface!(IGeolocator2, IGeolocator2_Vtbl, 0xd1b42e6d_8891_43b4_ad36_27c6fe9a97b1);
+define_interface!(
+    IGeolocator2,
+    IGeolocator2_Vtbl,
+    0xd1b42e6d_8891_43b4_ad36_27c6fe9a97b1
+);
 #[repr(C)]
 pub struct IGeolocator2_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -1907,7 +1976,8 @@ define_interface!(
 #[repr(C)]
 pub struct IGeolocatorWithScalarAccuracy_Vtbl {
     pub base__: IInspectable_Vtbl,
-    pub DesiredAccuracyInMeters: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    pub DesiredAccuracyInMeters:
+        unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     pub SetDesiredAccuracyInMeters: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
 }
 #[repr(transparent)]
@@ -1933,12 +2003,12 @@ impl Geolocator {
                 .ok()
         }
     }
-    pub fn SetDesiredAccuracyInMeters_raw(&self, boxed_u32: *mut c_void) -> Result<()> {
+    pub fn SetDesiredAccuracyInMeters(&self, value: &IReference<u32>) -> Result<()> {
         let gs: IGeolocatorWithScalarAccuracy = Interface::cast(self)?;
         unsafe {
             (Interface::vtable(&gs).SetDesiredAccuracyInMeters)(
                 Interface::as_raw(&gs),
-                boxed_u32,
+                Interface::as_raw(value),
             )
             .ok()
         }
@@ -2035,7 +2105,11 @@ pub struct IRadio_Vtbl {
     pub Name: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     pub Kind: unsafe extern "system" fn(*mut c_void, *mut RadioKind) -> HRESULT,
 }
-define_interface!(IRadioStatics, IRadioStatics_Vtbl, 0x5fb6a12e_67cb_46ae_aae9_65919f86eff4);
+define_interface!(
+    IRadioStatics,
+    IRadioStatics_Vtbl,
+    0x5fb6a12e_67cb_46ae_aae9_65919f86eff4
+);
 #[repr(C)]
 pub struct IRadioStatics_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2134,7 +2208,11 @@ impl ColorManagementMode {
     pub const DoNotColorManage: Self = Self(0);
 }
 
-define_interface!(IStorageFile, IStorageFile_Vtbl, 0xfa3f6186_4214_428c_a64c_14c9ac7315ea);
+define_interface!(
+    IStorageFile,
+    IStorageFile_Vtbl,
+    0xfa3f6186_4214_428c_a64c_14c9ac7315ea
+);
 #[repr(C)]
 pub struct IStorageFile_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2181,10 +2259,7 @@ impl StorageFile {
             .and_then(|| Type::from_abi(r))
         })
     }
-    pub fn OpenAsync(
-        &self,
-        mode: FileAccessMode,
-    ) -> Result<IAsyncOperation<IRandomAccessStream>> {
+    pub fn OpenAsync(&self, mode: FileAccessMode) -> Result<IAsyncOperation<IRandomAccessStream>> {
         unsafe {
             let mut r = ptr::null_mut();
             (Interface::vtable(self).OpenAsync)(Interface::as_raw(self), mode, &mut r)
@@ -2257,14 +2332,10 @@ impl BitmapTransform {
         SHARED.call(|f| f.ActivateInstance::<Self>())
     }
     pub fn SetScaledWidth(&self, value: u32) -> Result<()> {
-        unsafe {
-            (Interface::vtable(self).SetScaledWidth)(Interface::as_raw(self), value).ok()
-        }
+        unsafe { (Interface::vtable(self).SetScaledWidth)(Interface::as_raw(self), value).ok() }
     }
     pub fn SetScaledHeight(&self, value: u32) -> Result<()> {
-        unsafe {
-            (Interface::vtable(self).SetScaledHeight)(Interface::as_raw(self), value).ok()
-        }
+        unsafe { (Interface::vtable(self).SetScaledHeight)(Interface::as_raw(self), value).ok() }
     }
     pub fn SetInterpolationMode(&self, value: BitmapInterpolationMode) -> Result<()> {
         unsafe {
@@ -2273,7 +2344,11 @@ impl BitmapTransform {
     }
 }
 
-define_interface!(IBitmapFrame, IBitmapFrame_Vtbl, 0x72a49a1c_8081_438d_91bc_94ecfc8185c6);
+define_interface!(
+    IBitmapFrame,
+    IBitmapFrame_Vtbl,
+    0x72a49a1c_8081_438d_91bc_94ecfc8185c6
+);
 #[repr(C)]
 pub struct IBitmapFrame_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2344,7 +2419,8 @@ pub struct IBitmapDecoderStatics_Vtbl {
     pub IcoDecoderId: unsafe extern "system" fn(*mut c_void, *mut GUID) -> HRESULT,
     pub GetDecoderInformationEnumerator:
         unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
-    pub CreateAsync: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+    pub CreateAsync:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
 }
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2415,7 +2491,11 @@ impl BitmapDecoder {
     }
 }
 
-define_interface!(IOcrLine, IOcrLine_Vtbl, 0x0043a16f_e31f_3a24_899c_d444bd088124);
+define_interface!(
+    IOcrLine,
+    IOcrLine_Vtbl,
+    0x0043a16f_e31f_3a24_899c_d444bd088124
+);
 #[repr(C)]
 pub struct IOcrLine_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2446,7 +2526,11 @@ impl OcrLine {
     }
 }
 
-define_interface!(IOcrResult, IOcrResult_Vtbl, 0x9bd235b2_175b_3d6a_92e2_388c206e2f63);
+define_interface!(
+    IOcrResult,
+    IOcrResult_Vtbl,
+    0x9bd235b2_175b_3d6a_92e2_388c206e2f63
+);
 #[repr(C)]
 pub struct IOcrResult_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2478,7 +2562,11 @@ impl OcrResult {
     }
 }
 
-define_interface!(IOcrEngine, IOcrEngine_Vtbl, 0x5a14bc41_5b76_3140_b680_8825562683ac);
+define_interface!(
+    IOcrEngine,
+    IOcrEngine_Vtbl,
+    0x5a14bc41_5b76_3140_b680_8825562683ac
+);
 #[repr(C)]
 pub struct IOcrEngine_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2697,7 +2785,8 @@ pub struct INotificationVisual_Vtbl {
     pub Language: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
     pub SetLanguage: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
     pub Bindings: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
-    pub GetBinding: unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
+    pub GetBinding:
+        unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT,
 }
 #[repr(transparent)]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2721,7 +2810,11 @@ impl NotificationVisual {
     }
 }
 
-define_interface!(INotification, INotification_Vtbl, 0x108037fe_eb76_4f82_97bc_da07530a2e20);
+define_interface!(
+    INotification,
+    INotification_Vtbl,
+    0x108037fe_eb76_4f82_97bc_da07530a2e20
+);
 #[repr(C)]
 pub struct INotification_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2784,7 +2877,11 @@ impl AppDisplayInfo {
     }
 }
 
-define_interface!(IAppInfo, IAppInfo_Vtbl, 0xcf7f59b3_6a09_4de8_a6c0_5792d56880d1);
+define_interface!(
+    IAppInfo,
+    IAppInfo_Vtbl,
+    0xcf7f59b3_6a09_4de8_a6c0_5792d56880d1
+);
 #[repr(C)]
 pub struct IAppInfo_Vtbl {
     pub base__: IInspectable_Vtbl,
@@ -2953,7 +3050,9 @@ impl UserNotificationListener {
                 .and_then(|| Type::from_abi(r))
         })
     }
-    pub fn RequestAccessAsync(&self) -> Result<IAsyncOperation<UserNotificationListenerAccessStatus>> {
+    pub fn RequestAccessAsync(
+        &self,
+    ) -> Result<IAsyncOperation<UserNotificationListenerAccessStatus>> {
         unsafe {
             let mut r = ptr::null_mut();
             (Interface::vtable(self).RequestAccessAsync)(Interface::as_raw(self), &mut r)
@@ -2984,8 +3083,7 @@ impl UserNotificationListener {
     }
     pub fn RemoveNotificationChanged(&self, token: i64) -> Result<()> {
         unsafe {
-            (Interface::vtable(self).RemoveNotificationChanged)(Interface::as_raw(self), token)
-                .ok()
+            (Interface::vtable(self).RemoveNotificationChanged)(Interface::as_raw(self), token).ok()
         }
     }
     pub fn GetNotificationsAsync(
@@ -2994,12 +3092,8 @@ impl UserNotificationListener {
     ) -> Result<IAsyncOperation<IVectorView<UserNotification>>> {
         unsafe {
             let mut r = ptr::null_mut();
-            (Interface::vtable(self).GetNotificationsAsync)(
-                Interface::as_raw(self),
-                kinds,
-                &mut r,
-            )
-            .and_then(|| Type::from_abi(r))
+            (Interface::vtable(self).GetNotificationsAsync)(Interface::as_raw(self), kinds, &mut r)
+                .and_then(|| Type::from_abi(r))
         }
     }
 }

@@ -45,9 +45,7 @@ struct RectInstance {
     transform_row0: [f32; 4],
     transform_row1: [f32; 4],
     border_shadow: [f32; 4],
-    shadow_color: [f32; 4],
-    border_color: [f32; 4],
-    brush_meta: [u32; 4],
+    meta_colors: [u32; 4],
     grad_p0_p1: [f32; 4],
     stop_colors: [[f32; 4]; 6],
     stop_offsets_0_3: [f32; 4],
@@ -107,10 +105,13 @@ struct CachedMesh {
 
 pub struct WgpuRenderer {
     _instance: wgpu::Instance,
-    surface: wgpu::Surface<'static>,
+    surface: Option<wgpu::Surface<'static>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    surface_config: wgpu::SurfaceConfiguration,
+    surface_config: Option<wgpu::SurfaceConfiguration>,
+    target_format: wgpu::TextureFormat,
+    phys_width: u32,
+    phys_height: u32,
     depth_stencil_view: wgpu::TextureView,
     scale: f64,
     logical_width: u32,
@@ -123,7 +124,9 @@ pub struct WgpuRenderer {
     quad_pipeline: wgpu::RenderPipeline,
     quad_bgl: wgpu::BindGroupLayout,
     path_pipeline: wgpu::RenderPipeline,
+    path_glow_pipeline: wgpu::RenderPipeline,
     path_stencil_pipeline: wgpu::RenderPipeline,
+    path_stencil_pop_pipeline: wgpu::RenderPipeline,
     path_bgl: wgpu::BindGroupLayout,
     blur_pipeline: wgpu::RenderPipeline,
     blur_bgl: wgpu::BindGroupLayout,
@@ -234,7 +237,11 @@ impl WgpuRenderer {
                 .unwrap_or(wgpu::CompositeAlphaMode::Auto)
         };
 
-        let scale = scale.max(0.5);
+        let scale = if scale.is_finite() {
+            scale.clamp(0.5, 16.0)
+        } else {
+            1.0
+        };
         let logical_width = width.max(1);
         let logical_height = height.max(1);
         let phys_w = ((logical_width as f64 * scale).ceil() as u32).max(1);
@@ -253,6 +260,81 @@ impl WgpuRenderer {
         };
         surface.configure(&device, &surface_config);
 
+        Self::init_from_device(
+            instance,
+            Some(surface),
+            Some(surface_config),
+            device,
+            queue,
+            format,
+            logical_width,
+            logical_height,
+            scale,
+            phys_w,
+            phys_h,
+        )
+    }
+
+    /// Constructs an offscreen hardware `WgpuRenderer` without an OS window surface
+    /// (returns `Err(RenderError::NoHardwareAdapter)` when no hardware GPU is available).
+    pub fn new_offscreen(width: u32, height: u32, scale: f64) -> Result<Self, RenderError> {
+        if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
+            return Err(RenderError::InvalidSize(width, height));
+        }
+
+        let backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::GL;
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+        let adapter = select_hardware_adapter_offscreen(adapters)
+            .ok_or(RenderError::NoHardwareAdapter)?;
+
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
+            label: Some("holm-ui-offscreen-device"),
+            required_features: wgpu::Features::empty(),
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults()
+                .using_resolution(adapter.limits()),
+            experimental_features: wgpu::ExperimentalFeatures::disabled(),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            trace: wgpu::Trace::Off,
+        }))
+        .map_err(|e| RenderError::Gpu(e.to_string()))?;
+
+        let scale = scale.clamp(0.5, 16.0);
+        let phys_w = ((width as f64 * scale).ceil() as u32).max(1);
+        let phys_h = ((height as f64 * scale).ceil() as u32).max(1);
+
+        Self::init_from_device(
+            instance,
+            None,
+            None,
+            device,
+            queue,
+            wgpu::TextureFormat::Rgba8Unorm,
+            width,
+            height,
+            scale,
+            phys_w,
+            phys_h,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn init_from_device(
+        instance: wgpu::Instance,
+        surface: Option<wgpu::Surface<'static>>,
+        surface_config: Option<wgpu::SurfaceConfiguration>,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        format: wgpu::TextureFormat,
+        logical_width: u32,
+        logical_height: u32,
+        scale: f64,
+        phys_w: u32,
+        phys_h: u32,
+    ) -> Result<Self, RenderError> {
         let depth_stencil_view = create_depth_stencil_view(&device, phys_w, phys_h);
 
         let viewport_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -337,9 +419,9 @@ impl WgpuRenderer {
                         2 => Float32x4,
                         3 => Float32x4,
                         4 => Float32x4,
-                        5 => Float32x4,
+                        5 => Uint32x4,
                         6 => Float32x4,
-                        7 => Uint32x4,
+                        7 => Float32x4,
                         8 => Float32x4,
                         9 => Float32x4,
                         10 => Float32x4,
@@ -347,8 +429,6 @@ impl WgpuRenderer {
                         12 => Float32x4,
                         13 => Float32x4,
                         14 => Float32x4,
-                        15 => Float32x4,
-                        16 => Float32x4,
                     ],
                 })],
             },
@@ -507,6 +587,31 @@ impl WgpuRenderer {
             multiview_mask: None,
             cache: None,
         });
+        let path_glow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("vector_path_glow_pipeline"),
+            layout: Some(&path_layout),
+            vertex: wgpu::VertexState {
+                module: &path_mod,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &path_vbuf,
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &path_mod,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(premul_blend),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
         let path_stencil_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("vector_path_stencil_pipeline"),
@@ -524,16 +629,63 @@ impl WgpuRenderer {
                     depth_compare: Some(wgpu::CompareFunction::Always),
                     stencil: wgpu::StencilState {
                         front: wgpu::StencilFaceState {
-                            compare: wgpu::CompareFunction::Always,
+                            compare: wgpu::CompareFunction::Equal,
                             fail_op: wgpu::StencilOperation::Keep,
                             depth_fail_op: wgpu::StencilOperation::Keep,
-                            pass_op: wgpu::StencilOperation::Replace,
+                            pass_op: wgpu::StencilOperation::IncrementClamp,
                         },
                         back: wgpu::StencilFaceState {
-                            compare: wgpu::CompareFunction::Always,
+                            compare: wgpu::CompareFunction::Equal,
                             fail_op: wgpu::StencilOperation::Keep,
                             depth_fail_op: wgpu::StencilOperation::Keep,
-                            pass_op: wgpu::StencilOperation::Replace,
+                            pass_op: wgpu::StencilOperation::IncrementClamp,
+                        },
+                        read_mask: 0xFF,
+                        write_mask: 0xFF,
+                    },
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &path_mod,
+                    entry_point: Some("fs_main"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format,
+                        blend: Some(premul_blend),
+                        write_mask: wgpu::ColorWrites::empty(),
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
+        let path_stencil_pop_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("vector_path_stencil_pop_pipeline"),
+                layout: Some(&path_layout),
+                vertex: wgpu::VertexState {
+                    module: &path_mod,
+                    entry_point: Some("vs_main"),
+                    compilation_options: Default::default(),
+                    buffers: &path_vbuf,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth24PlusStencil8,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: wgpu::StencilState {
+                        front: wgpu::StencilFaceState {
+                            compare: wgpu::CompareFunction::Equal,
+                            fail_op: wgpu::StencilOperation::Keep,
+                            depth_fail_op: wgpu::StencilOperation::Keep,
+                            pass_op: wgpu::StencilOperation::DecrementClamp,
+                        },
+                        back: wgpu::StencilFaceState {
+                            compare: wgpu::CompareFunction::Equal,
+                            fail_op: wgpu::StencilOperation::Keep,
+                            depth_fail_op: wgpu::StencilOperation::Keep,
+                            pass_op: wgpu::StencilOperation::DecrementClamp,
                         },
                         read_mask: 0xFF,
                         write_mask: 0xFF,
@@ -660,6 +812,9 @@ impl WgpuRenderer {
             device,
             queue,
             surface_config,
+            target_format: format,
+            phys_width: phys_w,
+            phys_height: phys_h,
             depth_stencil_view,
             scale,
             logical_width,
@@ -670,7 +825,9 @@ impl WgpuRenderer {
             quad_pipeline,
             quad_bgl,
             path_pipeline,
+            path_glow_pipeline,
             path_stencil_pipeline,
+            path_stencil_pop_pipeline,
             path_bgl,
             blur_pipeline,
             blur_bgl,
@@ -687,13 +844,21 @@ impl WgpuRenderer {
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) -> Result<(), RenderError> {
         self.logical_width = width.max(1);
         self.logical_height = height.max(1);
-        self.scale = scale.max(0.5);
+        self.scale = if scale.is_finite() {
+            scale.clamp(0.5, 16.0)
+        } else {
+            1.0
+        };
         let phys_w = ((self.logical_width as f64 * self.scale).ceil() as u32).max(1);
         let phys_h = ((self.logical_height as f64 * self.scale).ceil() as u32).max(1);
-        if self.surface_config.width != phys_w || self.surface_config.height != phys_h {
-            self.surface_config.width = phys_w;
-            self.surface_config.height = phys_h;
-            self.surface.configure(&self.device, &self.surface_config);
+        if self.phys_width != phys_w || self.phys_height != phys_h {
+            self.phys_width = phys_w;
+            self.phys_height = phys_h;
+            if let (Some(surface), Some(cfg)) = (&self.surface, &mut self.surface_config) {
+                cfg.width = phys_w;
+                cfg.height = phys_h;
+                surface.configure(&self.device, cfg);
+            }
             self.depth_stencil_view = create_depth_stencil_view(&self.device, phys_w, phys_h);
         }
         self.queue.write_buffer(
@@ -716,13 +881,18 @@ impl WgpuRenderer {
         self.sync_atlas(atlas);
         self.sync_textures(textures);
 
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(tex)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
-            other => {
-                return Err(RenderError::Gpu(format!(
-                    "surface frame unavailable: {other:?}"
-                )));
+        let frame = {
+            let surface = self.surface.as_ref().ok_or_else(|| {
+                RenderError::Gpu("offscreen renderer has no surface".to_string())
+            })?;
+            match surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(tex)
+                | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
+                other => {
+                    return Err(RenderError::Gpu(format!(
+                        "surface frame unavailable: {other:?}"
+                    )));
+                }
             }
         };
         let target_view = frame
@@ -735,10 +905,436 @@ impl WgpuRenderer {
                 label: Some("holm-ui-encoder"),
             });
 
+        self.render_to_target(&mut encoder, &target_view, list, atlas);
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        self.queue.present(frame);
+        Ok(())
+    }
+
+    /// Renders `list` into a newly allocated offscreen `wgpu::Texture`.
+    pub fn render_display_list_to_texture(
+        &mut self,
+        list: &DisplayList,
+        atlas: &GlyphAtlas,
+        textures: &TextureStore,
+    ) -> Result<wgpu::Texture, RenderError> {
+        self.sync_atlas(atlas);
+        self.sync_textures(textures);
+
+        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("holm-ui-offscreen-target"),
+            size: wgpu::Extent3d {
+                width: self.phys_width.max(1),
+                height: self.phys_height.max(1),
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let target_view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("holm-ui-offscreen-encoder"),
+            });
+
+        self.render_to_target(&mut encoder, &target_view, list, atlas);
+
+        self.queue.submit(std::iter::once(encoder.finish()));
+        Ok(tex)
+    }
+
+    /// Renders `list` offscreen via `WgpuRenderer` and reads back premultiplied RGBA8888 pixels
+    /// matching `CpuRenderer::pixmap().data()`.
+    pub fn render_offscreen_to_rgba(
+        &mut self,
+        list: &DisplayList,
+        atlas: &GlyphAtlas,
+        textures: &TextureStore,
+    ) -> Result<(u32, u32, Vec<u8>), RenderError> {
+        let tex = self.render_display_list_to_texture(list, atlas, textures)?;
+        let w = self.phys_width.max(1);
+        let h = self.phys_height.max(1);
+        let unpadded_bpr = w * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let staging_size = (padded_bpr as u64) * (h as u64);
+
+        let staging = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("holm-ui-offscreen-readback"),
+            size: staging_size,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("holm-ui-readback-encoder"),
+            });
+        encoder.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(padded_bpr),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.queue.submit(std::iter::once(encoder.finish()));
+
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = self.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv()
+            .map_err(|e| RenderError::Gpu(format!("readback channel closed: {e}")))?
+            .map_err(|e| RenderError::Gpu(format!("readback map failed: {e}")))?;
+
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|e| RenderError::Gpu(format!("get_mapped_range failed: {e}")))?;
+        let mut out = Vec::with_capacity((unpadded_bpr as usize) * (h as usize));
+        for row in 0..h as usize {
+            let start = row * padded_bpr as usize;
+            let row_bytes = &mapped[start..start + unpadded_bpr as usize];
+            if self.target_format == wgpu::TextureFormat::Bgra8Unorm {
+                for px in row_bytes.as_chunks::<4>().0 {
+                    out.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
+                }
+            } else {
+                out.extend_from_slice(row_bytes);
+            }
+        }
+        drop(mapped);
+        staging.unmap();
+        Ok((w, h, out))
+    }
+
+    fn render_to_target(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target_view: &wgpu::TextureView,
+        list: &DisplayList,
+        atlas: &GlyphAtlas,
+    ) {
+        enum ClipStackEntry {
+            Scissor,
+            None,
+            Stencil {
+                vbuf: wgpu::Buffer,
+                ibuf: wgpu::Buffer,
+                count: u32,
+                _ubo: wgpu::Buffer,
+                bg: wgpu::BindGroup,
+            },
+        }
+
+        let mut glow_views: FxHashMap<usize, (wgpu::TextureView, bool)> = FxHashMap::default();
+        let mut glow_textures: Vec<wgpu::Texture> = Vec::new();
+        let mut pre_buffers: Vec<wgpu::Buffer> = Vec::new();
+        let mut pre_bgs: Vec<wgpu::BindGroup> = Vec::new();
+        let mut scratch_b: Option<(wgpu::Texture, wgpu::TextureView)> = None;
+
+        {
+            let mut pre_layers: Vec<(Affine2D, f32)> = vec![(Affine2D::IDENTITY, 1.0)];
+            let tex_w = self.phys_width.max(1);
+            let tex_h = self.phys_height.max(1);
+            for (cmd_idx, cmd) in list.commands.iter().enumerate() {
+                let (cur_ts, cur_op) = *pre_layers.last().unwrap();
+                match cmd {
+                    DisplayCommand::PushLayer { opacity, transform } => {
+                        pre_layers.push((cur_ts * *transform, cur_op * opacity.clamp(0.0, 1.0)));
+                    }
+                    DisplayCommand::PopLayer => {
+                        if pre_layers.len() > 1 {
+                            pre_layers.pop();
+                        }
+                    }
+                    DisplayCommand::StrokePath {
+                        path,
+                        brush,
+                        width,
+                        cap,
+                        join,
+                        glow: Some((glow_color, blur_radius)),
+                    } if width.is_finite()
+                        && *width > 0.0
+                        && blur_radius.is_finite()
+                        && *blur_radius > 0.0
+                        && glow_color.a() > 0 =>
+                    {
+                        let Some((vbuf, ibuf, count)) = tessellate_stroke_buffers(
+                            &self.device,
+                            path,
+                            *width + 1.5,
+                            *cap,
+                            *join,
+                        ) else {
+                            continue;
+                        };
+                        let (_, view_b) = scratch_b.get_or_insert_with(|| {
+                            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+                                label: Some("path-glow-scratch"),
+                                size: wgpu::Extent3d {
+                                    width: tex_w,
+                                    height: tex_h,
+                                    depth_or_array_layers: 1,
+                                },
+                                mip_level_count: 1,
+                                sample_count: 1,
+                                dimension: wgpu::TextureDimension::D2,
+                                format: self.target_format,
+                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                                view_formats: &[],
+                            });
+                            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                            (tex, view)
+                        });
+                        let tex_a = self.device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("path-glow-a"),
+                            size: wgpu::Extent3d {
+                                width: tex_w,
+                                height: tex_h,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format: self.target_format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                        });
+                        let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
+
+                        // Pass 1: rasterize stroke+1.5 in glow_color into view_a
+                        let ubo = create_path_ubo(
+                            &self.device,
+                            &Brush::Solid(*glow_color),
+                            path.bounds(),
+                            cur_ts,
+                            1.0,
+                        );
+                        let path_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout: &self.path_bgl,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: ubo.as_entire_binding(),
+                            }],
+                        });
+                        {
+                            let mut gpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("path-glow-stroke-pass"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &view_a,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            gpass.set_pipeline(&self.path_glow_pipeline);
+                            gpass.set_bind_group(0, &self.viewport_bg, &[]);
+                            gpass.set_bind_group(1, &path_bg, &[]);
+                            gpass.set_vertex_buffer(0, vbuf.slice(..));
+                            gpass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                            gpass.draw_indexed(0..count, 0, 0..1);
+                        }
+
+                        // Pass 2: horizontal blur view_a -> view_b
+                        let h_ubo = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: None,
+                            contents: bytemuck::bytes_of(&BlurUniform {
+                                texel_step: [1.0 / tex_w as f32, 0.0],
+                                radius: *blur_radius,
+                                opacity: 1.0,
+                            }),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                        let h_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout: &self.blur_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: h_ubo.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(&view_a),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::Sampler(&self.sampler_linear),
+                                },
+                            ],
+                        });
+                        {
+                            let mut hpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("path-glow-blur-h"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: view_b,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            hpass.set_pipeline(&self.blur_pipeline);
+                            hpass.set_bind_group(0, &h_bg, &[]);
+                            hpass.draw(0..3, 0..1);
+                        }
+
+                        // Pass 3: vertical blur view_b -> view_a
+                        let v_ubo = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: None,
+                            contents: bytemuck::bytes_of(&BlurUniform {
+                                texel_step: [0.0, 1.0 / tex_h as f32],
+                                radius: *blur_radius,
+                                opacity: 1.0,
+                            }),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                        let v_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout: &self.blur_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: v_ubo.as_entire_binding(),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::TextureView(view_b),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::Sampler(&self.sampler_linear),
+                                },
+                            ],
+                        });
+                        {
+                            let mut vpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                label: Some("path-glow-blur-v"),
+                                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                                    view: &view_a,
+                                    depth_slice: None,
+                                    resolve_target: None,
+                                    ops: wgpu::Operations {
+                                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                        store: wgpu::StoreOp::Store,
+                                    },
+                                })],
+                                depth_stencil_attachment: None,
+                                timestamp_writes: None,
+                                occlusion_query_set: None,
+                                multiview_mask: None,
+                            });
+                            vpass.set_pipeline(&self.blur_pipeline);
+                            vpass.set_bind_group(0, &v_bg, &[]);
+                            vpass.draw(0..3, 0..1);
+                        }
+
+                        // Pass 4: when PushLayer opacity < 1.0, composite crisp stroke at 1.0 over glow
+                        // inside view_a so main pass blends (stroke OVER glow) * cur_op identically to CpuRenderer.
+                        let mut includes_stroke = false;
+                        if cur_op < 1.0
+                            && let Some((svbuf, sibuf, scount)) =
+                                tessellate_stroke_buffers(&self.device, path, *width, *cap, *join)
+                        {
+                            let subo =
+                                create_path_ubo(&self.device, brush, path.bounds(), cur_ts, 1.0);
+                            let sbg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                                label: None,
+                                layout: &self.path_bgl,
+                                entries: &[wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: subo.as_entire_binding(),
+                                }],
+                            });
+                            {
+                                let mut spass =
+                                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                                        label: Some("path-glow-crisp-stroke"),
+                                        color_attachments: &[Some(
+                                            wgpu::RenderPassColorAttachment {
+                                                view: &view_a,
+                                                depth_slice: None,
+                                                resolve_target: None,
+                                                ops: wgpu::Operations {
+                                                    load: wgpu::LoadOp::Load,
+                                                    store: wgpu::StoreOp::Store,
+                                                },
+                                            },
+                                        )],
+                                        depth_stencil_attachment: None,
+                                        timestamp_writes: None,
+                                        occlusion_query_set: None,
+                                        multiview_mask: None,
+                                    });
+                                spass.set_pipeline(&self.path_glow_pipeline);
+                                spass.set_bind_group(0, &self.viewport_bg, &[]);
+                                spass.set_bind_group(1, &sbg, &[]);
+                                spass.set_vertex_buffer(0, svbuf.slice(..));
+                                spass.set_index_buffer(sibuf.slice(..), wgpu::IndexFormat::Uint32);
+                                spass.draw_indexed(0..scount, 0, 0..1);
+                            }
+                            pre_buffers.extend([svbuf, sibuf, subo]);
+                            pre_bgs.push(sbg);
+                            includes_stroke = true;
+                        }
+
+                        glow_views.insert(cmd_idx, (view_a, includes_stroke));
+                        glow_textures.push(tex_a);
+                        pre_buffers.extend([vbuf, ibuf, ubo, h_ubo, v_ubo]);
+                        pre_bgs.extend([path_bg, h_bg, v_bg]);
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("holm-ui-main-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &target_view,
+                view: target_view,
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
@@ -761,19 +1357,14 @@ impl WgpuRenderer {
 
         let mut layer_stack: Vec<(Affine2D, f32)> = vec![(Affine2D::IDENTITY, 1.0)];
         let mut stencil_depth: u32 = 0;
-        let mut stencil_stack: Vec<bool> = Vec::new();
-        let mut scissor_stack: Vec<[u32; 4]> = vec![[
-            0,
-            0,
-            self.surface_config.width,
-            self.surface_config.height,
-        ]];
+        let mut stencil_stack: Vec<ClipStackEntry> = Vec::new();
+        let mut scissor_stack: Vec<[u32; 4]> = vec![[0, 0, self.phys_width, self.phys_height]];
         pass.set_stencil_reference(0);
 
         let mut temp_buffers: Vec<wgpu::Buffer> = Vec::new();
         let mut temp_bgs: Vec<wgpu::BindGroup> = Vec::new();
 
-        for cmd in &list.commands {
+        for (cmd_idx, cmd) in list.commands.iter().enumerate() {
             let (cur_ts, cur_op) = *layer_stack.last().unwrap();
             match cmd {
                 DisplayCommand::PushLayer { opacity, transform } => {
@@ -789,28 +1380,38 @@ impl WgpuRenderer {
                         && cur_ts == Affine2D::IDENTITY
                     {
                         let prev = *scissor_stack.last().unwrap();
-                        let sx = (r.x.max(0.0) * self.scale as f32).floor() as u32;
-                        let sy = (r.y.max(0.0) * self.scale as f32).floor() as u32;
-                        let sw = (r.width.max(0.0) * self.scale as f32).ceil() as u32;
-                        let sh = (r.height.max(0.0) * self.scale as f32).ceil() as u32;
-                        let x0 = prev[0].max(sx).min(self.surface_config.width);
-                        let y0 = prev[1].max(sy).min(self.surface_config.height);
-                        let x1 = (prev[0] + prev[2]).min(sx + sw).max(x0);
-                        let y1 = (prev[1] + prev[3]).min(sy + sh).max(y0);
+                        if !r.x.is_finite()
+                            || !r.y.is_finite()
+                            || !r.width.is_finite()
+                            || !r.height.is_finite()
+                            || r.width <= 0.0
+                            || r.height <= 0.0
+                        {
+                            let next = [prev[0], prev[1], 0, 0];
+                            scissor_stack.push(next);
+                            pass.set_scissor_rect(next[0], next[1], next[2], next[3]);
+                            stencil_stack.push(ClipStackEntry::Scissor);
+                            continue;
+                        }
+                        let scale_f = self.scale as f32;
+                        let max_w = self.phys_width as f32;
+                        let max_h = self.phys_height as f32;
+                        let sx0 = (r.x * scale_f).floor().clamp(0.0, max_w) as u32;
+                        let sy0 = (r.y * scale_f).floor().clamp(0.0, max_h) as u32;
+                        let sx1 = (r.right() * scale_f).ceil().clamp(0.0, max_w) as u32;
+                        let sy1 = (r.bottom() * scale_f).ceil().clamp(0.0, max_h) as u32;
+                        let x0 = prev[0].max(sx0).min(self.phys_width);
+                        let y0 = prev[1].max(sy0).min(self.phys_height);
+                        let x1 = prev[0].saturating_add(prev[2]).min(sx1).max(x0);
+                        let y1 = prev[1].saturating_add(prev[3]).min(sy1).max(y0);
                         let next = [x0, y0, x1 - x0, y1 - y0];
                         scissor_stack.push(next);
                         pass.set_scissor_rect(next[0], next[1], next[2], next[3]);
-                        stencil_stack.push(false);
+                        stencil_stack.push(ClipStackEntry::Scissor);
                         continue;
                     }
                     let path = match shape {
                         ClipShape::Rect(r) => {
-                            let mut pb = lyon_tessellation::path::Path::builder();
-                            pb.begin(lyon_tessellation::math::point(r.x, r.y));
-                            pb.line_to(lyon_tessellation::math::point(r.right(), r.y));
-                            pb.line_to(lyon_tessellation::math::point(r.right(), r.bottom()));
-                            pb.line_to(lyon_tessellation::math::point(r.x, r.bottom()));
-                            pb.close();
                             let mut builder = crate::display_list::VectorPathBuilder::new();
                             builder
                                 .move_to([r.x, r.y])
@@ -831,7 +1432,6 @@ impl WgpuRenderer {
                     if let Some((vbuf, ibuf, count)) =
                         tessellate_fill_buffers(&self.device, &path, false)
                     {
-                        stencil_depth = stencil_depth.saturating_add(1);
                         let ubo = create_path_ubo(
                             &self.device,
                             &Brush::Solid(Color32::WHITE),
@@ -854,24 +1454,51 @@ impl WgpuRenderer {
                         pass.set_vertex_buffer(0, vbuf.slice(..));
                         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..count, 0, 0..1);
-                        temp_buffers.push(vbuf);
-                        temp_buffers.push(ibuf);
-                        temp_buffers.push(ubo);
-                        temp_bgs.push(bg);
-                        stencil_stack.push(true);
+                        stencil_depth = stencil_depth.saturating_add(1);
+                        pass.set_stencil_reference(stencil_depth);
+                        stencil_stack.push(ClipStackEntry::Stencil {
+                            vbuf,
+                            ibuf,
+                            count,
+                            _ubo: ubo,
+                            bg,
+                        });
                     } else {
-                        stencil_stack.push(false);
+                        stencil_stack.push(ClipStackEntry::None);
                     }
                 }
                 DisplayCommand::PopClip => {
-                    if let Some(was_stencil) = stencil_stack.pop() {
-                        if was_stencil {
-                            stencil_depth = stencil_depth.saturating_sub(1);
-                            pass.set_stencil_reference(stencil_depth);
-                        } else if scissor_stack.len() > 1 {
-                            scissor_stack.pop();
-                            let s = *scissor_stack.last().unwrap();
-                            pass.set_scissor_rect(s[0], s[1], s[2], s[3]);
+                    if let Some(entry) = stencil_stack.pop() {
+                        match entry {
+                            ClipStackEntry::Stencil {
+                                vbuf,
+                                ibuf,
+                                count,
+                                _ubo,
+                                bg,
+                            } => {
+                                pass.set_pipeline(&self.path_stencil_pop_pipeline);
+                                pass.set_stencil_reference(stencil_depth);
+                                pass.set_bind_group(0, &self.viewport_bg, &[]);
+                                pass.set_bind_group(1, &bg, &[]);
+                                pass.set_vertex_buffer(0, vbuf.slice(..));
+                                pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                                pass.draw_indexed(0..count, 0, 0..1);
+                                stencil_depth = stencil_depth.saturating_sub(1);
+                                pass.set_stencil_reference(stencil_depth);
+                                temp_buffers.push(vbuf);
+                                temp_buffers.push(ibuf);
+                                temp_buffers.push(_ubo);
+                                temp_bgs.push(bg);
+                            }
+                            ClipStackEntry::Scissor => {
+                                if scissor_stack.len() > 1 {
+                                    scissor_stack.pop();
+                                    let s = *scissor_stack.last().unwrap();
+                                    pass.set_scissor_rect(s[0], s[1], s[2], s[3]);
+                                }
+                            }
+                            ClipStackEntry::None => {}
                         }
                     }
                 }
@@ -881,6 +1508,15 @@ impl WgpuRenderer {
                     brush,
                     shadow,
                 } => {
+                    if !rect.x.is_finite()
+                        || !rect.y.is_finite()
+                        || !rect.width.is_finite()
+                        || !rect.height.is_finite()
+                        || rect.width <= 0.0
+                        || rect.height <= 0.0
+                    {
+                        continue;
+                    }
                     if let Brush::PatternTile {
                         key,
                         width,
@@ -888,10 +1524,21 @@ impl WgpuRenderer {
                         color,
                     } = brush
                     {
+                        if !width.is_finite()
+                            || !height.is_finite()
+                            || *width <= 0.0
+                            || *height <= 0.0
+                        {
+                            continue;
+                        }
+                        let min_dim = match key {
+                            PatternKey::BlueprintGrid => 4,
+                            PatternKey::DotMatrixDots => 2,
+                        };
                         let view = self.get_or_create_pattern_view(
                             *key,
-                            (*width as u32).max(4),
-                            (*height as u32).max(4),
+                            (*width as u32).max(min_dim),
+                            (*height as u32).max(min_dim),
                             *color,
                         );
                         let qi = QuadInstance {
@@ -969,6 +1616,17 @@ impl WgpuRenderer {
                     brush,
                     width,
                 } => {
+                    if !width.is_finite()
+                        || *width <= 0.0
+                        || !rect.x.is_finite()
+                        || !rect.y.is_finite()
+                        || !rect.width.is_finite()
+                        || !rect.height.is_finite()
+                        || rect.width <= 0.0
+                        || rect.height <= 0.0
+                    {
+                        continue;
+                    }
                     let inst = build_rect_instance(
                         *rect,
                         *radii,
@@ -998,6 +1656,15 @@ impl WgpuRenderer {
                     ry,
                     brush,
                 } => {
+                    if !center[0].is_finite()
+                        || !center[1].is_finite()
+                        || !rx.is_finite()
+                        || !ry.is_finite()
+                        || *rx <= 0.0
+                        || *ry <= 0.0
+                    {
+                        continue;
+                    }
                     let rect = Rect::new(center[0] - rx, center[1] - ry, rx * 2.0, ry * 2.0);
                     let inst = build_rect_instance(
                         rect,
@@ -1029,6 +1696,17 @@ impl WgpuRenderer {
                     brush,
                     width,
                 } => {
+                    if !width.is_finite()
+                        || *width <= 0.0
+                        || !center[0].is_finite()
+                        || !center[1].is_finite()
+                        || !rx.is_finite()
+                        || !ry.is_finite()
+                        || *rx <= 0.0
+                        || *ry <= 0.0
+                    {
+                        continue;
+                    }
                     let rect = Rect::new(center[0] - rx, center[1] - ry, rx * 2.0, ry * 2.0);
                     let inst = build_rect_instance(
                         rect,
@@ -1060,6 +1738,9 @@ impl WgpuRenderer {
                     width,
                     cap,
                 } => {
+                    if !width.is_finite() || *width <= 0.0 {
+                        continue;
+                    }
                     let mut b = crate::display_list::VectorPathBuilder::new();
                     b.move_to(*p0).line_to(*p1);
                     let path = b.build();
@@ -1140,8 +1821,65 @@ impl WgpuRenderer {
                     join,
                     glow: _,
                 } => {
-                    if let Some((vbuf, ibuf, count)) =
-                        tessellate_stroke_buffers(&self.device, path, *width, *cap, *join)
+                    if !width.is_finite() || *width <= 0.0 {
+                        continue;
+                    }
+                    let mut draw_crisp = true;
+                    if let Some((glow_view, includes_stroke)) = glow_views.get(&cmd_idx) {
+                        draw_crisp = !*includes_stroke;
+                        let atlas_view = self
+                            .atlas_tex
+                            .as_ref()
+                            .map(|t| &t.view)
+                            .unwrap_or(&self.dummy_rgba_view);
+                        let qi = QuadInstance {
+                            dst_rect: [
+                                0.0,
+                                0.0,
+                                self.logical_width as f32,
+                                self.logical_height as f32,
+                            ],
+                            uv_rect: [0.0, 0.0, 1.0, 1.0],
+                            radii: [0.0; 4],
+                            tint: [1.0; 4],
+                            transform_row0: [1.0, 0.0, 0.0, 0.0],
+                            transform_row1: [0.0, 1.0, 0.0, cur_op],
+                            pattern_size: [0.0; 4],
+                        };
+                        let ibuf = self.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: None,
+                            contents: bytemuck::bytes_of(&qi),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: None,
+                            layout: &self.quad_bgl,
+                            entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 0,
+                                    resource: wgpu::BindingResource::TextureView(glow_view),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 1,
+                                    resource: wgpu::BindingResource::Sampler(&self.sampler_linear),
+                                },
+                                wgpu::BindGroupEntry {
+                                    binding: 2,
+                                    resource: wgpu::BindingResource::TextureView(atlas_view),
+                                },
+                            ],
+                        });
+                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_bind_group(0, &self.viewport_bg, &[]);
+                        pass.set_bind_group(1, &bg, &[]);
+                        pass.set_vertex_buffer(0, ibuf.slice(..));
+                        pass.draw(0..4, 0..1);
+                        temp_buffers.push(ibuf);
+                        temp_bgs.push(bg);
+                    }
+                    if draw_crisp
+                        && let Some((vbuf, ibuf, count)) =
+                            tessellate_stroke_buffers(&self.device, path, *width, *cap, *join)
                     {
                         let ubo =
                             create_path_ubo(&self.device, brush, path.bounds(), cur_ts, cur_op);
@@ -1173,6 +1911,15 @@ impl WgpuRenderer {
                     filter,
                     radii,
                 } => {
+                    if !dst.x.is_finite()
+                        || !dst.y.is_finite()
+                        || !dst.width.is_finite()
+                        || !dst.height.is_finite()
+                        || dst.width <= 0.0
+                        || dst.height <= 0.0
+                    {
+                        continue;
+                    }
                     let Some(gpu_tex) = self.gpu_textures.get(texture) else {
                         continue;
                     };
@@ -1291,12 +2038,7 @@ impl WgpuRenderer {
             }
         }
 
-        let _ = (&self.blur_pipeline, &self.blur_bgl, std::mem::size_of::<BlurUniform>());
-
         drop(pass);
-        self.queue.submit(std::iter::once(encoder.finish()));
-        self.queue.present(frame);
-        Ok(())
     }
 
     fn sync_atlas(&mut self, atlas: &GlyphAtlas) {
@@ -1335,6 +2077,7 @@ impl WgpuRenderer {
     }
 
     fn sync_textures(&mut self, store: &TextureStore) {
+        self.gpu_textures.retain(|id, _| store.get(*id).is_some());
         for (&id, uploaded) in store.iter() {
             if self
                 .gpu_textures
@@ -1448,6 +2191,34 @@ pub fn select_hardware_adapter(
     candidates.into_iter().next().map(|(_, a)| a)
 }
 
+fn select_hardware_adapter_offscreen(adapters: Vec<wgpu::Adapter>) -> Option<wgpu::Adapter> {
+    let mut candidates: Vec<(i32, wgpu::Adapter)> = adapters
+        .into_iter()
+        .filter(|adapter| {
+            let info = adapter.get_info();
+            !is_software_adapter_info(info.device_type, &info.name, &info.driver)
+        })
+        .map(|adapter| {
+            let info = adapter.get_info();
+            let type_score = match info.device_type {
+                wgpu::DeviceType::DiscreteGpu => 300,
+                wgpu::DeviceType::IntegratedGpu => 200,
+                wgpu::DeviceType::VirtualGpu => 100,
+                _ => 50,
+            };
+            let backend_score = match info.backend {
+                wgpu::Backend::Vulkan | wgpu::Backend::Dx12 => 20,
+                wgpu::Backend::Gl => 10,
+                _ => 0,
+            };
+            (type_score + backend_score, adapter)
+        })
+        .collect();
+
+    candidates.sort_by_key(|a| std::cmp::Reverse(a.0));
+    candidates.into_iter().next().map(|(_, a)| a)
+}
+
 fn create_depth_stencil_view(device: &wgpu::Device, w: u32, h: u32) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("depth-stencil"),
@@ -1469,6 +2240,7 @@ fn create_depth_stencil_view(device: &wgpu::Device, w: u32, h: u32) -> wgpu::Tex
 struct PackedBrush {
     meta: [u32; 4],
     grad_p0_p1: [f32; 4],
+    grad_origin: [f32; 2],
     stop_colors: [[f32; 4]; 6],
     stop_offsets_0_3: [f32; 4],
     stop_offsets_4_5: [f32; 4],
@@ -1481,10 +2253,16 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
                       colors: &mut [[f32; 4]; 6],
                       offs: &mut [f32; 6]|
      -> u32 {
-        let n = stops.len().min(6);
-        for (i, s) in stops.iter().take(6).enumerate() {
+        let mut sorted = stops.to_vec();
+        sorted.sort_by(|a, b| {
+            a.offset
+                .partial_cmp(&b.offset)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        let n = sorted.len().min(6);
+        for (i, s) in sorted.iter().take(6).enumerate() {
             colors[i] = s.color.to_rgba_f32();
-            offs[i] = s.offset;
+            offs[i] = s.offset.clamp(0.0, 1.0);
         }
         n.max(1) as u32
     };
@@ -1495,6 +2273,7 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
             PackedBrush {
                 meta: [0, 1, 0, 0],
                 grad_p0_p1: [0.0; 4],
+                grad_origin: [0.0; 2],
                 stop_colors,
                 stop_offsets_0_3: [0.0; 4],
                 stop_offsets_4_5: [0.0; 4],
@@ -1505,6 +2284,7 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
             PackedBrush {
                 meta: [1, count, 0, 0],
                 grad_p0_p1: [start[0], start[1], end[0], end[1]],
+                grad_origin: [0.0; 2],
                 stop_colors,
                 stop_offsets_0_3: [offsets[0], offsets[1], offsets[2], offsets[3]],
                 stop_offsets_4_5: [offsets[4], offsets[5], 0.0, 0.0],
@@ -1512,7 +2292,7 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
         }
         Brush::RadialGradient {
             center,
-            origin: _,
+            origin,
             radius,
             stops,
         } => {
@@ -1520,6 +2300,7 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
             PackedBrush {
                 meta: [2, count, 0, 0],
                 grad_p0_p1: [center[0], center[1], radius[0], radius[1]],
+                grad_origin: *origin,
                 stop_colors,
                 stop_offsets_0_3: [offsets[0], offsets[1], offsets[2], offsets[3]],
                 stop_offsets_4_5: [offsets[4], offsets[5], 0.0, 0.0],
@@ -1534,6 +2315,7 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
             PackedBrush {
                 meta: [3, count, 0, 0],
                 grad_p0_p1: [center[0], center[1], *angle_deg, 0.0],
+                grad_origin: [0.0; 2],
                 stop_colors,
                 stop_offsets_0_3: [offsets[0], offsets[1], offsets[2], offsets[3]],
                 stop_offsets_4_5: [offsets[4], offsets[5], 0.0, 0.0],
@@ -1544,12 +2326,20 @@ fn pack_brush_uniform(brush: &Brush) -> PackedBrush {
             PackedBrush {
                 meta: [0, 1, 0, 0],
                 grad_p0_p1: [0.0; 4],
+                grad_origin: [0.0; 2],
                 stop_colors,
                 stop_offsets_0_3: [0.0; 4],
                 stop_offsets_4_5: [0.0; 4],
             }
         }
     }
+}
+
+fn color32_to_rgba_u32(c: Color32) -> u32 {
+    (c.r() as u32)
+        | ((c.g() as u32) << 8)
+        | ((c.b() as u32) << 16)
+        | ((c.a() as u32) << 24)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1569,11 +2359,15 @@ fn build_rect_instance(
     packed.meta[2] = u32::from(stroke_only);
 
     let (sh_blur, sh_off, sh_col, sh_spread) = if let Some(s) = shadow {
-        (s.blur_radius, s.offset, s.color.to_rgba_f32(), s.spread)
+        (s.blur_radius, s.offset, s.color, s.spread)
     } else {
-        (0.0, [0.0, 0.0], [0.0; 4], 0.0)
+        (0.0, [0.0, 0.0], Color32::TRANSPARENT, 0.0)
     };
     packed.stop_offsets_4_5[2] = sh_spread;
+    packed.stop_offsets_4_5[3] = packed.grad_origin[0];
+    let packed_flags = (packed.meta[0] & 0xF)
+        | ((packed.meta[1] & 0xF) << 4)
+        | ((packed.meta[2] & 0x1) << 8);
 
     RectInstance {
         bounds: [rect.x, rect.y, rect.width, rect.height],
@@ -1586,9 +2380,12 @@ fn build_rect_instance(
         ],
         transform_row1: [ts.m[1], ts.m[3], ts.m[5], opacity],
         border_shadow: [border_width, sh_blur, sh_off[0], sh_off[1]],
-        shadow_color: sh_col,
-        border_color: border_color.to_rgba_f32(),
-        brush_meta: packed.meta,
+        meta_colors: [
+            packed_flags,
+            color32_to_rgba_u32(sh_col),
+            color32_to_rgba_u32(border_color),
+            packed.grad_origin[1].to_bits(),
+        ],
         grad_p0_p1: packed.grad_p0_p1,
         stop_colors: packed.stop_colors,
         stop_offsets_0_3: packed.stop_offsets_0_3,
@@ -1604,6 +2401,9 @@ fn create_path_ubo(
     opacity: f32,
 ) -> wgpu::Buffer {
     let packed = pack_brush_uniform(brush);
+    let mut stop_offsets_4_5 = packed.stop_offsets_4_5;
+    stop_offsets_4_5[2] = packed.grad_origin[0];
+    stop_offsets_4_5[3] = packed.grad_origin[1];
     let ubo = PathUniform {
         transform_row0: [ts.m[0], ts.m[2], ts.m[4], opacity],
         transform_row1: [ts.m[1], ts.m[3], ts.m[5], 0.0],
@@ -1612,7 +2412,7 @@ fn create_path_ubo(
         grad_p0_p1: packed.grad_p0_p1,
         stop_colors: packed.stop_colors,
         stop_offsets_0_3: packed.stop_offsets_0_3,
-        stop_offsets_4_5: packed.stop_offsets_4_5,
+        stop_offsets_4_5,
     };
     device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: None,

@@ -43,8 +43,8 @@ fn vs_main(
     inst: QuadInstance,
 ) -> VsOut {
     let corner_idx = vid % 4u;
-    let ux = select(0.0, 1.0, corner_idx == 1u || corner_idx == 2u);
-    let uy = select(0.0, 1.0, corner_idx == 2u || corner_idx == 3u);
+    let ux = select(0.0, 1.0, corner_idx == 1u || corner_idx == 3u);
+    let uy = select(0.0, 1.0, corner_idx >= 2u);
 
     let lx = ux * inst.dst_rect.z;
     let ly = uy * inst.dst_rect.w;
@@ -102,11 +102,11 @@ fn fs_main(v: VsOut) -> @location(0) vec4<f32> {
     } else if mode == 2u {
         let tile_uv = fract(v.local_pos / max(v.pattern_size, vec2<f32>(1.0, 1.0)));
         let texel = textureSample(t_rgba, s_sampler, tile_uv);
-        let tinted = vec4<f32>(texel.rgb * v.tint.rgb, texel.a * v.tint.a);
+        let tinted = vec4<f32>(texel.rgb * v.tint.rgb * v.tint.a, texel.a * v.tint.a);
         return tinted * (clip_cov * opacity);
     } else {
         let texel = textureSample(t_rgba, s_sampler, v.uv);
-        let tinted = vec4<f32>(texel.rgb * v.tint.rgb, texel.a * v.tint.a);
+        let tinted = vec4<f32>(texel.rgb * v.tint.rgb * v.tint.a, texel.a * v.tint.a);
         return tinted * (clip_cov * opacity);
     }
 }

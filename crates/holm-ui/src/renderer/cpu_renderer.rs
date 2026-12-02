@@ -52,7 +52,11 @@ pub struct CpuRenderer {
 
 impl CpuRenderer {
     pub fn new(window: NativeWindow, width: u32, height: u32, scale: f64) -> Self {
-        let scale = scale.max(0.5);
+        let scale = if scale.is_finite() {
+            scale.clamp(0.5, 16.0)
+        } else {
+            1.0
+        };
         let phys_w = ((width.max(1) as f64 * scale).ceil() as u32).max(1);
         let phys_h = ((height.max(1) as f64 * scale).ceil() as u32).max(1);
         let pixmap = Pixmap::new(phys_w, phys_h).expect("cpu pixmap alloc");
@@ -73,7 +77,11 @@ impl CpuRenderer {
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
         self.logical_width = width.max(1);
         self.logical_height = height.max(1);
-        self.scale = scale.max(0.5);
+        self.scale = if scale.is_finite() {
+            scale.clamp(0.5, 16.0)
+        } else {
+            1.0
+        };
         let phys_w = ((self.logical_width as f64 * self.scale).ceil() as u32).max(1);
         let phys_h = ((self.logical_height as f64 * self.scale).ceil() as u32).max(1);
         if (self.pixmap.width() != phys_w || self.pixmap.height() != phys_h)
@@ -194,7 +202,8 @@ impl CpuRenderer {
                     brush,
                     width,
                 } => {
-                    if *width > 0.0
+                    if width.is_finite()
+                        && *width > 0.0
                         && let Some(path) = build_rounded_rect_path(*rect, *radii)
                     {
                         let ts = current_transform.to_tiny_skia();
@@ -232,7 +241,8 @@ impl CpuRenderer {
                     brush,
                     width,
                 } => {
-                    if *width > 0.0
+                    if width.is_finite()
+                        && *width > 0.0
                         && let Some(path) = build_ellipse_path(*center, *rx, *ry)
                     {
                         let bounds = Rect::new(center[0] - rx, center[1] - ry, rx * 2.0, ry * 2.0);
@@ -258,7 +268,7 @@ impl CpuRenderer {
                     width,
                     cap,
                 } => {
-                    if *width > 0.0 {
+                    if width.is_finite() && *width > 0.0 {
                         let mut pb = PathBuilder::new();
                         pb.move_to(p0[0], p0[1]);
                         pb.line_to(p1[0], p1[1]);
@@ -311,7 +321,8 @@ impl CpuRenderer {
                     join,
                     glow,
                 } => {
-                    if *width > 0.0
+                    if width.is_finite()
+                        && *width > 0.0
                         && let Some(sk_path) = vector_path_to_tiny_skia(path)
                     {
                         let ts = current_transform.to_tiny_skia();
@@ -416,7 +427,7 @@ impl CpuRenderer {
         height: u32,
         scale: f64,
     ) -> Result<Vec<u8>, RenderError> {
-        if width == 0 || height == 0 || scale <= 0.0 {
+        if width == 0 || height == 0 || !scale.is_finite() || scale <= 0.0 {
             return Err(RenderError::InvalidSize(width, height));
         }
         let mut renderer = Self::new(NativeWindow::Headless, width, height, scale);
@@ -460,6 +471,9 @@ impl CpuRenderer {
                 height,
                 color,
             } => {
+                if !width.is_finite() || !height.is_finite() || *width <= 0.0 || *height <= 0.0 {
+                    return;
+                }
                 let tile = match key {
                     PatternKey::BlueprintGrid => build_blueprint_tile_sized(
                         (*width as u32).max(4),
@@ -473,12 +487,17 @@ impl CpuRenderer {
                     ),
                 };
                 let _ = (&self.blueprint_tile, &self.dot_matrix_tile);
+                let pattern_ts = Transform::from_scale(
+                    (*width / tile.width() as f32).max(0.01),
+                    (*height / tile.height() as f32).max(0.01),
+                )
+                .post_translate(bounds.x, bounds.y);
                 paint.shader = Pattern::new(
                     tile.as_ref(),
                     SpreadMode::Repeat,
                     FilterQuality::Nearest,
                     1.0,
-                    Transform::identity(),
+                    pattern_ts,
                 );
                 self.pixmap.fill_path(path, &paint, rule, ts, mask);
             }
@@ -1122,12 +1141,12 @@ fn draw_textured_quad(
     };
     let mut src_bytes = tex.rgba_premul.clone();
     if tint != Color32::WHITE {
-        let [tr, tg, tb, ta] = [tint.r() as u16, tint.g() as u16, tint.b() as u16, tint.a() as u16];
+        let [tr, tg, tb, ta] = [tint.r() as u32, tint.g() as u32, tint.b() as u32, tint.a() as u32];
         for px in src_bytes.as_chunks_mut::<4>().0 {
-            px[0] = ((px[0] as u16 * tr * ta + 32512) / 65025) as u8;
-            px[1] = ((px[1] as u16 * tg * ta + 32512) / 65025) as u8;
-            px[2] = ((px[2] as u16 * tb * ta + 32512) / 65025) as u8;
-            px[3] = ((px[3] as u16 * ta + 127) / 255) as u8;
+            px[0] = ((px[0] as u32 * tr * ta + 32512) / 65025) as u8;
+            px[1] = ((px[1] as u32 * tg * ta + 32512) / 65025) as u8;
+            px[2] = ((px[2] as u32 * tb * ta + 32512) / 65025) as u8;
+            px[3] = ((px[3] as u32 * ta + 127) / 255) as u8;
         }
     }
     let Some(src_pm) = Pixmap::from_vec(src_bytes, src_size) else {
@@ -1175,7 +1194,7 @@ fn draw_glyph_run(
     transform: Affine2D,
     clip_mask: Option<&Mask>,
 ) {
-    if color.a() == 0 || glyphs.is_empty() {
+    if color.a() == 0 || glyphs.is_empty() || atlas.width == 0 || atlas.height == 0 {
         return;
     }
     let dst_w = dst.width() as i32;
@@ -1183,31 +1202,79 @@ fn draw_glyph_run(
     let [sr, sg, sb, sa] = color.to_premul_rgba_f32();
     let mask_data = clip_mask.map(|m| m.data());
     let dst_data = dst.data_mut();
+    let atlas_w = atlas.width as usize;
+    let atlas_h = atlas.height as usize;
 
     for g in glyphs {
+        if !g.x.is_finite() || !g.y.is_finite() {
+            continue;
+        }
         let Some(entry) = atlas.get(&g.glyph_key) else {
             continue;
         };
         if entry.width == 0 || entry.height == 0 {
             continue;
         }
-        let [gx, gy] = transform.transform_point(g.x, g.y);
-        let origin_x = gx.floor() as i32 + entry.left as i32;
-        let origin_y = gy.floor() as i32 - entry.top as i32;
+        let entry_x = entry.x as usize;
+        let entry_y = entry.y as usize;
+        let ew = entry.width as usize;
+        let eh = entry.height as usize;
+        if entry_x + ew > atlas_w || entry_y + eh > atlas_h {
+            continue;
+        }
 
-        for row in 0..entry.height as i32 {
-            let py = origin_y + row;
-            if py < 0 || py >= dst_h {
-                continue;
-            }
-            let atlas_row = (entry.y as usize + row as usize) * atlas.width as usize;
+        let gx = g.x.floor() + entry.left as f32;
+        let gy = g.y.floor() - entry.top as f32;
+        let gw = entry.width as f32;
+        let gh = entry.height as f32;
+
+        let glyph_to_phys = transform * Affine2D::translate(gx, gy);
+        let Some(phys_to_glyph) = glyph_to_phys.inverse() else {
+            continue;
+        };
+        if !phys_to_glyph.m.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+
+        let corners = [
+            glyph_to_phys.transform_point(0.0, 0.0),
+            glyph_to_phys.transform_point(gw, 0.0),
+            glyph_to_phys.transform_point(0.0, gh),
+            glyph_to_phys.transform_point(gw, gh),
+        ];
+        if !corners
+            .iter()
+            .all(|c| c[0].is_finite() && c[1].is_finite())
+        {
+            continue;
+        }
+
+        let min_x_f = corners.iter().map(|c| c[0]).fold(f32::INFINITY, f32::min);
+        let max_x_f = corners.iter().map(|c| c[0]).fold(f32::NEG_INFINITY, f32::max);
+        let min_y_f = corners.iter().map(|c| c[1]).fold(f32::INFINITY, f32::min);
+        let max_y_f = corners.iter().map(|c| c[1]).fold(f32::NEG_INFINITY, f32::max);
+
+        let min_x = min_x_f.floor().clamp(0.0, dst_w as f32) as i32;
+        let max_x = max_x_f.ceil().clamp(0.0, dst_w as f32) as i32;
+        let min_y = min_y_f.floor().clamp(0.0, dst_h as f32) as i32;
+        let max_y = max_y_f.ceil().clamp(0.0, dst_h as f32) as i32;
+        if min_x >= max_x || min_y >= max_y {
+            continue;
+        }
+
+        for py in min_y..max_y {
             let dst_row = py as usize * dst_w as usize;
-            for col in 0..entry.width as i32 {
-                let px = origin_x + col;
-                if px < 0 || px >= dst_w {
+            let py_c = py as f32 + 0.5;
+            for px in min_x..max_x {
+                let [lx, ly] = phys_to_glyph.transform_point(px as f32 + 0.5, py_c);
+                if lx < 0.0 || lx >= gw || ly < 0.0 || ly >= gh {
                     continue;
                 }
-                let mut cov = atlas.pixels[atlas_row + entry.x as usize + col as usize] as f32 / 255.0;
+                let col = (lx.floor().max(0.0) as usize).min(ew - 1);
+                let row = (ly.floor().max(0.0) as usize).min(eh - 1);
+
+                let mut cov =
+                    atlas.pixels[(entry_y + row) * atlas_w + entry_x + col] as f32 / 255.0;
                 if cov <= 0.0 {
                     continue;
                 }

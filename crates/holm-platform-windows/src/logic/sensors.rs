@@ -116,6 +116,38 @@ pub fn file_stem(path: &str) -> &str {
     }
 }
 
+/// Resolves the friendly name of a non-packaged executable from `KNOWN_NAMES`,
+/// an optional PE `FileDescription` (trimmed, non-empty, `<= 30` chars), or `file_stem(path)`.
+pub fn exe_name_from_desc(path: &str, file_desc: Option<&str>) -> String {
+    let process = file_stem(path);
+    for &(key, label) in KNOWN_NAMES {
+        if process.eq_ignore_ascii_case(key) {
+            return label.to_string();
+        }
+    }
+    if let Some(desc) = file_desc.map(str::trim)
+        && !desc.is_empty()
+        && desc.chars().count() <= 30
+    {
+        return desc.to_string();
+    }
+    process.to_string()
+}
+
+/// Decodes a Windows registry `LastUsedTimeStart`/`LastUsedTimeStop` FILETIME value
+/// (`REG_QWORD = 11`, `REG_DWORD = 4`, `REG_BINARY = 3` >= 8 bytes LE).
+pub fn decode_reg_filetime(reg_type: u32, bytes: &[u8]) -> i64 {
+    const REG_BINARY: u32 = 3;
+    const REG_DWORD: u32 = 4;
+    const REG_QWORD: u32 = 11;
+    match reg_type {
+        REG_QWORD if bytes.len() >= 8 => i64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        REG_DWORD if bytes.len() >= 4 => u32::from_le_bytes(bytes[..4].try_into().unwrap()) as i64,
+        REG_BINARY if bytes.len() >= 8 => i64::from_le_bytes(bytes[..8].try_into().unwrap()),
+        _ => 0,
+    }
+}
+
 pub fn active_sensor_entries(
     sensor: Sensor,
     entries: &[SensorEntry],
@@ -381,5 +413,40 @@ mod tests {
         assert_eq!(merged[0].key, "obs64"); // preserved DirectShow virtual camera
         assert_eq!(merged[1].key, "zoom");
         assert_eq!(merged[2].key, "Discord");
+    }
+
+    #[test]
+    fn exe_name_from_desc_and_reg_filetime_decoding() {
+        // KNOWN_NAMES wins over FileDescription
+        assert_eq!(
+            exe_name_from_desc(r"C:\Program Files\OBS\obs64.exe", Some("Open Broadcaster")),
+            "OBS Studio"
+        );
+        // Trimmed description <= 30 chars used when unknown
+        assert_eq!(
+            exe_name_from_desc(r"C:\Apps\recorder.exe", Some("  Screen Recorder  ")),
+            "Screen Recorder"
+        );
+        // Empty or > 30 chars falls back to file_stem
+        assert_eq!(
+            exe_name_from_desc(r"C:\Apps\recorder.exe", Some("   ")),
+            "recorder"
+        );
+        assert_eq!(
+            exe_name_from_desc(
+                r"C:\Apps\recorder.exe",
+                Some("A very long application description exceeding thirty chars")
+            ),
+            "recorder"
+        );
+        assert_eq!(exe_name_from_desc(r"C:\Apps\recorder.exe", None), "recorder");
+
+        let ft: i64 = 133_500_000_000_000_000;
+        assert_eq!(decode_reg_filetime(11, &ft.to_le_bytes()), ft);
+        assert_eq!(decode_reg_filetime(3, &ft.to_le_bytes()), ft);
+        assert_eq!(decode_reg_filetime(4, &42u32.to_le_bytes()), 42);
+        assert_eq!(decode_reg_filetime(11, &[0u8; 7]), 0);
+        assert_eq!(decode_reg_filetime(4, &[0u8; 3]), 0);
+        assert_eq!(decode_reg_filetime(1, &ft.to_le_bytes()), 0);
     }
 }

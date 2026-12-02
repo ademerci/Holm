@@ -4,7 +4,6 @@
 
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -16,7 +15,7 @@ use windows_sys::Win32::System::DataExchange::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
-    RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
+    HPOWERNOTIFY, RegisterPowerSettingNotification, UnregisterPowerSettingNotification,
 };
 use windows_sys::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
@@ -34,7 +33,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::logic::clipboard::PidNameCache;
-use crate::logic::drives::{VolumeEvent, decode_volume_event, to_removable_drive};
+use crate::logic::drives::{
+    DBT_DEVICEARRIVAL, DBT_DEVICEREMOVECOMPLETE, VolumeEvent, decode_volume_event,
+    to_removable_drive,
+};
 use crate::logic::handy::{OVERLAY_CLASS, OVERLAY_TITLE};
 use crate::logic::input::{CapsKey, is_key_down, is_key_up, map_media_vk};
 use crate::win32::native::{from_wide_nul, process_name_of, to_wide};
@@ -99,6 +101,83 @@ pub fn run_on_msg_thread<R: Send + 'static>(f: impl FnOnce() -> R + Send + 'stat
         .expect("msg loop command did not execute")
 }
 
+#[derive(Default, PartialEq, Eq)]
+enum RegState {
+    #[default]
+    Stopped,
+    Starting(u64),
+    Running(isize),
+}
+
+#[derive(Default)]
+struct RegSlotInner {
+    next_generation: u64,
+    state: RegState,
+}
+
+/// Lock-ordering-safe registration slot: never holds its internal `Mutex` across
+/// `run_on_msg_thread` (`SendMessageW`), preventing deadlocks if a message-thread
+/// callback calls `stop()` concurrently.
+#[derive(Default)]
+pub struct MsgRegSlot {
+    inner: Mutex<RegSlotInner>,
+}
+
+impl MsgRegSlot {
+    pub fn start(
+        &self,
+        register: impl FnOnce() -> Option<isize>,
+        unregister: impl FnOnce(isize),
+    ) -> bool {
+        let generation = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            match guard.state {
+                RegState::Running(_) => return true,
+                RegState::Starting(_) => return false,
+                RegState::Stopped => {
+                    guard.next_generation = guard.next_generation.wrapping_add(1);
+                    let generation = guard.next_generation;
+                    guard.state = RegState::Starting(generation);
+                    generation
+                }
+            }
+        };
+        let registered = register();
+        let (ok, stale_id) = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.state == RegState::Starting(generation) {
+                if let Some(id) = registered {
+                    guard.state = RegState::Running(id);
+                    (true, None)
+                } else {
+                    guard.state = RegState::Stopped;
+                    (false, None)
+                }
+            } else {
+                (false, registered)
+            }
+        };
+        if let Some(id) = stale_id {
+            unregister(id);
+        }
+        ok
+    }
+
+    pub fn stop(&self, unregister: impl FnOnce(isize)) {
+        let id = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let prev = std::mem::replace(&mut guard.state, RegState::Stopped);
+            match prev {
+                RegState::Running(id) => Some(id),
+                RegState::Stopped | RegState::Starting(_) => None,
+            }
+        };
+        if let Some(id) = id {
+            unregister(id);
+        }
+    }
+}
+
 // ---------------- Thread-local state hosted exclusively on holm-win32-msg ----------------
 
 struct HotKeyEntry {
@@ -121,8 +200,8 @@ struct DrivesEntry {
 
 struct PowerEntry {
     hwnd: HWND,
-    reg_batt: *mut c_void,
-    reg_ac: *mut c_void,
+    reg_batt: HPOWERNOTIFY,
+    reg_ac: HPOWERNOTIFY,
     on_changed: Arc<dyn Fn() + Send + Sync>,
     on_sleeping: Arc<dyn Fn(bool) + Send + Sync>,
 }
@@ -465,29 +544,36 @@ unsafe extern "system" fn drives_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
-    if msg == WM_DEVICECHANGE && lparam != 0 {
-        let bytes = unsafe { std::slice::from_raw_parts(lparam as *const u8, 20) };
-        if let Some(ev) = decode_volume_event(wparam, bytes) {
-            let cbs = STATE.with(|s| {
-                s.borrow()
-                    .drives
-                    .get(&(hwnd as isize))
-                    .map(|e| (Arc::clone(&e.arrived), Arc::clone(&e.removed)))
-            });
-            if let Some((on_arrived, on_removed)) = cbs {
-                match ev {
-                    VolumeEvent::Arrived(letters) => {
-                        std::thread::spawn(move || {
-                            for letter in letters {
-                                if let Some(usb) = crate::drives::read_drive(letter) {
-                                    on_arrived(&to_removable_drive(&usb));
+    if msg == WM_DEVICECHANGE {
+        if (wparam == DBT_DEVICEARRIVAL || wparam == DBT_DEVICEREMOVECOMPLETE) && lparam != 0 {
+            let hdr_bytes = unsafe { std::slice::from_raw_parts(lparam as *const u8, 4) };
+            let dbch_size =
+                u32::from_le_bytes([hdr_bytes[0], hdr_bytes[1], hdr_bytes[2], hdr_bytes[3]]);
+            if dbch_size >= 20 {
+                let bytes = unsafe { std::slice::from_raw_parts(lparam as *const u8, 20) };
+                if let Some(ev) = decode_volume_event(wparam, bytes) {
+                    let cbs = STATE.with(|s| {
+                        s.borrow()
+                            .drives
+                            .get(&(hwnd as isize))
+                            .map(|e| (Arc::clone(&e.arrived), Arc::clone(&e.removed)))
+                    });
+                    if let Some((on_arrived, on_removed)) = cbs {
+                        match ev {
+                            VolumeEvent::Arrived(letters) => {
+                                std::thread::spawn(move || {
+                                    for letter in letters {
+                                        if let Some(usb) = crate::drives::read_drive(letter) {
+                                            on_arrived(&to_removable_drive(&usb));
+                                        }
+                                    }
+                                });
+                            }
+                            VolumeEvent::Removed(letters) => {
+                                for letter in letters {
+                                    on_removed(&letter.to_string());
                                 }
                             }
-                        });
-                    }
-                    VolumeEvent::Removed(letters) => {
-                        for letter in letters {
-                            on_removed(&letter.to_string());
                         }
                     }
                 }
@@ -646,10 +732,10 @@ pub fn unregister_power(id: isize) {
     run_on_msg_thread(move || unsafe {
         let entry = STATE.with(|s| s.borrow_mut().powers.remove(&id));
         if let Some(e) = entry {
-            if !e.reg_batt.is_null() {
+            if e.reg_batt != 0 {
                 UnregisterPowerSettingNotification(e.reg_batt);
             }
-            if !e.reg_ac.is_null() {
+            if e.reg_ac != 0 {
                 UnregisterPowerSettingNotification(e.reg_ac);
             }
             DestroyWindow(e.hwnd);
