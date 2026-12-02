@@ -856,5 +856,9 @@
   "Search": "Sueche",
   "Search the web": "Im Web sueche",
   "Enter opens {0} in your browser": "Enter macht {0} im Browser uf",
-  "No browser to open the results": "Kei Browser zum d Resultat uftue"
+  "No browser to open the results": "Kei Browser zum d Resultat uftue",
+  "Pick a color": "Farb wähle",
+  "Pick a color from the screen and copy its hex code": "Farb vom Bildschirm wähle und de Hex-Code kopiere",
+  "The hex code goes on the clipboard.": "De Hex-Code chunnt i d Zwüscheablag.",
+  "Copied to the clipboard": "I d Zwüscheablag kopiert"
 }

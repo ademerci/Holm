@@ -14,15 +14,15 @@ using WinNotch;
 namespace Holm.App;
 
 /// <summary>
-/// The colour picker: the button in the open notch closes it, the screen is read once, the next click picks a
-/// pixel, its hex code goes on the clipboard and the notch shows the colour for a moment (ColorPickerWindow).
+/// The colour picker, in the Holm window's tools (ColorPickerPage): the window hides, the screen is read once, the next
+/// click picks a pixel, its hex code goes on the clipboard and the notch shows the colour for a moment (ColorPickerWindow).
 /// </summary>
 public sealed partial class NotchWindow
 {
     const string SwatchGlyph = ""; // a filled circle
     const string EyedropperGlyph = "";
 
-    NotchButton _colorPickerBtn = null!;
+    (string Hex, Color Color)? _lastColor; // shown again when the page opens
     IScreenPlatform _screen = null!;
     bool _picking;
 
@@ -31,18 +31,23 @@ public sealed partial class NotchWindow
         _screen = platform.Screen;
     }
 
-    /// <summary>Not a page: it sits in the tool row after the mixer, as in the WPF app.</summary>
-    void BuildColorPickerButton()
+    HubView BuildColorPickerPage() => new ColorPickerPage(PickColorFromHubAsync, _lastColor);
+
+    /// <summary>The Holm window steps aside while you pick, so what's under it can be picked too, and comes back after.</summary>
+    async Task<(string? Hex, Color Color)> PickColorFromHubAsync()
     {
-        _colorPickerBtn = ToolWord(L10n.T("Color"), EyedropperGlyph);
-        Avalonia.Controls.ToolTip.SetTip(_colorPickerBtn, L10n.T("Pick a color from the screen (Esc cancels)"));
-        _colorPickerBtn.Click += () => _ = PickColorAsync();
-        _toolBar.Children.Add(_colorPickerBtn);
+        var hub = _settingsWindow;
+        hub?.Hide();
+        try { return await PickColorAsync(); }
+        finally
+        {
+            if (hub != null && hub == _settingsWindow) { hub.Show(); hub.Activate(); }
+        }
     }
 
-    async Task PickColorAsync()
+    async Task<(string? Hex, Color Color)> PickColorAsync()
     {
-        if (_picking) return;
+        if (_picking) return (null, default);
         _picking = true;
         try
         {
@@ -54,7 +59,8 @@ public sealed partial class NotchWindow
             await Task.Delay(250);
 
             var (picked, swatch) = await PickFromScreenAsync();
-            if (picked == null) return;
+            if (picked == null) return (null, default);
+            _lastColor = (picked, swatch);
             Achieve(AchievementBook.Colors);
             bool copied = false;
             try
@@ -64,6 +70,7 @@ public sealed partial class NotchWindow
             catch (Exception ex) when (ex is not OutOfMemoryException) { Diag.Log("Color picker clipboard: " + ex.GetType().Name); }
             ShowPeek(SwatchGlyph, copied ? picked : picked + " (clipboard busy)", L10n.T("copied"), Dim, seconds: 4,
                 glyphBrush: new SolidColorBrush(swatch).ToImmutable());
+            return (picked, swatch);
         }
         finally { _picking = false; }
     }

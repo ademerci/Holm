@@ -13,7 +13,7 @@ public class HomeLayoutTests
 
         Assert.True(layout.IsUsual);
         Assert.Equal(new[] { "tools", "main", "today", "live", "shelf", "status" }, layout.Sections);
-        Assert.Equal(new[] { "notes", "reminders", "calculator", "search", "chats", "clipboard", "mixer", "ai", "color", "beam" }, layout.ToolOrder);
+        Assert.Equal(new[] { "notes", "reminders", "calculator", "search", "chats", "clipboard", "mixer", "ai", "beam", "settings" }, layout.ToolOrder);
         Assert.Empty(layout.Hidden);
         Assert.Empty(layout.Swapped);
         Assert.Empty(layout.HiddenTools);
@@ -39,8 +39,8 @@ public class HomeLayoutTests
             .Move(HomeLayout.Status, 0)
             .Hide(HomeLayout.Today, true)
             .Swap(HomeLayout.Main, true)
-            .MoveTool(HomeLayout.ColorPicker, 0)
-            .HideTool(HomeLayout.ColorPicker, true);
+            .MoveTool(HomeLayout.Settings, 0)
+            .HideTool(HomeLayout.Settings, true);
         var settings = new AppSettings();
         layout.Write(settings);
 
@@ -50,10 +50,10 @@ public class HomeLayoutTests
         Assert.Equal(new[] { "status", "tools", "main", "today", "live", "shelf" }, again.Sections);
         Assert.True(again.IsHidden(HomeLayout.Today));
         Assert.True(again.IsSwapped(HomeLayout.Main));
-        Assert.Equal("color", again.ToolOrder[0]);
+        Assert.Equal("settings", again.ToolOrder[0]);
         Assert.Equal(HomeLayout.UsualTools.Count, again.ToolOrder.Count);
-        Assert.True(again.IsToolHidden(HomeLayout.ColorPicker));
-        Assert.Equal(again.ToolOrder, again.HideTool(HomeLayout.ColorPicker, false).ToolOrder);
+        Assert.True(again.IsToolHidden(HomeLayout.Settings));
+        Assert.Equal(again.ToolOrder, again.HideTool(HomeLayout.Settings, false).ToolOrder);
     }
 
     [Fact]
@@ -150,8 +150,8 @@ public class HomeLayoutTests
         Assert.DoesNotContain("phone", layout.HiddenTools);
         Assert.Equal(HomeLayout.UsualTools.Count, layout.ToolOrder.Count);
         Assert.Equal(HomeLayout.UsualTools.Count, layout.ToolOrder.Distinct().Count());
-        Assert.Equal("beam", layout.ToolOrder[0]);
-        Assert.Equal("notes", layout.ToolOrder[1]);
+        // Settings wasn't saved: it joins after Beam, where it usually sits.
+        Assert.Equal(new[] { "beam", "settings", "notes" }, layout.ToolOrder.Take(3));
         Assert.Equal(new[] { "beam" }, layout.HiddenTools);
     }
 
