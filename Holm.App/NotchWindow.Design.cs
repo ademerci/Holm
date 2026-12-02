@@ -50,34 +50,9 @@ public sealed partial class NotchWindow
     HubView DesignPage()
     {
         var content = new StackPanel { Spacing = 8 };
-        var restart = new Border
-        {
-            IsVisible = false, Background = HubTheme.Card, CornerRadius = new CornerRadius(HubTheme.Round(12)), Padding = new Thickness(16, 12),
-            Margin = new Thickness(0, 0, 0, 10),
-        };
-        var restartRow = new DockPanel();
-        var restartButton = HubTheme.Action(L10n.T("Restart now"), primary: true);
-        restartButton.Click += (_, _) => RestartHolm();
-        DockPanel.SetDock(restartButton, Dock.Right);
-        restartRow.Children.Add(restartButton);
-        restartRow.Children.Add(new TextBlock { Text = L10n.T("Restart Holm to apply your changes."), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
-        restart.Child = restartRow;
+        var restart = RestartBanner();
         content.Children.Add(restart);
         void Changed() { _settings.Save(); restart.IsVisible = true; }
-
-        content.Children.Add(HubTheme.Caption(L10n.T("Language")));
-        var languages = new ComboBox
-        {
-            ItemsSource = L10n.Languages.Select(entry => entry.Code == "system" ? L10n.T(entry.Label) : entry.Label).ToArray(),
-            SelectedIndex = Math.Max(0, Array.FindIndex(L10n.Languages, entry => entry.Code == _settings.Language)),
-        };
-        languages.SelectionChanged += (_, _) =>
-        {
-            if (languages.SelectedIndex < 0) return;
-            _settings.Language = L10n.Languages[languages.SelectedIndex].Code;
-            Changed();
-        };
-        content.Children.Add(languages);
 
         // ── designs ──
         content.Children.Add(HubTheme.Caption(L10n.T("Design")));
@@ -202,6 +177,22 @@ public sealed partial class NotchWindow
         content.Children.Add(status);
 
         return new DesignView { Child = HubTheme.Scroller(content) };
+    }
+
+    /// <summary>"Restart Holm to apply your changes", hidden until something changed that Holm reads at start.</summary>
+    Border RestartBanner()
+    {
+        var row = new DockPanel();
+        var button = HubTheme.Action(L10n.T("Restart now"), primary: true);
+        button.Click += (_, _) => RestartHolm();
+        DockPanel.SetDock(button, Dock.Right);
+        row.Children.Add(button);
+        row.Children.Add(new TextBlock { Text = L10n.T("Restart Holm to apply your changes."), VerticalAlignment = VerticalAlignment.Center, TextWrapping = TextWrapping.Wrap });
+        return new Border
+        {
+            IsVisible = false, Background = HubTheme.Card, CornerRadius = new CornerRadius(HubTheme.Round(12)), Padding = new Thickness(16, 12),
+            Margin = new Thickness(0, 0, 0, 10), Child = row,
+        };
     }
 
     /// <summary>A design as a small card in its own colours: a bit of its window with its notch on top.</summary>

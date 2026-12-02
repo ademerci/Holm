@@ -146,7 +146,8 @@ public sealed partial class NotchWindow
             new ProfileEditor(FriendsService.AccountName(), CurrentProfile, ApplyProfile, AvatarColors, AvatarColor),
             () => MeCard(CurrentProfile()),
             new[] { new HubPage(StartPage.Key, "\uE8A9", L10n.T("Start page"), L10n.T("Arrange sections and tools."), BuildStartPage),
-                new HubPage("design", "\uE790", L10n.T("Design"), L10n.T("Theme, accent and language."), DesignPage),
+                new HubPage("language", "", L10n.T("Language"), L10n.T("The language Holm speaks."), LanguagePage, Top: true),
+                new HubPage("design", "", L10n.T("Design"), L10n.T("Theme and accent colour."), DesignPage),
                 new HubPage("updates", "\uE896", L10n.T("Updates"), "", UpdatesPage) },
             new[] { new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)) },
             BuildAccountPage);

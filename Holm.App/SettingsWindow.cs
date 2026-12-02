@@ -44,7 +44,7 @@ abstract class HubView : Border
 /// <summary>An entry in the Holm window's sidebar.</summary>
 /// <param name="Build">Makes the page, each time it's opened.</param>
 /// <param name="Badge">A count to show beside the entry (unread messages), or 0.</param>
-sealed record HubPage(string Key, string Glyph, string Title, string Subtitle, Func<HubView> Build, Func<int>? Badge = null);
+sealed record HubPage(string Key, string Glyph, string Title, string Subtitle, Func<HubView> Build, Func<int>? Badge = null, bool Top = false);
 
 sealed partial class SettingsWindow : Window
 {
@@ -181,18 +181,21 @@ sealed partial class SettingsWindow : Window
                 _pages[ProfileKey] = HubTheme.Scroller(stack);
             }
         }
+        // Pages among the settings that aren't switches (Updates): built when opened, without Apply. Those marked Top
+        // (Language) come before the switches, where they're seen at once.
+        void AddExtra(HubPage page)
+        {
+            _titles[page.Key] = (page.Title, page.Subtitle);
+            nav.Children.Add(NavItem(page.Key, page.Glyph, page.Title));
+        }
+        foreach (var page in _extra.Where(p => p.Top)) AddExtra(page);
         foreach (var group in groups)
         {
             _titles[group.Key] = (group.Title, group.Subtitle);
             nav.Children.Add(NavItem(group.Key, group.Glyph, group.Title));
             _pages[group.Key] = GroupPage(group);
         }
-        // Pages among the settings that aren't switches (Updates): built when opened, without Apply.
-        foreach (var page in _extra)
-        {
-            _titles[page.Key] = (page.Title, page.Subtitle);
-            nav.Children.Add(NavItem(page.Key, page.Glyph, page.Title));
-        }
+        foreach (var page in _extra.Where(p => !p.Top)) AddExtra(page);
         const double prismSidebarInset = 12;
         double corners = Look.Prism ? design.Corners + prismSidebarInset : design.Glass ? 0 : design.Corners;
         if (Look.Prism)
