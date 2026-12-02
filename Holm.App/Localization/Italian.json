@@ -846,5 +846,10 @@
   "{0} – click to open Focumon": "{0} – clicca per aprire Focumon",
   "{0}'s notch is open": "Il Notch di {0} è aperto",
   "{0}'s screen": "Schermo di {0}",
-  "“{0}” is imported and chosen.": "“{0}” è importato e scelto."
+  "“{0}” is imported and chosen.": "“{0}” è importato e scelto.",
+  "Calculator keypad": "Tastierino della calcolatrice",
+  "The calculator as a keypad, as on a phone: a big number over round keys, × before +, and = again repeats the last step. Off, you type the sum.": "La calcolatrice come tastierino, come sul telefono: un numero grande sopra tasti rotondi, × prima di +, e = ripete l’ultimo passaggio. Disattivato, scrivi il calcolo.",
+  "Scientific calculator": "Calcolatrice scientifica",
+  "More keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan (in radians), ln, log and n!.": "Più tasti nella calcolatrice: √, x², xʸ, 1/x, π, parentesi, sin, cos, tan (in radianti), ln, log e n!.",
+  "Click the number to copy": "Fai clic sul numero per copiarlo"
 }

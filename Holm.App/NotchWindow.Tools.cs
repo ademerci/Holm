@@ -207,9 +207,11 @@ public sealed partial class NotchWindow
         var result = NotchButton.Row(_calcResultText);
         result.Margin = new Thickness(0, 8, 0, 0);
         result.Click += CopyCalcResult;
+        _calcTyped.Children.Add(calcField);
+        _calcTyped.Children.Add(result);
         _calculatorPage.Children.Add(PageTitle(L10n.T("Calculator")));
-        _calculatorPage.Children.Add(calcField);
-        _calculatorPage.Children.Add(result);
+        _calculatorPage.Children.Add(_calcTyped);
+        _calculatorPage.Children.Add(BuildCalculatorKeys());
         _calculatorPage.Children.Add(_calcHint);
 
         _toolPage.Children.Add(_notesPage);
@@ -248,7 +250,7 @@ public sealed partial class NotchWindow
     {
         Tool.Notes => _notesBox,
         Tool.Reminders => _reminderBox,
-        Tool.Calculator => _calcBox,
+        Tool.Calculator => _settings.CalculatorKeypad ? null : _calcBox,
         _ => null,
     };
 
@@ -275,7 +277,7 @@ public sealed partial class NotchWindow
         if (tool != Tool.Mixer) HideMixer();
         if (tool == Tool.Notes) ShowNotes();
         else if (tool == Tool.Reminders) ShowRemindersPage();
-        else if (tool == Tool.Calculator) OnCalcChanged();
+        else if (tool == Tool.Calculator) ShowCalculator();
         else if (tool == Tool.Clipboard) ShowClipboardPage();
         else if (tool == Tool.Mixer) ShowMixerPage();
         else if (tool == Tool.Ai) FillAiPage();

@@ -87,6 +87,10 @@ internal sealed class AppSettings
     public List<Reminder> ReminderList { get; set; } = new();
     /// <summary>The calculator in the open notch.</summary>
     public bool Calculator { get; set; } = true;
+    /// <summary>The calculator as a keypad, as on a phone: a big number, round keys, = again repeats. Off: you type the sum.</summary>
+    public bool CalculatorKeypad { get; set; }
+    /// <summary>Scientific keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan, ln, log, n!.</summary>
+    public bool CalculatorScientific { get; set; }
     /// <summary>The last 20 things copied, in the open notch. The list itself is never saved.</summary>
     public bool ClipboardHistory { get; set; } = true;
     /// <summary>The mixer in the open notch: a slider per app.</summary>
