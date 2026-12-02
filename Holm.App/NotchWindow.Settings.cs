@@ -243,7 +243,7 @@ public sealed partial class NotchWindow
         menu.IsEnabled = _settings.Bounce;
         foreach (var (name, level) in BounceLevels)
         {
-            var item = new MenuItem { Header = name, ToggleType = MenuItemToggleType.Radio, IsChecked = Math.Abs(_settings.BounceLevel - level) < 0.01 };
+            var item = new MenuItem { Header = L10n.T(name), ToggleType = MenuItemToggleType.Radio, IsChecked = Math.Abs(_settings.BounceLevel - level) < 0.01 };
             item.Click += (_, _) =>
             {
                 _settings.BounceLevel = level;
