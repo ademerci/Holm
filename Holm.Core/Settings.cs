@@ -91,6 +91,10 @@ internal sealed class AppSettings
     public bool CalculatorKeypad { get; set; }
     /// <summary>Scientific keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan, ln, log, n!.</summary>
     public bool CalculatorScientific { get; set; }
+    /// <summary>The search tool in the open notch: type, press Enter, and the results open in your browser.</summary>
+    public bool WebSearch { get; set; } = true;
+    /// <summary>The search engine the search tool uses (<see cref="WinNotch.WebSearch"/>'s ids).</summary>
+    public string SearchEngine { get; set; } = "google";
     /// <summary>The last 20 things copied, in the open notch. The list itself is never saved.</summary>
     public bool ClipboardHistory { get; set; } = true;
     /// <summary>The mixer in the open notch: a slider per app.</summary>

@@ -109,6 +109,17 @@ public sealed partial class NotchWindow
             await Task.Delay(800); // the page fades in
             FreezeForPicture();
             Snapshot(Path.Combine(folder, "beam.png"));
+            // The search tool's page: the field and the engines under it. A self-test never saves the switch.
+            bool webSearch = _settings.WebSearch;
+            _settings.WebSearch = true;
+            RefreshToolBar();
+            ShowTool(Tool.Search);
+            ApplyState(animate: false);
+            await Task.Delay(800);
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, "search.png"));
+            _settings.WebSearch = webSearch;
+            RefreshToolBar();
             await SnapshotCalculatorAsync(folder);
             ShowTool(Tool.None);
             ApplyState(animate: false);

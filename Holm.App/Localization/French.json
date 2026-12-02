@@ -852,5 +852,9 @@
   "The calculator as a keypad, as on a phone: a big number over round keys, × before +, and = again repeats the last step. Off, you type the sum.": "La calculatrice en pavé, comme sur un téléphone : un grand nombre au-dessus de touches rondes, × avant +, et = répète la dernière étape. Désactivé, vous tapez le calcul.",
   "Scientific calculator": "Calculatrice scientifique",
   "More keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan (in radians), ln, log and n!.": "Plus de touches dans la calculatrice : √, x², xʸ, 1/x, π, parenthèses, sin, cos, tan (en radians), ln, log et n!.",
-  "Click the number to copy": "Cliquez sur le nombre pour le copier"
+  "Click the number to copy": "Cliquez sur le nombre pour le copier",
+  "Search": "Rechercher",
+  "Search the web": "Rechercher sur le Web",
+  "Enter opens {0} in your browser": "Entrée ouvre {0} dans votre navigateur",
+  "No browser to open the results": "Aucun navigateur pour ouvrir les résultats"
 }

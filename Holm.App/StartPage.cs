@@ -41,7 +41,7 @@ sealed class StartPage : HubView
     readonly Canvas _dropLayer = new() { IsHitTestVisible = false };
     readonly Border _dropLine = new() { Height = 2, CornerRadius = new CornerRadius(1), Background = HubTheme.Accent, IsVisible = false };
     readonly List<(string Section, Border Row)> _rows = new();
-    readonly StackPanel _toolStrip = new() { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center };
+    readonly StackPanel _toolStrip = new() { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _toolName = new() { FontSize = 12, Foreground = HubTheme.Dim, Margin = new Thickness(2, 8, 0, 0), TextWrapping = TextWrapping.Wrap };
     readonly CheckBox _showTool = new() { FontSize = 12, Margin = new Thickness(2, 4, 0, 0) };
     readonly Button _toolLeft, _toolRight, _reset;
@@ -52,6 +52,10 @@ sealed class StartPage : HubView
     (string Section, Border Row, double StartY)? _press;
     bool _dragging;
     int _dropIndex = -1;
+
+    // A tool being dragged along the bar: which, its chip, and where the pointer went down.
+    (string Tool, Border Chip, double StartX)? _toolPress;
+    bool _toolDragging;
 
     public StartPage(Func<HomeLayout> read, Action<HomeLayout> apply, IReadOnlyList<BarTool> tools, IReadOnlyList<SettingsSwitch> switches)
     {
@@ -75,6 +79,14 @@ sealed class StartPage : HubView
         // ── the tools ──
         left.Children.Add(new Border { Height = 18 });
         left.Children.Add(HubTheme.Caption(L10n.T("Tool bar, left to right")));
+        _toolStrip.PointerMoved += (_, e) => DragTool(e);
+        _toolStrip.PointerReleased += (_, e) => DropTool(e);
+        _toolStrip.PointerCaptureLost += (_, _) =>
+        {
+            if (_toolPress == null) return;
+            EndToolDrag();
+            Refresh(); // the chip back as it was
+        };
         _toolLeft = IconButton(SideChevron(left: true), L10n.T("Move left"), () => MoveTool(-1));
         _toolRight = IconButton(SideChevron(left: false), L10n.T("Move right"), () => MoveTool(1));
         var toolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -315,17 +327,20 @@ sealed class StartPage : HubView
             bool hidden = _layout.IsToolHidden(name);
             var chip = new Border
             {
-                Width = 32, Height = 32, CornerRadius = new CornerRadius(Look.Pick(2, HubTheme.Round(9))), Cursor = new Cursor(StandardCursorType.Hand),
+                Width = 30, Height = 30, CornerRadius = new CornerRadius(Look.Pick(2, HubTheme.Round(9))), Cursor = new Cursor(StandardCursorType.Hand),
                 Background = picked ? HubTheme.Selected : Brushes.Transparent, BorderBrush = picked ? HubTheme.Accent : HubTheme.Line,
                 BorderThickness = new Thickness(picked ? 1.5 : 1), Opacity = tool.On && !hidden ? 1 : 0.4,
                 Child = Center(tool.Icon(picked ? Look.Ink : HubTheme.Dim, 15)),
             };
             ToolTip.SetTip(chip, hidden ? tool.Title + " (hidden)" : tool.On ? tool.Title : tool.Title + " (switched off)");
-            chip.PointerReleased += (_, e) =>
+            // A click picks the tool; a drag moves it along the bar (the strip keeps the pointer meanwhile).
+            chip.PointerPressed += (_, e) =>
             {
-                if (e.InitialPressMouseButton != MouseButton.Left) return;
-                _tool = name;
-                Refresh();
+                if (!e.GetCurrentPoint(chip).Properties.IsLeftButtonPressed) return;
+                _toolPress = (name, chip, e.GetPosition(_toolStrip).X);
+                _toolDragging = false;
+                e.Pointer.Capture(_toolStrip);
+                e.Handled = true;
             };
             _toolStrip.Children.Add(chip);
         }
@@ -338,6 +353,48 @@ sealed class StartPage : HubView
         _showTool.Content = chosen == null ? L10n.T("Show in tool bar") : L10n.Format("Show {0} in tool bar", chosen.Title);
         _toolName.Text = chosen is { On: false } ? chosen.DisabledHint : null;
         _toolName.IsVisible = _toolName.Text != null;
+    }
+
+    void DragTool(PointerEventArgs e)
+    {
+        if (_toolPress is not { } press) return;
+        double x = e.GetPosition(_toolStrip).X;
+        if (!_toolDragging)
+        {
+            if (Math.Abs(x - press.StartX) < 4) return;
+            _toolDragging = true;
+            press.Chip.Opacity = 0.7;
+            press.Chip.ZIndex = 1;
+            press.Chip.RenderTransform = new TranslateTransform();
+        }
+        if (press.Chip.RenderTransform is TranslateTransform move) move.X = x - press.StartX;
+    }
+
+    void DropTool(PointerReleasedEventArgs e)
+    {
+        if (_toolPress is not { } press) return;
+        double x = e.GetPosition(_toolStrip).X;
+        bool dragged = _toolDragging;
+        // Where it lands: after every other chip whose middle is left of the pointer, counted without it (HomeLayout.MoveTool).
+        var others = _toolStrip.Children.Where(chip => chip != press.Chip).ToList();
+        int index = others.Count(chip => chip.Bounds.X + chip.Bounds.Width / 2 < x);
+        EndToolDrag();
+        e.Pointer.Capture(null);
+        _tool = press.Tool;
+        if (dragged) Change(l => l.MoveTool(press.Tool, index));
+        else Refresh();
+    }
+
+    void EndToolDrag()
+    {
+        if (_toolPress is { } press)
+        {
+            press.Chip.Opacity = 1;
+            press.Chip.ZIndex = 0;
+            press.Chip.RenderTransform = null;
+        }
+        _toolPress = null;
+        _toolDragging = false;
     }
 
     void MoveTool(int step)
