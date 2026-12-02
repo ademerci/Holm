@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.7.0 – 2026-12-02
+
+### Added
+
+- **Search the web from the notch.** A new search tool with a magnifier sits in the tool bar: type what you want to look up, press Enter, and the results open in your browser. Pick Google, DuckDuckGo, Bing, Ecosia or Brave under the field. Nothing is sent before you press Enter. Hide or move it under *Settings › Start page*.
+
+### Changed
+
+- **Drag tools into place.** Under *Settings › Start page* you can now drag the tool icons along the bar to reorder them, as with the sections; the arrows still work.
+
 ## 2.6.0 – 2026-12-02
 
 ### Added
