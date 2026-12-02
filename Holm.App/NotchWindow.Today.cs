@@ -22,7 +22,7 @@ public sealed partial class NotchWindow
 
     readonly Grid _todayCards = new() { Margin = new Thickness(0, 14, 0, 0), ColumnDefinitions = new ColumnDefinitions("*,8,*") };
     readonly TextBlock _todayReminderTitle = CardTitle(), _todayReminderWhen = CardMore(), _todayNoteTitle = CardTitle(), _todayNoteMore = CardMore();
-    readonly StackPanel _mediaClockHeader = new() { Width = 110, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0), IsVisible = false, Background = Brushes.Transparent, ZIndex = 1 };
+    readonly StackPanel _mediaClockHeader = new() { MaxWidth = 110, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 0, 0), IsVisible = false, Background = Brushes.Transparent, ZIndex = 1 };
     readonly TextBlock _mediaClock = new() { FontSize = 15, FontWeight = FontWeight.SemiBold };
     readonly TextBlock _mediaDate = new() { FontSize = 10, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis };
     NotchButton _todayReminder = null!, _todayNote = null!;

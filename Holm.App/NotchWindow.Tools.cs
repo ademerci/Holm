@@ -153,8 +153,19 @@ public sealed partial class NotchWindow
             tray[!IsVisibleProperty] = _toolBar[!IsVisibleProperty];
             toolBar = tray;
         }
+        if (!Look.Instrument)
+        {
+            // The icons in the middle of the row, between the clock and the weather and never under them (they'd take
+            // the icons' clicks): both sides as wide as the wider one, and with too little room the icons shrink.
+            row.ColumnDefinitions = new ColumnDefinitions
+            {
+                new(GridLength.Auto) { SharedSizeGroup = "side" }, new(GridLength.Star), new(GridLength.Auto) { SharedSizeGroup = "side" },
+            };
+            Grid.SetIsSharedSizeScope(row, true);
+            if (!Look.Prism) _toolBar.Margin = new Thickness(6, 0);
+            toolBar = new Viewbox { Child = toolBar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center };
+        }
         Grid.SetColumn(toolBar, 1);
-        if (!Look.Instrument) { Grid.SetColumn(toolBar, 0); Grid.SetColumnSpan(toolBar, 3); } // the icons in the middle of the row
         row.Children.Add(toolBar);
         var right = BuildToolRowRight();
         Grid.SetColumn(right, 2);
