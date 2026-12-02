@@ -23,6 +23,8 @@ namespace Holm.App;
 /// </summary>
 public sealed partial class NotchWindow
 {
+    static string WeatherPlaceLabel(string place) => place == "Approximate location" ? L10n.T("Approximate location") : place;
+
 
     ILocationPlatform _location = null!;
     WeatherNow? _weather;
@@ -197,7 +199,7 @@ public sealed partial class NotchWindow
             _idleWeatherText.Text = weather.Degrees;
             _weatherIconHost.Child = WeatherIcons.Make(weather.Kind, weather.IsDay, 24, Look.Ink);
             _weatherTemp.Text = weather.Degrees;
-            _weatherText.Text = $"{L10n.T(weather.Summary)} · {(_settings.WeatherPlace ?? "").Split(',')[0]}"; // the city is enough here
+            _weatherText.Text = $"{L10n.T(weather.Summary)} · {WeatherPlaceLabel((_settings.WeatherPlace ?? "").Split(',')[0])}"; // the city is enough here
             _rainText.Text = weather.RainNote ?? "";
             _rainText.IsVisible = weather.RainNote != null;
         }
@@ -221,7 +223,7 @@ public sealed partial class NotchWindow
         ShowTool(Tool.None);
         _choosingPlace = true;
         _weatherBox.Text = "";
-        _weatherHint.Text = _settings.WeatherPlace is { } place ? L10n.T("Now: ") + place : L10n.T("Type a city and press Enter");
+        _weatherHint.Text = _settings.WeatherPlace is { } place ? L10n.T("Now: ") + WeatherPlaceLabel(place) : L10n.T("Type a city and press Enter");
         ShowWeather();
         BeginTyping(_weatherBox);
     }
@@ -278,7 +280,7 @@ public sealed partial class NotchWindow
             StartWeather();
         };
         menu.Items.Add(on);
-        var place = new MenuItem { Header = _settings.WeatherPlace is { } name ? L10n.Format("Place: {0}…", name) : "Choose the place…", IsEnabled = _settings.Weather };
+        var place = new MenuItem { Header = _settings.WeatherPlace is { } name ? L10n.Format("Place: {0}…", WeatherPlaceLabel(name)) : L10n.T("Choose the place…"), IsEnabled = _settings.Weather };
         place.Click += (_, _) =>
         {
             SetExpanded(true);

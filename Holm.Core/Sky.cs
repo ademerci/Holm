@@ -40,7 +40,7 @@ internal static class Sky
         };
     }
 
-    public static string Greeting(DateTime local, string? name)
+    public static string Greeting(DateTime local, string? name, Func<string, string>? translate = null)
     {
         string hello = local.Hour switch
         {
@@ -50,7 +50,8 @@ internal static class Sky
             _ => "Hello, night owl",
         };
         string? first = FirstName(name);
-        return first == null || hello.EndsWith("owl") ? hello : $"{hello}, {first}";
+        string greeting = translate?.Invoke(hello) ?? hello;
+        return first == null || local.Hour < 5 || local.Hour >= 23 ? greeting : $"{greeting}, {first}";
     }
 
     /// <summary>The first word of a name, if it is one (letters, a hyphen or an apostrophe), at most 20 characters.</summary>
