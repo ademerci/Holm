@@ -22,7 +22,7 @@ namespace Holm.App;
 /// </summary>
 public sealed partial class NotchWindow
 {
-    enum Tool { None, Notes, Reminders, Calculator, Clipboard, Mixer, Ai, Beam }
+    enum Tool { None, Notes, Reminders, Calculator, Search, Clipboard, Mixer, Ai, Beam }
 
     static readonly IBrush ToolLit = Look.InkA(0x29);
 
@@ -116,6 +116,7 @@ public sealed partial class NotchWindow
         _notesToolBtn = ToolButton(L10n.T("Notes"), "", Tool.Notes, L10n.T("Notes"));
         _remindersToolBtn = ToolButton(L10n.T("Reminders"), BellGlyph, Tool.Reminders, L10n.T("Reminders"));
         _calculatorToolBtn = ToolButton(L10n.T("Calc"), "", Tool.Calculator, L10n.T("Calculator"));
+        _searchToolBtn = ToolButton(L10n.T("Search"), "", Tool.Search, L10n.T("Search the web"));
         _chatsToolBtn = ToolWord(L10n.T("Chats"), "\uE8BD");
         ToolTip.SetTip(_chatsToolBtn, L10n.T("Chats"));
         _chatsToolBtn.Click += () =>
@@ -217,6 +218,7 @@ public sealed partial class NotchWindow
         _toolPage.Children.Add(_notesPage);
         _toolPage.Children.Add(BuildRemindersPage());
         _toolPage.Children.Add(_calculatorPage);
+        _toolPage.Children.Add(BuildSearchPage());
         _toolPage.Children.Add(BuildClipboardPage());
         _toolPage.Children.Add(BuildMixerPage());
         _toolPage.Children.Add(_aiPage);
@@ -232,6 +234,7 @@ public sealed partial class NotchWindow
         (_notesPage, _notesToolBtn, Tool.Notes),
         (_remindersPage, _remindersToolBtn, Tool.Reminders),
         (_calculatorPage, _calculatorToolBtn, Tool.Calculator),
+        (_searchPage, _searchToolBtn, Tool.Search),
         (_clipboardPage, _clipboardToolBtn, Tool.Clipboard),
         (_mixerPage, _mixerToolBtn, Tool.Mixer),
         (_aiPage, _aiToolBtn, Tool.Ai),
@@ -251,6 +254,7 @@ public sealed partial class NotchWindow
         Tool.Notes => _notesBox,
         Tool.Reminders => _reminderBox,
         Tool.Calculator => _settings.CalculatorKeypad ? null : _calcBox,
+        Tool.Search => _searchBox,
         _ => null,
     };
 
@@ -278,6 +282,7 @@ public sealed partial class NotchWindow
         if (tool == Tool.Notes) ShowNotes();
         else if (tool == Tool.Reminders) ShowRemindersPage();
         else if (tool == Tool.Calculator) ShowCalculator();
+        else if (tool == Tool.Search) ShowSearchPage();
         else if (tool == Tool.Clipboard) ShowClipboardPage();
         else if (tool == Tool.Mixer) ShowMixerPage();
         else if (tool == Tool.Ai) FillAiPage();
@@ -295,6 +300,7 @@ public sealed partial class NotchWindow
         _notesToolBtn.IsVisible = _settings.Notes && !_home.IsToolHidden(HomeLayout.Notes);
         _remindersToolBtn.IsVisible = _settings.Reminders && !_home.IsToolHidden(HomeLayout.Reminders);
         _calculatorToolBtn.IsVisible = _settings.Calculator && !_home.IsToolHidden(HomeLayout.Calculator);
+        _searchToolBtn.IsVisible = _settings.WebSearch && !_home.IsToolHidden(HomeLayout.Search);
         _chatsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Chats);
         _beamToolBtn.IsVisible = _settings.Beam && !_home.IsToolHidden(HomeLayout.Beam);
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
@@ -308,6 +314,12 @@ public sealed partial class NotchWindow
                 ShowTool(Tool.None);
         }
         _toolBar.IsVisible = _toolBar.Children.Any(button => button.IsVisible);
+        // Ten icons and more would reach the clock and the weather: they sit closer together then.
+        if (!Look.Instrument)
+        {
+            bool crowded = _toolBar.Children.Count(button => button.IsVisible) > 9;
+            foreach (var button in _toolBar.Children) button.Margin = new Thickness(crowded ? 0 : 2, 0);
+        }
     }
 
     // ───────────── notes ─────────────

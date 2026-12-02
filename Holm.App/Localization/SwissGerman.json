@@ -852,5 +852,9 @@
   "The calculator as a keypad, as on a phone: a big number over round keys, × before +, and = again repeats the last step. Off, you type the sum.": "De Taschärächner als Taschtefäld wie ufem Handy: e grossi Zahl über runde Taschte, Punkt vor Strich, und = widerholt de letscht Schritt. Uus tippsch d Rächnig.",
   "Scientific calculator": "Wüsseschaftliche Rächner",
   "More keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan (in radians), ln, log and n!.": "Meh Taschte im Taschärächner: √, x², xʸ, 1/x, π, Klammere, sin, cos, tan (im Bogemass), ln, log und n!.",
-  "Click the number to copy": "Uf d Zahl klicke zum Kopiere"
+  "Click the number to copy": "Uf d Zahl klicke zum Kopiere",
+  "Search": "Sueche",
+  "Search the web": "Im Web sueche",
+  "Enter opens {0} in your browser": "Enter macht {0} im Browser uf",
+  "No browser to open the results": "Kei Browser zum d Resultat uftue"
 }
