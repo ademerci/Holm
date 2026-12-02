@@ -44,6 +44,10 @@ public sealed partial class NotchWindow
             StartAiUsage();
             if (on) _ = RefreshAiUsageAsync();
         }) with { Icon = AiUsageIcon },
+        Switch("Calculator keypad", "", "The calculator as a keypad, as on a phone: a big number over round keys, × before +, and = again repeats the last step. Off, you type the sum.",
+            s => s.CalculatorKeypad, on => SetCalculatorLayout(s => s.CalculatorKeypad = on)),
+        Switch("Scientific calculator", "", "More keys in the calculator: √, x², xʸ, 1/x, π, brackets, sin, cos, tan (in radians), ln, log and n!.",
+            s => s.CalculatorScientific, on => SetCalculatorLayout(s => s.CalculatorScientific = on)),
     };
 
     List<SettingsGroup> SettingsGroups()

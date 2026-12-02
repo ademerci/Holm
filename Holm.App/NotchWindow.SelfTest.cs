@@ -109,6 +109,7 @@ public sealed partial class NotchWindow
             await Task.Delay(800); // the page fades in
             FreezeForPicture();
             Snapshot(Path.Combine(folder, "beam.png"));
+            await SnapshotCalculatorAsync(folder);
             ShowTool(Tool.None);
             ApplyState(animate: false);
             await SnapshotHubAsync(folder);
@@ -349,6 +350,32 @@ public sealed partial class NotchWindow
                 if (other != _verityLane && other.IsVisible && other.Bounds.Width > 0 && face.Intersects(other.Bounds))
                     throw new InvalidOperationException($"Verity stood on {other.GetType().Name} {when} (her {face}, it {other.Bounds}; row {string.Join(" | ", row.Children.Select(c => $"{c.GetType().Name} {c.IsVisible} {c.Bounds}"))}).");
         }
+    }
+
+    /// <summary>The calculator typed and as a keypad, each without and with the scientific keys, a sum under way.</summary>
+    async Task SnapshotCalculatorAsync(string folder)
+    {
+        bool keypad = _settings.CalculatorKeypad, scientific = _settings.CalculatorScientific; // a self-test never saves them
+        _calcBox.Text = "sqrt(2) × 3! + 15%";
+        foreach (string key in "1 2 + 3 *".Split(' ')) _keypad.Press(key); // × stays lit
+        foreach (var (picture, pad, keys) in new[]
+                 {
+                     ("calculator.png", false, false), ("calculator-scientific.png", false, true),
+                     ("calculator-keypad.png", true, false), ("calculator-keypad-scientific.png", true, true),
+                 })
+        {
+            _settings.CalculatorKeypad = pad;
+            _settings.CalculatorScientific = keys;
+            ShowTool(Tool.Calculator);
+            ApplyState(animate: false);
+            await Task.Delay(800); // the page fades in
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, picture));
+        }
+        _settings.CalculatorKeypad = keypad;
+        _settings.CalculatorScientific = scientific;
+        _calcBox.Text = "";
+        _keypad.Press("C");
     }
 
     void CheckReminderListScrolls()

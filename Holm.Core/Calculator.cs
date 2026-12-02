@@ -4,7 +4,7 @@ using System.Globalization;
 namespace WinNotch;
 
 /// <summary>
-/// A small calculator for the open notch: + − × ÷ ^ %, brackets, decimal point or comma, and sqrt, sin, cos, tan,
+/// A small calculator for the open notch: + − × ÷ ^ % !, brackets, decimal point or comma, and sqrt, sin, cos, tan,
 /// ln, log, abs with pi and e. Its own little parser (recursive descent), so nothing typed is ever run as code.
 /// </summary>
 internal static class Calculator
@@ -113,12 +113,22 @@ internal static class Calculator
             return value;
         }
 
-        // postfix := primary '%'*                   "15%" is 0.15
+        // postfix := primary '!'* '%'*              "15%" is 0.15, "5!" is 120
         double Postfix()
         {
             double value = Primary();
+            while (Take('!')) value = Factorial(value);
             _percent = false; // a bracket's inside doesn't count: "(15%)" is still a percentage only if it ends in '%'
             while (Take('%')) { value /= 100; _percent = true; }
+            return value;
+        }
+
+        /// <summary>n! for whole numbers 0 to 170 (171! is too big for a double).</summary>
+        static double Factorial(double n)
+        {
+            if (n < 0 || n > 170 || n != Math.Floor(n)) throw new FormatException("No factorial");
+            double value = 1;
+            for (int i = 2; i <= n; i++) value *= i;
             return value;
         }
 

@@ -34,6 +34,11 @@ public class CalculatorTests
     [InlineData("1e3+1", 1001)]
     [InlineData("3 * 4 =", 12)]         // a trailing equals sign is fine
     [InlineData(".5+.25", 0.75)]
+    [InlineData("5!", 120)]
+    [InlineData("0!", 1)]
+    [InlineData("3!+1", 7)]
+    [InlineData("-3!", -6)]              // as on paper, like -2^2
+    [InlineData("3!!", 720)]
     public void Calculates(string input, double expected)
     {
         double? result = Calculator.Evaluate(input);
@@ -60,6 +65,10 @@ public class CalculatorTests
     [InlineData("Process.Start(\"calc\")")] // never code, just a calculation that isn't one
     [InlineData("sqrt(-1)")]
     [InlineData("10^400")]
+    [InlineData("(-1)!")]
+    [InlineData("2.5!")]
+    [InlineData("171!")]                    // too big for a double
+    [InlineData("1e300!")]                  // refused at once, not counted up to
     public void Refuses_what_isnt_a_complete_calculation(string input)
         => Assert.Null(Calculator.Evaluate(input));
 
@@ -79,5 +88,7 @@ public class CalculatorTests
         var old = JsonSerializer.Deserialize<AppSettings>("{\"Animations\":false,\"Notes\":false}")!;
         Assert.False(old.Notes);
         Assert.True(old.Calculator);
+        Assert.False(old.CalculatorKeypad);     // the keypad and scientific keys are extras, off until switched on
+        Assert.False(old.CalculatorScientific);
     }
 }
