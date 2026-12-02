@@ -32,7 +32,7 @@ public sealed partial class NotchWindow
         Margin = Look.Pick(new Thickness(8, 0, 4, 0), new Thickness(36, 0, 36, 0)),
     };
     readonly Grid _toolPage = new() { IsVisible = false };
-    NotchButton _notesToolBtn = null!, _remindersToolBtn = null!, _calculatorToolBtn = null!, _chatsToolBtn = null!;
+    NotchButton _notesToolBtn = null!, _remindersToolBtn = null!, _calculatorToolBtn = null!, _chatsToolBtn = null!, _settingsToolBtn = null!;
     Tool _tool;
     bool _typing;
     bool _typingUntouched; // the field took the keyboard when its tool opened and nothing was typed yet
@@ -133,7 +133,10 @@ public sealed partial class NotchWindow
         _aiToolBtn.Click += () => ToggleTool(Tool.Ai);
         _toolBar.Children.Add(_aiToolBtn);
         _aiToolBtn.IsVisible = false;
-        BuildColorPickerButton();
+        _settingsToolBtn = ToolWord(L10n.T("Settings"), "");
+        ToolTip.SetTip(_settingsToolBtn, L10n.T("Settings"));
+        _settingsToolBtn.Click += () => Dispatcher.UIThread.Post(OpenSettings, DispatcherPriority.Background);
+        _toolBar.Children.Add(_settingsToolBtn);
         var row = new Grid
         {
             Margin = new Thickness(0, 0, 0, 12), MinHeight = 32, VerticalAlignment = VerticalAlignment.Top,
@@ -317,7 +320,7 @@ public sealed partial class NotchWindow
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
         _mixerToolBtn.IsVisible = _settings.AppVolume && !_home.IsToolHidden(HomeLayout.Mixer);
         _aiToolBtn.IsVisible = _settings.AiUsage && _aiUsage.Count > 0 && !_home.IsToolHidden(HomeLayout.Ai);
-        _colorPickerBtn.IsVisible = _settings.ColorPicker && !_home.IsToolHidden(HomeLayout.ColorPicker);
+        _settingsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Settings);
         foreach (var (_, button, which) in ToolPages())
         {
             // Usage can also be opened from a ring while its toolbar shortcut is hidden.

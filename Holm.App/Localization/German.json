@@ -856,5 +856,9 @@
   "Search": "Suche",
   "Search the web": "Im Web suchen",
   "Enter opens {0} in your browser": "Enter öffnet {0} im Browser",
-  "No browser to open the results": "Kein Browser zum Öffnen der Ergebnisse"
+  "No browser to open the results": "Kein Browser zum Öffnen der Ergebnisse",
+  "Pick a color": "Farbe wählen",
+  "Pick a color from the screen and copy its hex code": "Farbe vom Bildschirm wählen und ihren Hex-Code kopieren",
+  "The hex code goes on the clipboard.": "Der Hex-Code kommt in die Zwischenablage.",
+  "Copied to the clipboard": "In die Zwischenablage kopiert"
 }
