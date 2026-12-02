@@ -68,12 +68,13 @@ public sealed partial class NotchWindow
         content.Children.Add(HubTheme.Caption(L10n.T("Language")));
         var languages = new ComboBox
         {
-            ItemsSource = new[] { L10n.T("System default"), "English", "Deutsch" },
-            SelectedIndex = _settings.Language switch { "en" => 1, "de" => 2, _ => 0 },
+            ItemsSource = L10n.Languages.Select(entry => entry.Code == "system" ? L10n.T(entry.Label) : entry.Label).ToArray(),
+            SelectedIndex = Math.Max(0, Array.FindIndex(L10n.Languages, entry => entry.Code == _settings.Language)),
         };
         languages.SelectionChanged += (_, _) =>
         {
-            _settings.Language = languages.SelectedIndex switch { 1 => "en", 2 => "de", _ => "system" };
+            if (languages.SelectedIndex < 0) return;
+            _settings.Language = L10n.Languages[languages.SelectedIndex].Code;
             Changed();
         };
         content.Children.Add(languages);

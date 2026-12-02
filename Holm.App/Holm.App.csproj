@@ -29,7 +29,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Localization/German.json" LogicalName="Holm.German.json" />
+    <EmbeddedResource Include="Localization/*.json" LogicalName="Holm.%(Filename)%(Extension)" />
     <AssemblyMetadata Include="ReleaseIsland" Value="$(ReleaseIsland)" />
   </ItemGroup>
 

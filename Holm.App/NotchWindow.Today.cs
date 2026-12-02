@@ -88,7 +88,7 @@ public sealed partial class NotchWindow
     void UpdateMediaClock(DateTime now)
     {
         _mediaClock.Text = now.ToString("HH:mm");
-        _mediaDate.Text = now.ToString(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de" ? "ddd, d. MMM" : "ddd, MMM d", CultureInfo.CurrentUICulture);
+        _mediaDate.Text = BigClock.FormatDate(now, compact: true);
     }
 
     /// <summary>Music started or stopped while open: the player and the clock cross-fade (unless animations are off).</summary>

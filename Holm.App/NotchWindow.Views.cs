@@ -304,7 +304,7 @@ public sealed partial class NotchWindow
         bool turnedOver = _clockBig.Text != null && _clockBig.Text != time && _state == NotchState.Expanded && !_shapeAnimating;
         _idleClock.Text = time;
         _clockBig.Text = time;
-        _dateText.Text = now.ToString(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de" ? "dddd, d. MMMM" : "dddd, MMMM d", CultureInfo.CurrentUICulture);
+        _dateText.Text = WinNotch.BigClock.FormatDate(now);
         UpdateMediaClock(now);
         if (turnedOver) RollClock();
     }

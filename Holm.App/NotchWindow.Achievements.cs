@@ -81,7 +81,7 @@ public sealed partial class NotchWindow
         }
         var first = unlocked[0];
         string title = unlocked.Count == 1 ? L10n.T("Achievement unlocked") : L10n.Format("{0} achievements unlocked", unlocked.Count);
-        string subtitle = $"{first.Title} · {first.Description}";
+        string subtitle = $"{first.Title} · {L10n.T(first.Description)}";
         if (_busy || _taskVisible || _sharing || _installingUpdate || _hiddenForFullscreen)
         {
             ShowPeek(first.Glyph, title, first.Title, null, seconds: 5, glyphBrush: ColorOf(first));

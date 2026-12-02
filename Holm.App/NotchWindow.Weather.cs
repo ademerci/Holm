@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.Net.Http;
 using System.Text.Json;
@@ -44,7 +44,7 @@ public sealed partial class NotchWindow
     readonly TextBlock _weatherTemp = new Holm.App.Controls.DotTextBlock { FontFamily = DisplayFont, FontSize = 26, FontWeight = FontWeight.Light, Margin = new Thickness(8, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _weatherText = new() { FontSize = 11, Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 230, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
     readonly TextBlock _rainText = new() { FontSize = 11, Foreground = Look.Pick(Dim, Brush("#FF64D2FF")), HorizontalAlignment = HorizontalAlignment.Right, MaxWidth = 230, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) };
-    readonly TextBlock _weatherAdd = new() { Text = "+ Weather", FontSize = 11, Foreground = Faint, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 6, 0, 0), Cursor = new Cursor(StandardCursorType.Hand), IsVisible = false };
+    readonly TextBlock _weatherAdd = new() { Text = "+ " + L10n.T("Weather"), FontSize = 11, Foreground = Faint, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(12, 6, 0, 0), Cursor = new Cursor(StandardCursorType.Hand), IsVisible = false };
     readonly StackPanel _weatherSetup = new() { Margin = new Thickness(0, 10, 0, 0), IsVisible = false };
     readonly TextBox _weatherBox = NotchTextBox();
     readonly TextBlock _weatherPlaceholder = Placeholder(L10n.T("Your city, for the weather"));
@@ -190,7 +190,7 @@ public sealed partial class NotchWindow
         _weatherSetup.IsVisible = _settings.Weather && _choosingPlace;
         _weatherAdd.IsVisible = _settings.Weather && !_choosingPlace && weather == null;
         _weatherAdd.Text = _locatingWeather ? L10n.T("Finding approximate location…")
-            : _settings.WeatherLatitude == null ? (_locationAttempted ? L10n.T("Choose weather city") : "+ Weather")
+            : _settings.WeatherLatitude == null ? (_locationAttempted ? L10n.T("Choose weather city") : "+ " + L10n.T("Weather"))
             : _fetchingWeather ? L10n.T("Loading weather…") : L10n.T("Weather unavailable · will retry"); // a place is saved: the fetch failed, not the city
         if (weather != null)
         {
