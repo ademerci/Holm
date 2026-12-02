@@ -166,7 +166,7 @@ public sealed partial class NotchWindow
         content.Children.Add(HubTheme.Caption(L10n.T("Your own designs")));
         content.Children.Add(new TextBlock
         {
-            Text = L10n.T("A design is a small JSON file. Copy the prompt, add what you'd like, and let an AI write it; then import the file."),
+            Text = L10n.T("Copy the AI prompt, describe your design, then import the JSON."),
             Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap,
         });
         var status = new TextBlock { Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap, IsVisible = false };

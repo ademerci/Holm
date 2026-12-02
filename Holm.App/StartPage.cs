@@ -67,7 +67,7 @@ sealed class StartPage : HubView
         _dropLayer.Children.Add(_dropLine);
         var listArea = new Grid { Children = { _list, _dropLayer } };
         left.Children.Add(Card(listArea));
-        left.Children.Add(Note(L10n.T("Drag a section to move it, or use its arrows. The eye hides a section, and the double arrow swaps its left and right side.")));
+        left.Children.Add(Note(L10n.T("Drag or use arrows to reorder. The eye hides a section; the double arrow swaps sides.")));
         _list.PointerMoved += (_, e) => DragTo(e);
         _list.PointerReleased += (_, e) => Drop(e);
         _list.PointerCaptureLost += (_, _) => EndDrag();
@@ -111,7 +111,7 @@ sealed class StartPage : HubView
         var right = new StackPanel { Width = PreviewWidth, VerticalAlignment = VerticalAlignment.Top };
         right.Children.Add(HubTheme.Caption(L10n.T("Preview")));
         right.Children.Add(_preview);
-        right.Children.Add(Note(L10n.T("Without music. The activity and the shelf show only while there is something in them.")));
+        right.Children.Add(Note(L10n.T("Preview without music. Empty sections stay hidden.")));
         _reset = HubTheme.Action(L10n.T("Reset to default"));
         _reset.Margin = new Thickness(0, 14, 0, 0);
         _reset.Click += (_, _) => Change(_ => HomeLayout.Usual);
@@ -128,12 +128,12 @@ sealed class StartPage : HubView
     /// <summary>What each section is called, says, and looks like in the list.</summary>
     static (string Title, string Help, string Glyph, Color Color) Describe(string section) => section switch
     {
-        HomeLayout.Tools => (L10n.T("Tool bar"), L10n.T("Notes, reminders, calculator and more, with the sleep timer"), "", Color.FromRgb(0x5E, 0x5C, 0xE6)),
-        HomeLayout.Main => (L10n.T("Player and clock"), L10n.T("The music while it plays, otherwise the time, date and weather"), "", Color.FromRgb(0xFF, 0x37, 0x5F)),
-        HomeLayout.Today => (L10n.T("Reminder and note"), L10n.T("Two cards, while no music plays"), "", Color.FromRgb(0xFF, 0x9F, 0x0A)),
-        HomeLayout.Live => ("Activity", L10n.T("Messages, downloads, drives, calls and the timer, when there are any"), "", Color.FromRgb(0x34, 0xC7, 0x59)),
-        HomeLayout.Shelf => (L10n.T("Shelf"), L10n.T("Files parked on the notch, when there are any"), "", Color.FromRgb(0x8E, 0x8E, 0x93)),
-        _ => (L10n.T("Battery and volume"), L10n.T("Batteries, Bluetooth, sound output and the volume"), "", Color.FromRgb(0x0A, 0x84, 0xFF)),
+        HomeLayout.Tools => (L10n.T("Tool bar"), L10n.T("Quick tools and sleep timer."), "", Color.FromRgb(0x5E, 0x5C, 0xE6)),
+        HomeLayout.Main => (L10n.T("Player and clock"), L10n.T("Shows the clock when music stops."), "", Color.FromRgb(0xFF, 0x37, 0x5F)),
+        HomeLayout.Today => (L10n.T("Reminder and note"), L10n.T("Visible when music stops."), "", Color.FromRgb(0xFF, 0x9F, 0x0A)),
+        HomeLayout.Live => ("Activity", L10n.T("Messages, transfers, calls and timers."), "", Color.FromRgb(0x34, 0xC7, 0x59)),
+        HomeLayout.Shelf => (L10n.T("Shelf"), L10n.T("Files saved for later."), "", Color.FromRgb(0x8E, 0x8E, 0x93)),
+        _ => (L10n.T("Battery and volume"), L10n.T("Bluetooth and audio controls."), "", Color.FromRgb(0x0A, 0x84, 0xFF)),
     };
 
     static string SwapTip(string section) => section switch

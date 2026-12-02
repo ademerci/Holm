@@ -290,7 +290,7 @@ public sealed partial class NotchWindow
         if (_location.IsSupported)
         {
             var automatic = new MenuItem { Header = L10n.T("Use approximate location"), IsEnabled = _settings.Weather && !_locatingWeather };
-            ToolTip.SetTip(automatic, L10n.T("Uses system location services once. Rounded coordinates go to Open-Meteo. No IP lookup service."));
+            ToolTip.SetTip(automatic, L10n.T("Sends rounded coordinates to Open-Meteo once."));
             automatic.Click += async (_, _) =>
             {
                 _settings.WeatherAutoLocation = true;

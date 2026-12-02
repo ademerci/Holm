@@ -113,7 +113,7 @@ internal sealed class ProfileEditor : Border
         all.Children.Add(grid);
         all.Children.Add(new TextBlock
         {
-            Text = L10n.T("Your friends see your picture, name and status next to Beam. Only they get it, sealed like every friend note."),
+            Text = L10n.T("Only friends see your Beam profile."),
             Foreground = HubTheme.Dim, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
         });
         Child = all;

@@ -126,7 +126,7 @@ internal sealed class AccountPage : HubView
         Grid.SetColumn(cross, 1);
         heading.Children.Add(cross);
         form.Children.Add(heading);
-        form.Children.Add(Words(L10n.T("Optional. Sign in on each computer and your settings, profile, achievements and friends stay the same."), dim: true));
+        form.Children.Add(Words(L10n.T("Sign in to sync settings, profile, friends and achievements."), dim: true));
         var email = HubTheme.Field("Email");
         var password = HubTheme.Field(L10n.T("Password (at least 10 characters)"));
         password.PasswordChar = '•';
@@ -224,8 +224,7 @@ internal sealed class AccountPage : HubView
         var status = Words(state, dim: account.Problem == null);
         if (account.Problem != null) status.Foreground = HubTheme.Red;
         top.Children.Add(status);
-        top.Children.Add(Words(L10n.T("Settings, profile, achievements and friends stay the same on every computer signed in to this account. ") +
-                               L10n.T("Everything is encrypted on your computer before it goes."), dim: true));
+        top.Children.Add(Words(L10n.T("Syncs settings, profile, friends and achievements. Data is encrypted before upload."), dim: true));
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, Margin = new Thickness(0, 8, 0, 0) };
         var sync = HubTheme.Action(L10n.T("Sync now"), primary: true);
@@ -233,12 +232,12 @@ internal sealed class AccountPage : HubView
         sync.Click += async (_, _) => await account.SyncAsync(CancellationToken.None);
         var signOut = HubTheme.Action(L10n.T("Sign out"));
         signOut.Click += (_, _) => Ask(L10n.T("Sign out?"),
-            L10n.T("This computer stops syncing. Everything stays here as it is, and in the account for your other computers."),
+            L10n.T("Sync stops here. Local and account data stay saved."),
             (L10n.T("Cancel"), () => { }), (L10n.T("Sign out"), account.SignOut));
         var delete = HubTheme.Action(L10n.T("Delete account…"));
         delete.Foreground = HubTheme.Red;
         delete.Click += (_, _) => Ask(L10n.T("Delete your Holm account?"),
-            L10n.T("The account and everything in it are deleted for good. Every computer keeps its own settings, friends and achievements."),
+            L10n.T("Permanently deletes the account. Each device keeps its local data."),
             (L10n.T("Cancel"), () => { }), (L10n.T("Delete"), () => _ = DeleteAsync(account)));
         actions.Children.Add(sync);
         actions.Children.Add(signOut);

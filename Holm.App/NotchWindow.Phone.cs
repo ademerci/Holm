@@ -201,7 +201,7 @@ public sealed partial class NotchWindow
         _phoneStartedUtc = DateTime.UtcNow;
         _phoneQrHost.Child = QrImage(share.Url, 132);
         _phoneSubtitle.Text = subtitle;
-        _phoneStatus.Text = L10n.T("Your phone has to be on the same Wi-Fi as this computer. The link isn't encrypted, so avoid public Wi-Fi.");
+        _phoneStatus.Text = L10n.T("Use the same private Wi-Fi. The link is unencrypted.");
         if (_taskVisible) HideTask();
         _expandDelay.Stop();
         SetExpanded(false);

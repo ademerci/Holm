@@ -54,7 +54,7 @@ internal sealed class AddFriendPage : HubView
         _copyMessage.Click += (_, _) => _ = CopyAsync(_invite == null ? null : Message(_invite.Code), L10n.T("Message copied: paste it into any chat"));
         _newCode = HubTheme.Action(L10n.T("New code"));
         _newCode.Margin = new Thickness(0, 0, 8, 8);
-        ToolTip.SetTip(_newCode, L10n.T("Makes a new code. The old one still works until it runs out; friends who already used it stay friends"));
+        ToolTip.SetTip(_newCode, L10n.T("The old code works until it expires."));
         _newCode.Click += async (_, _) => await LoadInvite(fresh: true);
         buttons.Children.Add(_copy);
         buttons.Children.Add(_copyMessage);
@@ -66,7 +66,7 @@ internal sealed class AddFriendPage : HubView
         theirs.Children.Add(Heading(NotchWindowGlyphs.Friend, HubTheme.Green, L10n.T("Got a friend's code?")));
         theirs.Children.Add(new TextBlock
         {
-            Text = L10n.T("Type or paste it here. You're friends right away: nobody has to accept anything."),
+            Text = L10n.T("Invite codes add friends immediately."),
             Foreground = HubTheme.Dim, FontSize = 13, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 12, 0, 14),
         });
         var entry = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -114,8 +114,7 @@ internal sealed class AddFriendPage : HubView
         var olderRow = new StackPanel { Margin = new Thickness(2, 26, 0, 0) };
         olderRow.Children.Add(new TextBlock
         {
-            Text = L10n.T("A friend on Holm 1.9.5 or older doesn't know invite codes yet. Send them your long friend code instead; ") +
-                   L10n.T("their long code works in the box above too."),
+            Text = L10n.T("For Holm 1.9.5 or earlier, exchange long friend codes."),
             Foreground = HubTheme.Faint, FontSize = 12.5, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 10),
         });
         olderRow.Children.Add(older);
@@ -164,7 +163,7 @@ internal sealed class AddFriendPage : HubView
         _code.Text = _invite.Code;
         var until = DateTimeOffset.FromUnixTimeSeconds(_invite.Expires).LocalDateTime;
         string when = until.Date == DateTime.Today ? until.ToString("t", CultureInfo.CurrentCulture) : L10n.T("tomorrow, ") + until.ToString("t", CultureInfo.CurrentCulture);
-        _codeNote.Text = L10n.Format("Send it to a friend, or read it out. It works for everyone you give it to until {0}. Anyone with this code becomes your friend and can see what you share with friends – only give it to people you trust.", when);
+        _codeNote.Text = L10n.Format("Valid until {0}. Only share with people you trust.", when);
         _newCode.Content = L10n.T("New code");
         _newCode.IsEnabled = _copy.IsEnabled = _copyMessage.IsEnabled = true;
     }

@@ -330,6 +330,7 @@ sealed partial class SettingsWindow : Window
         _pageHost.Child = page;
         if (key == SecretPage && IsActive) _pageHost.Focus();
         (_pageTitle.Text, _pageSubtitle.Text) = (Look.Heading(_titles[key].Title), _titles[key].Subtitle);
+        _pageSubtitle.IsVisible = !Look.Instrument && !string.IsNullOrEmpty(_pageSubtitle.Text);
         _footer.IsVisible = settings;
         foreach (var (k, item) in _navItems)
         {
@@ -458,7 +459,7 @@ sealed partial class SettingsWindow : Window
         toggle.Set(setting.Get(), animate: false);
         _rows.Add((setting, toggle));
 
-        var row = new Grid { Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = 56 };
+        var row = new Grid { Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = setting.Help == null ? 40 : 56 };
         double round = HubTheme.Round(12);
         var hover = Look.Instrument ? new Border() : new Border { CornerRadius = new CornerRadius(first ? round : 0, first ? round : 0, last ? round : 0, last ? round : 0) };
         row.Children.Add(hover);

@@ -72,12 +72,12 @@ internal sealed class NetworkPage : HubView
         content.Children.Add(Card(_rows, new Thickness(18, 6, 18, 6)));
         content.Children.Add(new TextBlock
         {
-            Text = L10n.T("Read from this computer. Click a value to copy it."), FontSize = 11, Foreground = HubTheme.Faint, Margin = new Thickness(4, 8, 0, 0),
+            Text = L10n.T("Click a value to copy it."), FontSize = 11, Foreground = HubTheme.Faint, Margin = new Thickness(4, 8, 0, 0),
         });
         Child = HubTheme.Scroller(content);
 
         _settle.Tick += (_, _) => { _settle.Stop(); ShowDetails(); };
-        Show(null, L10n.T("Measures ping, download and upload in about 15 seconds."));
+        Show(null, L10n.T("Tests ping and speed in about 15 seconds."));
         NetworkChange.NetworkAddressChanged += OnAddressChanged;
         ShowDetails();
     }
@@ -167,7 +167,7 @@ internal sealed class NetworkPage : HubView
             SpeedPhase.Done => "Download",
             _ => "",
         };
-        _via.Text = p?.PublicIp == null && p?.Server == null ? L10n.T("Runs against Cloudflare's public speed test. Uses up to ~600 MB on a very fast line.")
+        _via.Text = p?.PublicIp == null && p?.Server == null ? L10n.T("Cloudflare speed test. Uses up to 600 MB.")
             : L10n.T("Via Cloudflare") + (p!.Server is { } s ? $" ({s})" : "") + (p.PublicIp is { } ip ? " · public IP " + ip : "");
     }
 

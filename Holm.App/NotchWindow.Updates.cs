@@ -87,9 +87,8 @@ public sealed partial class NotchWindow
     {
         var content = new StackPanel { Margin = new Thickness(20) };
         content.Children.Add(new TextBlock { Text = L10n.Format("Holm {0}", RunningVersion.ToString(3)), FontSize = 17, FontWeight = FontWeight.SemiBold });
-        content.Children.Add(new TextBlock { Text = L10n.T("Check for a new release and update Holm when you're ready."), Foreground = HubTheme.Dim, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap });
         var automatic = new CheckBox { Content = L10n.T("Check for updates automatically"), IsChecked = _settings.CheckForUpdatesAutomatically, Foreground = Look.Ink, Margin = new Thickness(0, 18, 0, 0) };
-        ToolTip.SetTip(automatic, L10n.T("Checks shortly after Holm starts and every two hours. Updates are installed only when you choose."));
+        ToolTip.SetTip(automatic, L10n.T("Checks at startup and every two hours. You choose when to install."));
         automatic.IsCheckedChanged += (_, _) => SetAutomaticUpdateChecks(automatic.IsChecked == true);
         content.Children.Add(automatic);
         _updatesStatusText = new TextBlock { Margin = new Thickness(0, 22, 0, 16), TextWrapping = TextWrapping.Wrap };
@@ -119,7 +118,8 @@ public sealed partial class NotchWindow
         }
         if (_updatesStatusText == null || _checkUpdatesButton == null || _installUpdateButton == null) return;
         string? unavailable = InstallsItself ? UpdateInstaller.UnavailableReason : null;
-        _updatesStatusText.Text = _updateStatus ?? L10n.T("Check for updates when you want to see if a new version is available.");
+        _updatesStatusText.Text = _updateStatus;
+        _updatesStatusText.IsVisible = !string.IsNullOrEmpty(_updateStatus);
         _checkUpdatesButton.Content = _checkingUpdates ? L10n.T("Checking…") : L10n.T("Check for updates");
         _checkUpdatesButton.IsEnabled = !_checkingUpdates && !_installingUpdate;
         _installUpdateButton.IsVisible = _availableUpdate != null;

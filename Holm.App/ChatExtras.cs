@@ -241,7 +241,7 @@ internal static class ChatExtras
 
         void AskForKey()
         {
-            Note(L10n.T("To search GIFs, Holm needs a free GIPHY API key: make one at developers.giphy.com (an “API” app), then paste it here. It stays on this PC."));
+            Note(L10n.T("Create a free API key at developers.giphy.com and paste it here. The key stays on this device."));
             var key = HubTheme.Field(L10n.T("GIPHY API key"));
             key.Width = 260;
             key.Margin = new Thickness(4, 0, 6, 8);

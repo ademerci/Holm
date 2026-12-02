@@ -60,7 +60,7 @@ internal sealed class ActivityPage : HubView
         {
             _content.Children.Add(new Border { Height = 40 });
             _content.Children.Add(AddFriendPage.EmptyWithAdd(_social, "", L10n.T("No friends yet"),
-                L10n.T("Send a friend your invite code, or type in theirs. Once you're friends, you'll see what they're up to here.")));
+                L10n.T("Exchange invite codes to see friends here.")));
             return;
         }
         var active = friends.Where(f => _social.ActivityOf(f) != null).OrderBy(f => f.Name).ToList();
@@ -86,7 +86,7 @@ internal sealed class ActivityPage : HubView
         if (active.Count == 0 && online.Count == 0)
             _content.Children.Add(new TextBlock
             {
-                Text = L10n.T("Friends show up here as soon as their Holm answers. Holm asks every few minutes while this page is open."),
+                Text = L10n.T("Refreshes every few minutes."),
                 Foreground = HubTheme.Faint, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 10, 0, 0),
             });
     }
@@ -105,9 +105,9 @@ internal sealed class ActivityPage : HubView
         string title, detail, glyph;
         Color color;
         if (!_social.Sharing())
-            (title, detail, glyph, color) = (L10n.T("You don't share your activity"), L10n.T("Turn on Settings › Friends › Share my activity to show friends what you're up to."), "", Color.FromRgb(0x63, 0x63, 0x66));
+            (title, detail, glyph, color) = (L10n.T("You don't share your activity"), L10n.T("Enable Share my activity in Settings › Friends."), "", Color.FromRgb(0x63, 0x63, 0x66));
         else if (mine == null)
-            (title, detail, glyph, color) = (L10n.T("Friends see you as online"), L10n.T("When you play music, a game, start a call, a timer or a stream, they'll see it here."), "", Color.FromRgb(0x30, 0xD1, 0x58));
+            (title, detail, glyph, color) = (L10n.T("Friends see you as online"), L10n.T("Friends can see music, games, calls, timers and streams."), "", Color.FromRgb(0x30, 0xD1, 0x58));
         else
         {
             (glyph, color) = Look(mine.Kind);

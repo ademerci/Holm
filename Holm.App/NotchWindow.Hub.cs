@@ -62,11 +62,11 @@ public sealed partial class NotchWindow
         var social = Social();
         return new List<HubPage>
         {
-            new("activity", "\uE716", L10n.T("Active now"), L10n.T("What your friends are up to"), () => new ActivityPage(social)),
+            new("activity", "\uE716", L10n.T("Active now"), "", () => new ActivityPage(social)),
             new("chat", ChatsGlyph, "Chat", L10n.T("Messages with your friends, sealed so only you two can read them"),
                 () => { var page = new ChatPage(social, _hubFriend); _hubFriend = null; return page; },
                 () => social.Chats.UnreadTotal),
-            new("achievements", "\uE734", L10n.T("Achievements"), L10n.T("What you've done with Holm"),
+            new("achievements", "\uE734", L10n.T("Achievements"), "",
                 () => new AchievementsPage(_achievements)),
             new("add", FriendGlyph, L10n.T("Add a friend"), L10n.T("Share your invite code, or type in a friend's"),
                 () => new AddFriendPage(social), () => social.Incoming().Count),
