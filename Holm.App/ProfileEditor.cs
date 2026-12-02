@@ -71,7 +71,7 @@ internal sealed class ProfileEditor : Border
             Width = 64, Height = 64, CornerRadius = new CornerRadius(32), Child = _initials, Cursor = new Cursor(StandardCursorType.Hand),
             VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 4, 16, 0), ClipToBounds = true,
         };
-        ToolTip.SetTip(_avatar, "Choose a picture");
+        ToolTip.SetTip(_avatar, L10n.T("Choose a picture"));
         _avatar.PointerReleased += (_, _) => ChoosePicture();
         grid.Children.Add(_avatar);
 
@@ -92,11 +92,11 @@ internal sealed class ProfileEditor : Border
         _swatches = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         foreach (var color in colors) _swatches.Children.Add(Swatch(color));
         lower.Children.Add(_swatches);
-        var choose = HubTheme.Action("Choose picture…");
+        var choose = HubTheme.Action(L10n.T("Choose picture…"));
         choose.Padding = new Thickness(12, 4, 12, 4);
         choose.Margin = new Thickness(8, 0, 0, 0);
         choose.Click += (_, _) => ChoosePicture();
-        _remove = HubTheme.Action("Remove picture");
+        _remove = HubTheme.Action(L10n.T("Remove picture"));
         _remove.Padding = new Thickness(12, 4, 12, 4);
         _remove.Margin = new Thickness(8, 0, 0, 0);
         _remove.Click += (_, _) => { _picture = null; Show(); };
@@ -113,7 +113,7 @@ internal sealed class ProfileEditor : Border
         all.Children.Add(grid);
         all.Children.Add(new TextBlock
         {
-            Text = "Your friends see your picture, name and status next to Beam. Only they get it, sealed like every friend note.",
+            Text = L10n.T("Your friends see your picture, name and status next to Beam. Only they get it, sealed like every friend note."),
             Foreground = HubTheme.Dim, FontSize = 11, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 10, 0, 0),
         });
         Child = all;
@@ -179,7 +179,7 @@ internal sealed class ProfileEditor : Border
             Width = 22, Height = 22, CornerRadius = new CornerRadius(11), Background = new SolidColorBrush(color), Tag = hex,
             BorderThickness = new Thickness(2), Margin = new Thickness(0, 0, 8, 0), Cursor = new Cursor(StandardCursorType.Hand),
         };
-        ToolTip.SetTip(swatch, "The color behind your initials (click again for the one your name gives)");
+        ToolTip.SetTip(swatch, L10n.T("The color behind your initials (click again for the one your name gives)"));
         swatch.PointerReleased += (_, _) => { _color = _color == hex ? null : hex; Show(); };
         return swatch;
     }
@@ -191,7 +191,7 @@ internal sealed class ProfileEditor : Border
         {
             var files = await storage.OpenFilePickerAsync(new FilePickerOpenOptions
             {
-                Title = "Choose your profile picture", AllowMultiple = false,
+                Title = L10n.T("Choose your profile picture"), AllowMultiple = false,
                 FileTypeFilter = new[] { new FilePickerFileType("Pictures") { Patterns = new[] { "*.jpg", "*.jpeg", "*.png", "*.bmp", "*.gif", "*.webp" } }, FilePickerFileTypes.All },
             });
             if (files.Count == 0) return;
@@ -202,9 +202,9 @@ internal sealed class ProfileEditor : Border
                 _problem.IsVisible = false;
                 Show();
             }
-            else Problem("Holm can't read this picture. Try a JPEG or PNG.");
+            else Problem(L10n.T("Holm can't read this picture. Try a JPEG or PNG."));
         }
-        catch (Exception ex) when (ex is not OutOfMemoryException) { Problem("Holm can't read this picture. Try a JPEG or PNG."); }
+        catch (Exception ex) when (ex is not OutOfMemoryException) { Problem(L10n.T("Holm can't read this picture. Try a JPEG or PNG.")); }
     }
 
     void Problem(string text)

@@ -223,7 +223,7 @@ internal sealed class Inbox
                 {
                     App = app.Key, Title = app.Name,
                     CountOnly = true, Count = fromBadge - withText, Time = _countTimes[app.Key],
-                    Text = fromBadge == 1 ? "1 unread message" : $"{fromBadge} unread messages",
+                    Text = fromBadge == 1 ? "1 unread message" : L10n.Format("{0} unread messages", fromBadge),
                 };
                 countMessages.Add(countOnly);
                 list.Add(countOnly);

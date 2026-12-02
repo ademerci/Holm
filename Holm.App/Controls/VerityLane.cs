@@ -49,7 +49,7 @@ internal sealed class VerityLane : Canvas
         ClipToBounds = false; // her leaps go up to the top of the notch
         Children.Add(_treat); // behind her
         Children.Add(Face);
-        ToolTip.SetTip(Face, "Verity: click to pet her, drag to throw her, right-click to feed her");
+        ToolTip.SetTip(Face, L10n.T("Verity: click to pet her, drag to throw her, right-click to feed her"));
         Face.PointerPressed += OnPressed;
         Face.PointerMoved += OnMoved;
         Face.PointerReleased += OnReleased;

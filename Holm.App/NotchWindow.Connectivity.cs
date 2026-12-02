@@ -42,7 +42,7 @@ public sealed partial class NotchWindow
             return;
         }
         _outageGrace.Stop();
-        if (_outage.Back(DateTime.UtcNow) is { } length) ShowPeek(OnlineGlyph, "Back online", "after " + Outage.Describe(length), null, seconds: 4, glyphBrush: Green);
+        if (_outage.Back(DateTime.UtcNow) is { } length) ShowPeek(OnlineGlyph, L10n.T("Back online"), "after " + Outage.Describe(length), null, seconds: 4, glyphBrush: Green);
     }
 
     /// <summary>Around sleep the network drops anyway: no outage until a little after waking.</summary>
@@ -70,7 +70,7 @@ public sealed partial class NotchWindow
     void ConfirmOutage()
     {
         if (_connectivity.Online == false && _outage.StillLost(DateTime.UtcNow))
-            ShowPeek(OfflineGlyph, "No internet", "", null, seconds: 5, glyphBrush: Red);
+            ShowPeek(OfflineGlyph, L10n.T("No internet"), "", null, seconds: 5, glyphBrush: Red);
     }
 
     void SetConnectivity(bool on)

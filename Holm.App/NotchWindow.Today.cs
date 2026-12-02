@@ -69,9 +69,9 @@ public sealed partial class NotchWindow
     void ShowToday()
     {
         var (reminder, when) = Today.ReminderCard(_reminders.Items.FirstOrDefault(), DateTime.UtcNow);
-        _todayReminderTitle.Text = reminder;
-        _todayReminderWhen.Text = when;
-        var (note, more) = Today.NoteCard(_settings.NoteText);
+        _todayReminderTitle.Text = _reminders.Items.Count == 0 ? L10n.T(reminder) : reminder;
+        _todayReminderWhen.Text = _reminders.Items.Count == 0 ? L10n.T(when) : when;
+        var (note, more) = Today.NoteCard(_settings.NoteText, L10n.T);
         _todayNoteTitle.Text = note;
         _todayNoteMore.Text = more;
         _todayReminder.IsVisible = _settings.Reminders;
@@ -88,7 +88,7 @@ public sealed partial class NotchWindow
     void UpdateMediaClock(DateTime now)
     {
         _mediaClock.Text = now.ToString("HH:mm");
-        _mediaDate.Text = now.ToString("ddd, MMM d", CultureInfo.GetCultureInfo("en-US"));
+        _mediaDate.Text = now.ToString(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de" ? "ddd, d. MMM" : "ddd, MMM d", CultureInfo.CurrentUICulture);
     }
 
     /// <summary>Music started or stopped while open: the player and the clock cross-fade (unless animations are off).</summary>

@@ -20,7 +20,7 @@ public sealed partial class NotchWindow
 
     readonly SleepTimer _sleep = new();
     readonly DispatcherTimer _sleepTick = new();
-    readonly MenuItem _menuSleep = new() { Header = "Sleep timer" };
+    readonly MenuItem _menuSleep = new() { Header = L10n.T("Sleep timer") };
     readonly TextBlock _sleepIcon = new() { Text = MoonGlyph, FontFamily = IconFont, FontSize = 13, Foreground = Faint };
     readonly TextBlock _sleepText = new() { FontSize = 10, FontWeight = FontWeight.SemiBold, Foreground = TimerOrange, HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false };
     readonly StackPanel _mediaWeather = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0), Background = Brushes.Transparent, MinHeight = 30, IsVisible = false, Cursor = new Avalonia.Input.Cursor(Avalonia.Input.StandardCursorType.Hand) };
@@ -38,7 +38,7 @@ public sealed partial class NotchWindow
         _mediaWeather.Children.Add(_mediaWeatherTemp);
         _mediaWeather.PointerReleased += ChoosePlaceOnClick;
         _sleepBtn = new NotchButton(_sleepIcon) { Width = 30, Height = 30 };
-        ToolTip.SetTip(_sleepBtn, "Sleep timer");
+        ToolTip.SetTip(_sleepBtn, L10n.T("Sleep timer"));
         var menu = new ContextMenu();
         menu.Opening += (_, _) => { _menuOpen = true; FillSleepItems(menu); }; // a right click
         // As with the notch's own menu: the notch stays open while it shows, and closes after if the mouse has gone.
@@ -74,7 +74,7 @@ public sealed partial class NotchWindow
         _sleep.Start(TimeSpan.FromMinutes(minutes), DateTime.UtcNow);
         Diag.Log($"Sleep timer: {minutes} min");
         ShowSleep();
-        ShowPeek(MoonGlyph, "Sleep timer", $"{minutes} min", null, glyphBrush: TimerOrange);
+        ShowPeek(MoonGlyph, L10n.T("Sleep timer"), L10n.Format("{0} min", minutes), null, glyphBrush: TimerOrange);
     }
 
     void CancelSleep()
@@ -93,7 +93,7 @@ public sealed partial class NotchWindow
             if (_info?.IsPlaying == true)
             {
                 _media.Pause();
-                ShowPeek(MoonGlyph, "Sleep timer", "Music paused", Dim);
+                ShowPeek(MoonGlyph, L10n.T("Sleep timer"), L10n.T("Music paused"), Dim);
             }
             return;
         }
@@ -110,14 +110,14 @@ public sealed partial class NotchWindow
             _sleepTick.Stop();
             _sleepText.IsVisible = false;
             _sleepIcon.Foreground = Faint;
-            ToolTip.SetTip(_sleepBtn, "Sleep timer");
+            ToolTip.SetTip(_sleepBtn, L10n.T("Sleep timer"));
             return;
         }
         var left = _sleep.Remaining(DateTime.UtcNow);
         _sleepText.Text = SleepTimer.Short(left);
         _sleepText.IsVisible = true;
         _sleepIcon.Foreground = TimerOrange;
-        ToolTip.SetTip(_sleepBtn, $"Pauses the music in {SleepTimer.Short(left)}");
+        ToolTip.SetTip(_sleepBtn, L10n.Format("Pauses the music in {0}", SleepTimer.Short(left)));
         _sleepTick.Stop();
         _sleepTick.Interval = SleepTimer.UntilNextMinute(left) + TimeSpan.FromMilliseconds(15);
         _sleepTick.Start();
@@ -138,7 +138,7 @@ public sealed partial class NotchWindow
         }
         if (_sleep.Running)
         {
-            var off = new MenuItem { Header = $"Off ({SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))} left)" };
+            var off = new MenuItem { Header = L10n.Format("Off ({0} left)", SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))) };
             off.Click += (_, _) => CancelSleep();
             menu.Items.Add(off);
         }
@@ -148,9 +148,9 @@ public sealed partial class NotchWindow
     void FillSleepMenu()
     {
         FillSleepItems(_menuSleep);
-        _menuSleep.Header = _sleep.Running ? $"Sleep timer · {SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))}" : "Sleep timer";
+        _menuSleep.Header = _sleep.Running ? L10n.Format("Sleep timer · {0}", SleepTimer.Short(_sleep.Remaining(DateTime.UtcNow))) : "Sleep timer";
         _menuSleep.Items.Add(new Separator());
-        var button = new MenuItem { Header = "Moon button in the player", ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.SleepTimer };
+        var button = new MenuItem { Header = L10n.T("Moon button in the player"), ToggleType = MenuItemToggleType.CheckBox, IsChecked = _settings.SleepTimer };
         button.Click += (_, _) =>
         {
             _settings.SleepTimer = !_settings.SleepTimer;

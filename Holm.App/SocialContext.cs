@@ -57,9 +57,9 @@ internal sealed class SocialContext
     /// <summary>How many achievements a friend has, if their notch said.</summary>
     public Func<Friend, int?> TrophiesOf { get; init; } = _ => null;
     /// <summary>Our invite code (a new one with true), or why there's none.</summary>
-    public Func<bool, Task<(OwnInvite? Invite, string? Error)>> Invite { get; init; } = _ => Task.FromResult<(OwnInvite?, string?)>((null, "Not available here"));
+    public Func<bool, Task<(OwnInvite? Invite, string? Error)>> Invite { get; init; } = _ => Task.FromResult<(OwnInvite?, string?)>((null, L10n.T("Not available here")));
     /// <summary>Adds the friend behind a code someone typed or pasted (an invite code, or an old long friend code).</summary>
-    public Func<string, Task<(bool Ok, string Message)>> AddByCode { get; init; } = _ => Task.FromResult((false, "Not available here"));
+    public Func<string, Task<(bool Ok, string Message)>> AddByCode { get; init; } = _ => Task.FromResult((false, L10n.T("Not available here")));
     /// <summary>Friend requests waiting for our answer.</summary>
     public Func<IReadOnlyList<(Friend Card, string RequestId)>> Incoming { get; init; } = () => Array.Empty<(Friend, string)>();
     /// <summary>Our requests waiting for theirs.</summary>

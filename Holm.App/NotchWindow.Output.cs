@@ -60,7 +60,7 @@ public sealed partial class NotchWindow
         _bluetoothBtn.IsVisible = _radioOn != null;
         if (_radioOn == null) return;
         _bluetoothIcon.Foreground = _radioOn == true ? Dim : Faint;
-        ToolTip.SetTip(_bluetoothBtn, _radioOn == true ? "Bluetooth" : "Bluetooth is off");
+        ToolTip.SetTip(_bluetoothBtn, _radioOn == true ? "Bluetooth" : L10n.T("Bluetooth is off"));
     }
 
     void RefreshOutput()
@@ -116,7 +116,7 @@ public sealed partial class NotchWindow
         {
             Diag.Log(on ? "Bluetooth: off" : "Bluetooth: on");
             if (!await _bluetoothPlatform.SetRadioAsync(!on))
-                ShowPeek(BluetoothGlyph, on ? "Can't turn Bluetooth off" : "Can't turn Bluetooth on", "", null);
+                ShowPeek(BluetoothGlyph, on ? L10n.T("Can't turn Bluetooth off") : L10n.T("Can't turn Bluetooth on"), "", null);
             _radioOn = await _bluetoothPlatform.RadioAsync();
             ShowBluetoothState();
         };
@@ -124,13 +124,13 @@ public sealed partial class NotchWindow
         if (on)
         {
             menu.Items.Add(new Separator());
-            if (paired.Count == 0) menu.Items.Add(new MenuItem { Header = "No paired devices", IsEnabled = false });
+            if (paired.Count == 0) menu.Items.Add(new MenuItem { Header = L10n.T("No paired devices"), IsEnabled = false });
             foreach (var device in paired.OrderByDescending(p => p.Connected)) menu.Items.Add(BluetoothItem(device));
         }
         if (_bluetoothPlatform.SettingsLink is { } link)
         {
             menu.Items.Add(new Separator());
-            var settings = new MenuItem { Header = "Bluetooth settings" };
+            var settings = new MenuItem { Header = L10n.T("Bluetooth settings") };
             settings.Click += (_, _) => { try { _shell.Open(link); } catch (Exception ex) { Diag.Log("Bluetooth settings: " + ex.Message); } };
             menu.Items.Add(settings);
         }
@@ -146,7 +146,7 @@ public sealed partial class NotchWindow
         if (device.Connected && device.Battery >= 0)
             header.Children.Add(new TextBlock { Text = $"{device.Battery}%", Foreground = Dim, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
         var item = new MenuItem { Header = header, ToggleType = MenuItemToggleType.CheckBox, IsChecked = device.Connected, IsEnabled = device.CanConnect };
-        ToolTip.SetTip(item, device.CanConnect ? (device.Connected ? "Disconnect" : "Connect") : device.Connected ? "Connected" : "Connects by itself when it's on and nearby");
+        ToolTip.SetTip(item, device.CanConnect ? (device.Connected ? L10n.T("Disconnect") : L10n.T("Connect")) : device.Connected ? L10n.T("Connected") : L10n.T("Connects by itself when it's on and nearby"));
         item.Click += async (_, _) =>
         {
             bool connect = !device.Connected;
@@ -154,7 +154,7 @@ public sealed partial class NotchWindow
             bool asked = false;
             try { asked = await Task.Run(() => _bluetoothPlatform.SetConnected(device.Id, connect)); }
             catch (Exception ex) { Diag.Log("Bluetooth device unreachable: " + ex.Message); }
-            if (!asked) ShowPeek(device.Glyph, (connect ? "Can't connect " : "Can't disconnect ") + device.Name, "", null);
+            if (!asked) ShowPeek(device.Glyph, (connect ? L10n.T("Can't connect ") : L10n.T("Can't disconnect ")) + device.Name, "", null);
             else RefreshDevices(); // the batteries follow
         };
         return item;

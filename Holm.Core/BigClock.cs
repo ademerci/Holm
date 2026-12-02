@@ -53,5 +53,7 @@ internal static partial class BigClock
 
     public static string FormatSeconds(DateTime local) => local.ToString(":ss", CultureInfo.InvariantCulture);
 
-    public static string FormatDate(DateTime local) => local.ToString("dddd, MMMM d", CultureInfo.GetCultureInfo("en-US"));
+    public static string FormatDate(DateTime local) => CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "de"
+        ? local.ToString("dddd, d. MMMM", CultureInfo.CurrentUICulture)
+        : local.ToString("dddd, MMMM d", CultureInfo.GetCultureInfo("en-US"));
 }

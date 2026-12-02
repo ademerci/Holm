@@ -264,7 +264,7 @@ public sealed partial class NotchWindow
             wing.Ring.Update(usage, _settings.Animations);
             wing.Number.Text = usage.Percent is { } p ? p.ToString("0", CultureInfo.InvariantCulture) + "%" : "–";
             wing.Number.Foreground = usage.IsStale ? HubTheme.Dim : Look.Ink;
-            Avalonia.Automation.AutomationProperties.SetName(wing.Panel, $"{UsageRing.NameOf(usage.Tool)} usage {wing.Number.Text}");
+            Avalonia.Automation.AutomationProperties.SetName(wing.Panel, L10n.Format("{0} usage {1}", UsageRing.NameOf(usage.Tool), wing.Number.Text));
         }
         else wing.Ring.Update(new AiUsageSnapshot(AiTool.ClaudeCode, 0, "", null, 0, Array.Empty<AiSession>()), false); // stops the spin
         wing.Panel.IsHitTestVisible = on;
@@ -337,10 +337,10 @@ public sealed partial class NotchWindow
     internal static Control BuildAiPage(IReadOnlyList<AiUsageSnapshot> usage, DateTime nowUtc)
     {
         var page = new StackPanel();
-        page.Children.Add(new TextBlock { Text = "AI usage", FontSize = 11, Foreground = HubTheme.Dim, Margin = new Thickness(2, 0, 0, 8) });
+        page.Children.Add(new TextBlock { Text = L10n.T("AI usage"), FontSize = 11, Foreground = HubTheme.Dim, Margin = new Thickness(2, 0, 0, 8) });
         if (usage.Count == 0)
         {
-            page.Children.Add(new TextBlock { Text = "Claude Code and Codex show up here once you use them on this " + (OperatingSystem.IsWindows() ? "PC" : "computer"), FontSize = 12, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 2, 4) });
+            page.Children.Add(new TextBlock { Text = L10n.T("Claude Code and Codex show up here once you use them on this ") + (OperatingSystem.IsWindows() ? L10n.T("PC") : "computer"), FontSize = 12, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 2, 4) });
             return page;
         }
         var columns = new UniformGrid { Columns = usage.Count, Rows = 1 };
@@ -373,11 +373,11 @@ public sealed partial class NotchWindow
             foreach (var limit in usage.Limits.Take(3)) section.Children.Add(LimitBar(Capital(limit.Name), limit.UsedPercent, limit.ResetsAt, nowUtc));
         else if (usage.Percent is { } estimate)
         {
-            section.Children.Add(LimitBar("Estimate · 5 hours", estimate, usage.ResetsAt, nowUtc));
-            section.Children.Add(Note(usage.Label is { Length: > 0 } why ? why : "From the logs, compared with your busiest 5 hours"));
+            section.Children.Add(LimitBar(L10n.T("Estimate · 5 hours"), estimate, usage.ResetsAt, nowUtc));
+            section.Children.Add(Note(usage.Label is { Length: > 0 } why ? why : L10n.T("From the logs, compared with your busiest 5 hours")));
         }
         if (usage.IsStale)
-            section.Children.Add(Note("Last reported " + (usage.ReportedAt is { } at ? LimitReset(at) : "earlier") + " · may be outdated"));
+            section.Children.Add(Note(L10n.T("Last reported ") + (usage.ReportedAt is { } at ? LimitReset(at) : "earlier") + " · may be outdated"));
 
         foreach (var session in usage.Active.Take(2))
         {
@@ -385,10 +385,10 @@ public sealed partial class NotchWindow
             var dot = new Ellipse { Width = 6, Height = 6, Fill = UsageRing.Ample, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 7, 0) };
             DockPanel.SetDock(dot, Dock.Left);
             row.Children.Add(dot);
-            row.Children.Add(new TextBlock { Text = session.Project + " · " + (session.Step ?? "Working"), FontSize = 11, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
+            row.Children.Add(new TextBlock { Text = session.Project + " · " + (session.Step ?? L10n.T("Working")), FontSize = 11, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis });
             section.Children.Add(row);
         }
-        if (usage.Active.Count > 2) section.Children.Add(Note($"and {usage.Active.Count - 2} more at work"));
+        if (usage.Active.Count > 2) section.Children.Add(Note(L10n.Format("and {0} more at work", usage.Active.Count - 2)));
         return section;
     }
 
@@ -424,11 +424,11 @@ public sealed partial class NotchWindow
     {
         var left = utc - nowUtc;
         if (left <= TimeSpan.Zero) return "Resetting";
-        if (left < TimeSpan.FromHours(1)) return $"Resets in {Math.Max(1, (int)Math.Ceiling(left.TotalMinutes))} min";
+        if (left < TimeSpan.FromHours(1)) return L10n.Format("Resets in {0} min", Math.Max(1, (int)Math.Ceiling(left.TotalMinutes)));
         var local = utc.ToLocalTime();
         return local.Date == DateTime.Now.Date
-            ? "Resets " + local.ToString("HH:mm", CultureInfo.InvariantCulture)
-            : "Resets " + local.ToString("ddd HH:mm", CultureInfo.InvariantCulture);
+            ? L10n.T("Resets ") + local.ToString("HH:mm", CultureInfo.InvariantCulture)
+            : L10n.T("Resets ") + local.ToString("ddd HH:mm", CultureInfo.InvariantCulture);
     }
 
     internal static string LimitReset(DateTime utc)

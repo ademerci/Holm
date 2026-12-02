@@ -111,20 +111,20 @@ public sealed partial class NotchWindow
         // A card already showing keeps its place; a short note will do then.
         if (_taskVisible)
         {
-            ShowPeek(DownloadGlyph, "Downloaded " + name, "", null);
+            ShowPeek(DownloadGlyph, L10n.T("Downloaded ") + name, "", null);
             return;
         }
         if (SecurityGuards.IsDangerousOpenExtension(file))
         {
-            ShowTask(CheckGlyph, Green, "Downloaded", $"{name} · {SizeText(download.Bytes)}", null,
-                     ("Show", () => { HideTask(); Try(() => _shell.Reveal(file)); }),
+            ShowTask(CheckGlyph, Green, L10n.T("Downloaded"), $"{name} · {SizeText(download.Bytes)}", null,
+                     (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(file)); }),
                      ("OK", HideTask));
         }
         else
         {
-            ShowTask(CheckGlyph, Green, "Downloaded", $"{name} · {SizeText(download.Bytes)}", null,
-                     ("Open", () => { HideTask(); Try(() => _shell.Open(file)); }),
-                     ("Show", () => { HideTask(); Try(() => _shell.Reveal(file)); }));
+            ShowTask(CheckGlyph, Green, L10n.T("Downloaded"), $"{name} · {SizeText(download.Bytes)}", null,
+                     (L10n.T("Open"), () => { HideTask(); Try(() => _shell.Open(file)); }),
+                     (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(file)); }));
         }
         _taskHide.Interval = TimeSpan.FromSeconds(6);
         _taskHide.Start();
@@ -157,7 +157,7 @@ public sealed partial class NotchWindow
             var shown = _download;
             long bytes = running.Count > 1 ? running.Sum(d => d.Bytes) : shown.Bytes;
             double speed = running.Count > 1 ? running.Sum(d => d.BytesPerSecond) : shown.BytesPerSecond;
-            _downloadName.Text = _downloadRowName.Text = running.Count > 1 ? $"{running.Count} downloads"
+            _downloadName.Text = _downloadRowName.Text = running.Count > 1 ? L10n.Format("{0} downloads", running.Count)
                                                        : shown.Name.Length > 0 ? shown.Name : "Downloading…";
             _downloadSize.Text = _downloadRowSize.Text = speed >= 1024 ? $"{SizeText(bytes)} · {SizeText((long)speed)}/s" : SizeText(bytes);
         }

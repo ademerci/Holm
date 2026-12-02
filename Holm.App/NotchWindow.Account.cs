@@ -102,11 +102,11 @@ public sealed partial class NotchWindow
     {
         if (_account is not { } account) return;
         ShowHub(AccountPage.Key);
-        _settingsWindow?.ShowDialog("Which friend code?",
-            "This computer has friends under its own friend code, and your account has another one. With the account's, friends " +
+        _settingsWindow?.ShowDialog(L10n.T("Which friend code?"),
+            L10n.T("This computer has friends under its own friend code, and your account has another one. With the account's, friends ") +
             "reach you the same way on every computer; friends who only know this computer's code get your account's and can add it back. " +
-            "Keeping this computer's makes it the account's code on every computer instead.",
-            ("Keep this computer's", () => _ = account.ChooseIdentityAsync(false)),
-            ("Use the account's", () => _ = account.ChooseIdentityAsync(true)));
+            L10n.T("Keeping this computer's makes it the account's code on every computer instead."),
+            (L10n.T("Keep this computer's"), () => _ = account.ChooseIdentityAsync(false)),
+            (L10n.T("Use the account's"), () => _ = account.ChooseIdentityAsync(true)));
     }
 }

@@ -28,7 +28,7 @@ internal sealed class NetworkPage : HubView
     readonly TextBlock _phase = new() { FontSize = 12, Foreground = HubTheme.Dim, Margin = new Thickness(0, 2, 0, 0) };
     readonly TextBlock _ping = Value(), _down = Value(), _up = Value();
     readonly TextBlock _via = new() { FontSize = 11, Foreground = HubTheme.Faint, Margin = new Thickness(0, 14, 0, 0), TextWrapping = TextWrapping.Wrap };
-    readonly Button _go = HubTheme.Action("Start", primary: true);
+    readonly Button _go = HubTheme.Action(L10n.T("Start"), primary: true);
     readonly StackPanel _rows = new();
     readonly DispatcherTimer _settle = new() { Interval = TimeSpan.FromSeconds(1) };
     CancellationTokenSource? _cancel;
@@ -66,18 +66,18 @@ internal sealed class NetworkPage : HubView
         content.Children.Add(Card(test));
 
         // ── the connection ──
-        var caption = HubTheme.Caption("Connection");
+        var caption = HubTheme.Caption(L10n.T("Connection"));
         caption.Margin = new Thickness(4, 22, 0, 8);
         content.Children.Add(caption);
         content.Children.Add(Card(_rows, new Thickness(18, 6, 18, 6)));
         content.Children.Add(new TextBlock
         {
-            Text = "Read from this computer. Click a value to copy it.", FontSize = 11, Foreground = HubTheme.Faint, Margin = new Thickness(4, 8, 0, 0),
+            Text = L10n.T("Read from this computer. Click a value to copy it."), FontSize = 11, Foreground = HubTheme.Faint, Margin = new Thickness(4, 8, 0, 0),
         });
         Child = HubTheme.Scroller(content);
 
         _settle.Tick += (_, _) => { _settle.Stop(); ShowDetails(); };
-        Show(null, "Measures ping, download and upload in about 15 seconds.");
+        Show(null, L10n.T("Measures ping, download and upload in about 15 seconds."));
         NetworkChange.NetworkAddressChanged += OnAddressChanged;
         ShowDetails();
     }
@@ -109,7 +109,7 @@ internal sealed class NetworkPage : HubView
         var rows = NetworkInfo.Rows(link, details);
         if (rows.Count == 0)
         {
-            _rows.Children.Add(new TextBlock { Text = "Not connected to a network.", Foreground = HubTheme.Dim, Margin = new Thickness(0, 10, 0, 10) });
+            _rows.Children.Add(new TextBlock { Text = L10n.T("Not connected to a network."), Foreground = HubTheme.Dim, Margin = new Thickness(0, 10, 0, 10) });
             return;
         }
         for (int i = 0; i < rows.Count; i++)
@@ -123,7 +123,7 @@ internal sealed class NetworkPage : HubView
     {
         using var cancel = new CancellationTokenSource();
         _cancel = cancel;
-        _go.Content = "Stop";
+        _go.Content = L10n.T("Stop");
         var progress = new Progress<SpeedProgress>(p => { if (_cancel == cancel) Show(p, null); });
         try
         {
@@ -132,17 +132,17 @@ internal sealed class NetworkPage : HubView
         }
         catch (OperationCanceledException) when (cancel.IsCancellationRequested)
         {
-            if (!_detached) Show(_last, "Stopped.");
+            if (!_detached) Show(_last, L10n.T("Stopped."));
         }
         catch (Exception ex) when (ex is HttpRequestException or IOException or OperationCanceledException)
         {
             Diag.Log("Speed test: " + ex.GetType().Name);
-            Show(_last, "The test server couldn't be reached. Check the connection and try again.");
+            Show(_last, L10n.T("The test server couldn't be reached. Check the connection and try again."));
         }
         finally
         {
             _cancel = null;
-            _go.Content = _last == null ? "Start" : "Again";
+            _go.Content = _last == null ? L10n.T("Start") : L10n.T("Again");
         }
     }
 
@@ -161,14 +161,14 @@ internal sealed class NetworkPage : HubView
         _big.Text = big is { } value ? SpeedTest.FormatMbps(value) : "–";
         _phase.Text = note ?? p?.Phase switch
         {
-            SpeedPhase.Ping => "Measuring ping…",
-            SpeedPhase.Download => "Measuring download…",
-            SpeedPhase.Upload => "Measuring upload…",
+            SpeedPhase.Ping => L10n.T("Measuring ping…"),
+            SpeedPhase.Download => L10n.T("Measuring download…"),
+            SpeedPhase.Upload => L10n.T("Measuring upload…"),
             SpeedPhase.Done => "Download",
             _ => "",
         };
-        _via.Text = p?.PublicIp == null && p?.Server == null ? "Runs against Cloudflare's public speed test. Uses up to ~600 MB on a very fast line."
-            : "Via Cloudflare" + (p!.Server is { } s ? $" ({s})" : "") + (p.PublicIp is { } ip ? " · public IP " + ip : "");
+        _via.Text = p?.PublicIp == null && p?.Server == null ? L10n.T("Runs against Cloudflare's public speed test. Uses up to ~600 MB on a very fast line.")
+            : L10n.T("Via Cloudflare") + (p!.Server is { } s ? $" ({s})" : "") + (p.PublicIp is { } ip ? " · public IP " + ip : "");
     }
 
     static TextBlock Value() => new() { Text = "–", FontSize = 17, FontWeight = FontWeight.SemiBold, Margin = new Thickness(0, 2, 0, 0) };
@@ -190,7 +190,7 @@ internal sealed class NetworkPage : HubView
     Control Row(string label, string value)
     {
         var grid = new Grid { Margin = new Thickness(0, 9, 0, 9), Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), ColumnDefinitions = new ColumnDefinitions("150,*") };
-        ToolTip.SetTip(grid, "Click to copy");
+        ToolTip.SetTip(grid, L10n.T("Click to copy"));
         var name = new TextBlock { Text = label, Foreground = HubTheme.Dim };
         grid.Children.Add(name);
         var text = new TextBlock { Text = value, TextWrapping = TextWrapping.Wrap };
@@ -199,7 +199,7 @@ internal sealed class NetworkPage : HubView
         grid.PointerReleased += async (_, _) =>
         {
             if (!await _copy(value)) return; // the clipboard is busy
-            name.Text = "Copied";
+            name.Text = L10n.T("Copied");
             name.Foreground = HubTheme.Green;
             DispatcherTimer.RunOnce(() => { name.Text = label; name.Foreground = HubTheme.Dim; }, TimeSpan.FromSeconds(1.5));
         };

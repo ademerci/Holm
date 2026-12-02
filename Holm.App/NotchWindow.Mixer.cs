@@ -47,7 +47,7 @@ public sealed partial class NotchWindow
 
     Control BuildMixerPage()
     {
-        _mixerPage.Children.Add(new TextBlock { Text = "Volume per app", FontSize = 11, Foreground = Dim, Margin = new Thickness(2, 0, 0, 8) });
+        _mixerPage.Children.Add(new TextBlock { Text = L10n.T("Volume per app"), FontSize = 11, Foreground = Dim, Margin = new Thickness(2, 0, 0, 8) });
         _mixerPage.Children.Add(_mixerEmpty);
         _mixerPage.Children.Add(_mixerRows);
         return _mixerPage;
@@ -57,7 +57,7 @@ public sealed partial class NotchWindow
     {
         if (!_appVolumes.Supported)
         {
-            ShowMixerRows(new List<AppVolumeEntry>(), "This system doesn't let other apps change an app's volume.");
+            ShowMixerRows(new List<AppVolumeEntry>(), L10n.T("This system doesn't let other apps change an app's volume."));
             return;
         }
         if (!_mixerOpen)
@@ -132,7 +132,7 @@ public sealed partial class NotchWindow
         {
             if (!_mixerIcons.ContainsKey(key)) _mixerIcons[key] = BitmapOf(icon);
         }
-        ShowMixerRows(apps, "No app is playing sound right now.");
+        ShowMixerRows(apps, L10n.T("No app is playing sound right now."));
     }
 
     static Bitmap? BitmapOf(AppIcon? icon)
@@ -165,7 +165,7 @@ public sealed partial class NotchWindow
                 : new TextBlock { Text = MixerGlyph, FontFamily = IconFont, FontSize = 14, Foreground = Dim };
             icon.Opacity = app.Muted ? 0.35 : 1;
             var mute = new NotchButton(icon) { Width = 34, Height = 34, VerticalAlignment = VerticalAlignment.Center };
-            ToolTip.SetTip(mute, app.Muted ? "Unmute" : "Mute");
+            ToolTip.SetTip(mute, app.Muted ? L10n.T("Unmute") : L10n.T("Mute"));
             mute.Click += () =>
             {
                 if (!_mixerOpen) return;

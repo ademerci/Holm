@@ -498,7 +498,7 @@ public sealed partial class NotchWindow
         StopTween(_clockBig, "roll-fade");
         _clockBig.RenderTransform = null;
         _clockBig.Opacity = 1;
-        _dateText.Text = "Monday, November 16";
+        _dateText.Text = WinNotch.BigClock.FormatDate(new DateTime(2026, 11, 16));
         _volSlider.Value = 0.5;
         _volSlider.Opacity = 1;
         UpdateVolumeIcon(0.5, false);

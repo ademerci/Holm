@@ -55,22 +55,22 @@ public sealed partial class NotchWindow
         _phoneFinished.Tick += (_, _) => { _phoneFinished.Stop(); StopPhone(); };
         _phoneView.Children.Add(_phoneQrHost);
         var words = new Grid { Margin = new Thickness(16, 0, 0, 0), RowDefinitions = new RowDefinitions("Auto,Auto,*,Auto") };
-        words.Children.Add(new TextBlock { Text = "Scan with your phone's camera", FontSize = 14, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
+        words.Children.Add(new TextBlock { Text = L10n.T("Scan with your phone's camera"), FontSize = 14, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap });
         Grid.SetRow(_phoneSubtitle, 1);
         words.Children.Add(_phoneSubtitle);
         Grid.SetRow(_phoneStatus, 2);
         words.Children.Add(_phoneStatus);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         var done = NotchButton.Pill(ShareBlue);
-        done.Label = "Done";
+        done.Label = L10n.T("Done");
         done.Click += () => StopPhone();
         var copy = NotchButton.Pill();
-        copy.Label = "Copy link";
+        copy.Label = L10n.T("Copy link");
         copy.Margin = new Thickness(6, 0, 0, 0);
         copy.Click += async () =>
         {
             if (_phone == null) return;
-            _phoneStatus.Text = await TrySetClipboardAsync(_phone.Url) ? "Link copied – it works on this Wi-Fi only" : "Clipboard busy, try again";
+            _phoneStatus.Text = await TrySetClipboardAsync(_phone.Url) ? L10n.T("Link copied – it works on this Wi-Fi only") : L10n.T("Clipboard busy, try again");
         };
         buttons.Children.Add(done);
         buttons.Children.Add(copy);
@@ -79,10 +79,10 @@ public sealed partial class NotchWindow
         _phoneButtons = buttons;
         // A phone asks to send: Accept or Decline, in place of the buttons above.
         var accept = NotchButton.Pill(GreenBrush);
-        accept.Label = "Accept";
+        accept.Label = L10n.T("Accept");
         accept.Click += () => _phoneAnswer?.TrySetResult(true);
         var decline = NotchButton.Pill();
-        decline.Label = "Decline";
+        decline.Label = L10n.T("Decline");
         decline.Margin = new Thickness(6, 0, 0, 0);
         decline.Click += () => _phoneAnswer?.TrySetResult(false);
         _phoneAskButtons.Children.Add(accept);
@@ -99,7 +99,7 @@ public sealed partial class NotchWindow
     void BeamToPhone(List<string> paths)
     {
         if (OpenPhoneLink(address => PhoneShare.Start(paths, address), Summary(paths)) is not { } share) return;
-        share.Visited += () => Dispatcher.UIThread.Post(() => { if (_phone == share) _phoneStatus.Text = "Your phone is connected"; });
+        share.Visited += () => Dispatcher.UIThread.Post(() => { if (_phone == share) _phoneStatus.Text = L10n.T("Your phone is connected"); });
         share.Sending += (file, sent) => Dispatcher.UIThread.Post(() => OnPhoneSending(share, file, sent));
         share.Delivered += file => Dispatcher.UIThread.Post(() => OnPhoneDelivered(share, file));
         Diag.Log($"Phone link open for {paths.Count} file(s)");
@@ -108,10 +108,10 @@ public sealed partial class NotchWindow
     /// <summary>The other way: the phone's browser sends photos and files into Downloads.</summary>
     void ReceiveFromPhone()
     {
-        if (OpenPhoneLink(address => PhoneShare.StartReceiving(address, _shell.DownloadsFolder()), "Send photos and files to this computer") is not { } share) return;
+        if (OpenPhoneLink(address => PhoneShare.StartReceiving(address, _shell.DownloadsFolder()), L10n.T("Send photos and files to this computer")) is not { } share) return;
         share.Visited += () => Dispatcher.UIThread.Post(() =>
         {
-            if (_phone == share && share.ReceivedFiles.Count == 0) _phoneStatus.Text = "Your phone is connected. Choose photos or files there.";
+            if (_phone == share && share.ReceivedFiles.Count == 0) _phoneStatus.Text = L10n.T("Your phone is connected. Choose photos or files there.");
         });
         share.Ask = request => Dispatcher.UIThread.InvokeAsync(() => AskPhoneAsync(share, request));
         share.Receiving += (name, got, total) => Dispatcher.UIThread.Post(() => OnPhoneReceiving(share, name, got, total));
@@ -135,7 +135,7 @@ public sealed partial class NotchWindow
         RestartPhoneExpiry();
         int count = share.ReceivedFiles.Count;
         string name = System.IO.Path.GetFileName(path);
-        _phoneStatus.Text = count == 1 ? $"Received {name} · in Downloads" : $"Received {name} ({count} files) · in Downloads";
+        _phoneStatus.Text = count == 1 ? L10n.Format("Received {0} · in Downloads", name) : L10n.Format("Received {0} ({1} files) · in Downloads", name, count);
     }
 
     /// <summary>
@@ -147,8 +147,8 @@ public sealed partial class NotchWindow
         if (_phone != share) return false;
         RestartPhoneExpiry();
         var answer = _phoneAnswer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        string what = request.Count == 1 ? request.FirstName : $"{request.FirstName} +{request.Count - 1} more";
-        _phoneStatus.Text = $"{request.Device} wants to send {what} · {PhoneShare.Size(request.Bytes)}. Accept only if it's yours.";
+        string what = request.Count == 1 ? request.FirstName : L10n.Format("{0} +{1} more", request.FirstName, request.Count - 1);
+        _phoneStatus.Text = L10n.Format("{0} wants to send {1} · {2}. Accept only if it's yours.", request.Device, what, PhoneShare.Size(request.Bytes));
         _phoneButtons.IsVisible = false;
         _phoneAskButtons.IsVisible = true;
         PlayIncomingFileSound();
@@ -157,7 +157,7 @@ public sealed partial class NotchWindow
         if (_phoneAnswer == answer) _phoneAnswer = null;
         _phoneButtons.IsVisible = true;
         _phoneAskButtons.IsVisible = false;
-        if (_phone == share) _phoneStatus.Text = yes ? $"Receiving {what}…" : "Declined. Nothing was saved.";
+        if (_phone == share) _phoneStatus.Text = yes ? L10n.Format("Receiving {0}…", what) : "Declined. Nothing was saved.";
         Diag.Log(yes ? "Phone accepted" : "Phone declined");
         return yes && _phone == share;
     }
@@ -186,7 +186,7 @@ public sealed partial class NotchWindow
 #endif
         if (address == null)
         {
-            ShowPeek("", "Connect to Wi-Fi first", "Your phone needs the same network", Dim, seconds: 4);
+            ShowPeek("", L10n.T("Connect to Wi-Fi first"), L10n.T("Your phone needs the same network"), Dim, seconds: 4);
             return null;
         }
         PhoneShare share;
@@ -194,14 +194,14 @@ public sealed partial class NotchWindow
         catch (Exception ex) when (ex is SocketException or IOException or UnauthorizedAccessException)
         {
             Diag.Log("Phone link: " + ex.Message);
-            ShowPeek("", "Couldn't open a link for your phone", "", RedBrush);
+            ShowPeek("", L10n.T("Couldn't open a link for your phone"), "", RedBrush);
             return null;
         }
         _phone = share;
         _phoneStartedUtc = DateTime.UtcNow;
         _phoneQrHost.Child = QrImage(share.Url, 132);
         _phoneSubtitle.Text = subtitle;
-        _phoneStatus.Text = "Your phone has to be on the same Wi-Fi as this computer. The link isn't encrypted, so avoid public Wi-Fi.";
+        _phoneStatus.Text = L10n.T("Your phone has to be on the same Wi-Fi as this computer. The link isn't encrypted, so avoid public Wi-Fi.");
         if (_taskVisible) HideTask();
         _expandDelay.Stop();
         SetExpanded(false);
@@ -219,7 +219,7 @@ public sealed partial class NotchWindow
         _lastPhoneUi = now;
         var info = share.Files[file];
         int percent = info.Length > 0 ? (int)Math.Min(100, sent * 100 / info.Length) : 100;
-        _phoneStatus.Text = $"Sending {info.Name} · {percent}%";
+        _phoneStatus.Text = L10n.Format("Sending {0} · {1}%", info.Name, percent);
     }
 
     void OnPhoneDelivered(PhoneShare share, int file)
@@ -227,11 +227,11 @@ public sealed partial class NotchWindow
         if (_phone != share) return;
         if (share.AllDelivered)
         {
-            _phoneStatus.Text = share.Files.Count == 1 ? "Sent to your phone" : "All files are on your phone";
+            _phoneStatus.Text = share.Files.Count == 1 ? L10n.T("Sent to your phone") : L10n.T("All files are on your phone");
             _phoneFinished.Stop();
             _phoneFinished.Start();
         }
-        else _phoneStatus.Text = $"Sent {share.Files[file].Name}";
+        else _phoneStatus.Text = L10n.Format("Sent {0}", share.Files[file].Name);
     }
 
     void StopPhone(bool expired = false)
@@ -254,22 +254,22 @@ public sealed partial class NotchWindow
         {
             string first = received[0];
             string firstName = System.IO.Path.GetFileName(first);
-            string title = received.Count == 1 ? $"Saved {firstName}" : $"Saved {firstName} +{received.Count - 1} more";
+            string title = received.Count == 1 ? L10n.Format("Saved {0}", firstName) : L10n.Format("Saved {0} +{1} more", firstName, received.Count - 1);
             if (SecurityGuards.IsDangerousOpenExtension(first))
             {
-                EndTask("", GreenBrush, title, "From your phone · in Downloads",
-                        ("Show", () => { HideTask(); _shell.Reveal(first); }));
+                EndTask("", GreenBrush, title, L10n.T("From your phone · in Downloads"),
+                        (L10n.T("Show"), () => { HideTask(); _shell.Reveal(first); }));
             }
             else
             {
-                EndTask("", GreenBrush, title, "From your phone · in Downloads",
-                        ("Open", () => { HideTask(); _shell.Open(first); }),
-                        ("Show", () => { HideTask(); _shell.Reveal(first); }));
+                EndTask("", GreenBrush, title, L10n.T("From your phone · in Downloads"),
+                        (L10n.T("Open"), () => { HideTask(); _shell.Open(first); }),
+                        (L10n.T("Show"), () => { HideTask(); _shell.Reveal(first); }));
             }
             _taskHide.Interval = TimeSpan.FromSeconds(8);
             _taskHide.Start();
         }
-        else if (expired && !delivered) ShowPeek("", "The link for your phone expired", "", null);
+        else if (expired && !delivered) ShowPeek("", L10n.T("The link for your phone expired"), "", null);
     }
 
     /// <summary>The QR code drawn black on white as vector shapes, filling <paramref name="size"/>, quiet zone included (the WPF app's QrCode).</summary>

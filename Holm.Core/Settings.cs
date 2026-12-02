@@ -10,6 +10,7 @@ namespace WinNotch;
 
 internal sealed class AppSettings
 {
+    public string Language { get; set; } = "system";
     public bool Animations { get; set; } = true;
     /// <summary>The notch and its parts spring into place with a bounce; off, they glide in without overshooting.</summary>
     public bool Bounce { get; set; } = true;

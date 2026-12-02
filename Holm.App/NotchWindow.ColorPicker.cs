@@ -34,8 +34,8 @@ public sealed partial class NotchWindow
     /// <summary>Not a page: it sits in the tool row after the mixer, as in the WPF app.</summary>
     void BuildColorPickerButton()
     {
-        _colorPickerBtn = ToolWord("Color", EyedropperGlyph);
-        Avalonia.Controls.ToolTip.SetTip(_colorPickerBtn, "Pick a color from the screen (Esc cancels)");
+        _colorPickerBtn = ToolWord(L10n.T("Color"), EyedropperGlyph);
+        Avalonia.Controls.ToolTip.SetTip(_colorPickerBtn, L10n.T("Pick a color from the screen (Esc cancels)"));
         _colorPickerBtn.Click += () => _ = PickColorAsync();
         _toolBar.Children.Add(_colorPickerBtn);
     }
@@ -62,7 +62,7 @@ public sealed partial class NotchWindow
                 if (Clipboard is { } clipboard) { await clipboard.SetTextAsync(picked); copied = true; }
             }
             catch (Exception ex) when (ex is not OutOfMemoryException) { Diag.Log("Color picker clipboard: " + ex.GetType().Name); }
-            ShowPeek(SwatchGlyph, copied ? picked : picked + " (clipboard busy)", "copied", Dim, seconds: 4,
+            ShowPeek(SwatchGlyph, copied ? picked : picked + " (clipboard busy)", L10n.T("copied"), Dim, seconds: 4,
                 glyphBrush: new SolidColorBrush(swatch).ToImmutable());
         }
         finally { _picking = false; }
@@ -77,7 +77,7 @@ public sealed partial class NotchWindow
         var shot = await _screen.CaptureAsync(bounds.X, bounds.Y, bounds.Width, bounds.Height);
         if (shot == null || shot.Width <= 0 || shot.Height <= 0)
         {
-            ShowPeek(SwatchGlyph, "Can't pick colors right now", "", null);
+            ShowPeek(SwatchGlyph, L10n.T("Can't pick colors right now"), "", null);
             return (null, default);
         }
         var picker = new ColorPickerWindow(shot, bounds, screen.Scaling);

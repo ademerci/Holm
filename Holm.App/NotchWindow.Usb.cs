@@ -68,7 +68,7 @@ public sealed partial class NotchWindow
     void ShowUsb(RemovableDrive drive)
     {
         ShowTask(UsbGlyph, ShareBlue, drive.Name, UsbDrives.Describe(drive.Total, drive.Free), null,
-                 ("Open", () => { HideTask(); Try(() => _shell.Open(drive.Root)); }), ("Eject", () => _ = EjectAsync(drive)));
+                 (L10n.T("Open"), () => { HideTask(); Try(() => _shell.Open(drive.Root)); }), (L10n.T("Eject"), () => _ = EjectAsync(drive)));
         _usbShown = drive.Id;
         _taskHide.Interval = TimeSpan.FromSeconds(8);
         _taskHide.Start();
@@ -77,17 +77,17 @@ public sealed partial class NotchWindow
     async Task EjectAsync(RemovableDrive drive)
     {
         _ejecting = drive.Id;
-        ShowTask(UsbGlyph, ShareBlue, "Ejecting " + drive.Name + "…", "", null, null, null);
+        ShowTask(UsbGlyph, ShareBlue, L10n.T("Ejecting ") + drive.Name + "…", "", null, null, null);
         _usbShown = drive.Id;
         string? problem;
         try { problem = await Task.Run(() => _drives.Eject(drive.Id)); }
         catch (Exception ex)
         {
             Diag.Log("Eject: " + ex.GetType().Name);
-            problem = "It didn't let go";
+            problem = L10n.T("It didn't let go");
         }
-        if (problem == null) ShowTask(UsbGlyph, Green, "Safe to remove", drive.Name, null, null, null);
-        else ShowTask(UsbGlyph, Red, "Can't eject " + drive.Name, problem, null, null, null);
+        if (problem == null) ShowTask(UsbGlyph, Green, L10n.T("Safe to remove"), drive.Name, null, null, null);
+        else ShowTask(UsbGlyph, Red, L10n.T("Can't eject ") + drive.Name, problem, null, null, null);
         _usbShown = drive.Id;
         _taskHide.Interval = TimeSpan.FromSeconds(problem == null ? 5 : 8);
         _taskHide.Start();
@@ -108,13 +108,13 @@ public sealed partial class NotchWindow
             Grid.SetColumn(text, 1);
             row.Children.Add(text);
             var open = NotchButton.Pill();
-            open.Label = "Open";
+            open.Label = L10n.T("Open");
             open.VerticalAlignment = VerticalAlignment.Center;
             open.Click += () => Try(() => _shell.Open(drive.Root));
             Grid.SetColumn(open, 2);
             row.Children.Add(open);
             var eject = NotchButton.Pill();
-            eject.Label = "Eject";
+            eject.Label = L10n.T("Eject");
             eject.Margin = new Thickness(6, 0, 0, 0);
             eject.VerticalAlignment = VerticalAlignment.Center;
             eject.Click += () => _ = EjectAsync(drive);

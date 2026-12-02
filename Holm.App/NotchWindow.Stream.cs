@@ -74,7 +74,7 @@ public sealed partial class NotchWindow
         _streamInvites.Remove("self");
         if (!live) { Diag.Log("Stream to self: couldn't go live"); return; }
         _stream!.Add("self", "Me", hostChannel, paced);
-        try { viewer.Ended(await watching ? "Me stopped streaming" : "The stream stopped"); }
+        try { viewer.Ended(await watching ? L10n.T("Me stopped streaming") : L10n.T("The stream stopped")); }
         catch (Exception ex) { Diag.Log("Stream to self: " + ex.Message); }
     }
 
@@ -88,10 +88,10 @@ public sealed partial class NotchWindow
     /// <summary>Invites a friend to watch our screen; we go live once they click Watch.</summary>
     async void StreamTo(Friend friend)
     {
-        if (!_settings.Beam) { ShowPeek("", "Turn on Beam to stream", "", null); return; }
-        if (_stream?.Has(friend.Key) == true) { ShowPeek("", $"{friend.Name} is watching already", "", null); return; }
+        if (!_settings.Beam) { ShowPeek("", L10n.T("Turn on Beam to stream"), "", null); return; }
+        if (_stream?.Has(friend.Key) == true) { ShowPeek("", L10n.Format("{0} is watching already", friend.Name), "", null); return; }
         if (!_streamInvites.Add(friend.Key)) return; // asking already
-        ShowPeek("", $"Asking {friend.Name} to watch…", "", null, seconds: 4);
+        ShowPeek("", L10n.Format("Asking {0} to watch…", friend.Name), "", null, seconds: 4);
         try
         {
             byte[] secret = ShareCode.NewSecret();
@@ -106,26 +106,26 @@ public sealed partial class NotchWindow
             if (!watching)
             {
                 channel.Dispose();
-                ShowPeek("", $"{friend.Name} can't watch now", "", null);
+                ShowPeek("", L10n.Format("{0} can't watch now", friend.Name), "", null);
                 return;
             }
             if (!GoLive())
             {
                 channel.Dispose();
-                ShowPeek("", "Couldn't read the screen", "", RedBrush);
+                ShowPeek("", L10n.T("Couldn't read the screen"), "", RedBrush);
                 return;
             }
             _stream!.Add(friend.Key, friend.Name, channel, paced);
-            ShowPeek("", $"{friend.Name} is watching", "LIVE", RedBrush);
+            ShowPeek("", L10n.Format("{0} is watching", friend.Name), "LIVE", RedBrush);
         }
         catch (OperationCanceledException)
         {
-            ShowPeek("", $"{friend.Name} didn't answer", "", null);
+            ShowPeek("", L10n.Format("{0} didn't answer", friend.Name), "", null);
         }
         catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidDataException or System.Security.Cryptography.CryptographicException)
         {
             Diag.Log("Stream invitation: " + ex.Message);
-            ShowPeek("", $"Couldn't reach {friend.Name}", "", RedBrush);
+            ShowPeek("", L10n.Format("Couldn't reach {0}", friend.Name), "", RedBrush);
         }
         finally
         {
@@ -303,7 +303,7 @@ public sealed partial class NotchWindow
             if (window.TryGetPlatformHandle()?.Handle is { } handle) _screen.HideFromCapture(handle, false);
         _badge?.Close();
         _badge = null;
-        ShowPeek("", "Stream ended", "", null);
+        ShowPeek("", L10n.T("Stream ended"), "", null);
         Diag.Log("Streaming stopped");
     }
 
@@ -319,8 +319,8 @@ public sealed partial class NotchWindow
         }
         if (_streamOffer is { } earlier) _ = DeclineStreamAsync(earlier.Secret); // one at a time
         _streamOffer = (friend, secret);
-        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), $"{friend.Name} is streaming", "Watch their screen?", null,
-                 ("Watch", () => AnswerStream(watch: true)), ("Not now", () => AnswerStream(watch: false)), textIcon: true);
+        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0} is streaming", friend.Name), "Watch their screen?", null,
+                 ("Watch", () => AnswerStream(watch: true)), (L10n.T("Not now"), () => AnswerStream(watch: false)), textIcon: true);
         _taskHide.Stop(); // it waits for an answer
         if (_offerTimeout == null)
         {
@@ -361,14 +361,14 @@ public sealed partial class NotchWindow
                 counted = true;
                 Dispatcher.UIThread.Post(() => Achieve(AchievementBook.Watched));
             }, viewer.Stopped);
-            viewer.Ended(ended ? $"{friend.Name} stopped streaming" : "The stream stopped");
+            viewer.Ended(ended ? L10n.Format("{0} stopped streaming", friend.Name) : "The stream stopped");
         }
         catch (OperationCanceledException) when (viewer.Stopped.IsCancellationRequested) { } // closed the window
-        catch (OperationCanceledException) { viewer.Ended($"Couldn't reach {friend.Name}'s stream"); }
+        catch (OperationCanceledException) { viewer.Ended(L10n.Format("Couldn't reach {0}'s stream", friend.Name)); }
         catch (Exception ex) when (ex is IOException or System.Net.Sockets.SocketException or InvalidDataException or System.Security.Cryptography.CryptographicException)
         {
             Diag.Log("Watching a stream: " + ex.Message);
-            if (!viewer.Stopped.IsCancellationRequested) viewer.Ended("The stream stopped");
+            if (!viewer.Stopped.IsCancellationRequested) viewer.Ended(L10n.T("The stream stopped"));
         }
     }
 

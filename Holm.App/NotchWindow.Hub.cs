@@ -40,13 +40,13 @@ public sealed partial class NotchWindow
         _friends.InviteAccepted += card =>
         {
             FriendsChanged();
-            ShowPeek(FriendGlyph, $"{card.Name} is now your friend", "They used your invite code", null, seconds: 5);
+            ShowPeek(FriendGlyph, L10n.Format("{0} is now your friend", card.Name), "They used your invite code", null, seconds: 5);
         };
         _friends.LateAnswer += (card, yes) =>
         {
             FriendsChanged();
-            if (yes) ShowPeek(FriendGlyph, $"You and {card.Name} are now friends", "They accepted your request", null, seconds: 5);
-            else ShowPeek("", $"{card.Name} declined your request", "", RedBrush, seconds: 4);
+            if (yes) ShowPeek(FriendGlyph, L10n.Format("You and {0} are now friends", card.Name), "They accepted your request", null, seconds: 5);
+            else ShowPeek("", L10n.Format("{0} declined your request", card.Name), "", RedBrush, seconds: 4);
         };
         _friends.InvitesChanged += () => _social?.Raise();
         _friends.FriendRequested += (_, _) => _social?.Raise();
@@ -62,13 +62,13 @@ public sealed partial class NotchWindow
         var social = Social();
         return new List<HubPage>
         {
-            new("activity", "\uE716", "Active now", "What your friends are up to", () => new ActivityPage(social)),
-            new("chat", ChatsGlyph, "Chat", "Messages with your friends, sealed so only you two can read them",
+            new("activity", "\uE716", L10n.T("Active now"), L10n.T("What your friends are up to"), () => new ActivityPage(social)),
+            new("chat", ChatsGlyph, "Chat", L10n.T("Messages with your friends, sealed so only you two can read them"),
                 () => { var page = new ChatPage(social, _hubFriend); _hubFriend = null; return page; },
                 () => social.Chats.UnreadTotal),
-            new("achievements", "\uE734", "Achievements", "What you've done with Holm",
+            new("achievements", "\uE734", L10n.T("Achievements"), L10n.T("What you've done with Holm"),
                 () => new AchievementsPage(_achievements)),
-            new("add", FriendGlyph, "Add a friend", "Share your invite code, or type in a friend's",
+            new("add", FriendGlyph, L10n.T("Add a friend"), L10n.T("Share your invite code, or type in a friend's"),
                 () => new AddFriendPage(social), () => social.Incoming().Count),
         };
     }
@@ -122,12 +122,12 @@ public sealed partial class NotchWindow
     {
         if (!_settings.Beam)
         {
-            ShowPeek("", "Turn on Beam to send files", "", null);
+            ShowPeek("", L10n.T("Turn on Beam to send files"), "", null);
             return;
         }
         if (_busy || _draggingOut)
         {
-            ShowPeek("", "Wait until the current task finishes", "", null);
+            ShowPeek("", L10n.T("Wait until the current task finishes"), "", null);
             return;
         }
         SendTo(new ShareTarget(null, friend), paths);
@@ -144,7 +144,7 @@ public sealed partial class NotchWindow
 
     async Task<(OwnInvite? Invite, string? Error)> GetInviteAsync(bool fresh)
     {
-        if (!_settings.Beam) return (null, "Turn on Beam in Settings to add friends");
+        if (!_settings.Beam) return (null, L10n.T("Turn on Beam in Settings to add friends"));
         try { return (await _friends.InviteAsync(fresh, CancellationToken.None), null); }
         catch (IOException ex) { return (null, ex.Message); }
     }
@@ -152,7 +152,7 @@ public sealed partial class NotchWindow
     /// <summary>Adds the friend behind a typed or pasted code: an invite code, or an old long friend code.</summary>
     async Task<(bool Ok, string Message)> AddFriendByCodeAsync(string text)
     {
-        if (!_settings.Beam) return (false, "Turn on Beam in Settings to add friends.");
+        if (!_settings.Beam) return (false, L10n.T("Turn on Beam in Settings to add friends."));
         try
         {
             if (FriendInvite.Find(text) is { } code)
@@ -161,24 +161,24 @@ public sealed partial class NotchWindow
                 FriendsChanged();
                 return result switch
                 {
-                    InviteResult.Added => (true, $"You and {card!.Name} are now friends."),
-                    InviteResult.Sent => (true, $"Sent to {card!.Name}. You'll be friends as soon as their Holm is on."),
-                    InviteResult.AlreadyFriends => (true, $"{card!.Name} is already your friend."),
-                    InviteResult.OwnCode => (false, "That's your own code: send it to a friend."),
-                    _ => (false, "That code doesn't work. It may have run out: ask your friend for a new one."),
+                    InviteResult.Added => (true, L10n.Format("You and {0} are now friends.", card!.Name)),
+                    InviteResult.Sent => (true, L10n.Format("Sent to {0}. You'll be friends as soon as their Holm is on.", card!.Name)),
+                    InviteResult.AlreadyFriends => (true, L10n.Format("{0} is already your friend.", card!.Name)),
+                    InviteResult.OwnCode => (false, L10n.T("That's your own code: send it to a friend.")),
+                    _ => (false, L10n.T("That code doesn't work. It may have run out: ask your friend for a new one.")),
                 };
             }
             if (FriendIdentity.ParseFriendCode(text) is { } longCard)
             {
-                if (_friends.IsMe(longCard)) return (false, "That's your own friend code.");
-                if (_friends.Find(longCard.Key) != null) return (true, $"{longCard.Name} is already your friend.");
+                if (_friends.IsMe(longCard)) return (false, L10n.T("That's your own friend code."));
+                if (_friends.Find(longCard.Key) != null) return (true, L10n.Format("{0} is already your friend.", longCard.Name));
                 var answer = await _friends.RequestAddAsync(longCard, TimeSpan.FromSeconds(25), CancellationToken.None);
                 FriendsChanged();
                 return answer switch
                 {
-                    FriendRequestResult.Accepted => (true, $"You and {longCard.Name} are now friends."),
-                    FriendRequestResult.Declined => (false, $"{longCard.Name} declined."),
-                    _ => (true, $"Request sent to {longCard.Name}. You'll be friends once they accept it in their notch."),
+                    FriendRequestResult.Accepted => (true, L10n.Format("You and {0} are now friends.", longCard.Name)),
+                    FriendRequestResult.Declined => (false, L10n.Format("{0} declined.", longCard.Name)),
+                    _ => (true, L10n.Format("Request sent to {0}. You'll be friends once they accept it in their notch.", longCard.Name)),
                 };
             }
         }
@@ -186,9 +186,9 @@ public sealed partial class NotchWindow
         catch (Exception ex) when (ex is CryptographicException or ArgumentException)
         {
             Diag.Log("Add friend rejected invalid card: " + ex.GetType().Name);
-            return (false, "That code isn't valid.");
+            return (false, L10n.T("That code isn't valid."));
         }
-        return (false, "That isn't a Holm code. Codes look like HOLM-7KQ2-9XF4-M3NP-8VWZ.");
+        return (false, L10n.T("That isn't a Holm code. Codes look like HOLM-7KQ2-9XF4-M3NP-8VWZ."));
     }
 
     async Task AnswerFromHubAsync(Friend card, string requestId, bool accept)
@@ -209,8 +209,8 @@ public sealed partial class NotchWindow
         if (FriendInvite.FindInMessage(text) is not { } code) return false;
         if (_friends.Invites.Any(i => i.Code == code) || code == _lastOfferedInvite) return true; // ours, or asked already
         _lastOfferedInvite = code;
-        ShowTask(FriendGlyph, ShareBlue, "Holm invite code copied", "Add the friend who sent it?", null,
-                 ("Add", () => _ = AddCopiedInviteAsync(code)), ("Not now", HideTask));
+        ShowTask(FriendGlyph, ShareBlue, L10n.T("Holm invite code copied"), L10n.T("Add the friend who sent it?"), null,
+                 ("Add", () => _ = AddCopiedInviteAsync(code)), (L10n.T("Not now"), HideTask));
         _taskHide.Interval = TimeSpan.FromSeconds(20);
         _taskHide.Start();
         return true;
@@ -219,7 +219,7 @@ public sealed partial class NotchWindow
     async Task AddCopiedInviteAsync(string code)
     {
         var cts = BeginTask();
-        ShowTask(FriendGlyph, ShareBlue, "Adding your friend…", "Looking up the invite", null, null, ("Cancel", CancelTask));
+        ShowTask(FriendGlyph, ShareBlue, L10n.T("Adding your friend…"), L10n.T("Looking up the invite"), null, null, (L10n.T("Cancel"), CancelTask));
         var (ok, message) = await AddFriendByCodeAsync(code);
         if (cts.IsCancellationRequested)
         {
@@ -227,7 +227,7 @@ public sealed partial class NotchWindow
             return;
         }
         if (ok) EndTask(FriendGlyph, ShareBlue, message.Split(". ")[0].TrimEnd('.'), message.Contains(". ") ? message[(message.IndexOf(". ") + 2)..] : "");
-        else EndTask("", RedBrush, "Couldn't add the friend", message);
+        else EndTask("", RedBrush, L10n.T("Couldn't add the friend"), message);
     }
 
     // ───────────── chat ─────────────
@@ -254,15 +254,15 @@ public sealed partial class NotchWindow
         if (reading || !_settings.ChatPopups) return;
         if (_busy || _taskVisible || _sharing || _hiddenForFullscreen)
         {
-            ShowPeek(null, $"Message from {friend.Name}", "", null, seconds: 4);
+            ShowPeek(null, L10n.Format("Message from {0}", friend.Name), "", null, seconds: 4);
             return;
         }
-        string preview = message.Gif != null ? "Sent a GIF" : message.Text.Replace('\n', ' ');
+        string preview = message.Gif != null ? L10n.T("Sent a GIF") : message.Text.Replace('\n', ' ');
         if (preview.Length > 80) preview = preview[..80] + "…";
         // Like Instagram: react right from the notification, with the first two quick reactions.
         var quick = ChatReaction.Quick(_settings.QuickReactions);
         ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), friend.Name, preview, null,
-                 ("Reply", () => { HideTask(); OpenChat(friend); }), (quick[1], () => InstantReact(friend, message, quick[1])), textIcon: true);
+                 (L10n.T("Reply"), () => { HideTask(); OpenChat(friend); }), (quick[1], () => InstantReact(friend, message, quick[1])), textIcon: true);
         ShowTaskExtra(quick[0], () => InstantReact(friend, message, quick[0]));
         if (message.Gif != null)
         {
@@ -305,7 +305,7 @@ public sealed partial class NotchWindow
     {
         HideTask();
         if (_chats.Find(friend.Key, message.Id) is { } stored && stored.MyReaction != emoji) ReactTo(friend, stored, emoji);
-        ShowPeek(null, $"Reacted {emoji}", "", null, seconds: 2);
+        ShowPeek(null, L10n.Format("Reacted {0}", emoji), "", null, seconds: 2);
     }
 
     void OnReactionReceived(Friend friend, string messageId, string? emoji)
@@ -314,7 +314,7 @@ public sealed partial class NotchWindow
         Diag.Log("Chat reaction from a friend");
         if (emoji == null || Reading(friend) || !_settings.ChatPopups) return;
         if (_chats.Find(friend.Key, messageId) is not { Mine: true }) return; // only reactions to what we wrote are news
-        ShowPeek(null, $"{friend.Name} reacted {emoji}", "", null, seconds: 3);
+        ShowPeek(null, L10n.Format("{0} reacted {1}", friend.Name, emoji), "", null, seconds: 3);
     }
 
     /// <summary>Our reaction to a message: set at once on this computer, then sent to the friend (tried twice).</summary>

@@ -20,13 +20,14 @@ internal static class Today
     }
 
     /// <summary>The note's card: its first line, and the next one (or how many more there are).</summary>
-    public static (string Title, string More) NoteCard(string? note)
+    public static (string Title, string More) NoteCard(string? note, Func<string, string>? translate = null)
     {
+        string T(string text) => translate?.Invoke(text) ?? text;
         var lines = (note ?? "").Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0).ToList();
-        if (lines.Count == 0) return ("Notes", "Jot something down");
-        if (lines.Count == 1) return (lines[0], "Your note");
+        if (lines.Count == 0) return (T("Notes"), T("Jot something down"));
+        if (lines.Count == 1) return (lines[0], T("Your note"));
         if (lines.Count == 2) return (lines[0], lines[1]);
-        return (lines[0], $"{lines[1]} · +{lines.Count - 2} more");
+        return (lines[0], string.Format(T("{0} · +{1} more"), lines[1], lines.Count - 2));
     }
 
     /// <summary>The reminder card: the next one and when, or how to add one.</summary>

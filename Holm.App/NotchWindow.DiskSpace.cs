@@ -73,8 +73,8 @@ public sealed partial class NotchWindow
     {
         Diag.Log("Disk space low");
         // The same words on every system: a drive letter only means something on Windows.
-        ShowTask(DriveGlyph, TimerOrange, "Your drive is almost full", detail, null,
-                 ("Clean up", () => { HideTask(); Try(_shell.OpenStorage); }), ("OK", HideTask));
+        ShowTask(DriveGlyph, TimerOrange, L10n.T("Your drive is almost full"), detail, null,
+                 (L10n.T("Clean up"), () => { HideTask(); Try(_shell.OpenStorage); }), ("OK", HideTask));
         _taskHide.Interval = TimeSpan.FromSeconds(20);
         _taskHide.Start();
     }

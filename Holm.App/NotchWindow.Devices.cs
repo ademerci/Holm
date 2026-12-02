@@ -56,9 +56,9 @@ public sealed partial class NotchWindow
         if (known && now.HasBattery)
         {
             if (now.OnAc && !before.OnAc)
-                ShowPeek(null, "Charging", $"{now.Percent}%", GreenBrush, battery: now.Percent, charging: true);
+                ShowPeek(null, L10n.T("Charging"), $"{now.Percent}%", GreenBrush, battery: now.Percent, charging: true);
             else if (!now.OnAc && now.Percent < before.Percent && now.Percent is 20 or 10 or 5)
-                ShowPeek(null, "Low battery", $"{now.Percent}%", RedBrush, battery: now.Percent);
+                ShowPeek(null, L10n.T("Low battery"), $"{now.Percent}%", RedBrush, battery: now.Percent);
         }
         if (_state == NotchState.Expanded && (!known || now != before)) RefreshDevices();
     }
@@ -98,7 +98,7 @@ public sealed partial class NotchWindow
         if (_vpn is { } vpn)
         {
             var lockChip = new TextBlock { Text = LockGlyph, FontFamily = IconFont, FontSize = 14, Foreground = Green, Background = Avalonia.Media.Brushes.Transparent, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 16, 0) };
-            ToolTip.SetTip(lockChip, vpn == "VPN" ? "VPN connected" : $"VPN connected: {vpn}");
+            ToolTip.SetTip(lockChip, vpn == "VPN" ? "VPN connected" : L10n.Format("VPN connected: {0}", vpn));
             _devicesPanel.Children.Add(lockChip);
         }
         if (_power.HasBattery)

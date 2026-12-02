@@ -69,7 +69,7 @@ public sealed partial class NotchWindow
         if (!changed || !announce) return;
         Diag.Log(now == null ? "VPN disconnected" : $"VPN connected ({now})");
         if (now != null) ShowPeek(LockGlyph, "VPN connected", now == "VPN" ? "" : now, null, glyphBrush: Green);
-        else ShowPeek(LockGlyph, "VPN disconnected", "", null);
+        else ShowPeek(LockGlyph, L10n.T("VPN disconnected"), "", null);
     }
 
     static string? ScanVpn()

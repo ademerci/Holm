@@ -29,12 +29,12 @@ public sealed partial class NotchWindow
 
         // Send: a place to drop files, as tall as the receive side. Files dropped anywhere on the notch go the same way.
         var send = new Grid { RowDefinitions = new RowDefinitions("Auto,*") };
-        send.Children.Add(PageTitle("Send"));
+        send.Children.Add(PageTitle(L10n.T("Send")));
         var words = new TextBlock
         {
             FontSize = 13, Foreground = Dim, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12),
-            Inlines = new InlineCollection { new Run("Drag files here, or "), new Run("click to upload.") { Foreground = ShareBlue } },
+            Inlines = new InlineCollection { new Run(L10n.T("Drag files here, or ")), new Run("click to upload.") { Foreground = ShareBlue } },
         };
         var dashes = new Rectangle
         {
@@ -48,18 +48,18 @@ public sealed partial class NotchWindow
         };
         inside.VerticalAlignment = VerticalAlignment.Stretch; // the dashes fill the zone (a button centres its content)
         inside.HorizontalAlignment = HorizontalAlignment.Stretch;
-        ToolTip.SetTip(zone, "Choose files to send");
+        ToolTip.SetTip(zone, L10n.T("Choose files to send"));
         zone.Click += PickFilesToSend;
         Grid.SetRow(zone, 1);
         send.Children.Add(zone);
         columns.Children.Add(send);
 
         var receive = new StackPanel();
-        receive.Children.Add(PageTitle("Receive"));
-        var phone = BeamCard("", PhoneIndigo, "From your phone", "iPhone or Android, with a QR code");
+        receive.Children.Add(PageTitle(L10n.T("Receive")));
+        var phone = BeamCard("", PhoneIndigo, L10n.T("From your phone"), "iPhone or Android, with a QR code");
         phone.Click += ReceiveFromPhone;
         receive.Children.Add(phone);
-        var code = BeamCard("", Dim, "With a copied code", "Copy a friend's code, then click");
+        var code = BeamCard("", Dim, L10n.T("With a copied code"), L10n.T("Copy a friend's code, then click"));
         code.Margin = new Thickness(0, 6, 0, 0);
         code.Click += () => _ = ReceiveCopiedCodeAsync();
         receive.Children.Add(code);
@@ -86,7 +86,7 @@ public sealed partial class NotchWindow
     {
         try
         {
-            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = "Choose files to send", AllowMultiple = true });
+            var files = await StorageProvider.OpenFilePickerAsync(new FilePickerOpenOptions { Title = L10n.T("Choose files to send"), AllowMultiple = true });
             var paths = files.Select(file => file.TryGetLocalPath()).OfType<string>().ToArray();
             if (paths.Length > 0) PickTarget(paths, patient: true);
         }

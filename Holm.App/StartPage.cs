@@ -63,20 +63,20 @@ sealed class StartPage : HubView
 
         // ── the sections ──
         var left = new StackPanel();
-        left.Children.Add(HubTheme.Caption("Sections, top to bottom"));
+        left.Children.Add(HubTheme.Caption(L10n.T("Sections, top to bottom")));
         _dropLayer.Children.Add(_dropLine);
         var listArea = new Grid { Children = { _list, _dropLayer } };
         left.Children.Add(Card(listArea));
-        left.Children.Add(Note("Drag a section to move it, or use its arrows. The eye hides a section, and the double arrow swaps its left and right side."));
+        left.Children.Add(Note(L10n.T("Drag a section to move it, or use its arrows. The eye hides a section, and the double arrow swaps its left and right side.")));
         _list.PointerMoved += (_, e) => DragTo(e);
         _list.PointerReleased += (_, e) => Drop(e);
         _list.PointerCaptureLost += (_, _) => EndDrag();
 
         // ── the tools ──
         left.Children.Add(new Border { Height = 18 });
-        left.Children.Add(HubTheme.Caption("Tool bar, left to right"));
-        _toolLeft = IconButton(SideChevron(left: true), "Move left", () => MoveTool(-1));
-        _toolRight = IconButton(SideChevron(left: false), "Move right", () => MoveTool(1));
+        left.Children.Add(HubTheme.Caption(L10n.T("Tool bar, left to right")));
+        _toolLeft = IconButton(SideChevron(left: true), L10n.T("Move left"), () => MoveTool(-1));
+        _toolRight = IconButton(SideChevron(left: false), L10n.T("Move right"), () => MoveTool(1));
         var toolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
         toolRow.Children.Add(_toolStrip);
         var moves = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
@@ -109,10 +109,10 @@ sealed class StartPage : HubView
 
         // ── the picture ──
         var right = new StackPanel { Width = PreviewWidth, VerticalAlignment = VerticalAlignment.Top };
-        right.Children.Add(HubTheme.Caption("Preview"));
+        right.Children.Add(HubTheme.Caption(L10n.T("Preview")));
         right.Children.Add(_preview);
-        right.Children.Add(Note("Without music. The activity and the shelf show only while there is something in them."));
-        _reset = HubTheme.Action("Reset to default");
+        right.Children.Add(Note(L10n.T("Without music. The activity and the shelf show only while there is something in them.")));
+        _reset = HubTheme.Action(L10n.T("Reset to default"));
         _reset.Margin = new Thickness(0, 14, 0, 0);
         _reset.Click += (_, _) => Change(_ => HomeLayout.Usual);
         right.Children.Add(_reset);
@@ -128,19 +128,19 @@ sealed class StartPage : HubView
     /// <summary>What each section is called, says, and looks like in the list.</summary>
     static (string Title, string Help, string Glyph, Color Color) Describe(string section) => section switch
     {
-        HomeLayout.Tools => ("Tool bar", "Notes, reminders, calculator and more, with the sleep timer", "", Color.FromRgb(0x5E, 0x5C, 0xE6)),
-        HomeLayout.Main => ("Player and clock", "The music while it plays, otherwise the time, date and weather", "", Color.FromRgb(0xFF, 0x37, 0x5F)),
-        HomeLayout.Today => ("Reminder and note", "Two cards, while no music plays", "", Color.FromRgb(0xFF, 0x9F, 0x0A)),
-        HomeLayout.Live => ("Activity", "Messages, downloads, drives, calls and the timer, when there are any", "", Color.FromRgb(0x34, 0xC7, 0x59)),
-        HomeLayout.Shelf => ("Shelf", "Files parked on the notch, when there are any", "", Color.FromRgb(0x8E, 0x8E, 0x93)),
-        _ => ("Battery and volume", "Batteries, Bluetooth, sound output and the volume", "", Color.FromRgb(0x0A, 0x84, 0xFF)),
+        HomeLayout.Tools => (L10n.T("Tool bar"), L10n.T("Notes, reminders, calculator and more, with the sleep timer"), "", Color.FromRgb(0x5E, 0x5C, 0xE6)),
+        HomeLayout.Main => (L10n.T("Player and clock"), L10n.T("The music while it plays, otherwise the time, date and weather"), "", Color.FromRgb(0xFF, 0x37, 0x5F)),
+        HomeLayout.Today => (L10n.T("Reminder and note"), L10n.T("Two cards, while no music plays"), "", Color.FromRgb(0xFF, 0x9F, 0x0A)),
+        HomeLayout.Live => ("Activity", L10n.T("Messages, downloads, drives, calls and the timer, when there are any"), "", Color.FromRgb(0x34, 0xC7, 0x59)),
+        HomeLayout.Shelf => (L10n.T("Shelf"), L10n.T("Files parked on the notch, when there are any"), "", Color.FromRgb(0x8E, 0x8E, 0x93)),
+        _ => (L10n.T("Battery and volume"), L10n.T("Batteries, Bluetooth, sound output and the volume"), "", Color.FromRgb(0x0A, 0x84, 0xFF)),
     };
 
     static string SwapTip(string section) => section switch
     {
-        HomeLayout.Main => "Swap sides: the weather left of the clock, the cover right of the title",
-        HomeLayout.Today => "Swap sides: the note first",
-        _ => "Swap sides: the volume on the left",
+        HomeLayout.Main => L10n.T("Swap sides: the weather left of the clock, the cover right of the title"),
+        HomeLayout.Today => L10n.T("Swap sides: the note first"),
+        _ => L10n.T("Swap sides: the volume on the left"),
     };
 
     /// <summary>Applies a change at once: from what's saved now, so nothing that changed meanwhile is lost.</summary>
@@ -217,11 +217,11 @@ sealed class StartPage : HubView
         else actions.Children.Add(Gap());
         if (HomeLayout.CanHide.Contains(section))
             actions.Children.Add(IconButton(HubTheme.Glyph(hidden ? "" : "", 14, hidden ? HubTheme.Dim : Look.Ink),
-                hidden ? "Show" : "Hide", () => Change(l => l.Hide(section, !hidden))));
+                hidden ? L10n.T("Show") : "Hide", () => Change(l => l.Hide(section, !hidden))));
         else actions.Children.Add(Gap());
-        var up = IconButton(UpDownChevron(up: true), "Move up", () => Change(l => l.Move(section, index - 1)));
+        var up = IconButton(UpDownChevron(up: true), L10n.T("Move up"), () => Change(l => l.Move(section, index - 1)));
         up.IsEnabled = index > 0;
-        var down = IconButton(UpDownChevron(up: false), "Move down", () => Change(l => l.Move(section, index + 1)));
+        var down = IconButton(UpDownChevron(up: false), L10n.T("Move down"), () => Change(l => l.Move(section, index + 1)));
         down.IsEnabled = index < count - 1;
         actions.Children.Add(up);
         actions.Children.Add(down);
@@ -335,7 +335,7 @@ sealed class StartPage : HubView
         var chosen = _tools.FirstOrDefault(t => t.Name == _tool);
         _showTool.IsEnabled = chosen is { On: true } || chosen?.Enable != null;
         _showTool.IsChecked = chosen is { On: true } && !_layout.IsToolHidden(_tool);
-        _showTool.Content = chosen == null ? "Show in tool bar" : $"Show {chosen.Title} in tool bar";
+        _showTool.Content = chosen == null ? L10n.T("Show in tool bar") : L10n.Format("Show {0} in tool bar", chosen.Title);
         _toolName.Text = chosen is { On: false } ? chosen.DisabledHint : null;
         _toolName.IsVisible = _toolName.Text != null;
     }
