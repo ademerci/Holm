@@ -1,6 +1,14 @@
 # Changelog
 
-## 2.7.2 – 2026-12-02
+## 2.8.0 – 2026-12-02
+
+### Added
+
+- **A gear in the tool bar opens Settings.** It is on by default; hide or move it like the other tools under *Settings › Start page*.
+
+### Changed
+
+- **The color picker moved to the Holm window.** It left the notch's tool bar and sits beside Wi-Fi under *Tools*: *Pick a color* hides the window, lets you pick, copies the hex code and shows it with its colour.
 
 ### Fixed
 
