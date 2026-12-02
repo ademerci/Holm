@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.6.0 – 2026-12-02
+
+### Added
+
+- **A phone-style calculator.** *Settings › Start page › Calculator keypad* turns the calculator into a keypad like on a phone: a big number over round keys, × before +, and pressing = again repeats the last step. Off, you type the sum as before.
+- **Scientific calculator.** *Settings › Start page › Scientific calculator* adds √, x², xʸ, 1/x, π, brackets, sin, cos, tan (in radians), ln, log and n! to the calculator, with the keypad or without.
+
+### Changed
+
+- **Language has its own page.** The language picker moved from *Settings › Design* to its own *Language* entry with a globe, right under *Profile*, and lists every language with a tick on the chosen one.
+
 ## 2.5.0 – 2026-12-02
 
 ### Added
