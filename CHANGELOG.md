@@ -1,5 +1,15 @@
 # Changelog
 
+## 2.4.2 – 2026-11-29
+
+### Fixed
+
+- **The notch comes back after you tab out of a game.** Windows keeps reporting a fullscreen app while a game runs in the background, so Holm stayed hidden over every other window. It now hides only while the window in front covers the screen.
+
+### Changed
+
+- **Holm uses about 8 MB less memory.** It keeps a smaller garbage-collector budget, so idle Holm holds less memory.
+
 ## 2.4.1 – 2026-11-26
 
 ### Fixed

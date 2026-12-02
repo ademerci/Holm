@@ -117,22 +117,78 @@ body.is-home {
   opacity: calc(1 - var(--q) * 1.7);
 }
 .pill {
+  position: relative;
+  isolation: isolate;
   display: flex;
   align-items: center;
   gap: 10px;
   height: 46px;
-  width: calc(200px + var(--q) * 360px);
+  width: 200px;
   max-width: 92vw;
   padding: 0 20px;
   margin-bottom: 7vh;
-  border-radius: 23px;
-  background: #000;
   color: #fff;
   font-size: 16px;
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.16),
-    0 0 calc(50px + var(--q) * 70px) rgba(10, 132, 255, calc(0.3 + var(--q) * 0.35));
+  --pill-shift: calc(var(--q) * var(--pill-travel, 0px));
+  --pill-outline: rgba(255, 255, 255, 0.16);
   animation: pill-in 1.2s var(--spring) 0.15s both;
+}
+/* Fixed-size caps keep their curvature while the middle stretches on scroll. */
+.pill::before,
+.pill::after,
+.pill-middle {
+  position: absolute;
+  z-index: -1;
+  inset-block: 0;
+  background: #000;
+  border: 1px solid var(--pill-outline);
+}
+.pill::before,
+.pill::after {
+  content: '';
+  box-sizing: border-box;
+  width: 24px;
+}
+.pill::before {
+  left: 0;
+  border-right: 0;
+  border-radius: 23px 0 0 23px;
+  transform: translateX(calc(-1 * var(--pill-shift)));
+}
+.pill::after {
+  right: 0;
+  border-left: 0;
+  border-radius: 0 23px 23px 0;
+  transform: translateX(var(--pill-shift));
+}
+.pill-middle {
+  inset-inline: 23px;
+  border-inline: 0;
+  transform: scaleX(calc(1 + var(--q) * var(--pill-stretch, 0)));
+}
+.pill-glow {
+  position: absolute;
+  inset: -70px -32px;
+  z-index: -2;
+  background: radial-gradient(ellipse, rgba(10, 132, 255, 0.58), transparent 70%);
+  transform: scaleX(calc(1 + var(--q) * var(--pill-stretch, 0)));
+  opacity: calc(0.55 + var(--q) * 0.45);
+}
+.pill > b {
+  transform: translateX(calc(-1 * var(--pill-shift)));
+}
+.pill > .eq {
+  transform: translateX(var(--pill-shift));
+}
+@media (min-width: 901px) and (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .h-js .h-hero:not(.off) .pill::before,
+  .h-js .h-hero:not(.off) .pill::after,
+  .h-js .h-hero:not(.off) .pill-middle,
+  .h-js .h-hero:not(.off) .pill-glow,
+  .h-js .h-hero:not(.off) .pill > b,
+  .h-js .h-hero:not(.off) .pill > .eq {
+    will-change: transform;
+  }
 }
 .sp {
   flex: 1;
@@ -193,7 +249,7 @@ body.is-home {
 }
 @keyframes pill-in {
   from {
-    width: 46px;
+    transform: translateY(8px);
     opacity: 0;
   }
 }
@@ -974,6 +1030,57 @@ body.is-home {
   }
   .way {
     padding: 30px 24px;
+  }
+}
+
+/* Touch scrolling stays native. Keep the chapter changes without pinning and scrubbing the hero. */
+@media (max-width: 900px), (hover: none), (pointer: coarse) {
+  .is-home .site-header {
+    background: var(--paper);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .h-hero {
+    height: auto;
+  }
+  .hero-pin {
+    position: relative;
+    height: auto;
+    min-height: calc(100vh - 64px);
+    min-height: calc(100svh - 64px);
+    padding-block: 48px;
+    --q: 0;
+  }
+  .home .hero-pin > * {
+    animation: none;
+  }
+  .hero-pin > :not(.pill),
+  .home .beam-word {
+    transform: none;
+    opacity: 1;
+  }
+  .h-js .words .w,
+  .h-js .reveal-up.pending {
+    opacity: 1;
+    translate: none;
+  }
+  .home .stage .isl,
+  .home .stage .wash,
+  .home .stage .sky,
+  .home .chapter,
+  .home .reveal-up {
+    transition: none;
+  }
+  .home .stage .layer {
+    scale: 1;
+    transition: opacity 0.18s;
+  }
+  .home .eq i,
+  .home .stage :is(.fly, .result, .ok, .joined, .bar i) {
+    animation: none;
+  }
+  .home .stage[data-step='6'] .sent .bar i {
+    transform: scaleX(1);
   }
 }
 
