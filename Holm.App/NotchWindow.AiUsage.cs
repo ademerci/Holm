@@ -363,83 +363,56 @@ public sealed partial class NotchWindow
     void FillAiPage()
     {
         var offset = _aiPage.Offset;
-        _aiPage.Content = BuildAiPage(_aiUsage, DateTime.UtcNow, OpenAiUsageLink);
+        _aiPage.Content = BuildAiPage(_aiUsage, DateTime.UtcNow);
         if (offset.Y > 0) Dispatcher.UIThread.Post(() => _aiPage.Offset = offset, DispatcherPriority.Loaded);
     }
 
-    void OpenAiUsageLink(string url)
+    internal static Control BuildAiPage(IReadOnlyList<AiUsageSnapshot> usage, DateTime nowUtc)
     {
-        try { _shell.Open(url); }
-        catch (Exception ex) { Diag.Log("AI usage link: " + ex.GetType().Name); }
-    }
-
-    internal static Control BuildAiPage(IReadOnlyList<AiUsageSnapshot> usage, DateTime nowUtc, Action<string>? openLink = null)
-    {
-        var page = new StackPanel { Spacing = 12, Margin = new Thickness(2, 0, 4, 0) };
+        var page = new StackPanel { Spacing = 16, Margin = new Thickness(2, 0, 4, 0) };
         page.Children.Add(new TextBlock { Text = L10n.T("AI usage"), FontSize = 11, Foreground = HubTheme.Dim });
-        var antigravity = usage.FirstOrDefault(u => u.Tool == AiTool.Antigravity);
-        if (antigravity != null) page.Children.Add(AiSection(antigravity, nowUtc));
         if (usage.Count == 0)
             page.Children.Add(Note(L10n.T("Local AI activity appears here after you use a supported coding tool on this device.")));
-        foreach (var row in usage.Where(u => u.Tool != AiTool.Antigravity).Chunk(2))
-        {
-            var columns = new UniformGrid { Columns = row.Length, ColumnSpacing = 16 };
-            foreach (var provider in row) columns.Children.Add(AiSection(provider, nowUtc));
-            page.Children.Add(columns);
-        }
-        if (openLink != null)
-        {
-            if (antigravity?.Limits.Count is null or 0)
-                page.Children.Add(AiUsageLink(L10n.T("Set up Antigravity CLI for live limits"), "https://antigravity.google/docs/cli/tutorial/", openLink));
-            page.Children.Add(AiUsageLink(L10n.T("GitHub Copilot account usage"), "https://github.com/settings/copilot", openLink));
-            page.Children.Add(AiUsageLink(L10n.T("Microsoft Copilot AI credits"), "https://account.microsoft.com/services/", openLink));
-            page.Children.Add(AiUsageLink(L10n.T("Gemini web activity"), "https://myactivity.google.com/product/gemini", openLink));
-        }
+        foreach (var provider in usage) page.Children.Add(AiSection(provider, nowUtc));
         return page;
-    }
-
-    static Control AiUsageLink(string title, string url, Action<string> openLink)
-    {
-        var button = NotchButton.Row(new TextBlock { Text = title, FontSize = 11, TextWrapping = TextWrapping.Wrap });
-        Avalonia.Automation.AutomationProperties.SetName(button, title);
-        button.Click += () => openLink(url);
-        return button;
     }
 
     static Control AiSection(AiUsageSnapshot usage, DateTime nowUtc)
     {
         var section = new StackPanel();
+        var ring = new UsageRing(34);
+        ring.Update(usage, false);
         var title = new TextBlock { Text = UsageRing.NameOf(usage.Tool), FontSize = 12, FontWeight = FontWeight.SemiBold };
-        if (usage.Tool is AiTool.ClaudeCode or AiTool.Codex)
+        var words = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { title } };
+        string? summary = usage.Percent is { } percent ? L10n.Format("{0:0}%", percent)
+            : usage.LocalUsage?.Tokens is > 0 and var tokens ? L10n.Format("{0:N0} recorded tokens", tokens)
+            : null;
+        if (summary != null)
         {
-            var ring = new UsageRing(34);
-            ring.Update(usage, false);
-            var number = new TextBlock { FontSize = 22, FontWeight = FontWeight.Light, Foreground = usage.IsStale ? HubTheme.Dim : Look.Ink };
-            number.Text = usage.Percent is { } p ? p.ToString("0", CultureInfo.InvariantCulture) + "%" : "–";
-            var words = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { title, number } };
-            section.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { ring.Root, words } });
-        }
-        else section.Children.Add(title);
-
-        if (usage.Tool == AiTool.Antigravity && usage.Limits.Count > 0)
-        {
-            foreach (var row in usage.Limits.GroupBy(limit => limit.Group).Chunk(2))
+            words.Children.Add(new TextBlock
             {
-                var groups = new UniformGrid { Columns = row.Length, ColumnSpacing = 16 };
-                foreach (var group in row)
-                {
-                    var column = new StackPanel();
-                    if (group.Key != null) column.Children.Add(Note(L10n.T(group.Key)));
-                    foreach (var limit in group.OrderByDescending(limit => limit.WindowMinutes))
-                        column.Children.Add(LimitBar(L10n.T(Capital(limit.Name)), limit.UsedPercent, limit.ResetsAt, nowUtc,
-                            showRemaining: true, disabled: limit.IsDisabled));
-                    groups.Children.Add(column);
-                }
-                section.Children.Add(groups);
+                Text = summary, FontSize = usage.Percent != null ? 22 : 16,
+                FontWeight = FontWeight.Light, Foreground = usage.Percent != null && usage.IsStale ? HubTheme.Dim : Look.Ink,
+                TextWrapping = TextWrapping.Wrap,
+            });
+        }
+        var header = new DockPanel();
+        DockPanel.SetDock(ring.Root, Dock.Left);
+        header.Children.Add(ring.Root);
+        header.Children.Add(words);
+        section.Children.Add(header);
+
+        if (usage.IsLimit && usage.Limits.Count > 0)
+        {
+            foreach (var group in usage.Limits.GroupBy(limit => limit.Group))
+            {
+                if (group.Key != null)
+                    section.Children.Add(new TextBlock { Text = L10n.T(group.Key), FontSize = 11, Foreground = HubTheme.Dim, Margin = new Thickness(0, 10, 0, 0) });
+                var limits = group.Key == null ? group.AsEnumerable() : group.OrderByDescending(limit => limit.WindowMinutes);
+                foreach (var limit in limits)
+                    section.Children.Add(LimitBar(L10n.T(Capital(limit.Name)), limit.UsedPercent, limit.ResetsAt, nowUtc, limit.IsDisabled));
             }
         }
-        else if (usage.IsLimit && usage.Limits.Count > 0)
-            foreach (var limit in usage.Limits) section.Children.Add(LimitBar(L10n.T(Capital(limit.Name)), limit.UsedPercent, limit.ResetsAt, nowUtc));
         else if (usage.Percent is { } estimate)
         {
             section.Children.Add(LimitBar(L10n.T("Estimate · 5 hours"), estimate, usage.ResetsAt, nowUtc));
@@ -451,7 +424,6 @@ public sealed partial class NotchWindow
         if (usage.LocalUsage is { } local)
         {
             section.Children.Add(Note(L10n.T("This device · Last 24 hours")));
-            if (local.Tokens > 0) section.Children.Add(Note(L10n.Format("{0:N0} recorded tokens", local.Tokens)));
             if (local.Prompts > 0) section.Children.Add(Note(L10n.Format("Prompts: {0:N0}", local.Prompts)));
             section.Children.Add(Note(L10n.Format("Sessions: {0:N0}", local.Sessions)));
         }
@@ -469,7 +441,7 @@ public sealed partial class NotchWindow
         return section;
     }
 
-    static Control LimitBar(string label, double percent, DateTime? resets, DateTime nowUtc, bool showRemaining = false, bool disabled = false)
+    static Control LimitBar(string label, double percent, DateTime? resets, DateTime nowUtc, bool disabled = false)
     {
         percent = Math.Clamp(percent, 0, 100);
         var top = new DockPanel { LastChildFill = true };
@@ -485,7 +457,7 @@ public sealed partial class NotchWindow
         bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x2D)) });
         bar.Children.Add(fill);
         bar.SizeChanged += (_, e) => fill.Width = percent <= 0 ? 0 : Math.Max(4, e.NewSize.Width * percent / 100);
-        string amount = showRemaining ? L10n.Format("{0:0}% left", 100 - percent) : L10n.Format("{0:0}% used", percent);
+        string amount = L10n.Format("{0:0}% used", percent);
         if (disabled) amount += " · " + L10n.T("Paused");
         var used = new TextBlock { Text = amount, FontSize = 10.5, Foreground = HubTheme.Dim, Margin = new Thickness(0, 2, 0, 0) };
         var stack = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };

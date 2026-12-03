@@ -1,10 +1,6 @@
 {
   "Limits and recent activity for supported AI tools.": "Limiti e attività recenti degli strumenti IA supportati.",
   "Local AI activity appears here after you use a supported coding tool on this device.": "Le attività locali compaiono qui dopo aver utilizzato uno strumento di sviluppo supportato su questo dispositivo.",
-  "Set up Antigravity CLI for live limits": "Configura Antigravity CLI per vedere i limiti in tempo reale",
-  "GitHub Copilot account usage": "Utilizzo dell’account GitHub Copilot",
-  "Microsoft Copilot AI credits": "Crediti IA di Microsoft Copilot",
-  "Gemini web activity": "Attività di Gemini sul web",
   "Gemini Models": "Modelli Gemini",
   "Claude and GPT models": "Modelli Claude e GPT",
   "5-hour limit": "Limite di 5 ore",
@@ -13,7 +9,6 @@
   "{0:N0} recorded tokens": "{0:N0} token registrati",
   "Prompts: {0:N0}": "Prompt: {0:N0}",
   "Sessions: {0:N0}": "Sessioni: {0:N0}",
-  "{0:0}% left": "{0:0}% rimanente",
   "{0:0}% used": "{0:0}% utilizzato",
   " {0} friends are online.": " {0} amici sono online.",
   "1 hour": "1 ora",

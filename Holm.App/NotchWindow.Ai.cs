@@ -139,7 +139,7 @@ public sealed partial class NotchWindow
         catch (Exception ex) when (ex is not OutOfMemoryException) { Diag.Log("AI app: " + ex.GetType().Name); }
     }
 
-    static Border? AiTile(string key, double size)
+    internal static Border? AiTile(string key, double size)
     {
         if (AiPresets.FirstOrDefault(preset => preset.Key == key) is not { } preset) return null;
         return new Border
