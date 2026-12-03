@@ -332,11 +332,12 @@ public sealed partial class NotchWindow
                 ShowTool(Tool.None);
         }
         _toolBar.IsVisible = _toolBar.Children.Any(button => button.IsVisible);
-        // Ten icons and more would reach the clock and the weather: they sit closer together then.
-        if (!Look.Instrument)
+        // Leave room beside a full toolbar for the clock, weather and Verity.
+        bool crowded = _toolBar.Children.Count(button => button.IsVisible) > 9;
+        foreach (var button in _toolBar.Children.OfType<NotchButton>())
         {
-            bool crowded = _toolBar.Children.Count(button => button.IsVisible) > 9;
-            foreach (var button in _toolBar.Children) button.Margin = new Thickness(crowded ? 0 : 2, 0);
+            if (!Look.Instrument) button.Margin = new Thickness(crowded ? 0 : 2, 0);
+            else if (button.Child is TextBlock label) label.Margin = new Thickness(crowded ? 2 : 4, 0);
         }
     }
 
