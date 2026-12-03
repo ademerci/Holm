@@ -102,7 +102,7 @@ public sealed partial class NotchWindow
             ShowPeek(null, L10n.Format("{0} waves at you", friend.Name), "", null, seconds: 4);
             return;
         }
-        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0} waves at you", friend.Name), "Just saying hi", null,
+        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0} waves at you", friend.Name), L10n.T("Just saying hi"), null,
                  (L10n.T("Wave back"), () => { HideTask(); WaveAt(friend); }), ("OK", HideTask), textIcon: true);
         _taskHide.Interval = TimeSpan.FromSeconds(12);
         _taskHide.Start();
