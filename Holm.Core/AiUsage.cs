@@ -14,7 +14,10 @@ namespace WinNotch;
 // is written, and nothing here ever leaves the PC. A reader remembers how far it got in each log, so a refresh only
 // reads what was appended since the last one.
 
-public enum AiTool { ClaudeCode, Codex }
+public enum AiTool { ClaudeCode, Codex, GeminiCli, Antigravity, GitHubCopilot, Pi }
+
+/// <summary>Activity found on this device during the past 24 hours.</summary>
+public sealed record AiLocalUsage(long Tokens, int Prompts, int Sessions);
 
 public sealed record AiUsageLimit(double UsedPercent, int? WindowMinutes, DateTime? ResetsAt)
 {
@@ -45,6 +48,7 @@ public sealed record AiUsageSnapshot(AiTool Tool, double? Percent, string Label,
     public IReadOnlyList<AiUsageLimit> Limits { get; init; } = Array.Empty<AiUsageLimit>();
     public DateTime? ReportedAt { get; init; }
     public bool IsStale { get; init; }
+    public AiLocalUsage? LocalUsage { get; init; }
     /// <summary>Codex: the reported weekly percentage, only when a 7-day duration is supplied.</summary>
     public double? WeekPercent { get; init; }
     /// <summary>Claude Code: the tokens of the busiest 5-hour window in the past week.</summary>
@@ -113,13 +117,15 @@ internal sealed class AiLog
     public readonly List<AiUsageLimit> Limits = new();
     public DateTime? LimitsAt, ResetsAt, WeekResetsAt;
     public long TotalTokens;
+    public long Length;
+    public readonly Dictionary<string, AiLocalEvent> LocalEvents = new();
 
     /// <summary>The latest tool call, else whether the agent is writing or thinking.</summary>
     public string ShownStep => ToolStep ?? (LastWasUser ? "Thinking" : "Writing");
 }
 
 /// <summary>Reads one tool's logs, a little more on every call.</summary>
-internal sealed class AiUsageReader
+internal sealed partial class AiUsageReader
 {
     /// <summary>A log seen for the first time is read from this far before its end: enough for days of work.</summary>
     internal static long FirstRead = 8 * 1024 * 1024;
@@ -140,41 +146,46 @@ internal sealed class AiUsageReader
 
     public AiUsageSnapshot? Read(DateTime nowUtc)
     {
-        string root = Path.Combine(_dir, _tool == AiTool.ClaudeCode ? "projects" : "sessions");
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            if (_dir.Length == 0 || !Directory.Exists(root)) { _logs.Clear(); return null; }
-            var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true };
-            string pattern = _tool == AiTool.ClaudeCode ? "*.jsonl" : "rollout-*.jsonl";
-            foreach (var file in new DirectoryInfo(root).EnumerateFiles(pattern, options))
+            foreach (var file in SessionFiles())
             {
-                if (nowUtc - file.LastWriteTimeUtc > Kept) continue;
+                if (nowUtc - file.LastWriteTimeUtc > (_tool is AiTool.ClaudeCode or AiTool.Codex ? Kept : LocalWindow)) continue;
                 seen.Add(file.FullName);
                 if (!_logs.TryGetValue(file.FullName, out var log))
                     _logs[file.FullName] = log = new AiLog { Subagent = file.FullName.Contains(@"\subagents\", StringComparison.OrdinalIgnoreCase) || file.FullName.Contains("/subagents/", StringComparison.OrdinalIgnoreCase) };
-                log.LastWrite = file.LastWriteTimeUtc;
-                Update(file, log);
+                if (_tool == AiTool.GeminiCli && file.Extension.Equals(".json", StringComparison.OrdinalIgnoreCase))
+                    UpdateGeminiSnapshot(file, log);
+                else
+                    Update(file, log);
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
 
         foreach (string gone in _logs.Keys.Where(path => !seen.Contains(path)).ToList()) _logs.Remove(gone);
         if (_logs.Count == 0) return null;
-        return _tool == AiTool.ClaudeCode ? Claude(nowUtc) : Codex(nowUtc);
+        return _tool switch
+        {
+            AiTool.ClaudeCode => Claude(nowUtc),
+            AiTool.Codex => Codex(nowUtc),
+            _ => LocalActivity(nowUtc),
+        };
     }
 
     // ───────────── reading ─────────────
 
     void Update(FileInfo file, AiLog log)
     {
-        long length = file.Length;
-        if (length == log.Offset) return;
         try
         {
+            long length = file.Length;
+            var lastWrite = file.LastWriteTimeUtc;
+            if (length == log.Length && lastWrite == log.LastWrite) return;
             using var stream = new FileStream(file.FullName, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
             length = stream.Length;
-            if (length < log.Offset) Forget(log); // replaced by a shorter file: start over
+            // Some tools rewrite a transcript in place or replace it with a compacted copy.
+            if (length <= log.Length || _tool == AiTool.Antigravity) Forget(log);
             long start = log.Offset;
             bool midLine = false;
             if (start == 0 && length > FirstRead)
@@ -184,8 +195,14 @@ internal sealed class AiUsageReader
                 // A Codex log names its folder only in its first line.
                 if (_tool == AiTool.Codex) ReadLines(stream, 0, Math.Min(length, 64 * 1024), false, line => ParseCodex(log, line));
             }
-            LineHandler parse = _tool == AiTool.ClaudeCode ? line => ParseClaude(log, line) : line => ParseCodex(log, line);
-            log.Offset = ReadLines(stream, start, length, midLine, parse);
+            LineHandler parse = _tool switch
+            {
+                AiTool.ClaudeCode => line => ParseClaude(log, line),
+                AiTool.Codex => line => ParseCodex(log, line),
+                _ => line => ParseLocal(log, line),
+            };
+            log.Offset = ReadLines(stream, start, length, midLine, parse, includeLastLine: _tool == AiTool.Antigravity);
+            (log.Length, log.LastWrite) = (length, lastWrite);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { } // locked right now: next time
     }
@@ -200,13 +217,14 @@ internal sealed class AiUsageReader
         log.Limits.Clear();
         log.LimitsAt = log.ResetsAt = log.WeekResetsAt = null;
         log.TotalTokens = 0;
+        log.LocalEvents.Clear();
     }
 
     /// <summary>
     /// Hands every complete line between <paramref name="start"/> and <paramref name="end"/> to the handler and returns
     /// the position after the last one: a line still being written is read next time.
     /// </summary>
-    static long ReadLines(FileStream stream, long start, long end, bool skipFirst, LineHandler handle)
+    static long ReadLines(FileStream stream, long start, long end, bool skipFirst, LineHandler handle, bool includeLastLine = false)
     {
         byte[] buffer = ArrayPool<byte>.Shared.Rent(128 * 1024);
         MemoryStream? carry = null; // the start of a line that runs across buffers
@@ -237,6 +255,8 @@ internal sealed class AiUsageReader
                 if (from < read && !skipFirst) (carry ??= new MemoryStream()).Write(buffer, from, read - from);
                 position += read;
             }
+            if (includeLastLine && carry is { Length: > 0 })
+                handle(Trimmed(carry.GetBuffer().AsSpan(0, (int)carry.Length)));
         }
         finally { ArrayPool<byte>.Shared.Return(buffer); }
         return consumed;
