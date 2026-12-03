@@ -231,6 +231,13 @@ internal static class Native
     public struct SYSTEM_POWER_STATUS { public byte ACLineStatus, BatteryFlag, BatteryLifePercent, SystemStatusFlag; public int BatteryLifeTime, BatteryFullLifeTime; }
     [DllImport("kernel32.dll")] public static extern bool GetSystemPowerStatus(out SYSTEM_POWER_STATUS status);
 
+    // With GUID_BATTERY_PERCENTAGE_REMAINING: fires on every percent (PBT_APMPOWERSTATUSCHANGE does not).
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)] public delegate uint PowerSettingCallback(IntPtr context, uint type, IntPtr setting);
+    [StructLayout(LayoutKind.Sequential)] public struct DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS { public PowerSettingCallback Callback; public IntPtr Context; }
+    // DEVICE_NOTIFY_CALLBACK = 2: no window needed, Windows calls back on its own thread.
+    [DllImport("powrprof.dll")] public static extern uint PowerSettingRegisterNotification(ref Guid setting, uint flags, ref DEVICE_NOTIFY_SUBSCRIBE_PARAMETERS recipient, out IntPtr handle);
+    [DllImport("powrprof.dll")] public static extern uint PowerSettingUnregisterNotification(IntPtr handle);
+
     [StructLayout(LayoutKind.Sequential)] struct PROCESS_POWER_THROTTLING_STATE { public uint Version, ControlMask, StateMask; }
     [DllImport("kernel32.dll")] static extern bool SetProcessInformation(IntPtr process, int infoClass, ref PROCESS_POWER_THROTTLING_STATE info, int size);
     [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();

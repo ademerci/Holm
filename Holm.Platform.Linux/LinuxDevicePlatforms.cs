@@ -10,8 +10,8 @@ namespace Holm.Platform.Linux;
 
 /// <summary>
 /// The battery, read from the kernel (/sys/class/power_supply). UPower says when something about it changed
-/// (plugged in, unplugged, another percent); nothing is polled. Without UPower the state is still right each
-/// time it is read, only nobody announces a change.
+/// (plugged in, unplugged, another percent); nothing is polled here. Without UPower the app's once-a-minute
+/// re-read keeps it current.
 /// </summary>
 public sealed class LinuxPowerPlatform : IPowerPlatform
 {
