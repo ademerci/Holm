@@ -437,9 +437,15 @@ public sealed partial class NotchWindow
             };
             ShowAiUsage(new[]
             {
+                new AiUsageSnapshot(AiTool.ClaudeCode, 24, "", now.AddHours(3), 1200, noSessions),
+                new AiUsageSnapshot(AiTool.Codex, 15, "", now.AddDays(3), 0, new[] { new AiSession(AiTool.Codex, "WinNotch", null, now) })
+                {
+                    IsLimit = true, Limits = new[] { new AiUsageLimit(15, 10080, now.AddDays(3)) },
+                },
                 antigravity,
                 new AiUsageSnapshot(AiTool.GeminiCli, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(4800, 0, 1) },
                 new AiUsageSnapshot(AiTool.GitHubCopilot, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(9200, 2, 1) },
+                new AiUsageSnapshot(AiTool.Pi, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(2600, 1, 1) },
             });
             ShowTool(Tool.Ai);
             ApplyState(animate: false);
@@ -448,9 +454,20 @@ public sealed partial class NotchWindow
             Snapshot(Path.Combine(folder, "ai-usage.png"));
             var labels = _aiPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
             if (!labels.Contains(L10n.T("Gemini Models")) || !labels.Contains(L10n.T("Claude and GPT models"))
-                || labels.Count(text => text == L10n.T("Weekly limit")) != 2 || labels.Count(text => text == L10n.T("5-hour limit")) != 2
-                || !labels.Contains(L10n.Format("{0:0}% left", 0)) || _aiPage.Extent.Height <= _aiPage.Viewport.Height)
-                throw new InvalidOperationException("AI usage must display all four limits and leave room to scroll to the account links.");
+                || labels.Count(text => text == L10n.T("Weekly limit")) != 3 || labels.Count(text => text == L10n.T("5-hour limit")) != 2
+                || !labels.Contains(L10n.Format("{0:0}% used", 100)) || _aiPage.Extent.Height <= _aiPage.Viewport.Height)
+                throw new InvalidOperationException("AI usage must display each reported limit and scroll when more providers are present.");
+            if (_aiPage.Content is not StackPanel page || page.Children.Skip(1).Count(section => section is StackPanel card
+                && card.Children[0] is DockPanel header && header.Children[0] is Grid { Width: 34 }) != _aiUsage.Count
+                || _aiPage.GetVisualDescendants().OfType<Holm.App.Controls.NotchButton>().Any())
+                throw new InvalidOperationException("AI usage must show an icon for each provider and have no setup or account buttons.");
+            var quotaTitle = page.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "Antigravity");
+            if (quotaTitle.TranslatePoint(default, page) is { } at)
+            {
+                _aiPage.Offset = new Vector(0, Math.Max(0, at.Y - 10));
+                FreezeForPicture();
+                Snapshot(Path.Combine(folder, "ai-usage-antigravity.png"));
+            }
             _aiPage.Offset = new Vector(0, _aiPage.Extent.Height);
             if (_aiPage.Offset.Y <= 0) throw new InvalidOperationException("The AI usage page did not scroll.");
             FreezeForPicture();
