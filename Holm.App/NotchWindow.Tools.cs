@@ -29,8 +29,8 @@ public sealed partial class NotchWindow
     readonly StackPanel _toolBar = new()
     {
         Orientation = Orientation.Horizontal, HorizontalAlignment = Look.Pick(HorizontalAlignment.Right, HorizontalAlignment.Center),
-        Margin = Look.Pick(new Thickness(8, 0, 4, 0), new Thickness(36, 0, 36, 0)),
     };
+    Control _toolBarLayout = null!;
     readonly Grid _toolPage = new() { IsVisible = false };
     NotchButton _notesToolBtn = null!, _remindersToolBtn = null!, _calculatorToolBtn = null!, _chatsToolBtn = null!, _settingsToolBtn = null!;
     Tool _tool;
@@ -167,10 +167,15 @@ public sealed partial class NotchWindow
             };
             Grid.SetIsSharedSizeScope(row, true);
             if (!Look.Prism) _toolBar.Margin = new Thickness(6, 0);
-            toolBar = new Viewbox { Child = toolBar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Center };
         }
-        Grid.SetColumn(toolBar, 1);
-        row.Children.Add(toolBar);
+        _toolBarLayout = new Viewbox
+        {
+            Child = toolBar, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _toolBarLayout[!IsVisibleProperty] = _toolBar[!IsVisibleProperty];
+        Grid.SetColumn(_toolBarLayout, 1);
+        row.Children.Add(_toolBarLayout);
         var right = BuildToolRowRight();
         Grid.SetColumn(right, 2);
         row.Children.Add(right);
@@ -179,16 +184,15 @@ public sealed partial class NotchWindow
 
     /// <summary>
     /// The tool words sit top right, opposite the clock. With music, the header holds the small clock on the left and
-    /// the weather and sleep timer on the right, and eight words don't fit between them: the words take a row of their
-    /// own under the clock, left-aligned.
+    /// the weather and sleep timer on the right. The words take a row of their own under the clock, left-aligned.
     /// </summary>
     void PlaceToolBar(bool ownRow)
     {
-        Grid.SetRow(_toolBar, ownRow ? 1 : 0);
-        Grid.SetColumn(_toolBar, ownRow ? 0 : 1);
-        Grid.SetColumnSpan(_toolBar, ownRow ? 3 : 1);
-        _toolBar.HorizontalAlignment = ownRow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
-        _toolBar.Margin = ownRow ? new Thickness(-4, 10, 0, 0) : new Thickness(8, 0, 4, 0);
+        Grid.SetRow(_toolBarLayout, ownRow ? 1 : 0);
+        Grid.SetColumn(_toolBarLayout, ownRow ? 0 : 1);
+        Grid.SetColumnSpan(_toolBarLayout, ownRow ? 3 : 1);
+        _toolBarLayout.HorizontalAlignment = ownRow ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+        _toolBarLayout.Margin = ownRow ? new Thickness(-4, 10, 0, 0) : new Thickness(VerityHome ? VeritySeat : 8, 0, 4, 0);
     }
 
     /// <summary>The pages that take home's place.</summary>

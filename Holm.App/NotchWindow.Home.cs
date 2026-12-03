@@ -122,6 +122,7 @@ public sealed partial class NotchWindow
         _shelfSection.IsVisible = home;
         _statusSection.IsVisible = !_home.IsHidden(HomeLayout.Status);
         _verityLane.IsVisible = VerityHome; // she shows with the row she's in
+        if (Look.Instrument) PlaceToolBar(_mediaClockHeader.IsVisible);
         PlaceVerityLane();
     }
 

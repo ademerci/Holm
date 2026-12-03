@@ -169,16 +169,17 @@ public sealed partial class NotchWindow
     {
         if (_home.IsHidden(HomeLayout.Tools)) return;
 
-        var button = _colorPickerBtn;
         bool expected = _settings.ColorPicker && !_home.IsToolHidden(HomeLayout.ColorPicker);
-        if (button.IsEffectivelyVisible != expected)
+        if (_colorPickerBtn.IsEffectivelyVisible != expected)
             throw new InvalidOperationException("The toolbar color picker does not follow the start page settings.");
-        if (!expected) return;
 
-        var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), this);
-        if (center is not { } point || this.InputHitTest(point) is not Visual hit ||
-            (hit != button && !hit.GetVisualAncestors().Contains(button)))
-            throw new InvalidOperationException("The toolbar color picker cannot receive a click.");
+        foreach (var button in new[] { _colorPickerBtn, _settingsToolBtn, _beamToolBtn }.Where(b => b.IsEffectivelyVisible))
+        {
+            var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), this);
+            if (center is not { } point || this.InputHitTest(point) is not Visual hit ||
+                (hit != button && !hit.GetVisualAncestors().Contains(button)))
+                throw new InvalidOperationException("A toolbar button at the end of the row cannot receive a click.");
+        }
     }
 
     void CheckWeatherLocationWhilePlaying()
