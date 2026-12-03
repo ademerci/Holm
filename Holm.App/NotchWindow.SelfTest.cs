@@ -458,6 +458,10 @@ public sealed partial class NotchWindow
                 || labels.Count(text => text == L10n.T("Weekly limit")) != 3 || labels.Count(text => text == L10n.T("5-hour limit")) != 2
                 || !labels.Contains(L10n.Format("{0:0}% used", 100)) || _aiPage.Extent.Height <= _aiPage.Viewport.Height)
                 throw new InvalidOperationException("AI usage must display each reported limit and scroll when more providers are present.");
+            string quotaProviderTokens = L10n.Format("{0:N0}", 102200);
+            if (!labels.Contains(L10n.Format("{0:N0} tokens · 24 h", 4800))
+                || labels.Any(text => text?.Contains(quotaProviderTokens, StringComparison.Ordinal) == true))
+                throw new InvalidOperationException("The token count belongs in the header only when quota information is unavailable.");
             if (_aiPage.Content is not StackPanel page || page.Children.Skip(1).Count(section => section is StackPanel card
                 && card.Children[0] is DockPanel header && header.Children[0] is Grid { Width: 34 }) != _aiUsage.Count
                 || _aiPage.GetVisualDescendants().OfType<Holm.App.Controls.NotchButton>().Any())
