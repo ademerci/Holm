@@ -1,12 +1,9 @@
 ﻿using System;
-using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Avalonia;
+using Avalonia.Controls;
 using Avalonia.Input.Platform;
 using Avalonia.Media;
-using Avalonia.Media.Imaging;
-using Avalonia.Platform;
 using Holm.App.Controls;
 using Holm.Platform;
 using WinNotch;
@@ -14,14 +11,15 @@ using WinNotch;
 namespace Holm.App;
 
 /// <summary>
-/// The colour picker, in the Holm window's tools (ColorPickerPage): the window hides, the screen is read once, the next
-/// click picks a pixel, its hex code goes on the clipboard and the notch shows the colour for a moment (ColorPickerWindow).
+/// The colour picker opens from the notch toolbar or the Holm window's tools. The next click picks a pixel,
+/// copies its hex code and shows the colour in the notch.
 /// </summary>
 public sealed partial class NotchWindow
 {
     const string SwatchGlyph = ""; // a filled circle
     const string EyedropperGlyph = "";
 
+    NotchButton _colorPickerBtn = null!;
     (string Hex, Color Color)? _lastColor; // shown again when the page opens
     IScreenPlatform _screen = null!;
     bool _picking;
@@ -29,6 +27,14 @@ public sealed partial class NotchWindow
     void InitColorPicker(IPlatformServices platform)
     {
         _screen = platform.Screen;
+    }
+
+    void BuildColorPickerButton()
+    {
+        _colorPickerBtn = ToolWord(L10n.T("Color"), EyedropperGlyph);
+        ToolTip.SetTip(_colorPickerBtn, L10n.T("Pick a color from the screen (Esc cancels)"));
+        _colorPickerBtn.Click += () => _ = PickColorAsync();
+        _toolBar.Children.Add(_colorPickerBtn);
     }
 
     HubView BuildColorPickerPage() => new ColorPickerPage(PickColorFromHubAsync, _lastColor);

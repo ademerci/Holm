@@ -133,6 +133,7 @@ public sealed partial class NotchWindow
         _aiToolBtn.Click += () => ToggleTool(Tool.Ai);
         _toolBar.Children.Add(_aiToolBtn);
         _aiToolBtn.IsVisible = false;
+        BuildColorPickerButton();
         _settingsToolBtn = ToolWord(L10n.T("Settings"), "");
         ToolTip.SetTip(_settingsToolBtn, L10n.T("Settings"));
         _settingsToolBtn.Click += () => Dispatcher.UIThread.Post(OpenSettings, DispatcherPriority.Background);
@@ -320,6 +321,7 @@ public sealed partial class NotchWindow
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
         _mixerToolBtn.IsVisible = _settings.AppVolume && !_home.IsToolHidden(HomeLayout.Mixer);
         _aiToolBtn.IsVisible = _settings.AiUsage && _aiUsage.Count > 0 && !_home.IsToolHidden(HomeLayout.Ai);
+        _colorPickerBtn.IsVisible = _settings.ColorPicker && !_home.IsToolHidden(HomeLayout.ColorPicker);
         _settingsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Settings);
         foreach (var (_, button, which) in ToolPages())
         {

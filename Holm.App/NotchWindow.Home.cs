@@ -48,6 +48,7 @@ public sealed partial class NotchWindow
         new(HomeLayout.Mixer, L10n.T("Volume per app"), (brush, size) => ToolIcon(MixerGlyph, brush, size), () => _settings.AppVolume, () => _settings.AppVolume = true),
         // Its button shows only while Claude Code or Codex has been used on this computer.
         new(HomeLayout.Ai, L10n.T("AI usage"), AiUsageIcon, () => _settings.AiUsage, DisabledHint: L10n.T("Turn on AI usage below to use this tool.")),
+        new(HomeLayout.ColorPicker, L10n.T("Color picker"), (brush, size) => ToolIcon(EyedropperGlyph, brush, size), () => _settings.ColorPicker, () => _settings.ColorPicker = true),
         new(HomeLayout.Settings, L10n.T("Settings"), (brush, size) => ToolIcon("", brush, size)),
         new(HomeLayout.Beam, "Beam", (brush, size) => ToolIcon("", brush, size), () => _settings.Beam, () => SetBeam(true)),
     }, StartPageSwitches());
@@ -100,7 +101,7 @@ public sealed partial class NotchWindow
         {
             [HomeLayout.Notes] = _notesToolBtn, [HomeLayout.Reminders] = _remindersToolBtn, [HomeLayout.Calculator] = _calculatorToolBtn, [HomeLayout.Search] = _searchToolBtn,
             [HomeLayout.Chats] = _chatsToolBtn, [HomeLayout.Beam] = _beamToolBtn, [HomeLayout.Clipboard] = _clipboardToolBtn, [HomeLayout.Mixer] = _mixerToolBtn,
-            [HomeLayout.Ai] = _aiToolBtn, [HomeLayout.Settings] = _settingsToolBtn,
+            [HomeLayout.Ai] = _aiToolBtn, [HomeLayout.ColorPicker] = _colorPickerBtn, [HomeLayout.Settings] = _settingsToolBtn,
         };
         var wanted = _home.ToolOrder.Select(tool => buttons[tool]).ToList();
         wanted.AddRange(_toolBar.Children.Where(child => !wanted.Contains(child)).ToList());
