@@ -967,7 +967,7 @@ public sealed partial class NotchWindow
         {
             var finished = await Task.WhenAny(answer.Task, Task.Delay(TimeSpan.FromSeconds(60), CancellationToken.None));
             bool accepted = finished == answer.Task && answer.Task.Result;
-            if (accepted) ShowTask("", ShareBlue, L10n.Format("Receiving from {0}", who), text ? "Copying it" : "Saving to Downloads", 0, null, ("Cancel", CancelTask));
+            if (accepted) ShowTask("", ShareBlue, L10n.Format("Receiving from {0}", who), text ? "Copying it" : "Saving to Downloads", 0, null, ("Cancel", CancelTask), beamTransfer: true);
             return accepted;
         }
     }
@@ -994,7 +994,7 @@ public sealed partial class NotchWindow
         var now = DateTime.UtcNow;
         if (fraction > 0 && fraction < 1 && now - _lastProgressUi < TimeSpan.FromMilliseconds(150)) return;
         _lastProgressUi = now;
-        ShowTask(sending ? "" : "", ShareBlue, title, $"{subtitle} · {Math.Round(fraction * 100)}%", fraction, null, (L10n.T("Cancel"), CancelTask));
+        ShowTask(sending ? "" : "", ShareBlue, title, $"{subtitle} · {Math.Round(fraction * 100)}%", fraction, null, (L10n.T("Cancel"), CancelTask), beamTransfer: true);
     }
 
     void EndTask(string icon, IBrush circle, string title, string subtitle,

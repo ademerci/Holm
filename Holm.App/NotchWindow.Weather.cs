@@ -205,6 +205,7 @@ public sealed partial class NotchWindow
         }
         RefreshHomePlayer();
         RefreshMediaWeather();
+        UpdateWinter();
         if (_state == NotchState.Expanded) ApplyState(animate: true);
     }
 

@@ -84,6 +84,7 @@ public sealed partial class NotchWindow
                 Switch(L10n.T("Minimize over browser tabs"), "\uE774", L10n.T("Keeps tabs clickable in maximized browsers."),
                     s => s.HideOverBrowsers, on => { _settings.HideOverBrowsers = on; Save(); WatchFullscreen(); }),
             }),
+            WinterSettings(),
             new("popouts", L10n.T("Pop-outs"), "\uEA8F", Color.FromRgb(0xFF, 0x9F, 0x0A), "", PopoutSwitches()),
             new("privacy", L10n.T("Calls and privacy"), "\uE72E", Color.FromRgb(0x34, 0xC7, 0x59), "", new[]
             {
@@ -157,6 +158,7 @@ public sealed partial class NotchWindow
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; GifCache.ReleaseDecoded(); UpdateStreamMask(); HandMemoryBackSoon(); };
         _settingsWindow.Opened += (_, _) => KeepOutOfStream();
         _settingsWindow.Show();
+        UpdateWinter();
         _settingsWindow.Activate();
     }
 

@@ -42,6 +42,13 @@ internal sealed class VerityFace : Control
     VerityCue _cue;
     bool _active, _animate = true, _blinking, _posed, _chewing, _sleepy;
     double _squash, _angle, _look;
+    bool _wearsSantaHat;
+
+    public bool WearsSantaHat
+    {
+        get => _wearsSantaHat;
+        set { if (_wearsSantaHat != value) { _wearsSantaHat = value; InvalidateVisual(); } }
+    }
     DateTime _started = DateTime.UtcNow, _pettedAt = DateTime.MinValue, _hopAt = DateTime.MinValue, _cueAt = DateTime.MinValue;
 
     public VerityFace()
@@ -165,7 +172,7 @@ internal sealed class VerityFace : Control
         double size = Math.Min(Bounds.Width, Bounds.Height);
         if (size <= 0) return;
         bool big = size >= 24;
-        double ball = big ? size * 0.82 : size; // room above her for hearts and the "z"
+        double ball = big || WearsSantaHat ? size * 0.82 : size; // room for the hat, hearts and "z"
         double x = (Bounds.Width - ball) / 2, y = Bounds.Height - ball;
         double seconds = (DateTime.UtcNow - _started).TotalSeconds;
 
@@ -238,6 +245,13 @@ internal sealed class VerityFace : Control
                 g.EndFigure(cue == VerityCue.Cheer);
             }
             dc.DrawGeometry(cue == VerityCue.Cheer ? Face : null, pen, smile);
+        }
+
+        if (WearsSantaHat)
+        {
+            double hatHeight = body.Height * 0.44;
+            var hat = new Rect(c.X - body.Width * 0.41, body.Top - hatHeight * 0.43, body.Width * 1.02, hatHeight);
+            SantaHat.Draw(dc, hat);
         }
 
         turned.Dispose(); // the hearts and the "z" stay upright

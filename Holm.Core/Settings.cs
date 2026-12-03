@@ -12,6 +12,9 @@ internal sealed class AppSettings
 {
     public string Language { get; set; } = "system";
     public bool Animations { get; set; } = true;
+    public bool WinterSidebarHat { get; set; } = true;
+    public WinterFeature WinterFeatures { get; set; } = Winter.Defaults;
+    public DateOnly? WinterSleighSeen { get; set; }
     /// <summary>The notch and its parts spring into place with a bounce; off, they glide in without overshooting.</summary>
     public bool Bounce { get; set; } = true;
     /// <summary>How far the bounce swings: 1 is normal, 0.5 subtle, up to 1.5 lively.</summary>

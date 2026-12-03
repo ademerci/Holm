@@ -107,7 +107,7 @@ public sealed partial class NotchWindow
 
     /// <summary>Shows a card with up to two buttons in place of the closed notch; it stays until <see cref="HideTask"/>.</summary>
     void ShowTask(string icon, IBrush circle, string title, string subtitle, double? progress,
-                  (string Label, Action Act)? primary, (string Label, Action Act)? secondary, bool textIcon = false)
+                  (string Label, Action Act)? primary, (string Label, Action Act)? secondary, bool textIcon = false, bool beamTransfer = false)
     {
         _taskExtra.IsVisible = false; // a third button belongs to the task that asked for it
         _extraAction = null;
@@ -127,7 +127,8 @@ public sealed partial class NotchWindow
         _taskSubtitle.IsVisible = subtitle.Length > 0;
         _taskProgress.IsVisible = progress != null;
         _taskProgress.Value = progress ?? 0;
-        _taskProgress.Fill = ShareBlue;
+        _beamTransferProgress = beamTransfer && progress != null;
+        RefreshTaskRibbon();
 
         _taskPrimary.Label = primary?.Label;
         _taskPrimary.IsVisible = primary != null;

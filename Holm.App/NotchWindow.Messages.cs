@@ -113,6 +113,7 @@ public sealed partial class NotchWindow
         compactRight.Children.Add(_verityCompact);
         compactRight.Children.Add(_mediaBadgeLogos);
         compactRight.Children.Add(_mediaBadge);
+        compactRight.Children.Add(_compactTimerCandle);
         compactRight.Children.Add(_compactTimer);
         compactRight.Children.Add(_eqPanel);
         _compactView.Children.Add(compactRight);

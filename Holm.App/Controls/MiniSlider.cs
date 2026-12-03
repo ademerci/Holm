@@ -16,7 +16,8 @@ public sealed class MiniSlider : Control
 
     double _value;
     IBrush _fill = Look.Prism ? Look.Accent : Look.Ink;
-    bool _interactive = true, _hover;
+    bool _interactive = true, _hover, _frosted;
+    static readonly Pen Frost = new(Look.InkA(0x87), 1, lineCap: PenLineCap.Round);
 
     /// <summary>0 to 1.</summary>
     public double Value
@@ -29,6 +30,12 @@ public sealed class MiniSlider : Control
     {
         get => _fill;
         set { _fill = value; InvalidateVisual(); }
+    }
+
+    internal bool Frosted
+    {
+        get => _frosted;
+        set { if (_frosted != value) { _frosted = value; InvalidateVisual(); } }
     }
 
     /// <summary>Whether the mouse can move it.</summary>
@@ -60,6 +67,9 @@ public sealed class MiniSlider : Control
         double filled = Math.Clamp(Value, 0, 1) * w;
         if (filled > 0.5)
             dc.DrawRectangle(Fill, null, new Rect(0, y, Math.Max(filled, thickness), thickness), radius, radius);
+
+        if (Frosted && w > 8)
+            dc.DrawLine(Frost, new Point(3, y + 0.5), new Point(w - 3, y + 0.5));
 
         if (Look.Prism && IsInteractive && w >= 4 && h >= 4)
         {

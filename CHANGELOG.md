@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.8.2 – 2026-12-03
+
+### Added
+
+- **Winter in the notch and Settings.** Snow falls while the notch is open, including during media playback, and in Settings. A strand of amber bulbs spans the top of the open notch, with a thin layer of snow at the bottom.
+- **Festive design and individual Winter switches.** Festive adds midnight-blue surfaces and frosted accents. Winter effects start enabled and work with any design during the season. Use *Settings › Winter* to choose which effects to show.
+- **Seasonal touches for Verity, the clock, and more.** Verity wears a Santa hat and can leave tracks or toss a snowball. Look for a winter village, a Christmas Eve sleigh, a New Year countdown and sparkle, frosted media controls, a Beam ribbon, and candles for timers and Focumon.
+- **More providers in AI Usage.** See local usage for Gemini CLI, Antigravity, GitHub Copilot CLI, and Pi alongside Claude and Codex. Antigravity shows quota and reset times when available.
+
+### Changed
+
+- **AI Usage uses the same layout across providers.** Provider cards show quota meters and reset times when reported, with local token totals for tools that supply those counts.
+
+### Fixed
+
+- **The screen color picker is back in the notch toolbar.** Move or hide it from *Settings › Start page*. The reorder controls now stay clear of the tool icons.
+- **German translations read more naturally,** with toolbar buttons sized to keep translated labels within the notch.
+
 ## 2.8.1 – 2026-12-03
 
 ### Fixed
