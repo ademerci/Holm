@@ -6,10 +6,12 @@ using System.Linq;
 using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
 using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Holm.Platform;
+using WinNotch;
 using WinNotch.Account;
 using WinNotch.Notify;
 
@@ -97,6 +99,7 @@ public sealed partial class NotchWindow
                 throw new InvalidOperationException("The open notch has the wrong views in layout.");
             FreezeForPicture();
             Snapshot(Path.Combine(folder, "open.png"));
+            CheckColorPickerShortcut();
             CheckWeatherLocationWhilePlaying();
             CheckExpandedVolumeFeedback();
             await CheckWideSpringFrameAsync();
@@ -160,6 +163,22 @@ public sealed partial class NotchWindow
             exitCode = 1;
         }
         Dispatcher.UIThread.Post(() => { Close(); Environment.Exit(exitCode); });
+    }
+
+    void CheckColorPickerShortcut()
+    {
+        if (_home.IsHidden(HomeLayout.Tools)) return;
+
+        var button = _colorPickerBtn;
+        bool expected = _settings.ColorPicker && !_home.IsToolHidden(HomeLayout.ColorPicker);
+        if (button.IsEffectivelyVisible != expected)
+            throw new InvalidOperationException("The toolbar color picker does not follow the start page settings.");
+        if (!expected) return;
+
+        var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), this);
+        if (center is not { } point || this.InputHitTest(point) is not Visual hit ||
+            (hit != button && !hit.GetVisualAncestors().Contains(button)))
+            throw new InvalidOperationException("The toolbar color picker cannot receive a click.");
     }
 
     void CheckWeatherLocationWhilePlaying()
