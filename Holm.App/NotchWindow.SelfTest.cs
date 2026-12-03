@@ -10,6 +10,7 @@ using Avalonia.VisualTree;
 using Avalonia.Media.Imaging;
 using Avalonia.Threading;
 using Holm.Platform;
+using WinNotch;
 using WinNotch.Account;
 using WinNotch.Notify;
 
@@ -103,6 +104,7 @@ public sealed partial class NotchWindow
             CheckOpeningContentSteady();
             await CheckVerityPlacementAsync(folder);
             CheckReminderListScrolls();
+            await SnapshotAiUsageAsync(folder);
             // The Beam tool's page: send and receive.
             ShowTool(Tool.Beam);
             ApplyState(animate: false);
@@ -410,6 +412,56 @@ public sealed partial class NotchWindow
             foreach (var reminder in added) _reminders.Remove(reminder.Id);
             ShowTool(Tool.None);
             ShowReminderRows();
+        }
+    }
+
+    async Task SnapshotAiUsageAsync(string folder)
+    {
+        var now = DateTime.UtcNow;
+        var previous = _aiUsage;
+        bool enabled = _settings.AiUsage;
+        var noSessions = Array.Empty<AiSession>();
+        try
+        {
+            _settings.AiUsage = true;
+            var antigravity = new AiUsageSnapshot(AiTool.Antigravity, null, "", null, 0, noSessions)
+            {
+                IsLimit = true,
+                Limits = new[]
+                {
+                    new AiUsageLimit(8, 10080, now.AddDays(6)) { Group = "Gemini Models" },
+                    new AiUsageLimit(23, 300, now.AddHours(4)) { Group = "Gemini Models" },
+                    new AiUsageLimit(50, 10080, now.AddDays(6)) { Group = "Claude and GPT models" },
+                    new AiUsageLimit(100, 300, now.AddHours(4)) { Group = "Claude and GPT models" },
+                },
+            };
+            ShowAiUsage(new[]
+            {
+                antigravity,
+                new AiUsageSnapshot(AiTool.GeminiCli, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(4800, 0, 1) },
+                new AiUsageSnapshot(AiTool.GitHubCopilot, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(9200, 2, 1) },
+            });
+            ShowTool(Tool.Ai);
+            ApplyState(animate: false);
+            await Task.Delay(350);
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, "ai-usage.png"));
+            var labels = _aiPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+            if (!labels.Contains(L10n.T("Gemini Models")) || !labels.Contains(L10n.T("Claude and GPT models"))
+                || labels.Count(text => text == L10n.T("Weekly limit")) != 2 || labels.Count(text => text == L10n.T("5-hour limit")) != 2
+                || !labels.Contains(L10n.Format("{0:0}% left", 0)) || _aiPage.Extent.Height <= _aiPage.Viewport.Height)
+                throw new InvalidOperationException("AI usage must display all four limits and leave room to scroll to the account links.");
+            _aiPage.Offset = new Vector(0, _aiPage.Extent.Height);
+            if (_aiPage.Offset.Y <= 0) throw new InvalidOperationException("The AI usage page did not scroll.");
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, "ai-usage-scrolled.png"));
+        }
+        finally
+        {
+            _aiPage.Offset = default;
+            ShowTool(Tool.None);
+            _settings.AiUsage = enabled;
+            ShowAiUsage(previous);
         }
     }
 
