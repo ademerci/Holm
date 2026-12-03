@@ -156,6 +156,30 @@ public class HomeLayoutTests
     }
 
     [Fact]
+    public void Restored_color_picker_joins_a_layout_saved_without_it()
+    {
+        var settings = Read("""{"HomeTools":["settings","notes","reminders","calculator","search","chats","clipboard","mixer","ai","beam"]}""");
+
+        var layout = HomeLayout.Read(settings);
+
+        Assert.Equal("settings", layout.ToolOrder[0]);
+        Assert.Equal(new[] { "ai", "color", "beam" }, layout.ToolOrder.TakeLast(3));
+        Assert.False(layout.IsToolHidden(HomeLayout.ColorPicker));
+    }
+
+    [Fact]
+    public void Older_color_picker_position_and_visibility_are_kept()
+    {
+        var settings = Read("""{"HomeTools":["color","notes","reminders","calculator","search","chats","clipboard","mixer","ai","beam"],"HomeHiddenTools":["color"]}""");
+
+        var layout = HomeLayout.Read(settings);
+
+        Assert.Equal("color", layout.ToolOrder[0]);
+        Assert.Equal("settings", layout.ToolOrder[^1]);
+        Assert.True(layout.IsToolHidden(HomeLayout.ColorPicker));
+    }
+
+    [Fact]
     public void The_start_page_goes_with_the_account()
     {
         foreach (string name in new[] { nameof(AppSettings.HomeSections), nameof(AppSettings.HomeHidden), nameof(AppSettings.HomeSwapped),
