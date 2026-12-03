@@ -384,8 +384,9 @@ public sealed partial class NotchWindow
         ring.Update(usage, false);
         var title = new TextBlock { Text = UsageRing.NameOf(usage.Tool), FontSize = 12, FontWeight = FontWeight.SemiBold };
         var words = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { title } };
+        bool tokenHeadline = usage.Percent == null && usage.Limits.Count == 0;
         string? summary = usage.Percent is { } percent ? L10n.Format("{0:0}%", percent)
-            : usage.LocalUsage?.Tokens is > 0 and var tokens ? L10n.Format("{0:N0} recorded tokens", tokens)
+            : tokenHeadline && usage.LocalUsage?.Tokens is > 0 and var tokens ? L10n.Format("{0:N0} recorded tokens", tokens)
             : null;
         if (summary != null)
         {
@@ -420,10 +421,13 @@ public sealed partial class NotchWindow
         }
         if (usage.IsStale)
             section.Children.Add(Note(L10n.T("Last reported ") + (usage.ReportedAt is { } at ? LimitReset(at) : "earlier") + " · may be outdated"));
+        if (usage.Tool == AiTool.Antigravity && usage.Limits.Count == 0)
+            section.Children.Add(Note(L10n.T("Live limits unavailable")));
 
         if (usage.LocalUsage is { } local)
         {
             section.Children.Add(Note(L10n.T("This device · Last 24 hours")));
+            if (!tokenHeadline && local.Tokens > 0) section.Children.Add(Note(L10n.Format("{0:N0} recorded tokens", local.Tokens)));
             if (local.Prompts > 0) section.Children.Add(Note(L10n.Format("Prompts: {0:N0}", local.Prompts)));
             section.Children.Add(Note(L10n.Format("Sessions: {0:N0}", local.Sessions)));
         }

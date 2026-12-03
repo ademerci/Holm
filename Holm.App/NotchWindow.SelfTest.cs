@@ -427,6 +427,7 @@ public sealed partial class NotchWindow
             var antigravity = new AiUsageSnapshot(AiTool.Antigravity, null, "", null, 0, noSessions)
             {
                 IsLimit = true,
+                LocalUsage = new AiLocalUsage(102200, 8, 7),
                 Limits = new[]
                 {
                     new AiUsageLimit(8, 10080, now.AddDays(6)) { Group = "Gemini Models" },
@@ -472,6 +473,13 @@ public sealed partial class NotchWindow
             if (_aiPage.Offset.Y <= 0) throw new InvalidOperationException("The AI usage page did not scroll.");
             FreezeForPicture();
             Snapshot(Path.Combine(folder, "ai-usage-scrolled.png"));
+
+            ShowAiUsage(new[] { antigravity with { IsLimit = false, Limits = Array.Empty<AiUsageLimit>() } });
+            _aiPage.Offset = default;
+            UpdateLayout();
+            var localOnlyLabels = _aiPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+            if (!localOnlyLabels.Contains(L10n.T("Live limits unavailable")) || localOnlyLabels.Contains(L10n.T("5-hour limit")))
+                throw new InvalidOperationException("AI usage must explain unavailable live limits without drawing quota bars from token counts.");
         }
         finally
         {
