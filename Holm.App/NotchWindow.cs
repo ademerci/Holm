@@ -401,6 +401,7 @@ public sealed partial class NotchWindow : Window
                 _volumePeek = false;
                 _volumeTimer.Stop();
                 UpdateLive();
+                ReadPower(); // fresh, not the last value Windows or UPower announced
                 RefreshDevices();
                 Dispatcher.UIThread.Post(() =>
                 {
