@@ -9,6 +9,7 @@ import {
   downloadTotal,
   combinedDownloads,
 } from './releases.mjs';
+import './christmas.mjs';
 import { loadStoreVersion } from './store-release.mjs';
 const base = document.body.dataset.base;
 const menu = document.querySelector('.menu-toggle');

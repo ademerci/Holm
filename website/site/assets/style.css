@@ -2379,3 +2379,25 @@ td {
 .dev>div{padding:24px}
 .dev h3{font-size:22px;margin-bottom:8px;overflow-wrap:anywhere}
 .dev p{color:var(--muted);margin-bottom:12px}
+.christmas .brand {
+  position: relative;
+}
+.christmas .brand::before {
+  content: '';
+  position: absolute;
+  left: -7px;
+  top: -17px;
+  width: 38px;
+  height: 31px;
+  background: url('/assets/santa-hat.svg') no-repeat center / contain;
+  transform: rotate(-14deg);
+  pointer-events: none;
+}
+.snow {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 60;
+  pointer-events: none;
+}
