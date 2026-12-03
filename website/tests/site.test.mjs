@@ -16,3 +16,12 @@ test('no blue-to-purple gradients', async () => {
   for (const css of ['assets/home.css', 'assets/style.css'])
     assert.doesNotMatch(await read(css), /#bf5af2|#5b247a|120, 80, 255|106, 60, 176/);
 });
+
+test('Christmas runs from 1 December to 4 January', async () => {
+  const { isChristmas } = await import('../site/assets/christmas.mjs');
+  assert.equal(isChristmas(new Date(2026, 11, 1)), true);
+  assert.equal(isChristmas(new Date(2026, 11, 27)), true);
+  assert.equal(isChristmas(new Date(2027, 0, 4, 23, 59)), true);
+  assert.equal(isChristmas(new Date(2027, 0, 5)), false);
+  assert.equal(isChristmas(new Date(2026, 10, 30)), false);
+});

@@ -9,6 +9,8 @@ import {
   downloadTotal,
   combinedDownloads,
 } from './releases.mjs';
+import './christmas.mjs';
+import { loadStoreVersion } from './store-release.mjs';
 const base = document.body.dataset.base;
 const menu = document.querySelector('.menu-toggle');
 const nav = document.querySelector('#navigation');
@@ -135,6 +137,13 @@ function applyReleaseFilter() {
   });
 }
 filter?.addEventListener('change', applyReleaseFilter);
+
+const storeVersions = document.querySelectorAll('[data-store-version]');
+if (storeVersions.length) {
+  loadStoreVersion().then((version) => {
+    if (version) storeVersions.forEach((el) => (el.textContent = version));
+  });
+}
 
 const countElement = document.querySelector('[data-download-total]');
 let githubCount = countElement ? Number(countElement.dataset.githubCount) : null;
