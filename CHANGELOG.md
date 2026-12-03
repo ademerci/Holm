@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.8.1 – 2026-12-03
+
+### Fixed
+
+- **The laptop battery follows every percent.** On Windows the battery chip only changed when you plugged in or unplugged, so it could lag several percent behind and the low-battery notice at 20, 10 and 5 % could be missed. Holm now hears about each percent, reads the battery fresh when the notch opens and checks it once a minute in case a change was missed (also on Linux without UPower).
+
 ## 2.8.0 – 2026-12-02
 
 ### Added
