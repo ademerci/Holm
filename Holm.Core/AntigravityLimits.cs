@@ -10,7 +10,7 @@ using System.Threading.Tasks;
 
 namespace WinNotch;
 
-/// <summary>Reads the authenticated Antigravity CLI's built-in quota report.</summary>
+/// <summary>Reads the signed-in Antigravity desktop app or CLI quota report.</summary>
 internal sealed class AntigravityLimits(string home, string localAppData)
 {
     static readonly TimeSpan RefreshInterval = TimeSpan.FromMinutes(5);
@@ -24,9 +24,19 @@ internal sealed class AntigravityLimits(string home, string localAppData)
     public async Task RefreshAsync(DateTime now)
     {
         if (now < _nextAttempt) return;
+        _nextAttempt = now.AddMinutes(1);
+        var limits = await AntigravityDesktopQuota.ReadAsync(home).ConfigureAwait(false);
+        if (limits.Count == 0) limits = await ReadCliAsync().ConfigureAwait(false);
+        if (limits.Count == 0) return;
+        Limits = limits;
+        FetchedAt = now;
         _nextAttempt = now + RefreshInterval;
+    }
+
+    async Task<IReadOnlyList<AiUsageLimit>> ReadCliAsync()
+    {
         string? executable = FindCli();
-        if (executable == null) return;
+        if (executable == null) return Array.Empty<AiUsageLimit>();
 
         var start = new ProcessStartInfo(executable)
         {
@@ -40,20 +50,15 @@ internal sealed class AntigravityLimits(string home, string localAppData)
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(12));
         try
         {
-            if (!process.Start()) return;
+            if (!process.Start()) return Array.Empty<AiUsageLimit>();
             process.StandardInput.Close();
             var stderr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, timeout.Token);
             var output = new char[MaxOutput];
             int length = await process.StandardOutput.ReadBlockAsync(output, timeout.Token).ConfigureAwait(false);
-            if (length == output.Length) return;
+            if (length == output.Length) return Array.Empty<AiUsageLimit>();
             await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
             await stderr.ConfigureAwait(false);
-            if (process.ExitCode != 0) return;
-
-            var limits = Parse(output.AsMemory(0, length));
-            if (limits.Count == 0) return;
-            Limits = limits;
-            FetchedAt = now;
+            if (process.ExitCode == 0) return Parse(output.AsMemory(0, length));
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
         finally
@@ -62,6 +67,7 @@ internal sealed class AntigravityLimits(string home, string localAppData)
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (Exception ex) when (ex is InvalidOperationException or System.ComponentModel.Win32Exception) { }
         }
+        return Array.Empty<AiUsageLimit>();
     }
 
     string? FindCli()
@@ -76,50 +82,66 @@ internal sealed class AntigravityLimits(string home, string localAppData)
 
     internal static IReadOnlyList<AiUsageLimit> Parse(ReadOnlyMemory<char> json)
     {
-        var limits = new List<AiUsageLimit>();
         try
         {
             using var document = JsonDocument.Parse(json);
             var command = Field(document.RootElement, "command");
-            var groups = Field(Field(command, "data"), "groups");
-            if (groups.ValueKind != JsonValueKind.Array) return limits;
-            var seen = new HashSet<string>(StringComparer.Ordinal);
-            foreach (var group in groups.EnumerateArray())
+            return ParseGroups(Field(command, "data"), desktop: false);
+        }
+        catch (JsonException) { return Array.Empty<AiUsageLimit>(); }
+    }
+
+    internal static IReadOnlyList<AiUsageLimit> ParseDesktop(ReadOnlyMemory<byte> json)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(json);
+            var response = Field(document.RootElement, "response");
+            return ParseGroups(response.ValueKind == JsonValueKind.Object ? response : document.RootElement, desktop: true);
+        }
+        catch (JsonException) { return Array.Empty<AiUsageLimit>(); }
+    }
+
+    static IReadOnlyList<AiUsageLimit> ParseGroups(JsonElement report, bool desktop)
+    {
+        var groups = Field(report, "groups");
+        if (groups.ValueKind != JsonValueKind.Array) return Array.Empty<AiUsageLimit>();
+        var limits = new List<AiUsageLimit>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var group in groups.EnumerateArray())
+        {
+            string nameKey = desktop ? "displayName" : "name";
+            var buckets = Field(group, "buckets");
+            if (buckets.ValueKind != JsonValueKind.Array) continue;
+            foreach (var bucket in buckets.EnumerateArray())
             {
-                var buckets = Field(group, "buckets");
-                if (buckets.ValueKind != JsonValueKind.Array) continue;
-                foreach (var bucket in buckets.EnumerateArray())
+                var fraction = Field(bucket, desktop ? "remainingFraction" : "remaining_fraction");
+                if (fraction.ValueKind != JsonValueKind.Number || !fraction.TryGetDouble(out double remaining) || remaining is < 0 or > 1) continue;
+                string? id = Text(bucket, desktop ? "bucketId" : "id");
+                if (string.IsNullOrEmpty(id) || !seen.Add(id)) continue;
+                string? groupName = id switch
                 {
-                    var fraction = Field(bucket, "remaining_fraction");
-                    if (fraction.ValueKind != JsonValueKind.Number || !fraction.TryGetDouble(out double remaining) || remaining is < 0 or > 1) continue;
-                    string? id = Text(bucket, "id");
-                    if (id == null || !seen.Add(id)) continue;
-                    string? name = Text(group, "name");
-                    string? groupName = id switch
-                    {
-                        "gemini-weekly" or "gemini-5h" => "Gemini Models",
-                        "3p-weekly" or "3p-5h" => "Claude and GPT models",
-                        _ => name,
-                    };
-                    int? minutes = Text(bucket, "window") switch
-                    {
-                        "weekly" => 10080,
-                        "five_hour" or "five-hour" or "5h" => 300,
-                        _ when id.EndsWith("-weekly", StringComparison.Ordinal) => 10080,
-                        _ when id.EndsWith("-5h", StringComparison.Ordinal) => 300,
-                        _ => null,
-                    };
-                    string? window = minutes switch { 10080 => "Weekly limit", 300 => "5-hour limit", _ => Text(bucket, "name") };
-                    DateTime? reset = DateTimeOffset.TryParse(Text(bucket, "reset_time"), CultureInfo.InvariantCulture,
-                        DateTimeStyles.AssumeUniversal, out var date) ? date.UtcDateTime : null;
-                    limits.Add(new AiUsageLimit(100 * (1 - remaining), minutes, reset)
-                    {
-                        Group = groupName, Label = window, IsDisabled = Field(bucket, "disabled").ValueKind == JsonValueKind.True,
-                    });
-                }
+                    "gemini-weekly" or "gemini-5h" => "Gemini Models",
+                    "3p-weekly" or "3p-5h" => "Claude and GPT models",
+                    _ => Text(group, nameKey),
+                };
+                int? minutes = Text(bucket, "window") switch
+                {
+                    "weekly" => 10080,
+                    "five_hour" or "five-hour" or "5h" => 300,
+                    _ when id.EndsWith("-weekly", StringComparison.Ordinal) => 10080,
+                    _ when id.EndsWith("-5h", StringComparison.Ordinal) => 300,
+                    _ => null,
+                };
+                string? window = minutes switch { 10080 => "Weekly limit", 300 => "5-hour limit", _ => Text(bucket, nameKey) };
+                DateTime? reset = DateTimeOffset.TryParse(Text(bucket, desktop ? "resetTime" : "reset_time"), CultureInfo.InvariantCulture,
+                    DateTimeStyles.AssumeUniversal, out var date) ? date.UtcDateTime : null;
+                limits.Add(new AiUsageLimit(100 * (1 - remaining), minutes, reset)
+                {
+                    Group = groupName, Label = window, IsDisabled = Field(bucket, "disabled").ValueKind == JsonValueKind.True,
+                });
             }
         }
-        catch (JsonException) { }
         return limits;
     }
 

@@ -105,5 +105,27 @@ public sealed class AdditionalAiUsageTests : IDisposable
         Assert.Empty(AntigravityLimits.Parse("{bad".AsMemory()));
     }
 
+    [Fact]
+    public void Antigravity_desktop_report_yields_all_four_quota_bars()
+    {
+        const string body = """
+            {"response":{"groups":[
+              {"displayName":"Gemini Models","buckets":[
+                {"bucketId":"gemini-weekly","window":"weekly","remainingFraction":0.92,"resetTime":"2026-12-09T18:00:00Z"},
+                {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.77,"resetTime":"2026-12-03T22:30:00Z"}]},
+              {"displayName":"Claude and GPT models","buckets":[
+                {"bucketId":"3p-weekly","window":"weekly","remainingFraction":0.5,"resetTime":"2026-12-09T22:00:00Z"},
+                {"bucketId":"3p-5h","window":"5h","remainingFraction":0,"resetTime":"2026-12-03T22:48:00Z"},
+                {"bucketId":"unreported","window":"5h","resetTime":"2026-12-03T22:48:00Z"}]}
+            ]}}
+            """;
+
+        var limits = AntigravityLimits.ParseDesktop(System.Text.Encoding.UTF8.GetBytes(body));
+        Assert.Equal(new[] { "Gemini Models", "Gemini Models", "Claude and GPT models", "Claude and GPT models" }, limits.Select(limit => limit.Group));
+        Assert.Equal(new[] { "Weekly limit", "5-hour limit", "Weekly limit", "5-hour limit" }, limits.Select(limit => limit.Name));
+        Assert.Equal(new double[] { 8, 23, 50, 100 }, limits.Select(limit => Math.Round(limit.UsedPercent)));
+        Assert.Equal(4, limits.Select(limit => limit.ResetsAt).Distinct().Count());
+    }
+
     public void Dispose() => Directory.Delete(_root, recursive: true);
 }
