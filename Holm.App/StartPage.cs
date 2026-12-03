@@ -89,12 +89,16 @@ sealed class StartPage : HubView
         };
         _toolLeft = IconButton(SideChevron(left: true), L10n.T("Move left"), () => MoveTool(-1));
         _toolRight = IconButton(SideChevron(left: false), L10n.T("Move right"), () => MoveTool(1));
-        var toolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-        toolRow.Children.Add(_toolStrip);
-        var moves = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+        var toolRow = new Grid { ColumnDefinitions = new ColumnDefinitions("*,10,Auto") };
+        toolRow.Children.Add(new Viewbox
+        {
+            Child = _toolStrip, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly,
+            HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true,
+        });
+        var moves = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         moves.Children.Add(_toolLeft);
         moves.Children.Add(_toolRight);
-        Grid.SetColumn(moves, 1);
+        Grid.SetColumn(moves, 2);
         toolRow.Children.Add(moves);
         var toolCard = new StackPanel { Margin = Look.Pick(new Thickness(2, 10, 2, 10), new Thickness(12, 12, 12, 10)) };
         toolCard.Children.Add(toolRow);
