@@ -304,7 +304,11 @@ public sealed partial class NotchWindow
         else if (tool == Tool.Search) ShowSearchPage();
         else if (tool == Tool.Clipboard) ShowClipboardPage();
         else if (tool == Tool.Mixer) ShowMixerPage();
-        else if (tool == Tool.Ai) FillAiPage();
+        else if (tool == Tool.Ai)
+        {
+            FillAiPage();
+            _ = RefreshAiUsageAsync();
+        }
         if (changed && _hovered && _state == NotchState.Expanded)
         {
             if (activePage != null) AnimateToolSwitch(activePage);
@@ -324,21 +328,22 @@ public sealed partial class NotchWindow
         _beamToolBtn.IsVisible = _settings.Beam && !_home.IsToolHidden(HomeLayout.Beam);
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
         _mixerToolBtn.IsVisible = _settings.AppVolume && !_home.IsToolHidden(HomeLayout.Mixer);
-        _aiToolBtn.IsVisible = _settings.AiUsage && _aiUsage.Count > 0 && !_home.IsToolHidden(HomeLayout.Ai);
+        _aiToolBtn.IsVisible = _settings.AiUsage && !_home.IsToolHidden(HomeLayout.Ai);
         _colorPickerBtn.IsVisible = _settings.ColorPicker && !_home.IsToolHidden(HomeLayout.ColorPicker);
         _settingsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Settings);
         foreach (var (_, button, which) in ToolPages())
         {
             // Usage can also be opened from a ring while its toolbar shortcut is hidden.
-            if (!button.IsVisible && which == _tool && (which != Tool.Ai || !_settings.AiUsage || _aiUsage.Count == 0))
+            if (!button.IsVisible && which == _tool && (which != Tool.Ai || !_settings.AiUsage))
                 ShowTool(Tool.None);
         }
         _toolBar.IsVisible = _toolBar.Children.Any(button => button.IsVisible);
-        // Ten icons and more would reach the clock and the weather: they sit closer together then.
-        if (!Look.Instrument)
+        // Leave room beside a full toolbar for the clock, weather and Verity.
+        bool crowded = _toolBar.Children.Count(button => button.IsVisible) > 9;
+        foreach (var button in _toolBar.Children.OfType<NotchButton>())
         {
-            bool crowded = _toolBar.Children.Count(button => button.IsVisible) > 9;
-            foreach (var button in _toolBar.Children) button.Margin = new Thickness(crowded ? 0 : 2, 0);
+            if (!Look.Instrument) button.Margin = new Thickness(crowded ? 0 : 2, 0);
+            else if (button.Child is TextBlock label) label.Margin = new Thickness(crowded ? 2 : 4, 0);
         }
     }
 

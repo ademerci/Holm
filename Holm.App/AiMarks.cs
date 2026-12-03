@@ -8,14 +8,10 @@ using WinNotch;
 namespace Holm.App;
 
 /// <summary>
-/// The marks of the coding agents, drawn as strokes on a 24 × 24 grid so they stay crisp at 10 px: Claude's spark
-/// (rays of uneven length and angle with round ends, in its terracotta) and OpenAI's knot for Codex (six linked
-/// rounded links around a hexagonal opening).
+/// The marks of the coding agents, sized to sit inside the usage ring.
 /// </summary>
 internal static class AiMarks
 {
-    public static readonly Color ClaudeColor = Color.FromRgb(0xD9, 0x77, 0x57);
-
     // Angle (degrees from twelve o'clock, clockwise) and length of each ray, uneven like the hand-cut original.
     static readonly (double Angle, double Length)[] Rays =
     {
@@ -59,16 +55,34 @@ internal static class AiMarks
 
     static readonly Lazy<Geometry> KnotGeometry = new(() => Geometry.Parse(KnotPath));
 
+    // Antigravity mono mark from Lobe Icons (MIT, see Assets/AiLauncher/LICENSE.txt).
+    static readonly Lazy<Geometry> Antigravity = new(() => Geometry.Parse(
+        "M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z"));
+
     static Canvas Knot(IBrush fill) => new() { Width = 24, Height = 24, Children = { new Path { Data = KnotGeometry.Value, Fill = fill } } };
 
     /// <summary>The mark at <paramref name="size"/> pixels, in <paramref name="brush"/> or its own colour.</summary>
-    public static Control For(AiTool tool, double size, IBrush? brush = null)
+    public static Control For(AiTool tool, double size, IBrush brush) => tool switch
     {
-        if (tool != AiTool.ClaudeCode) return new Viewbox { Width = size, Height = size, Child = Knot(brush ?? Brushes.White) };
+        AiTool.ClaudeCode => Claude(size, brush),
+        AiTool.Codex => new Viewbox { Width = size, Height = size, Child = Knot(brush) },
+        AiTool.Antigravity => new Viewbox
+        {
+            Width = size, Height = size,
+            Child = new Canvas { Width = 24, Height = 24, Children = { new Path { Data = Antigravity.Value, Fill = brush } } },
+        },
+        AiTool.GeminiCli => NotchWindow.AiTile("gemini", size)!,
+        AiTool.GitHubCopilot => NotchWindow.AiTile("github-copilot", size)!,
+        AiTool.Pi => new TextBlock { Text = "π", FontSize = size, FontWeight = FontWeight.SemiBold, Foreground = brush },
+        _ => new TextBlock { Text = "AI", FontSize = size * 0.7, Foreground = brush },
+    };
+
+    static Control Claude(double size, IBrush brush)
+    {
         var mark = new Path
         {
             Data = Spark.Value,
-            Stroke = brush ?? new SolidColorBrush(ClaudeColor).ToImmutable(),
+            Stroke = brush,
             StrokeThickness = 2.35,
             StrokeLineCap = PenLineCap.Round,
             StrokeJoin = PenLineJoin.Round,

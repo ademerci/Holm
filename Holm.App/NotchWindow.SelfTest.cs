@@ -106,6 +106,7 @@ public sealed partial class NotchWindow
             CheckOpeningContentSteady();
             await CheckVerityPlacementAsync(folder);
             CheckReminderListScrolls();
+            await SnapshotAiUsageAsync(folder);
             // The Beam tool's page: send and receive.
             ShowTool(Tool.Beam);
             ApplyState(animate: false);
@@ -173,12 +174,12 @@ public sealed partial class NotchWindow
         if (_colorPickerBtn.IsEffectivelyVisible != expected)
             throw new InvalidOperationException("The toolbar color picker does not follow the start page settings.");
 
-        foreach (var button in new[] { _colorPickerBtn, _settingsToolBtn, _beamToolBtn }.Where(b => b.IsEffectivelyVisible))
+        foreach (var button in new[] { _colorPickerBtn, _settingsToolBtn, _beamToolBtn, _aiToolBtn }.Where(b => b.IsEffectivelyVisible))
         {
             var center = button.TranslatePoint(new Point(button.Bounds.Width / 2, button.Bounds.Height / 2), this);
-            if (center is not { } point || this.InputHitTest(point) is not Visual hit ||
-                (hit != button && !hit.GetVisualAncestors().Contains(button)))
-                throw new InvalidOperationException("A toolbar button at the end of the row cannot receive a click.");
+            var hit = center is { } point ? this.InputHitTest(point) as Visual : null;
+            if (hit == null || (hit != button && !hit.GetVisualAncestors().Contains(button)))
+                throw new InvalidOperationException($"The toolbar button '{ToolTip.GetTip(button)}' at {center} cannot receive a click (hit {hit?.GetType().Name ?? "nothing"}).");
         }
     }
 
@@ -430,6 +431,85 @@ public sealed partial class NotchWindow
             foreach (var reminder in added) _reminders.Remove(reminder.Id);
             ShowTool(Tool.None);
             ShowReminderRows();
+        }
+    }
+
+    async Task SnapshotAiUsageAsync(string folder)
+    {
+        var now = DateTime.UtcNow;
+        var previous = _aiUsage;
+        bool enabled = _settings.AiUsage;
+        var noSessions = Array.Empty<AiSession>();
+        try
+        {
+            _settings.AiUsage = true;
+            var antigravity = new AiUsageSnapshot(AiTool.Antigravity, null, "", null, 0, noSessions)
+            {
+                IsLimit = true,
+                LocalUsage = new AiLocalUsage(102200, 8, 7),
+                Limits = new[]
+                {
+                    new AiUsageLimit(8, 10080, now.AddDays(6)) { Group = "Gemini Models" },
+                    new AiUsageLimit(23, 300, now.AddHours(4)) { Group = "Gemini Models" },
+                    new AiUsageLimit(50, 10080, now.AddDays(6)) { Group = "Claude and GPT models" },
+                    new AiUsageLimit(100, 300, now.AddHours(4)) { Group = "Claude and GPT models" },
+                },
+            };
+            ShowAiUsage(new[]
+            {
+                new AiUsageSnapshot(AiTool.ClaudeCode, 24, "", now.AddHours(3), 1200, noSessions),
+                new AiUsageSnapshot(AiTool.Codex, 15, "", now.AddDays(3), 0, new[] { new AiSession(AiTool.Codex, "WinNotch", null, now) })
+                {
+                    IsLimit = true, Limits = new[] { new AiUsageLimit(15, 10080, now.AddDays(3)) },
+                },
+                antigravity,
+                new AiUsageSnapshot(AiTool.GeminiCli, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(4800, 0, 1) },
+                new AiUsageSnapshot(AiTool.GitHubCopilot, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(9200, 2, 1) },
+                new AiUsageSnapshot(AiTool.Pi, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(2600, 1, 1) },
+            });
+            ShowTool(Tool.Ai);
+            ApplyState(animate: false);
+            await Task.Delay(350);
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, "ai-usage.png"));
+            var labels = _aiPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+            if (!labels.Contains(L10n.T("Gemini Models")) || !labels.Contains(L10n.T("Claude and GPT models"))
+                || labels.Count(text => text == L10n.T("Weekly limit")) != 3 || labels.Count(text => text == L10n.T("5-hour limit")) != 2
+                || !labels.Contains(L10n.Format("{0:0}% used", 100)) || _aiPage.Extent.Height <= _aiPage.Viewport.Height)
+                throw new InvalidOperationException("AI usage must display each reported limit and scroll when more providers are present.");
+            string quotaProviderTokens = L10n.Format("{0:N0}", 102200);
+            if (!labels.Contains(L10n.Format("{0:N0} tokens · 24 h", 4800))
+                || labels.Any(text => text?.Contains(quotaProviderTokens, StringComparison.Ordinal) == true))
+                throw new InvalidOperationException("The token count belongs in the header only when quota information is unavailable.");
+            if (_aiPage.Content is not StackPanel page || page.Children.Skip(1).Count(section => section is StackPanel card
+                && card.Children[0] is DockPanel header && header.Children[0] is Grid { Width: 34 }) != _aiUsage.Count
+                || _aiPage.GetVisualDescendants().OfType<Holm.App.Controls.NotchButton>().Any())
+                throw new InvalidOperationException("AI usage must show an icon for each provider and have no setup or account buttons.");
+            var quotaTitle = page.GetVisualDescendants().OfType<TextBlock>().Single(text => text.Text == "Antigravity");
+            if (quotaTitle.TranslatePoint(default, page) is { } at)
+            {
+                _aiPage.Offset = new Vector(0, Math.Max(0, at.Y - 10));
+                FreezeForPicture();
+                Snapshot(Path.Combine(folder, "ai-usage-antigravity.png"));
+            }
+            _aiPage.Offset = new Vector(0, _aiPage.Extent.Height);
+            if (_aiPage.Offset.Y <= 0) throw new InvalidOperationException("The AI usage page did not scroll.");
+            FreezeForPicture();
+            Snapshot(Path.Combine(folder, "ai-usage-scrolled.png"));
+
+            _aiPage.Offset = default;
+            ShowAiUsage(new[] { antigravity with { IsLimit = false, Limits = Array.Empty<AiUsageLimit>() } });
+            var localOnlyPage = (Control)_aiPage.Content!;
+            var localOnlyLabels = localOnlyPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+            if (!localOnlyLabels.Contains(L10n.T("Live limits unavailable")) || localOnlyLabels.Contains(L10n.T("5-hour limit")))
+                throw new InvalidOperationException("AI usage must explain unavailable live limits without drawing quota bars from token counts.");
+        }
+        finally
+        {
+            _aiPage.Offset = default;
+            ShowTool(Tool.None);
+            _settings.AiUsage = enabled;
+            ShowAiUsage(previous);
         }
     }
 

@@ -1,4 +1,13 @@
 {
+  "Live limits unavailable": "Aktuelle Limits nicht verfügbar",
+  "Limits and recent activity for supported AI tools.": "Limits und letzte Aktivitäten unterstützter KI-Tools.",
+  "Local AI activity appears here after you use a supported coding tool on this device.": "Hier erscheint die lokale Aktivität, sobald Sie ein unterstütztes Programmierwerkzeug auf diesem Gerät verwenden.",
+  "Gemini Models": "Gemini-Modelle",
+  "Claude and GPT models": "Claude- und GPT-Modelle",
+  "5-hour limit": "5-Stunden-Limit",
+  "Weekly limit": "Wochenlimit",
+  "{0:N0} tokens · 24 h": "{0:N0} Tokens · 24 Std.",
+  "{0:0}% used": "{0:0} % verbraucht",
   " {0} friends are online.": "{0} Freunde sind online.",
   "1 hour": "1 Stunde",
   "1 unread message": "1 ungelesene Nachricht",
