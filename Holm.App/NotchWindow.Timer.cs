@@ -28,6 +28,8 @@ public sealed partial class NotchWindow
 
     // Timer: a timer runs and nothing plays
     readonly Grid _timerView = new() { Margin = new Thickness(14, 0) };
+    readonly TextBlock _timerGlyph = TimerIcon(), _timerRowGlyph = TimerIcon();
+    readonly WinterCandle _timerCandle = Candle(), _timerRowCandle = Candle(), _compactTimerCandle = Candle();
     readonly TextBlock _timerText = new() { FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = TimerOrange, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
     /// <summary>In the compact player, a running timer takes the equalizer's place.</summary>
     readonly TextBlock _compactTimer = new() { FontSize = 13, FontWeight = FontWeight.SemiBold, Foreground = TimerOrange, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
@@ -41,14 +43,35 @@ public sealed partial class NotchWindow
     readonly MenuItem _menuTimer = new() { Header = L10n.T("Timer") };
     bool _menuOpen;
 
+    static TextBlock TimerIcon() => new()
+    {
+        Text = TimerGlyph, FontFamily = IconFont, FontSize = 14, Foreground = TimerOrange, VerticalAlignment = VerticalAlignment.Center,
+        HorizontalAlignment = HorizontalAlignment.Left,
+    };
+
+    static WinterCandle Candle() => new()
+    {
+        Width = 14, Height = 16, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center,
+        IsVisible = false, IsHitTestVisible = false,
+    };
+
+    void RefreshTimerCandle()
+    {
+        bool show = _timer != null && _shownWinter.HasFlag(WinterFeature.TimerCandle);
+        _timerCandle.IsVisible = _timerRowCandle.IsVisible = _compactTimerCandle.IsVisible = show;
+        _timerGlyph.IsVisible = _timerRowGlyph.IsVisible = !show;
+    }
+
     void BuildTimer()
     {
         _timerTick.Tick += (_, _) => OnTimerTick();
 
-        _timerView.Children.Add(new TextBlock { Text = TimerGlyph, FontFamily = IconFont, FontSize = 14, Foreground = TimerOrange, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Center });
+        _timerView.Children.Add(_timerGlyph);
+        _timerView.Children.Add(_timerCandle);
         _timerView.Children.Add(_timerText);
 
-        _timerRow.Children.Add(new TextBlock { Text = TimerGlyph, FontFamily = IconFont, FontSize = 14, Foreground = TimerOrange, VerticalAlignment = VerticalAlignment.Center });
+        _timerRow.Children.Add(_timerRowGlyph);
+        _timerRow.Children.Add(_timerRowCandle);
         var texts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(10, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
         texts.Children.Add(_timerRowText);
         texts.Children.Add(_timerRowLength);
@@ -191,6 +214,7 @@ public sealed partial class NotchWindow
     void ShowTimer()
     {
         var timer = _timer;
+        RefreshTimerCandle();
         bool shown = timer != null;
         if (_compactTimer.IsVisible != shown)
         {

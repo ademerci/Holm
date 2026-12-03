@@ -89,6 +89,13 @@ internal static class Designs
         new() { Id = "classic", Name = "Classic", Description = "Holm as it always was: black, round, the cover's colours", Toggle = 0xFF30D158 },
         new()
         {
+            Id = Winter.DesignId, Name = "Festive", Description = "Midnight-blue surfaces and frosted accents",
+            Fill = new[] { 0xFF20394Fu, 0xFF111B2Du }, Ink = 0xFFF3F8FF, Accent = 0xFFB7E5F4, Toggle = 0xFF86CFAF,
+            Edge = 0xFF36556D, EdgeWidth = 1, Panel = 0xFF142235, Sidebar = 0xFF101B2B, Card = 0xFF20324A,
+            Selected = 0xFF304C63, Line = 0xFF3C5369, Dim = 0xFFB5C6D8, Faint = 0xFF96AAC2,
+        },
+        new()
+        {
             Id = "instrument", Name = "Instrument", Description = "Black with white ink, small corners, tools as words", Instrument = true, Wash = false,
             Ink = 0xFFF2F2F2, Accent = 0xFFF2F2F2, Panel = 0xFF0B0B0C, Sidebar = 0xFF000000, WindowEdge = 0xFF26272A, Card = 0xFF141416,
             CardStrong = 0xFF1C1D20, Hover = 0xFF121214, Selected = 0xFF1C1D20, Line = 0xFF26272A, Dim = 0xFF8A8C91, Faint = 0xFF5C5E63, Corners = 4,

@@ -37,6 +37,7 @@ public sealed partial class NotchWindow
     readonly (Border Sprite, TextBlock Initial, TextBlock Time) _closedParts = FocumonParts(20, 6, 11, 13, 0);
     readonly StackPanel _compactFocumon = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, IsVisible = false, Margin = new Thickness(0, 0, 2, 0) };
     readonly (Border Sprite, TextBlock Initial, TextBlock Time) _compactParts = FocumonParts(18, 5, 10, 13, 6);
+    readonly WinterCandle _focumonCandle = Candle(), _closedFocumonCandle = Candle(), _compactFocumonCandle = Candle();
 
     static (Border, TextBlock, TextBlock) FocumonParts(double size, double radius, double initialSize, double timeSize, double gap)
     {
@@ -51,6 +52,7 @@ public sealed partial class NotchWindow
     {
         var chip = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(5, 0, 10, 0) };
         chip.Children.Add(_chipParts.Sprite);
+        chip.Children.Add(_focumonCandle);
         chip.Children.Add(_chipParts.Time);
         _focumonChip = new NotchButton(chip) { Height = 30, Margin = new Thickness(0, 0, 2, 0), IsVisible = false };
         _focumonChip.Click += () =>
@@ -62,14 +64,18 @@ public sealed partial class NotchWindow
         if (_sleepBtn.Parent is Control moon && moon.Parent is Panel right) right.Children.Insert(right.Children.IndexOf(moon), _focumonChip);
 
         _closedParts.Sprite.HorizontalAlignment = HorizontalAlignment.Left;
-        _closedParts.Time.HorizontalAlignment = HorizontalAlignment.Right;
         _focumonView.Children.Add(_closedParts.Sprite);
-        _focumonView.Children.Add(_closedParts.Time);
+        _focumonView.Children.Add(new StackPanel
+        {
+            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center, Children = { _closedFocumonCandle, _closedParts.Time },
+        });
         _focumonView.Opacity = 0;
         _focumonView.IsHitTestVisible = false;
         _islandContent.Children.Add(_focumonView);
 
         _compactFocumon.Children.Add(_compactParts.Sprite);
+        _compactFocumon.Children.Add(_compactFocumonCandle);
         _compactFocumon.Children.Add(_compactParts.Time);
         if (_eqPanel.Parent is Panel compactRight) compactRight.Children.Insert(compactRight.Children.IndexOf(_eqPanel), _compactFocumon);
         _focumonTick.Tick += (_, _) => RefreshFocumon();
@@ -127,6 +133,7 @@ public sealed partial class NotchWindow
         var now = DateTime.UtcNow;
         if (_focumon is { } stale && stale.IsStale(now)) _focumon = null;
         bool show = _settings.Focumon && _focumon is not null;
+        RefreshFocumonCandle();
         if (show != _focumonWasShowing)
         {
             _focumonWasShowing = show;
@@ -165,6 +172,12 @@ public sealed partial class NotchWindow
         _compactFocumon.IsVisible = compact;
         _eqPanel.IsVisible = !compact;
         if (!_focumonTick.IsEnabled) _focumonTick.Start();
+    }
+
+    void RefreshFocumonCandle()
+    {
+        bool show = _settings.Focumon && _focumon?.Phase == FocumonPhase.Focus && _shownWinter.HasFlag(WinterFeature.TimerCandle);
+        _focumonCandle.IsVisible = _closedFocumonCandle.IsVisible = _compactFocumonCandle.IsVisible = show;
     }
 
     /// <summary>The monster's picture, from Focumon's own server only; a failure just leaves the first letter.</summary>

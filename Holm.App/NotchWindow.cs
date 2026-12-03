@@ -211,6 +211,7 @@ public sealed partial class NotchWindow : Window
     protected override void OnClosed(EventArgs e)
     {
         _opened = false;
+        _snowfall?.SetScene(default);
         _animationTiming?.Dispose();
         _animationTiming = null;
         HideMixer();
@@ -322,6 +323,7 @@ public sealed partial class NotchWindow : Window
         // Minimize when idle: a small pill without shoulders while nothing is going on.
         bool mini = browserMini || (target == NotchState.Idle && _settings.MiniIdle && SensorsInUse.Count == 0);
         double w, h, r;
+        RefreshWinter(WinterNow, target);
         switch (target)
         {
             case NotchState.Expanded:

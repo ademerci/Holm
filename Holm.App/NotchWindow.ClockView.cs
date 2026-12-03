@@ -93,6 +93,8 @@ public sealed partial class NotchWindow
         time.Children.Add(_clockFullSeconds);
         digits.Children.Add(time);
         digits.Children.Add(_clockFullDate);
+        digits.Children.Add(_largeWinterCountdown);
+        digits.Children.Add(_largeWinterVillage);
         digits.PointerReleased += (_, e) => { e.Handled = true; if (!_clockPinned && !_clockCustomizing) SetClockView(false); };
         _clockFullView.Children.Add(digits);
 
@@ -211,7 +213,7 @@ public sealed partial class NotchWindow
     void UpdateBigClock(bool force = false)
     {
         if (!_clockViewOpen && !force) return;
-        var now = DateTime.Now;
+        var now = WinterNow;
         if (!force && now.Second == _shownClockSecond) return;
         _shownClockSecond = now.Second;
         _clockFullTime.Text = BigClock.FormatTime(now);

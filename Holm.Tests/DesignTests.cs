@@ -9,7 +9,7 @@ public class DesignTests
     [Fact]
     public void Every_built_in_design_has_its_own_id_and_readable_ink()
     {
-        Assert.Equal(24, Designs.BuiltIn.Count);
+        Assert.Equal(25, Designs.BuiltIn.Count);
         Assert.Equal(Designs.BuiltIn.Count, Designs.BuiltIn.Select(d => d.Id).Distinct().Count());
         foreach (var d in Designs.BuiltIn)
         {
@@ -61,6 +61,7 @@ public class DesignTests
     [InlineData("signalbox", true)]
     [InlineData("marginnotes", false)]
     [InlineData("commanddeck", true)]
+    [InlineData(Winter.DesignId, false)]
     public void New_designs_load_from_settings_and_support_readable_JSON_derivatives(string id, bool instrument)
     {
         var saved = Designs.Current(new AppSettings { Design = id });

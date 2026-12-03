@@ -4,6 +4,10 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Threading.Tasks;
+using Avalonia.Automation;
+using Avalonia.Input;
+using Avalonia.Interactivity;
+using WinNotch;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
@@ -39,6 +43,13 @@ public sealed partial class NotchWindow
         {
             Directory.CreateDirectory(folder);
             await Task.Delay(2500);
+            if (Environment.GetEnvironmentVariable("HOLM_SELFTEST_WINTER_ONLY") == "1")
+            {
+                await SnapshotWinterAsync(folder);
+                Console.WriteLine("Winter checks passed.");
+                Dispatcher.UIThread.Post(() => { Close(); Environment.Exit(0); });
+                return;
+            }
             _hovered = false;
             ApplyState(animate: false);
             if (_expandedView.IsVisible)
@@ -123,6 +134,7 @@ public sealed partial class NotchWindow
             await SnapshotCalculatorAsync(folder);
             ShowTool(Tool.None);
             ApplyState(animate: false);
+            await SnapshotWinterAsync(folder);
             await SnapshotHubAsync(folder);
 
             // The Account page as someone signed out sees it. A self-test never signs in; its account file would sit in the folder.
@@ -160,6 +172,197 @@ public sealed partial class NotchWindow
             exitCode = 1;
         }
         Dispatcher.UIThread.Post(() => { Close(); Environment.Exit(exitCode); });
+    }
+
+    async Task SnapshotWinterAsync(string folder)
+    {
+        var previousMedia = _info;
+        bool mediaEnabled = _settings.MediaControls, animationsEnabled = _settings.Animations;
+        bool expanded = _hovered, verity = _settings.ShowVerity, closedVerity = _settings.VerityInClosedNotch;
+        var timer = _timer;
+        var focumon = _focumon;
+        bool focumonEnabled = _settings.Focumon;
+        bool winterHat = _settings.WinterSidebarHat;
+        var features = _settings.WinterFeatures;
+        var sleighSeen = _settings.WinterSleighSeen;
+        var cover = new RenderTargetBitmap(new PixelSize(32, 32));
+        Closed += (_, _) => cover.Dispose();
+        using (var drawing = cover.CreateDrawingContext())
+            drawing.FillRectangle(Look.VerticalGradient((0xFF284669, 0), (0xFF172236, 1)), new Rect(0, 0, 32, 32));
+
+        _media.Changed -= OnMediaChanged;
+        try
+        {
+            _selfTestWinterNow = new DateTime(2026, 12, 31, 23, 59, 12);
+            _settings.WinterSidebarHat = true;
+            _settings.WinterFeatures = Winter.Defaults;
+            _settings.MediaControls = _settings.Animations = _settings.ShowVerity = true;
+            _info = new MediaInfo
+            {
+                Title = "Winter Lights", IsPlaying = true, Art = cover, Backdrop = cover,
+                CanPlayPause = true, CanPrevious = true, CanNext = true,
+                Accent = Avalonia.Media.Color.FromRgb(78, 148, 212),
+                Position = TimeSpan.FromSeconds(64), Duration = TimeSpan.FromSeconds(192),
+            };
+            RefreshMediaUi();
+            _hovered = true;
+            ApplyState(animate: false);
+            await Task.Delay(800); // the player and its cover wash fade in
+            _hovered = true;
+            ApplyState(animate: false);
+            FreezeForPicture();
+            UpdateMediaClock(WinterNow);
+            if (!_mediaPanel.IsEffectivelyVisible || _snowfall?.IsEffectivelyVisible != true
+                || _snowfall.ZIndex <= Math.Max(_artLayerA.ZIndex, _artLayerB.ZIndex))
+                throw new InvalidOperationException("Snow should be visible over the cover while media is playing in the expanded notch.");
+            if (!_progress.Frosted || !_verityLane.Face.WearsSantaHat || _snowfall.Scene is not { Flakes: > 0, Lights: true, SnowTrim: true, Moving: true })
+                throw new InvalidOperationException("The winter player is missing its frosted bar, Verity's hat, lights or snow.");
+            Snapshot(Path.Combine(folder, "snow.png"));
+
+            _settings.Animations = false;
+            _settings.VerityInClosedNotch = true;
+            _hovered = false;
+            ApplyState(animate: false);
+            UpdateLayout();
+            if (!_verityCompact.IsEffectivelyVisible || !_verityCompact.WearsSantaHat)
+                throw new InvalidOperationException("Verity should also wear the Santa hat in the closed player.");
+            Snapshot(Path.Combine(folder, "winter-verity-compact.png"));
+            _hovered = true;
+
+            _info = null;
+            _timer = new Countdown(TimeSpan.FromMinutes(25), DateTime.UtcNow);
+            ShowTimer();
+            RefreshMediaUi();
+            SetClockView(true, animate: false);
+            ApplyState(animate: false);
+            await Dispatcher.UIThread.InvokeAsync(UpdateLayout, DispatcherPriority.Render);
+            if (!_largeWinterVillage.IsEffectivelyVisible || !_largeWinterCountdown.IsEffectivelyVisible
+                || _largeWinterCountdown.Text != L10n.Format("New Year in {0}", "00:00:48") || !_timerRowCandle.IsVisible)
+                throw new InvalidOperationException("The winter clock is missing its countdown, village or timer candle.");
+            if (_snowfall.Scene is not { Visible: true, Moving: false })
+                throw new InvalidOperationException("Winter decorations should be still when animations are off.");
+            Snapshot(Path.Combine(folder, "winter-clock.png"));
+
+            _focumon = new FocumonStatus("Test", null, FocumonPhase.Focus, true, DateTime.UtcNow.AddMinutes(5), DateTime.UtcNow);
+            _settings.Focumon = true;
+            RefreshFocumonCandle();
+            if (!_focumonCandle.IsVisible) throw new InvalidOperationException("The Focumon timer is missing its candle.");
+            SetClockView(false, animate: false);
+
+            _selfTestWinterNow = new DateTime(2027, 1, 1, 0, 0, 3);
+            ApplyState(animate: false);
+            if (!_snowfall.Scene.Sparkle || _snowfall.Scene.Flakes != 0)
+                throw new InvalidOperationException("The new year should start with a sparkle.");
+
+            _selfTestWinterNow = new DateTime(2026, 12, 24, 18, 0, 0);
+            _settings.WinterSleighSeen = null;
+            ApplyState(animate: false);
+            if (_sleighUntil == null || _settings.WinterSleighSeen != new DateOnly(2026, 12, 24))
+                throw new InvalidOperationException("The Christmas Eve sleigh didn't run.");
+            _hovered = false;
+            ApplyState(animate: false);
+            _hovered = true;
+            ApplyState(animate: false);
+            if (_sleighUntil != null) throw new InvalidOperationException("The Christmas Eve sleigh ran twice.");
+
+            ShowTask("\uE724", ShareBlue, "Sending test file", "50%", 0.5, null, null, beamTransfer: true);
+            if (!ReferenceEquals(_taskProgress.Fill, Holm.App.Controls.WinterArt.Ribbon))
+                throw new InvalidOperationException("The Beam transfer is missing its ribbon.");
+            HideTask();
+            await CheckWinterSettingsAsync(folder);
+        }
+        finally
+        {
+            if (_settingsWindow?.Page == "winter") _settingsWindow.Close();
+            _selfTestWinterNow = null;
+            _settings.WinterSidebarHat = winterHat;
+            _settings.WinterFeatures = features;
+            _settings.WinterSleighSeen = sleighSeen;
+            _settings.ShowVerity = verity;
+            _settings.VerityInClosedNotch = closedVerity;
+            _timer = timer;
+            _focumon = focumon;
+            _settings.Focumon = focumonEnabled;
+            ShowTimer();
+            _settings.MediaControls = mediaEnabled;
+            _settings.Animations = animationsEnabled;
+            _info = previousMedia;
+            _hovered = expanded;
+            _media.Changed += OnMediaChanged;
+            RefreshMediaUi();
+            ApplyState(animate: false);
+        }
+    }
+
+    async Task CheckWinterSettingsAsync(string folder)
+    {
+        ShowHub("winter");
+        await Task.Delay(400);
+        var hub = _settingsWindow ?? throw new InvalidOperationException("Winter settings didn't open.");
+        var controls = hub.GetVisualDescendants().OfType<Control>().Where(c => c.IsEffectivelyVisible).ToArray();
+        var hat = controls.OfType<Holm.App.Controls.SantaHat>().Single();
+        var backdrop = controls.OfType<Holm.App.Controls.Snowfall>().Single();
+        var snowflake = controls.OfType<Avalonia.Controls.Shapes.Path>()
+            .SingleOrDefault(c => ReferenceEquals(c.Data, Holm.App.Controls.WinterArt.Snowflake));
+        var switches = controls.OfType<ToggleSwitch>().ToArray();
+        var apply = controls.OfType<Button>().Single(b => Equals(b.Content, L10n.T("Apply")));
+        if (switches.Length != Enum.GetValues<WinterFeature>().Length || switches.Any(s => !s.IsOn)
+            || controls.OfType<ComboBox>().Any() || snowflake == null || !hat.IsEffectivelyVisible)
+            throw new InvalidOperationException("Winter should show a sidebar snowflake, a Santa hat and individual switches.");
+        if (hat.HorizontalAlignment != Avalonia.Layout.HorizontalAlignment.Left || hat.Width != 38
+            || hat.RenderTransform is not Avalonia.Media.ScaleTransform { ScaleX: -1, ScaleY: 1 })
+            throw new InvalidOperationException("The larger Santa hat should face left over the existing sidebar logo.");
+        if (backdrop.IsHitTestVisible || backdrop.Scene is not { Flakes: > 0, SnowTrim: true, Lights: true, Moving: false })
+            throw new InvalidOperationException("Settings should show the shared snow, bulbs and trim, including in reduced motion.");
+
+        hub.Navigate("general");
+        await Task.Delay(150); // let the new page join the visual tree
+        hub.UpdateLayout();
+        var animations = hub.GetVisualDescendants().OfType<ToggleSwitch>()
+            .Single(s => s.IsEffectivelyVisible && AutomationProperties.GetName(s) == L10n.T("Animations"));
+        animations.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (!backdrop.IsEffectivelyVisible || !backdrop.Scene.Moving)
+            throw new InvalidOperationException("The shared effects should animate on other Settings pages when animations are enabled.");
+        hub.Navigate("winter");
+        await Task.Delay(150);
+        hub.UpdateLayout();
+
+        using var picture = new RenderTargetBitmap(new PixelSize((int)hub.Bounds.Width, (int)hub.Bounds.Height));
+        picture.Render(hub);
+        picture.Save(Path.Combine(folder, "winter-settings.png"), new PngBitmapEncoderOptions());
+
+        var snow = switches.Single(s => AutomationProperties.GetName(s) == L10n.T("Falling snow"));
+        snow.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        switches.Single(s => AutomationProperties.GetName(s) == L10n.T("Santa hat"))
+            .RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (_settings.WinterFeatures.HasFlag(WinterFeature.Snowfall) || _settings.WinterSidebarHat || hat.IsEffectivelyVisible
+            || backdrop.Scene is not { Flakes: 0, SnowTrim: true, Lights: true, Moving: false })
+            throw new InvalidOperationException("The falling snow, trim, bulbs and sidebar hat switches should work independently.");
+        if (!_verityLane.Face.WearsSantaHat)
+            throw new InvalidOperationException("The sidebar hat switch must leave Verity's Santa hat on.");
+
+        switches.Single(s => AutomationProperties.GetName(s) == L10n.T("Verity's Santa hat"))
+            .RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        if (_settings.WinterFeatures.HasFlag(WinterFeature.VerityHat) || _verityIdle.WearsSantaHat
+            || _verityCompact.WearsSantaHat || _verityLane.Face.WearsSantaHat)
+            throw new InvalidOperationException("Verity's Santa hat switch should turn off the hat in every notch view.");
+
+        var lights = switches.Single(s => AutomationProperties.GetName(s) == L10n.T("Warm string lights"));
+        lights.RaiseEvent(new KeyEventArgs { RoutedEvent = InputElement.KeyDownEvent, Key = Key.Space });
+        apply.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        var trimOnly = backdrop.Scene;
+        if (trimOnly is not { Flakes: 0, SnowTrim: true, Lights: false })
+            throw new InvalidOperationException("Turning off the light bulbs should leave the snow trim.");
+
+        hub.Close();
+        if (backdrop.Scene.Visible) throw new InvalidOperationException("Closing Settings should stop its decorative scene.");
+        _hovered = true;
+        ApplyState(animate: false);
+        if (!_winterVillage.IsVisible || _snowfall?.Scene != trimOnly)
+            throw new InvalidOperationException("The expanded notch should pick up the same changes made in Settings.");
     }
 
     void CheckWeatherLocationWhilePlaying()

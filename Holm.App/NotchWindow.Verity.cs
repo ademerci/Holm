@@ -106,6 +106,7 @@ public sealed partial class NotchWindow
     {
         _pettedAt = DateTime.Now;
         _verityLane.Face.Pet();
+        _verityLane.TossSnowball();
         _verityCalm.Stop();
         _verityCalm.Start();
         ShowVerity();
@@ -148,7 +149,9 @@ public sealed partial class NotchWindow
             face.Mood = mood;
             face.Animate = _settings.Animations;
             face.Sleepy = Verity.Sleepy(now);
+            face.WearsSantaHat = _shownWinter.HasFlag(WinterFeature.VerityHat);
         }
+        _verityLane.DressForWinter(home && _shownWinter.HasFlag(WinterFeature.PawPrints), home && _shownWinter.HasFlag(WinterFeature.Snowball));
         _verityLane.Mood = mood;
         _verityLane.Animate = _settings.Animations;
         bool closed = VerityClosed;

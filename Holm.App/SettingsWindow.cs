@@ -27,7 +27,8 @@ sealed record SettingsSwitch(string Header, string Glyph, string? Help, Func<boo
 }
 
 /// <summary>A page of switches.</summary>
-sealed record SettingsGroup(string Key, string Title, string Glyph, Color Color, string Subtitle, IReadOnlyList<SettingsSwitch> Switches);
+sealed record SettingsGroup(string Key, string Title, string Glyph, Color Color, string Subtitle, IReadOnlyList<SettingsSwitch> Switches,
+                            Geometry? SidebarIcon = null);
 
 /// <summary>
 /// The Holm window's settings, as in the WPF app (WinNotch/SettingsWindow.cs): a sidebar with one page per group,
@@ -55,7 +56,27 @@ sealed partial class SettingsWindow : Window
         OnAccent = HubTheme.OnAccent;
 
     readonly List<(SettingsSwitch Setting, ToggleSwitch Toggle)> _rows = new();
-    readonly Dictionary<string, (Border Item, TextBlock Glyph, Border Badge, TextBlock BadgeText)> _navItems = new();
+    readonly SantaHat _brandHat = new()
+    {
+        Width = 38, Height = 25, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
+        Margin = new Thickness(-8, -15, 0, 0), RenderTransform = new ScaleTransform(-1, 1),
+        RenderTransformOrigin = RelativePoint.Center, IsHitTestVisible = false, IsVisible = false,
+    };
+
+    readonly Snowfall _winterEffects;
+    WinterScene _winterScene;
+
+    internal void SetWinterAppearance(WinterScene scene, bool showHat)
+    {
+        _brandHat.IsVisible = showHat;
+        _winterScene = scene;
+        RefreshWinterEffects();
+    }
+
+    void RefreshWinterEffects()
+        => _winterEffects.SetScene(IsVisible && WindowState != WindowState.Minimized ? _winterScene : default);
+
+    readonly Dictionary<string, (Border Item, Control Icon, Border Badge, TextBlock BadgeText)> _navItems = new();
     readonly IReadOnlyList<HubPage> _social, _extra, _tools;
     HubView? _shownView;
     Control _footer = null!;
@@ -117,12 +138,15 @@ sealed partial class SettingsWindow : Window
         var nav = new StackPanel();
         var sidebar = new DockPanel { Margin = new Thickness(14, 16, 10, 16) };
         var brand = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 4, 0, 18), Background = Brushes.Transparent };
-        brand.Children.Add(new Border
+        var brandIcon = new Grid();
+        brandIcon.Children.Add(new Border
         {
             Width = 30, Height = 30, CornerRadius = new CornerRadius(HubTheme.Round(8)), Background = Look.NotchFill(),
             BorderBrush = Edge, BorderThickness = new Thickness(1),
             Child = new Border { Width = 16, Height = 6, CornerRadius = new CornerRadius(3), Background = Look.Ink, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 0, 0) },
         });
+        brandIcon.Children.Add(_brandHat);
+        brand.Children.Add(brandIcon);
         var brandText = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
         brandText.Children.Add(new TextBlock { Text = "Holm", FontSize = 16, FontWeight = FontWeight.SemiBold });
         brandText.Children.Add(new TextBlock { Text = versionLabel, FontSize = 11, Foreground = Dim });
@@ -194,7 +218,7 @@ sealed partial class SettingsWindow : Window
         foreach (var group in groups)
         {
             _titles[group.Key] = (group.Title, group.Subtitle);
-            nav.Children.Add(NavItem(group.Key, group.Glyph, group.Title));
+            nav.Children.Add(NavItem(group.Key, group.Glyph, group.Title, group.SidebarIcon));
             _pages[group.Key] = GroupPage(group);
         }
         foreach (var page in _extra.Where(p => !p.Top)) AddExtra(page);
@@ -213,20 +237,20 @@ sealed partial class SettingsWindow : Window
             // On Windows the DPI notification arrives before the native window is resized.
             ScalingChanged += (_, _) => Dispatcher.UIThread.Post(RoundWindow);
         }
-        var sideContent = new Grid();
-        if (Look.Aero) sideContent.Children.Add(new AeroScenery(sidebar: true));
-        DesignDetail.AddTo(sideContent, design);
-        if (DotTextBlock.Enabled) sideContent.Children.Add(new Avalonia.Controls.Shapes.Rectangle { Fill = DotMatrix.Grid(design.Ink, 0x14), IsHitTestVisible = false });
-        sideContent.Children.Add(sidebar);
-        if (Look.Prism) sideContent.Children.Add(new PrismGlass(design.Corners) { IsHitTestVisible = false });
+        var sideBackdrop = new Grid { IsHitTestVisible = false };
+        if (Look.Aero) sideBackdrop.Children.Add(new AeroScenery(sidebar: true));
+        DesignDetail.AddTo(sideBackdrop, design);
+        if (DotTextBlock.Enabled) sideBackdrop.Children.Add(new Avalonia.Controls.Shapes.Rectangle { Fill = DotMatrix.Grid(design.Ink, 0x14), IsHitTestVisible = false });
         var sideBorder = new Border
         {
             Background = Look.Prism ? PrismGlass.FloatingSurface(design.Sidebar, design.Ink) : Sidebar,
             CornerRadius = Look.Prism ? new CornerRadius(design.Corners) : new CornerRadius(corners, 0, 0, corners),
             Margin = Look.Prism ? new Thickness(prismSidebarInset, prismSidebarInset, 0, prismSidebarInset) : default,
             BoxShadow = Look.Prism ? new BoxShadows(new BoxShadow { OffsetY = 4, Blur = 15, Color = Color.FromArgb(0x55, 0, 0, 0) }) : default,
-            ClipToBounds = Look.Aero, Child = sideContent,
+            ClipToBounds = Look.Aero, Child = sideBackdrop,
         };
+        var sideContent = new Grid { Margin = sideBorder.Margin, ClipToBounds = Look.Aero, Children = { sidebar } };
+        if (Look.Prism) sideContent.Children.Add(new PrismGlass(design.Corners) { IsHitTestVisible = false });
 
         // ── content ──
         var content = new DockPanel { Margin = new Thickness(28, 18, 22, 20) };
@@ -268,6 +292,11 @@ sealed partial class SettingsWindow : Window
 
         var columns = new Grid { ColumnDefinitions = new ColumnDefinitions("232,*") };
         columns.Children.Add(sideBorder);
+        _winterEffects = new Snowfall { CornerRadius = corners, LightInset = 70 };
+        Closed += (_, _) => _winterEffects.SetScene(default);
+        Grid.SetColumnSpan(_winterEffects, 2);
+        columns.Children.Add(_winterEffects);
+        columns.Children.Add(sideContent);
         Grid.SetColumn(content, 1);
         columns.Children.Add(content);
 
@@ -292,6 +321,10 @@ sealed partial class SettingsWindow : Window
         layers.Children.Add(_surface);
         layers.Children.Add(_dialog);
         Content = layers;
+        PropertyChanged += (_, change) =>
+        {
+            if (change.Property == WindowStateProperty || change.Property == IsVisibleProperty) RefreshWinterEffects();
+        };
 
         InitJellyMotion(platform);
         Navigate(start != null && _titles.ContainsKey(start) ? start : _social.Count > 0 ? _social[0].Key : groups[0].Key);
@@ -341,7 +374,9 @@ sealed partial class SettingsWindow : Window
         {
             bool on = k == key;
             item.Item.Background = on ? Selected : Brushes.Transparent;
-            item.Glyph.Foreground = on ? Accent : Dim;
+            var ink = on ? Accent : Dim;
+            if (item.Icon is TextBlock glyph) glyph.Foreground = ink;
+            if (item.Icon is Avalonia.Controls.Shapes.Path path) path.Stroke = ink;
         }
         RefreshBadges();
         WobbleSettings(0, 0.60);
@@ -404,10 +439,15 @@ sealed partial class SettingsWindow : Window
         foreach (string state in new[] { "PointerOver", "Pressed", "Disabled" }) _apply.Resources["ButtonForeground" + state] = _apply.Foreground;
     }
 
-    Border NavItem(string key, string glyph, string title)
+    Border NavItem(string key, string glyph, string title, Geometry? vector = null)
     {
         var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto") };
-        var icon = Glyph(glyph, 15, Dim);
+        Control icon = vector == null ? Glyph(glyph, 15, Dim) : new Avalonia.Controls.Shapes.Path
+        {
+            Data = vector, Width = 15, Height = 15, Stretch = Stretch.Uniform,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            Stroke = Dim, StrokeThickness = 1.15, StrokeLineCap = PenLineCap.Round, StrokeJoin = PenLineJoin.Round,
+        };
         grid.Children.Add(icon);
         var label = new TextBlock { Text = title, VerticalAlignment = VerticalAlignment.Center, FontSize = 13.5 };
         Grid.SetColumn(label, 1);
@@ -460,7 +500,8 @@ sealed partial class SettingsWindow : Window
 
     Control Row(SettingsSwitch setting, Color color, bool first, bool last)
     {
-        var toggle = new ToggleSwitch { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        var toggle = new ToggleSwitch { Focusable = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
+        Avalonia.Automation.AutomationProperties.SetName(toggle, setting.Header);
         toggle.Set(setting.Get(), animate: false);
         _rows.Add((setting, toggle));
 
@@ -504,7 +545,14 @@ sealed partial class SettingsWindow : Window
 
         row.PointerEntered += (_, _) => hover.Background = Hover;
         row.PointerExited += (_, _) => hover.Background = null;
-        row.PointerReleased += (_, e) => { if (e.Handled) return; toggle.Set(!toggle.IsOn, _animations()); RefreshApplyState(); };
+        void Flip() { toggle.Set(!toggle.IsOn, _animations()); RefreshApplyState(); }
+        row.PointerReleased += (_, e) => { if (!e.Handled) Flip(); };
+        toggle.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Space or Key.Enter)) return;
+            Flip();
+            e.Handled = true;
+        };
         return row;
     }
 

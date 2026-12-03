@@ -227,7 +227,7 @@ public sealed partial class NotchWindow
             BorderBrush = chosen ? Look.Accent : Look.Brush(design.WindowEdgeColor), BorderThickness = new Thickness(chosen ? 2.5 : 1),
             Cursor = new Cursor(StandardCursorType.Hand), Child = face,
         };
-        ToolTip.SetTip(tile, design.Description);
+        ToolTip.SetTip(tile, L10n.T(design.Description));
         return tile;
     }
 

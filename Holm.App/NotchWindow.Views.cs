@@ -186,9 +186,9 @@ public sealed partial class NotchWindow
             _islandContent.Children.Add(view);
         }
 
-        _live.Tick += (_, _) => { UpdateLive(); UpdateBigClock(); };
+        _live.Tick += (_, _) => { UpdateLive(); UpdateBigClock(); UpdateWinter(); };
         // ReadPower: a safety net for a missed battery event (Linux without UPower, a skipped Windows notification).
-        _minute.Tick += (_, _) => { UpdateClock(); ShowIdleStatus(); ShowVerity(); ReadPower(); ScheduleMinute(); };
+        _minute.Tick += (_, _) => { UpdateClock(); UpdateWinter(); ShowIdleStatus(); ShowVerity(); ReadPower(); ScheduleMinute(); };
     }
 
     void BuildExpanded()
@@ -255,6 +255,8 @@ public sealed partial class NotchWindow
         _clockPanel.Children.Add(clockHeader);
         BuildWeather(clockHeader);
         BuildSky(clockStack);
+        clockStack.Children.Add(_winterCountdown);
+        clockStack.Children.Add(_winterVillage);
         BuildClockView(clockStack);
 
         // The sections of home; the rows of the others join them later (the constructor), and ApplyHomeLayout puts
@@ -300,7 +302,7 @@ public sealed partial class NotchWindow
 
     void UpdateClock()
     {
-        var now = DateTime.Now;
+        var now = WinterNow;
         string time = now.ToString("HH:mm");
         bool turnedOver = _clockBig.Text != null && _clockBig.Text != time && _state == NotchState.Expanded && !_shapeAnimating;
         _idleClock.Text = time;
@@ -352,11 +354,7 @@ public sealed partial class NotchWindow
         RefreshMediaWeather();
         if (info == null) { UpdateClock(); return; }
 
-        // Designs with the cover's colours take the cover's colour for the progress, the volume and the equalizer; the others their accent.
-        var accent = Look.Current.Wash ? new SolidColorBrush(info.Accent).ToImmutable() : Look.Accent;
-        foreach (var bar in _bars) bar.Fill = accent;
-        _progress.Fill = accent;
-        if (!Look.Current.Wash) _volSlider.Fill = accent;
+        RefreshMediaColors(info);
 
         _titleText.Text = info.Title;
         _artistText.Text = info.Artist;
@@ -370,8 +368,6 @@ public sealed partial class NotchWindow
         _shuffleBtn.IsHitTestVisible = _shuffleBtn.Opacity > 0;
         _repeatBtn.Opacity = info is { CanRepeat: true, Repeat: not null } ? 1 : 0;
         _repeatBtn.IsHitTestVisible = _repeatBtn.Opacity > 0;
-        _shuffleIcon.Foreground = info.Shuffle == true ? accent : Faint;
-        _repeatIcon.Foreground = info.Repeat is 1 or 2 ? accent : Faint;
         _repeatIcon.Text = info.Repeat == 1 ? "" : ""; // repeat one / repeat all
 
         _playIcon.Data = info.IsPlaying ? PauseGeo : PlayGeo;
