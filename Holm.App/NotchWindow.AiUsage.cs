@@ -33,7 +33,16 @@ internal sealed class UsageRing
 
     /// <summary>Codenotch's default thresholds: watch from 50 %, critical from 70 %.</summary>
     public static IBrush ColorOf(double? percent) => percent >= 70 ? Critical : percent >= 50 ? Watch : Ample;
-    public static string NameOf(AiTool tool) => tool == AiTool.ClaudeCode ? "Claude" : "Codex";
+    public static string NameOf(AiTool tool) => tool switch
+    {
+        AiTool.ClaudeCode => "Claude",
+        AiTool.Codex => "Codex",
+        AiTool.GeminiCli => "Gemini CLI",
+        AiTool.Antigravity => "Antigravity",
+        AiTool.GitHubCopilot => "GitHub Copilot CLI",
+        AiTool.Pi => "Pi",
+        _ => tool.ToString(),
+    };
 
     public readonly Grid Root;
     public AiUsageSnapshot? Shown { get; private set; }
@@ -130,8 +139,9 @@ public sealed partial class NotchWindow
     const double AiRingSize = 18;
 
     IReadOnlyList<AiUsageSnapshot> _aiUsage = Array.Empty<AiUsageSnapshot>();
-    AiUsageReader? _aiClaude, _aiCodex;
+    AiUsageReader[]? _aiReaders;
     ClaudeLimits? _claudeLimits;
+    AntigravityLimits? _antigravityLimits;
     DispatcherTimer? _aiTimer;
     bool _aiReading, _aiRingHot;
     Grid? _aiWings;
@@ -139,7 +149,10 @@ public sealed partial class NotchWindow
     readonly Dictionary<Control, Thickness> _wingBase = new();
     internal (bool Left, bool Right) AiWingsShown { get; private set; }
 
-    readonly StackPanel _aiPage = new() { IsVisible = false };
+    readonly ScrollViewer _aiPage = new()
+    {
+        IsVisible = false, MaxHeight = 260, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+    };
     static readonly Geometry AiUsageDial = Geometry.Parse(
         "M2.3,10.9 A5.45,5.45 0 1 1 11.7,10.9 M7.8,7.8 L9.7,5.6 " +
         "M8.1,8.6 A1.1,1.1 0 1 1 5.9,8.6 A1.1,1.1 0 1 1 8.1,8.6 Z");
@@ -176,34 +189,53 @@ public sealed partial class NotchWindow
 
     async Task RefreshAiUsageAsync()
     {
-        if (_aiReading || !_settings.AiUsage || _aiTimer == null) return;
+        if (_aiReading || !_settings.AiUsage || _aiTimer == null || SelfTestFolder != null) return;
         _aiTimer.Interval = TimeSpan.FromMinutes(1);
         if (_hiddenForFullscreen) return; // nothing shows over a game: look again when it's over
         _aiReading = true;
         try
         {
             string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
-            string claudeDir = Environment.GetEnvironmentVariable("CLAUDE_CONFIG_DIR") is { Length: > 0 } c ? c : System.IO.Path.Combine(home, ".claude");
-            var claude = _aiClaude ??= new AiUsageReader(AiTool.ClaudeCode, claudeDir);
-            var codex = _aiCodex ??= new AiUsageReader(AiTool.Codex, Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } x ? x : System.IO.Path.Combine(home, ".codex"));
+            string claudeDir = AiDirectory("CLAUDE_CONFIG_DIR", home, ".claude");
+            string piHome = AiDirectory("PI_CODING_AGENT_DIR", home, ".pi", "agent");
+            var readers = _aiReaders ??= new[]
+            {
+                new AiUsageReader(AiTool.ClaudeCode, claudeDir),
+                new AiUsageReader(AiTool.Codex, AiDirectory("CODEX_HOME", home, ".codex")),
+                new AiUsageReader(AiTool.Antigravity, System.IO.Path.Combine(home, ".gemini")),
+                new AiUsageReader(AiTool.GeminiCli, System.IO.Path.Combine(AiDirectory("GEMINI_CLI_HOME", home), ".gemini")),
+                new AiUsageReader(AiTool.GitHubCopilot, AiDirectory("COPILOT_HOME", home, ".copilot")),
+                new AiUsageReader(AiTool.Pi, AiDirectory("PI_CODING_AGENT_SESSION_DIR", piHome, "sessions")),
+            };
             var limits = _claudeLimits ??= new ClaudeLimits(claudeDir);
+            var agy = _antigravityLimits ??= new AntigravityLimits(home, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
             var now = DateTime.UtcNow;
             var found = await Task.Run(async () =>
             {
-                await limits.RefreshAsync(now); // at most every five minutes; in between the last reading stays
-                return new[] { WithLiveLimits(claude.Read(now), limits, now), codex.Read(now) };
+                var refresh = Task.WhenAll(limits.RefreshAsync(now), agy.RefreshAsync(now));
+                var local = readers.Select(reader => reader.Read(now)).ToArray();
+                await refresh;
+                local[0] = WithLiveLimits(local[0], limits, now);
+                if (agy.Limits.Count > 0)
+                {
+                    var snapshot = local[2] ?? new AiUsageSnapshot(AiTool.Antigravity, null, "", null, 0, Array.Empty<AiSession>());
+                    local[2] = snapshot with { IsLimit = true, Limits = agy.Limits, ReportedAt = agy.FetchedAt, IsStale = agy.IsStale(now) };
+                }
+                return local;
             });
             if (!_settings.AiUsage) return;
             var usage = found.Where(u => u != null).Select(u => u!).ToList();
             ShowAiUsage(usage);
             // Numbers only: what the agents work on, and the sign-in, stay out of the log.
-            foreach (var u in usage) Diag.Log(string.Create(CultureInfo.InvariantCulture, $"AI usage: {u.Tool} {u.Percent:0} % ({(u.IsLimit ? "reported" : "estimate")}{(u.IsStale ? ", old" : "")}), {u.Active.Count} working"));
             if (limits.Problem != null) Diag.Log("AI usage: Claude limits: " + limits.Problem);
-            if (usage.Count == 0) _aiTimer.Interval = TimeSpan.FromMinutes(15); // neither tool here: look now and then
+            if (usage.Count == 0 && !_aiPage.IsVisible) _aiTimer.Interval = TimeSpan.FromMinutes(5);
         }
         catch (Exception ex) { Diag.Log("AI usage: " + ex.GetType().Name + ": " + ex.Message); }
         finally { _aiReading = false; }
     }
+
+    static string AiDirectory(string variable, string home, params string[] parts)
+        => Environment.GetEnvironmentVariable(variable) is { Length: > 0 } value ? value : System.IO.Path.Combine(parts.Prepend(home).ToArray());
 
     /// <summary>Claude's snapshot with the real limits in place of the log estimate, when there are any.</summary>
     internal static AiUsageSnapshot? WithLiveLimits(AiUsageSnapshot? logs, ClaudeLimits limits, DateTime nowUtc)
@@ -223,7 +255,7 @@ public sealed partial class NotchWindow
 
     internal void ShowAiUsage(IReadOnlyList<AiUsageSnapshot> usage)
     {
-        _aiUsage = usage.Where(u => u.Percent != null || u.Active.Count > 0).OrderBy(u => u.Tool).ToList();
+        _aiUsage = usage.Where(u => u.Percent != null || u.Active.Count > 0 || u.LocalUsage != null || u.Limits.Count > 0).OrderBy(u => u.Tool).ToList();
         if (_aiPage.IsVisible) FillAiPage();
         RefreshToolBar();
         ApplyState(animate: true);
@@ -330,47 +362,84 @@ public sealed partial class NotchWindow
 
     void FillAiPage()
     {
-        _aiPage.Children.Clear();
-        _aiPage.Children.Add(BuildAiPage(_aiUsage, DateTime.UtcNow));
+        var offset = _aiPage.Offset;
+        _aiPage.Content = BuildAiPage(_aiUsage, DateTime.UtcNow, OpenAiUsageLink);
+        if (offset.Y > 0) Dispatcher.UIThread.Post(() => _aiPage.Offset = offset, DispatcherPriority.Loaded);
     }
 
-    internal static Control BuildAiPage(IReadOnlyList<AiUsageSnapshot> usage, DateTime nowUtc)
+    void OpenAiUsageLink(string url)
     {
-        var page = new StackPanel();
-        page.Children.Add(new TextBlock { Text = L10n.T("AI usage"), FontSize = 11, Foreground = HubTheme.Dim, Margin = new Thickness(2, 0, 0, 8) });
+        try { _shell.Open(url); }
+        catch (Exception ex) { Diag.Log("AI usage link: " + ex.GetType().Name); }
+    }
+
+    internal static Control BuildAiPage(IReadOnlyList<AiUsageSnapshot> usage, DateTime nowUtc, Action<string>? openLink = null)
+    {
+        var page = new StackPanel { Spacing = 12, Margin = new Thickness(2, 0, 4, 0) };
+        page.Children.Add(new TextBlock { Text = L10n.T("AI usage"), FontSize = 11, Foreground = HubTheme.Dim });
+        var antigravity = usage.FirstOrDefault(u => u.Tool == AiTool.Antigravity);
+        if (antigravity != null) page.Children.Add(AiSection(antigravity, nowUtc));
         if (usage.Count == 0)
+            page.Children.Add(Note(L10n.T("Local AI activity appears here after you use a supported coding tool on this device.")));
+        foreach (var row in usage.Where(u => u.Tool != AiTool.Antigravity).Chunk(2))
         {
-            page.Children.Add(new TextBlock { Text = L10n.T("Claude Code and Codex show up here once you use them on this ") + (OperatingSystem.IsWindows() ? L10n.T("PC") : "computer"), FontSize = 12, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(2, 0, 2, 4) });
-            return page;
+            var columns = new UniformGrid { Columns = row.Length, ColumnSpacing = 16 };
+            foreach (var provider in row) columns.Children.Add(AiSection(provider, nowUtc));
+            page.Children.Add(columns);
         }
-        var columns = new UniformGrid { Columns = usage.Count, Rows = 1 };
-        for (int i = 0; i < usage.Count; i++)
+        if (openLink != null)
         {
-            var section = AiSection(usage[i], nowUtc);
-            section.Margin = new Thickness(i == 0 ? 2 : 10, 0, i == usage.Count - 1 ? 2 : 10, 0);
-            columns.Children.Add(section);
+            if (antigravity?.Limits.Count is null or 0)
+                page.Children.Add(AiUsageLink(L10n.T("Set up Antigravity CLI for live limits"), "https://antigravity.google/docs/cli/tutorial/", openLink));
+            page.Children.Add(AiUsageLink(L10n.T("GitHub Copilot account usage"), "https://github.com/settings/copilot", openLink));
+            page.Children.Add(AiUsageLink(L10n.T("Microsoft Copilot AI credits"), "https://account.microsoft.com/services/", openLink));
+            page.Children.Add(AiUsageLink(L10n.T("Gemini web activity"), "https://myactivity.google.com/product/gemini", openLink));
         }
-        page.Children.Add(columns);
         return page;
+    }
+
+    static Control AiUsageLink(string title, string url, Action<string> openLink)
+    {
+        var button = NotchButton.Row(new TextBlock { Text = title, FontSize = 11, TextWrapping = TextWrapping.Wrap });
+        Avalonia.Automation.AutomationProperties.SetName(button, title);
+        button.Click += () => openLink(url);
+        return button;
     }
 
     static Control AiSection(AiUsageSnapshot usage, DateTime nowUtc)
     {
         var section = new StackPanel();
-        var ring = new UsageRing(34);
-        ring.Update(usage, false);
-        var number = new TextBlock { FontSize = 22, FontWeight = FontWeight.Light, Foreground = usage.IsStale ? HubTheme.Dim : Look.Ink };
-        number.Text = usage.Percent is { } p ? p.ToString("0", CultureInfo.InvariantCulture) + "%" : "–";
-        var words = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = UsageRing.NameOf(usage.Tool), FontSize = 12, FontWeight = FontWeight.SemiBold });
-        words.Children.Add(number);
-        var head = new StackPanel { Orientation = Orientation.Horizontal };
-        head.Children.Add(ring.Root);
-        head.Children.Add(words);
-        section.Children.Add(head);
+        var title = new TextBlock { Text = UsageRing.NameOf(usage.Tool), FontSize = 12, FontWeight = FontWeight.SemiBold };
+        if (usage.Tool is AiTool.ClaudeCode or AiTool.Codex)
+        {
+            var ring = new UsageRing(34);
+            ring.Update(usage, false);
+            var number = new TextBlock { FontSize = 22, FontWeight = FontWeight.Light, Foreground = usage.IsStale ? HubTheme.Dim : Look.Ink };
+            number.Text = usage.Percent is { } p ? p.ToString("0", CultureInfo.InvariantCulture) + "%" : "–";
+            var words = new StackPanel { Margin = new Thickness(10, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center, Children = { title, number } };
+            section.Children.Add(new StackPanel { Orientation = Orientation.Horizontal, Children = { ring.Root, words } });
+        }
+        else section.Children.Add(title);
 
-        if (usage.IsLimit && usage.Limits.Count > 0)
-            foreach (var limit in usage.Limits.Take(3)) section.Children.Add(LimitBar(Capital(limit.Name), limit.UsedPercent, limit.ResetsAt, nowUtc));
+        if (usage.Tool == AiTool.Antigravity && usage.Limits.Count > 0)
+        {
+            foreach (var row in usage.Limits.GroupBy(limit => limit.Group).Chunk(2))
+            {
+                var groups = new UniformGrid { Columns = row.Length, ColumnSpacing = 16 };
+                foreach (var group in row)
+                {
+                    var column = new StackPanel();
+                    if (group.Key != null) column.Children.Add(Note(L10n.T(group.Key)));
+                    foreach (var limit in group.OrderByDescending(limit => limit.WindowMinutes))
+                        column.Children.Add(LimitBar(L10n.T(Capital(limit.Name)), limit.UsedPercent, limit.ResetsAt, nowUtc,
+                            showRemaining: true, disabled: limit.IsDisabled));
+                    groups.Children.Add(column);
+                }
+                section.Children.Add(groups);
+            }
+        }
+        else if (usage.IsLimit && usage.Limits.Count > 0)
+            foreach (var limit in usage.Limits) section.Children.Add(LimitBar(L10n.T(Capital(limit.Name)), limit.UsedPercent, limit.ResetsAt, nowUtc));
         else if (usage.Percent is { } estimate)
         {
             section.Children.Add(LimitBar(L10n.T("Estimate · 5 hours"), estimate, usage.ResetsAt, nowUtc));
@@ -378,6 +447,14 @@ public sealed partial class NotchWindow
         }
         if (usage.IsStale)
             section.Children.Add(Note(L10n.T("Last reported ") + (usage.ReportedAt is { } at ? LimitReset(at) : "earlier") + " · may be outdated"));
+
+        if (usage.LocalUsage is { } local)
+        {
+            section.Children.Add(Note(L10n.T("This device · Last 24 hours")));
+            if (local.Tokens > 0) section.Children.Add(Note(L10n.Format("{0:N0} recorded tokens", local.Tokens)));
+            if (local.Prompts > 0) section.Children.Add(Note(L10n.Format("Prompts: {0:N0}", local.Prompts)));
+            section.Children.Add(Note(L10n.Format("Sessions: {0:N0}", local.Sessions)));
+        }
 
         foreach (var session in usage.Active.Take(2))
         {
@@ -392,7 +469,7 @@ public sealed partial class NotchWindow
         return section;
     }
 
-    static Control LimitBar(string label, double percent, DateTime? resets, DateTime nowUtc)
+    static Control LimitBar(string label, double percent, DateTime? resets, DateTime nowUtc, bool showRemaining = false, bool disabled = false)
     {
         percent = Math.Clamp(percent, 0, 100);
         var top = new DockPanel { LastChildFill = true };
@@ -408,7 +485,9 @@ public sealed partial class NotchWindow
         bar.Children.Add(new Border { CornerRadius = new CornerRadius(2), Background = new SolidColorBrush(Color.FromRgb(0x2D, 0x2D, 0x2D)) });
         bar.Children.Add(fill);
         bar.SizeChanged += (_, e) => fill.Width = percent <= 0 ? 0 : Math.Max(4, e.NewSize.Width * percent / 100);
-        var used = new TextBlock { Text = percent.ToString("0", CultureInfo.InvariantCulture) + "% used", FontSize = 10.5, Foreground = HubTheme.Dim, Margin = new Thickness(0, 2, 0, 0) };
+        string amount = showRemaining ? L10n.Format("{0:0}% left", 100 - percent) : L10n.Format("{0:0}% used", percent);
+        if (disabled) amount += " · " + L10n.T("Paused");
+        var used = new TextBlock { Text = amount, FontSize = 10.5, Foreground = HubTheme.Dim, Margin = new Thickness(0, 2, 0, 0) };
         var stack = new StackPanel { Margin = new Thickness(0, 9, 0, 0) };
         stack.Children.Add(top);
         stack.Children.Add(bar);

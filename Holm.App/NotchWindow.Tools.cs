@@ -299,7 +299,11 @@ public sealed partial class NotchWindow
         else if (tool == Tool.Search) ShowSearchPage();
         else if (tool == Tool.Clipboard) ShowClipboardPage();
         else if (tool == Tool.Mixer) ShowMixerPage();
-        else if (tool == Tool.Ai) FillAiPage();
+        else if (tool == Tool.Ai)
+        {
+            FillAiPage();
+            _ = RefreshAiUsageAsync();
+        }
         if (changed && _hovered && _state == NotchState.Expanded)
         {
             if (activePage != null) AnimateToolSwitch(activePage);
@@ -319,12 +323,12 @@ public sealed partial class NotchWindow
         _beamToolBtn.IsVisible = _settings.Beam && !_home.IsToolHidden(HomeLayout.Beam);
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
         _mixerToolBtn.IsVisible = _settings.AppVolume && !_home.IsToolHidden(HomeLayout.Mixer);
-        _aiToolBtn.IsVisible = _settings.AiUsage && _aiUsage.Count > 0 && !_home.IsToolHidden(HomeLayout.Ai);
+        _aiToolBtn.IsVisible = _settings.AiUsage && !_home.IsToolHidden(HomeLayout.Ai);
         _settingsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Settings);
         foreach (var (_, button, which) in ToolPages())
         {
             // Usage can also be opened from a ring while its toolbar shortcut is hidden.
-            if (!button.IsVisible && which == _tool && (which != Tool.Ai || !_settings.AiUsage || _aiUsage.Count == 0))
+            if (!button.IsVisible && which == _tool && (which != Tool.Ai || !_settings.AiUsage))
                 ShowTool(Tool.None);
         }
         _toolBar.IsVisible = _toolBar.Children.Any(button => button.IsVisible);

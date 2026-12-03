@@ -37,7 +37,7 @@ public sealed partial class NotchWindow
         }),
         Switch(L10n.T("Show Focumon"), "\uE7FC", L10n.T("Requires the Focumon browser extension."),
             s => s.Focumon, SetFocumon),
-        Switch(L10n.T("AI usage"), "", L10n.T("Claude and Codex limits and sessions."), s => s.AiUsage, on =>
+        Switch(L10n.T("AI usage"), "", L10n.T("Limits and recent activity for supported AI tools."), s => s.AiUsage, on =>
         {
             _settings.AiUsage = on;
             _settings.Save();
