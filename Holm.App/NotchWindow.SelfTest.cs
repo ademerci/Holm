@@ -478,10 +478,10 @@ public sealed partial class NotchWindow
             FreezeForPicture();
             Snapshot(Path.Combine(folder, "ai-usage-scrolled.png"));
 
-            ShowAiUsage(new[] { antigravity with { IsLimit = false, Limits = Array.Empty<AiUsageLimit>() } });
             _aiPage.Offset = default;
-            UpdateLayout();
-            var localOnlyLabels = _aiPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
+            ShowAiUsage(new[] { antigravity with { IsLimit = false, Limits = Array.Empty<AiUsageLimit>() } });
+            var localOnlyPage = (Control)_aiPage.Content!;
+            var localOnlyLabels = localOnlyPage.GetVisualDescendants().OfType<TextBlock>().Select(text => text.Text).ToArray();
             if (!localOnlyLabels.Contains(L10n.T("Live limits unavailable")) || localOnlyLabels.Contains(L10n.T("5-hour limit")))
                 throw new InvalidOperationException("AI usage must explain unavailable live limits without drawing quota bars from token counts.");
         }
