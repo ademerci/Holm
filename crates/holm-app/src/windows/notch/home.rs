@@ -46,6 +46,9 @@ pub enum HomeEvent {
     ToggleBigClock(bool),
     SaveSettings,
     OpenWeatherPlacePrompt,
+    ChooseWeatherPlace,
+    FocusWeatherInput(NodeId),
+    SubmitWeatherPlace(String),
     ToggleAudioMute,
     SetVolume(f32),
     SelectOutput(String),
@@ -250,6 +253,7 @@ fn transform_segment(
 /// All retained `NodeId`s and substate for Home, Idle, Focumon, Sky, Weather, Devices, Output, Shelf, and BigClock.
 pub struct HomeController {
     pub home_layout: HomeLayout,
+    applied_layout: Option<HomeLayout>,
     pub sky_fade: SkyFadeController,
     pub sky_shown: Option<SkyLook>,
 
@@ -282,6 +286,7 @@ pub struct HomeController {
     pub expanded_volume_view: NodeId,
     pub exp_vol_icon: NodeId,
     pub exp_vol_slider: MiniSlider,
+    pub exp_vol_slider_node: NodeId,
     pub exp_vol_text: NodeId,
 
     pub tool_row: NodeId,
@@ -308,6 +313,9 @@ pub struct HomeController {
     pub weather_desc: NodeId,
     pub weather_place: NodeId,
     pub weather_add_btn: NodeId,
+    pub weather_setup: NodeId,
+    pub weather_input: NodeId,
+    pub weather_hint: NodeId,
 
     pub today_section: NodeId,
     pub today_cards: NodeId,
@@ -759,8 +767,8 @@ impl HomeController {
                     width: length(480.0),
                     height: auto(),
                 },
+                flex_shrink: 0.0,
                 align_self: Some(AlignSelf::CENTER),
-                justify_self: Some(AlignSelf::CENTER),
                 margin: taffy::Rect {
                     left: length(0.0),
                     top: length(14.0),
@@ -821,7 +829,7 @@ impl HomeController {
                     bottom: length(0.0),
                 },
                 align_self: Some(AlignSelf::CENTER),
-                display: Display::None,
+                display: Display::Grid,
                 grid_template_columns: vec![auto(), fr(1.0), length(40.0)],
                 align_items: AlignItems::CENTER,
                 ..Default::default()
@@ -833,6 +841,7 @@ impl HomeController {
                 shadow: None,
             },
         );
+        scene.set_visible(expanded_volume_view, false);
         if let Some(n) = scene.nodes.get_mut(expanded_volume_view) {
             n.hit_test_visible = false;
         }
@@ -846,7 +855,7 @@ impl HomeController {
             },
         );
         let exp_vol_slider = MiniSlider::new(look).with_interactive(false);
-        let _exp_vol_slider_node = exp_vol_slider.attach_to_scene(
+        let exp_vol_slider_node = exp_vol_slider.attach_to_scene(
             scene,
             expanded_volume_view,
             Style {
@@ -909,6 +918,7 @@ impl HomeController {
         let tool_row_top = scene.add_node(
             tool_row,
             Style {
+                position: Position::Relative,
                 display: Display::Grid,
                 grid_template_columns: vec![auto(), fr(1.0), auto()],
                 align_items: AlignItems::CENTER,
@@ -1344,8 +1354,19 @@ impl HomeController {
             weather_add_ctrl.set_on_click(Some(Arc::new(move || {
                 pe.lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .push(HomeEvent::OpenWeatherPlacePrompt);
+                    .push(HomeEvent::ChooseWeatherPlace);
             })));
+        }
+        {
+            let pe = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(weather_box) {
+                n.cursor = holm_ui::CursorKind::Pointer;
+                n.handlers.on_click = Some(Arc::new(move |_, _| {
+                    pe.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::ChooseWeatherPlace);
+                }));
+            }
         }
         let weather_add_btn = scene.add_node(
             weather_right,
@@ -1356,6 +1377,119 @@ impl HomeController {
             NodeKind::Custom(Box::new(weather_add_ctrl.clone())),
         );
         wire_notch_button(scene, weather_add_btn, &weather_add_ctrl);
+
+        let weather_setup = scene.add_node(
+            clock_panel,
+            Style {
+                flex_direction: FlexDirection::Column,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(10.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        scene.set_visible(weather_setup, false);
+        let weather_input_box = scene.add_node(
+            weather_setup,
+            Style {
+                size: Size {
+                    width: percent(1.0),
+                    height: length(30.0),
+                },
+                padding: taffy::Rect {
+                    left: length(10.0),
+                    top: length(5.0),
+                    right: length(10.0),
+                    bottom: length(5.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.ink_a(0x16))),
+                border: Some(holm_ui::BorderStyle {
+                    brush: Brush::Solid(look.ink_a(0x28)),
+                    width: 1.0,
+                }),
+                radii: [8.0; 4],
+                shadow: None,
+            },
+        );
+        let weather_input = scene.add_node(
+            weather_input_box,
+            Style {
+                size: Size {
+                    width: percent(1.0),
+                    height: length(20.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::TextInput(holm_ui::TextInputState {
+                placeholder: "Your city, for the weather".to_string(),
+                multiline: false,
+                submit_on_enter: true,
+                max_length: Some(80),
+                style: TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 12.5,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+                caret_color: Some(look.accent),
+                ..Default::default()
+            }),
+        );
+        {
+            let pe_focus = Arc::clone(&pending_events);
+            let pe_sub = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(weather_input) {
+                n.handlers.on_pointer_down = Some(Arc::new(move |_, _| {
+                    pe_focus
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::FocusWeatherInput(weather_input));
+                }));
+                n.handlers.on_submit = Some(Arc::new(move |_, txt| {
+                    pe_sub
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::SubmitWeatherPlace(txt.to_string()));
+                }));
+            }
+        }
+        let weather_hint = scene.add_node(
+            weather_setup,
+            Style {
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(5.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "Type a city and press Enter",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: look.faint_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
 
         // Section 3: today_section (`NotchWindow.Today.cs`)
         let today_section = scene.add_node(
@@ -2202,6 +2336,7 @@ impl HomeController {
 
         Self {
             home_layout: HomeLayout::read(settings),
+            applied_layout: None,
             sky_fade: SkyFadeController::new(),
             sky_shown: None,
             idle_view,
@@ -2228,6 +2363,7 @@ impl HomeController {
             expanded_volume_view,
             exp_vol_icon,
             exp_vol_slider,
+            exp_vol_slider_node,
             exp_vol_text,
             tool_row,
             tool_row_top,
@@ -2252,6 +2388,9 @@ impl HomeController {
             weather_desc,
             weather_place,
             weather_add_btn,
+            weather_setup,
+            weather_input,
+            weather_hint,
             today_section,
             today_cards,
             today_reminder_btn,
@@ -2392,10 +2531,13 @@ impl HomeController {
         player_texts_node: NodeId,
         big_art_node: NodeId,
     ) {
-        self.home_layout = HomeLayout::read(settings);
+        let next_layout = HomeLayout::read(settings);
+        let layout_changed = self.applied_layout.as_ref() != Some(&next_layout);
+        self.home_layout = next_layout.clone();
         self.arrange_home(scene);
         self.swap_sides(scene, look, media_panel_node, player_texts_node, big_art_node);
-        self.show_home_sections(scene, active_tool);
+        self.show_home_sections_internal(scene, active_tool, layout_changed);
+        self.applied_layout = Some(next_layout);
         self.space_home(scene, look);
     }
 
@@ -2419,6 +2561,15 @@ impl HomeController {
     }
 
     pub fn show_home_sections(&self, scene: &mut Scene, active_tool: ActiveTool) {
+        self.show_home_sections_internal(scene, active_tool, true);
+    }
+
+    fn show_home_sections_internal(
+        &self,
+        scene: &mut Scene,
+        active_tool: ActiveTool,
+        apply_status_vis: bool,
+    ) {
         let home = active_tool == ActiveTool::None;
         let clock_visible = scene
             .nodes
@@ -2439,10 +2590,12 @@ impl HomeController {
         );
         scene.set_visible(self.live_section, home);
         scene.set_visible(self.shelf_section, home);
-        scene.set_visible(
-            self.status_section,
-            !self.home_layout.is_hidden(HomeLayout::STATUS),
-        );
+        if apply_status_vis {
+            scene.set_visible(
+                self.status_section,
+                !self.home_layout.is_hidden(HomeLayout::STATUS),
+            );
+        }
     }
 
     pub fn space_home(&self, scene: &mut Scene, _look: &Look) {
@@ -2993,53 +3146,83 @@ impl HomeController {
         active
     }
 
+    pub fn choose_place(&mut self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
+        self.choosing_place = true;
+        if let Some(n) = scene.nodes.get_mut(self.weather_input)
+            && let NodeKind::TextInput(ref mut ti) = n.kind
+        {
+            ti.text = settings.weather_place.clone().unwrap_or_default();
+            ti.selection_anchor = if ti.text.is_empty() { None } else { Some(0) };
+            ti.caret_index = ti.text.len();
+            ti.cached_layout = None;
+            scene.mark_dirty(self.weather_input, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+        scene.set_text(self.weather_hint, "Type a city and press Enter");
+        self.update_weather_ui(scene, settings, look);
+    }
+
+    pub fn end_choosing_place(&mut self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
+        self.choosing_place = false;
+        self.update_weather_ui(scene, settings, look);
+    }
+
     pub fn update_weather_ui(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
         if !settings.weather {
             scene.set_visible(self.idle_weather, false);
             scene.set_visible(self.idle_clock_node, true);
             scene.set_visible(self.weather_box, false);
             scene.set_visible(self.weather_add_btn, false);
+            scene.set_visible(self.weather_setup, false);
             return;
         }
 
-        let Some(ref w) = self.weather else {
+        if let Some(ref w) = self.weather {
+            let deg = w.degrees();
+            scene.set_visible(self.idle_clock_node, false);
+            scene.set_visible(self.idle_weather, true);
+            scene.set_text(self.idle_weather_temp, deg.clone());
+            if let Some(n) = scene.nodes.get_mut(self.idle_weather_icon) {
+                n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(
+                    w.kind(),
+                    w.is_day,
+                    12.0,
+                    look.dim_notch,
+                )));
+                scene.mark_dirty(self.idle_weather_icon, DirtyFlags::PAINT);
+            }
+            if let Some(n) = scene.nodes.get_mut(self.weather_icon_node) {
+                n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(
+                    w.kind(),
+                    w.is_day,
+                    22.0,
+                    look.ink,
+                )));
+                scene.mark_dirty(self.weather_icon_node, DirtyFlags::PAINT);
+            }
+            scene.set_text(self.weather_temp, deg);
+            scene.set_text(self.weather_desc, w.summary());
+            scene.set_text(
+                self.weather_place,
+                settings.weather_place.as_deref().unwrap_or(""),
+            );
+        } else {
             scene.set_visible(self.idle_weather, false);
             scene.set_visible(self.idle_clock_node, true);
+        }
+
+        if self.choosing_place {
             scene.set_visible(self.weather_box, false);
-            scene.set_visible(self.weather_add_btn, settings.weather_place.is_none());
+            scene.set_visible(self.weather_add_btn, false);
+            scene.set_visible(self.weather_setup, true);
             return;
-        };
-
-        let deg = w.degrees();
-        scene.set_visible(self.idle_clock_node, false);
-        scene.set_visible(self.idle_weather, true);
-        scene.set_text(self.idle_weather_temp, deg.clone());
-        if let Some(n) = scene.nodes.get_mut(self.idle_weather_icon) {
-            n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(
-                w.kind(),
-                w.is_day,
-                12.0,
-                look.dim_notch,
-            )));
-            scene.mark_dirty(self.idle_weather_icon, DirtyFlags::PAINT);
         }
 
-        scene.set_visible(self.weather_box, true);
-        scene.set_visible(self.weather_add_btn, false);
-        if let Some(n) = scene.nodes.get_mut(self.weather_icon_node) {
-            n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(
-                w.kind(),
-                w.is_day,
-                22.0,
-                look.ink,
-            )));
-            scene.mark_dirty(self.weather_icon_node, DirtyFlags::PAINT);
-        }
-        scene.set_text(self.weather_temp, deg);
-        scene.set_text(self.weather_desc, w.summary());
-        scene.set_text(
-            self.weather_place,
-            settings.weather_place.as_deref().unwrap_or(""),
+        scene.set_visible(self.weather_setup, false);
+        let has_weather = self.weather.is_some();
+        scene.set_visible(self.weather_box, has_weather);
+        scene.set_visible(
+            self.weather_add_btn,
+            !has_weather && settings.weather_place.is_none(),
         );
     }
 
@@ -3338,6 +3521,7 @@ impl HomeController {
         self.exp_vol_slider
             .set_value(if muted { 0.0 } else { self.volume_level as f64 });
         self.exp_vol_slider.set_fill(fill);
+        scene.mark_dirty(self.exp_vol_slider_node, DirtyFlags::PAINT);
         let txt = if muted {
             "Muted".to_string()
         } else {

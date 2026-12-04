@@ -468,6 +468,16 @@ pub trait SharingHooks: Send + Sync {
     fn open_chat(&mut self, _friend_key: Option<&str>) {}
     fn receive_copied_code(&mut self) {}
     fn handle_dropped_paths(&mut self, _paths: &[PathBuf]) {}
+    fn active_gif_players(&self) -> Vec<holm_ui::GifPlayer> {
+        Vec::new()
+    }
+    fn set_hub_active(&mut self, _active: bool, _now_ms: u64) {}
+    fn on_hub_page_shown(&mut self, _key: &str) {}
+    fn on_hub_closed(&mut self) {}
+    fn has_profile_draft_changes(&self) -> bool {
+        false
+    }
+    fn apply_profile_draft(&mut self, _settings: &mut AppSettings) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -480,6 +490,11 @@ pub trait AccountHooks: Send + Sync {
     fn stop(&mut self) {}
     fn build_account_page(&mut self, _scene: &mut Scene, _parent: NodeId) {}
     fn sync_now(&mut self) {}
+    fn account_email(&self) -> Option<String> {
+        None
+    }
+    fn sign_out(&mut self) {}
+    fn delete_account(&mut self) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -494,6 +509,19 @@ pub trait StreamHooks: Send + Sync {
     fn stop_stream(&mut self) {}
     fn build_stream_viewer(&mut self, _scene: &mut Scene, _parent: NodeId) {}
     fn build_stream_badge(&mut self, _scene: &mut Scene, _parent: NodeId) {}
+    fn viewer_names(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn poll_badge_dirty(&mut self) -> bool {
+        false
+    }
+    fn drain_viewer_frames(&mut self) -> Vec<Vec<u8>> {
+        Vec::new()
+    }
+    fn take_viewer_ended(&mut self) -> Option<String> {
+        None
+    }
+    fn on_viewer_closed(&mut self) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]

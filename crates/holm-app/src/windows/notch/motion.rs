@@ -423,8 +423,19 @@ impl NotchMotion {
         }
 
         let frame_width = w + 2.0 * (MAX_EAR + skew);
-        let client_width = shape.window_width / scale;
-        let max_width = shape.screen_width.min(client_width.max(frame_width));
+        if (frame_width * scale).ceil() + NotchPlacement::WIDTH_PADDING > shape.window_width
+            && shape.window_width < shape.screen_width
+        {
+            shape.fit_window_width(
+                engine,
+                session,
+                settings,
+                dev_top,
+                frame_width * scale,
+            );
+        }
+        let client_width = shape.window_width / scale.max(0.1);
+        let max_width = shape.screen_width.min(client_width.max(frame_width.min(shape.screen_width)));
         scale = NotchPlacement::fit_scale(scale, frame_width, max_width);
 
         shape.ensure_window_height_for_animation(
@@ -433,13 +444,6 @@ impl NotchMotion {
             h,
             scale,
             popup_bottom,
-        );
-        shape.fit_window_width(
-            engine,
-            session,
-            settings,
-            dev_top,
-            frame_width * scale,
         );
         shape.update_hit_region(engine, w, h, scale, popup_rects);
 
@@ -457,18 +461,24 @@ impl NotchMotion {
 
         let springs_active = engine.motion.any_spring_active();
         if !springs_active && self.motion_running {
-            self.motion_running = false;
-            self.shape_animating = false;
-            shape.fit_window_width(
-                engine,
-                session,
-                settings,
-                dev_top,
-                (shape_w + 2.0 * MAX_EAR) * shape_scale,
-            );
-            shape.fit_window_height(engine, session, shape_h, shape_scale, popup_bottom);
-            shape.update_hit_region(engine, shape_w, shape_h, shape_scale, popup_rects);
+            self.on_shape_settled(engine, shape, shape_w, shape_h, shape_scale, popup_rects);
         }
+    }
+
+    /// Finalizes a notch shape transition without resizing or moving the overlay window
+    /// (`Holm.App/NotchWindow.cs:568-573` `OnShapeSettled`).
+    pub fn on_shape_settled(
+        &mut self,
+        engine: &UiEngine,
+        shape: &mut NotchShape,
+        shape_w: f64,
+        shape_h: f64,
+        shape_scale: f64,
+        popup_rects: &[Rect],
+    ) {
+        self.motion_running = false;
+        self.shape_animating = false;
+        shape.update_hit_region(engine, shape_w, shape_h, shape_scale, popup_rects);
     }
 
     pub fn start_node_tween(

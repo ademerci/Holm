@@ -17,7 +17,8 @@ use holm_ui::{CursorKind, KeyCode, Modifiers, PointerButton, SurfaceRole};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows_sys::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, HMONITOR, MONITORINFO, ScreenToClient,
+    GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
+    ScreenToClient,
 };
 use windows_sys::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
@@ -42,19 +43,21 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
-    DispatchMessageW, GWLP_USERDATA, GetWindowLongPtrW, HTCAPTION, HTCLIENT, HWND_MESSAGE,
-    HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE,
-    LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG,
-    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, PostMessageW,
-    QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetWindowLongPtrW,
+    GWL_STYLE, GWLP_USERDATA, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement, HTCAPTION,
+    HTCLIENT, HWND_MESSAGE, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND, IDC_IBEAM,
+    IDC_SIZEALL, IDC_SIZENS, IDC_SIZEWE, LoadCursorW, MF_CHECKED, MF_GRAYED, MF_SEPARATOR,
+    MF_STRING, MSG, MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW,
+    PostMessageW, QS_ALLINPUT, RegisterClassExW, SW_HIDE, SW_SHOW, SW_SHOWNOACTIVATE,
+    SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER,
+    SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowLongW, SetWindowPlacement,
     SetWindowPos, SetWindowTextW, ShowWindow, TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx,
-    TranslateMessage, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY,
+    TranslateMessage, WINDOWPLACEMENT, WM_APP, WM_CHAR, WM_CLIPBOARDUPDATE, WM_CLOSE, WM_DESTROY,
     WM_DISPLAYCHANGE, WM_DPICHANGED, WM_DROPFILES, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETFOCUS,
-    WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP, WS_SYSMENU, WS_THICKFRAME,
+    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEWHEEL, WM_MOUSEMOVE, WM_MOVE,
+    WM_NCCALCSIZE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NULL, WM_PAINT, WM_RBUTTONDOWN,
+    WM_RBUTTONUP, WM_SETFOCUS, WM_SIZE, WNDCLASSEXW, WS_CLIPCHILDREN, WS_CLIPSIBLINGS,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_POPUP,
+    WS_SYSMENU, WS_THICKFRAME, DispatchMessageW,
 };
 
 use super::{
@@ -219,6 +222,8 @@ pub struct Win32Window {
     size: (u32, u32),
     scale: f64,
     pending_events: Arc<Mutex<VecDeque<HostEvent>>>,
+    saved_placement: Option<WINDOWPLACEMENT>,
+    saved_style: Option<i32>,
 }
 
 impl HostWindow for Win32Window {
@@ -293,7 +298,53 @@ impl HostWindow for Win32Window {
     }
 
     fn set_fullscreen(&mut self, fullscreen: bool) {
+        if self.spec.fullscreen == fullscreen {
+            return;
+        }
         self.spec.fullscreen = fullscreen;
+        unsafe {
+            if fullscreen {
+                let mut wp: WINDOWPLACEMENT = std::mem::zeroed();
+                wp.length = size_of::<WINDOWPLACEMENT>() as u32;
+                if GetWindowPlacement(self.hwnd, &mut wp) != 0 {
+                    self.saved_placement = Some(wp);
+                }
+                let style = GetWindowLongW(self.hwnd, GWL_STYLE);
+                self.saved_style = Some(style);
+                SetWindowLongW(self.hwnd, GWL_STYLE, style & !(WS_THICKFRAME as i32));
+                let hmon = MonitorFromWindow(self.hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi: MONITORINFO = std::mem::zeroed();
+                mi.cbSize = size_of::<MONITORINFO>() as u32;
+                if GetMonitorInfoW(hmon, &mut mi) != 0 {
+                    let r = mi.rcMonitor;
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOP,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                    );
+                }
+            } else {
+                if let Some(style) = self.saved_style.take() {
+                    SetWindowLongW(self.hwnd, GWL_STYLE, style);
+                }
+                if let Some(wp) = self.saved_placement.take() {
+                    SetWindowPlacement(self.hwnd, &wp);
+                }
+                SetWindowPos(
+                    self.hwnd,
+                    ptr::null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_FRAMECHANGED,
+                );
+            }
+        }
     }
 
     fn activate(&mut self) {
@@ -380,6 +431,19 @@ unsafe extern "system" fn wnd_proc(
                 .unwrap_or_else(|e| e.into_inner())
                 .push_back(HostEvent::RedrawRequested(ud.role));
             unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_MOVE => {
+            let x = i32::from((lparam & 0xFFFF) as i16);
+            let y = i32::from(((lparam >> 16) & 0xFFFF) as i16);
+            ud.pending
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(HostEvent::Moved {
+                    role: ud.role,
+                    x,
+                    y,
+                });
+            0
         }
         WM_SIZE => {
             let pw = (lparam & 0xFFFF) as u32;
@@ -815,6 +879,8 @@ impl HostSession for Win32Session {
                 size,
                 scale: actual_scale,
                 pending_events: Arc::clone(&self.pending_events),
+                saved_placement: None,
+                saved_style: None,
             },
         );
         self.pending_events

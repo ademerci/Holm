@@ -324,6 +324,20 @@ pub fn create_platform() -> PlatformServices {
     PlatformServices::none()
 }
 
+pub fn resolve_render_backend(
+    cli_selftest: bool,
+    holm_gpu: Option<&str>,
+    holm_cpu: Option<&str>,
+    holm_selftest_env: Option<&str>,
+) -> RenderBackend {
+    let selftest_flag = if cli_selftest {
+        Some("1")
+    } else {
+        holm_selftest_env
+    };
+    RenderBackend::resolve(holm_gpu, holm_cpu, selftest_flag)
+}
+
 pub fn run() -> ExitCode {
     let cli = CliArgs::from_env();
     run_with_args(cli)
@@ -350,7 +364,15 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
     holm_core::ensure_rustls_provider();
     AppSettings::set_read_only(cli.selftest.is_some());
     let settings = AppSettings::load();
-    let backend = RenderBackend::from_env();
+    let holm_gpu = std::env::var("HOLM_GPU").ok();
+    let holm_cpu = std::env::var("HOLM_CPU").ok();
+    let holm_selftest_env = std::env::var("HOLM_SELFTEST").ok();
+    let backend = resolve_render_backend(
+        cli.selftest.is_some(),
+        holm_gpu.as_deref(),
+        holm_cpu.as_deref(),
+        holm_selftest_env.as_deref(),
+    );
 
     let rt = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -401,7 +423,13 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
     registry.set_runtime_handle(rt.handle().clone());
 
     if let Some(ref selftest_dir) = cli.selftest {
-        return run_selftest_bootstrap(&mut ev_loop, &mut registry, selftest_dir);
+        registry.selftest_mode = true;
+        return crate::selftest::run(
+            &mut ev_loop,
+            &mut registry,
+            selftest_dir,
+            cli.selftest_hub.as_deref(),
+        );
     }
 
     if let Err(err) = registry.open_notch(ev_loop.session_mut()) {
@@ -449,25 +477,6 @@ pub fn step_program_loop_once(
         registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
     }
     ctrl
-}
-
-/// Minimal M5a-2 bootstrap hook for `--selftest` / `HOLM_SELFTEST` (extended in M5a-5).
-fn run_selftest_bootstrap(
-    ev_loop: &mut HostEventLoop,
-    registry: &mut WindowRegistry,
-    selftest_dir: &Path,
-) -> ExitCode {
-    if let Err(err) = std::fs::create_dir_all(selftest_dir) {
-        Diag::error(&format!("selftest dir creation failed: {err}"));
-        return ExitCode::FAILURE;
-    }
-    if let Err(err) = registry.open_notch(ev_loop.session_mut()) {
-        Diag::error(&format!("selftest open_notch failed: {err}"));
-        return ExitCode::FAILURE;
-    }
-    let now_s = ev_loop.now_s();
-    registry.step_frame(now_s);
-    ExitCode::SUCCESS
 }
 
 #[cfg(test)]

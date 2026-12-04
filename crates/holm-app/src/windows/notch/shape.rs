@@ -124,6 +124,18 @@ impl NotchShape {
         backend_kind: HostBackendKind,
         render_scale: f64,
     ) -> Self {
+        scene.set_style(
+            scene.root,
+            Style {
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::CENTER,
+                size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
+                ..Default::default()
+            },
+        );
         let root_style = Style {
             size: Size {
                 width: length(BASE_WIDTH as f32),
@@ -368,8 +380,8 @@ impl NotchShape {
                     width: percent(1.0),
                     height: percent(1.0),
                 },
-                display: Display::Grid,
-                grid_template_columns: vec![fr(1.0), auto()],
+                flex_direction: FlexDirection::Column,
+                align_items: AlignItems::CENTER,
                 ..Default::default()
             },
             NodeKind::Container {
@@ -596,6 +608,19 @@ impl NotchShape {
         let _ = engine.resize_surface(SurfaceRole::OverlayNotch, w_u32, h_u32, self.render_scale);
     }
 
+    pub fn needed_window_height(
+        &self,
+        shape_h: f64,
+        shape_scale: f64,
+        extra_popup_bottom: Option<f64>,
+    ) -> f64 {
+        let base_h = needed_window_height(shape_h, shape_scale);
+        match extra_popup_bottom {
+            Some(pb) => base_h.max(pb.ceil() + 4.0),
+            None => base_h,
+        }
+    }
+
     pub fn fit_window_height(
         &mut self,
         engine: &mut UiEngine,
@@ -604,11 +629,7 @@ impl NotchShape {
         shape_scale: f64,
         extra_popup_bottom: Option<f64>,
     ) {
-        let base_h = (shape_h.max(1.0) * shape_scale).ceil() + 2.0;
-        let needed = match extra_popup_bottom {
-            Some(pb) => base_h.max(pb.ceil() + 4.0),
-            None => base_h,
-        };
+        let needed = self.needed_window_height(shape_h, shape_scale, extra_popup_bottom);
         self.set_window_height(engine, session, needed);
     }
 
@@ -692,6 +713,16 @@ impl NotchShape {
         self.hit_region_height = h;
         self.hit_region_scale = scale;
         self.apply_hit_region(engine, extra_logical_rects);
+    }
+
+    /// Expanded hit-region width matching C# `_hitRegionWidth = (w + 2 * MaxEar) * 1.12 * scale`.
+    pub fn effective_hit_region_width(&self) -> f64 {
+        (self.hit_region_width + 2.0 * MAX_EAR) * 1.12 * self.hit_region_scale
+    }
+
+    /// Expanded hit-region height matching C# `_hitRegionHeight = h * scale * 1.15 + 2`.
+    pub fn effective_hit_region_height(&self) -> f64 {
+        self.hit_region_height * self.hit_region_scale * 1.15 + 2.0
     }
 
     pub fn apply_hit_region(&mut self, engine: &UiEngine, extra_logical_rects: &[Rect]) {

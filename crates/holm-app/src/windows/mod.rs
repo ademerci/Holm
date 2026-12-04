@@ -2,28 +2,39 @@
 //! `AppUiDispatcher` (`holm_platform::UiDispatcher`), and M5a <-> M5b / M5a-3/4/5 hooks.
 
 pub mod notch;
+pub mod overlays;
+pub mod settings;
 
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::thread::ThreadId;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use holm_core::layout::NotchPlacement;
 use holm_core::settings::AppSettings;
-use holm_platform::{NativeWindow, PlatformServices, UiDispatcher};
-use holm_ui::{RenderBackend, SurfaceRole, UiEngine};
+use holm_core::spring::Spring;
+use holm_core::tools::achievements::AchievementBook;
+use holm_platform::{NativeWindow, PlatformServices, ScreenImage, UiDispatcher};
+use holm_ui::{Color32, GifCache, GifPlayer, RenderBackend, SurfaceRole, UiEngine};
 
 use crate::host::{
-    HostBackendKind, HostClipboardBridge, HostError, HostEvent, HostSession, HostWaker,
-    HostWindowSpec, LoopControl, WakeQueue, compute_wait_timeout,
+    FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboardBridge, HostError, HostEvent,
+    HostSession, HostWaker, HostWindowSpec, LoopControl, WakeQueue, compute_wait_timeout,
 };
 use crate::state::{
     AccountHooks, AppState, BASE_WIDTH, NoAccountHooks, NoSharingHooks, NoStreamHooks,
     SharingHooks, StreamHooks, needed_window_height,
 };
+use self::notch::shape::NotchShape;
 use self::notch::{NotchCommand, NotchWindow};
+use self::overlays::{
+    ColorPickerAction, ColorPickerWindow, StreamBadgeAction, StreamBadgeWindow,
+    StreamViewerAction, StreamViewerWindow, compute_badge_position,
+};
+use self::settings::{HubAction, SettingsWindow, normalize_hub_page};
+use self::settings::switches::SettingKey;
 
 /// UI-thread dispatcher implementing `holm_platform::UiDispatcher` and waking [`HostEventLoop`].
 pub struct AppUiDispatcher {
@@ -120,18 +131,48 @@ pub struct WindowRegistry {
     pub state: AppState,
     pub open_surfaces: HashMap<SurfaceRole, NativeWindow>,
     pub notch: Option<NotchWindow>,
+    pub hub: Option<SettingsWindow>,
+    pub color_picker: Option<ColorPickerWindow>,
+    pub stream_viewer: Option<StreamViewerWindow>,
+    pub stream_badge: Option<StreamBadgeWindow>,
+    pub gif_cache: GifCache,
     pub backend_kind: HostBackendKind,
     pub runtime_handle: Option<tokio::runtime::Handle>,
     pub sharing: Box<dyn SharingHooks>,
     pub account: Box<dyn AccountHooks>,
     pub stream: Box<dyn StreamHooks>,
     pub dev_top: i32,
+    pub selftest_mode: bool,
     pub last_hub_page: Option<String>,
     last_step_s: f64,
+    last_badge_pos: Option<(i32, i32)>,
+    render_counts: [u64; 5],
     should_quit: bool,
 }
 
 impl WindowRegistry {
+    const fn role_index(role: SurfaceRole) -> usize {
+        match role {
+            SurfaceRole::OverlayNotch => 0,
+            SurfaceRole::HubWindow => 1,
+            SurfaceRole::ColorPickerOverlay => 2,
+            SurfaceRole::StreamViewer => 3,
+            SurfaceRole::StreamBadge => 4,
+        }
+    }
+
+    pub fn surface_render_count(&self, role: SurfaceRole) -> u64 {
+        self.render_counts[Self::role_index(role)]
+    }
+
+    fn render_surface_tracked(&mut self, role: SurfaceRole) {
+        if self.engine.surfaces.contains_key(&role) {
+            let _ = self.engine.render_surface(role);
+            let idx = Self::role_index(role);
+            self.render_counts[idx] = self.render_counts[idx].saturating_add(1);
+        }
+    }
+
     pub fn new(
         backend: RenderBackend,
         platform: PlatformServices,
@@ -153,14 +194,22 @@ impl WindowRegistry {
             state: AppState::from_settings(settings),
             open_surfaces: HashMap::new(),
             notch: None,
+            hub: None,
+            color_picker: None,
+            stream_viewer: None,
+            stream_badge: None,
+            gif_cache: GifCache::new(),
             backend_kind: HostBackendKind::Headless,
             runtime_handle: None,
             sharing: Box::new(NoSharingHooks),
             account: Box::new(NoAccountHooks),
             stream: Box::new(NoStreamHooks),
             dev_top,
+            selftest_mode: false,
             last_hub_page: None,
             last_step_s: 0.0,
+            last_badge_pos: None,
+            render_counts: [0; 5],
             should_quit: false,
         }
     }
@@ -222,10 +271,11 @@ impl WindowRegistry {
             scale,
             self.last_step_s,
         );
+        notch_win.selftest_mode = self.selftest_mode;
         notch_win.set_runtime_handle(self.runtime_handle.clone());
         notch_win.start_services(&self.platform, self.runtime_handle.as_ref());
         self.notch = Some(notch_win);
-        let _ = self.engine.render_surface(SurfaceRole::OverlayNotch);
+        self.render_surface_tracked(SurfaceRole::OverlayNotch);
         Ok(native)
     }
 
@@ -234,13 +284,32 @@ impl WindowRegistry {
         session: &mut dyn HostSession,
         initial_page: Option<&str>,
     ) -> Result<NativeWindow, HostError> {
-        if let Some(page) = initial_page {
-            self.last_hub_page = Some(page.to_string());
+        let normalized = initial_page.map(normalize_hub_page);
+        if let Some(ref page) = normalized {
+            self.last_hub_page = Some(page.clone());
         }
+        let avail_update = self
+            .notch
+            .as_ref()
+            .and_then(|n| n.notify.available_update.clone());
+
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::HubWindow) {
+            if let (Some(hub), Some(page)) = (&mut self.hub, normalized.as_deref()) {
+                hub.navigate(
+                    &mut self.engine,
+                    page,
+                    &self.state.settings,
+                    &self.platform,
+                    &mut *self.sharing,
+                    &mut *self.account,
+                    avail_update,
+                    self.last_step_s,
+                );
+            }
             if let Some(win) = session.window_mut(SurfaceRole::HubWindow) {
                 win.activate();
             }
+            self.render_surface_tracked(SurfaceRole::HubWindow);
             return Ok(existing);
         }
 
@@ -270,7 +339,104 @@ impl WindowRegistry {
             .attach_surface(SurfaceRole::HubWindow, native, w, h, scale)
             .map_err(|e| HostError::Window(e.to_string()))?;
         self.open_surfaces.insert(SurfaceRole::HubWindow, native);
+
+        let hub = SettingsWindow::build(
+            &mut self.engine,
+            &self.state.settings,
+            &self.platform,
+            &mut *self.sharing,
+            &mut *self.account,
+            normalized.as_deref(),
+            avail_update,
+            work_h as f32,
+        );
+        self.hub = Some(hub);
+        self.render_surface_tracked(SurfaceRole::HubWindow);
         Ok(native)
+    }
+
+    fn capture_screen_sync(&self, x: i32, y: i32, w: i32, h: i32) -> Option<ScreenImage> {
+        let screen = Arc::clone(&self.platform.screen);
+        let rt_opt = self.runtime_handle.clone();
+        std::thread::scope(|scope| {
+            scope
+                .spawn(move || {
+                    if let Some(rt) = rt_opt
+                        && rt.runtime_flavor() != tokio::runtime::RuntimeFlavor::CurrentThread
+                    {
+                        return rt.block_on(screen.capture_async(x, y, w, h));
+                    }
+                    let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                    else {
+                        return None;
+                    };
+                    rt.block_on(screen.capture_async(x, y, w, h))
+                })
+                .join()
+                .ok()
+                .flatten()
+        })
+    }
+
+    pub fn trigger_color_picker(
+        &mut self,
+        session: &mut dyn HostSession,
+        for_design_page: bool,
+    ) -> Result<Option<NativeWindow>, HostError> {
+        if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::ColorPickerOverlay) {
+            if let Some(win) = session.window_mut(SurfaceRole::ColorPickerOverlay) {
+                win.activate();
+            }
+            return Ok(Some(existing));
+        }
+
+        if !for_design_page && self.notch.is_some() {
+            if let Some(ref mut notch) = self.notch {
+                notch.expanded_request = false;
+                notch.hovered = false;
+                notch.tools.picking_color = false;
+            }
+            self.apply_notch_state(Some(session), false, self.last_step_s);
+        }
+
+        let mon = NotchShape::chosen_screen(session, &self.state.settings)
+            .or_else(|| session.primary_monitor());
+        let (bx, by, bw, bh, _lw, _lh) = mon
+            .as_ref()
+            .map(|m| {
+                let lw = ((f64::from(m.bounds_px.width) / m.scale.max(0.5)).ceil() as u32).max(1);
+                let lh = ((f64::from(m.bounds_px.height) / m.scale.max(0.5)).ceil() as u32).max(1);
+                (
+                    m.bounds_px.x,
+                    m.bounds_px.y,
+                    m.bounds_px.width.max(1),
+                    m.bounds_px.height.max(1),
+                    lw,
+                    lh,
+                )
+            })
+            .unwrap_or((0, 0, 1920, 1080, 1920, 1080));
+
+        let shot = self.capture_screen_sync(bx, by, bw, bh);
+        let Some(shot) = shot.filter(|s| s.width > 0 && s.height > 0 && !s.bgra.is_empty()) else {
+            if let Some(ref mut notch) = self.notch {
+                notch.tools.picking_color = false;
+                notch.notify.show_peek(
+                    "Can't pick colors right now",
+                    "",
+                    3.5,
+                    self.last_step_s,
+                    &mut self.engine.motion,
+                );
+            }
+            self.apply_notch_state(Some(session), true, self.last_step_s);
+            return Ok(None);
+        };
+
+        let win = self.open_color_picker_with_image(session, shot, for_design_page)?;
+        Ok(Some(win))
     }
 
     pub fn open_color_picker(
@@ -283,8 +449,44 @@ impl WindowRegistry {
             }
             return Ok(existing);
         }
-        let (x, y, w, h) = session
-            .primary_monitor()
+        let mon = NotchShape::chosen_screen(session, &self.state.settings)
+            .or_else(|| session.primary_monitor());
+        let (bx, by, bw, bh) = mon
+            .as_ref()
+            .map(|m| {
+                (
+                    m.bounds_px.x,
+                    m.bounds_px.y,
+                    m.bounds_px.width.max(1),
+                    m.bounds_px.height.max(1),
+                )
+            })
+            .unwrap_or((0, 0, 1920, 1080));
+        let shot = self
+            .capture_screen_sync(bx, by, bw, bh)
+            .filter(|s| s.width > 0 && s.height > 0 && !s.bgra.is_empty())
+            .unwrap_or_else(|| ScreenImage {
+                width: bw,
+                height: bh,
+                bgra: vec![0u8; (bw as usize) * (bh as usize) * 4],
+            });
+        self.open_color_picker_with_image(session, shot, false)
+    }
+
+    pub fn open_color_picker_with_image(
+        &mut self,
+        session: &mut dyn HostSession,
+        shot: ScreenImage,
+        for_design_page: bool,
+    ) -> Result<NativeWindow, HostError> {
+        if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::ColorPickerOverlay) {
+            if let Some(win) = session.window_mut(SurfaceRole::ColorPickerOverlay) {
+                win.activate();
+            }
+            return Ok(existing);
+        }
+        let (x, y, w, h) = NotchShape::chosen_screen(session, &self.state.settings)
+            .or_else(|| session.primary_monitor())
             .map(|m| {
                 let lw = ((f64::from(m.bounds_px.width) / m.scale.max(0.5)).ceil() as u32).max(1);
                 let lh = ((f64::from(m.bounds_px.height) / m.scale.max(0.5)).ceil() as u32).max(1);
@@ -304,23 +506,32 @@ impl WindowRegistry {
             .map_err(|e| HostError::Window(e.to_string()))?;
         self.open_surfaces
             .insert(SurfaceRole::ColorPickerOverlay, native);
+
+        let cp = ColorPickerWindow::build(&mut self.engine, shot, w, h, scale, for_design_page);
+        self.color_picker = Some(cp);
+        if let Some(win) = session.window_mut(SurfaceRole::ColorPickerOverlay) {
+            win.set_cursor(holm_ui::CursorKind::Crosshair);
+            win.activate();
+        }
+        self.render_surface_tracked(SurfaceRole::ColorPickerOverlay);
         Ok(native)
     }
 
     pub fn open_stream_viewer(
         &mut self,
         session: &mut dyn HostSession,
-        title: &str,
+        friend: &str,
     ) -> Result<NativeWindow, HostError> {
+        let title = format!("{friend}'s screen");
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::StreamViewer) {
             if let Some(win) = session.window_mut(SurfaceRole::StreamViewer) {
-                win.set_title(title);
+                win.set_title(&title);
                 win.activate();
             }
             return Ok(existing);
         }
         let mut spec = HostWindowSpec::for_role(SurfaceRole::StreamViewer, 1100, 700);
-        spec.title = title.to_string();
+        spec.title = title;
         let native = session.create_window(spec)?;
         let scale = session
             .window(SurfaceRole::StreamViewer)
@@ -330,7 +541,65 @@ impl WindowRegistry {
             .attach_surface(SurfaceRole::StreamViewer, native, 1100, 700, scale)
             .map_err(|e| HostError::Window(e.to_string()))?;
         self.open_surfaces.insert(SurfaceRole::StreamViewer, native);
+
+        let sv = StreamViewerWindow::build(
+            &mut self.engine,
+            friend,
+            Color32(0xFF0A_84FF),
+            self.last_step_s,
+        );
+        self.stream_viewer = Some(sv);
+        if let Some(scene) = self.engine.scene_mut(SurfaceRole::StreamViewer) {
+            let root = scene.root;
+            self.stream.build_stream_viewer(scene, root);
+        }
+        self.render_surface_tracked(SurfaceRole::StreamViewer);
         Ok(native)
+    }
+
+    pub fn compute_stream_badge_pos(&self, session: &dyn HostSession) -> Option<(i32, i32)> {
+        let mon = NotchShape::chosen_screen(session, &self.state.settings)
+            .or_else(|| session.primary_monitor())?;
+        let (notch_h, notch_scale) = self
+            .notch
+            .as_ref()
+            .map(|n| (n.last_resolved.height, n.last_resolved.scale))
+            .unwrap_or_else(|| {
+                let shape = self.state.resolve_shape();
+                (shape.height, shape.scale)
+            });
+        let win_w_px = (BASE_WIDTH * mon.scale).round() as i32;
+        let notch_left = NotchPlacement::left(
+            mon.bounds_px.x,
+            mon.bounds_px.x + mon.bounds_px.width,
+            win_w_px,
+            self.state.settings.notch_position,
+        );
+        let center_x = notch_left + win_w_px / 2;
+        Some(compute_badge_position(
+            &mon,
+            center_x,
+            notch_h,
+            notch_scale,
+            self.dev_top,
+            220,
+            32,
+        ))
+    }
+
+    pub fn reposition_stream_badge(&mut self, session: &mut dyn HostSession) {
+        if !self.open_surfaces.contains_key(&SurfaceRole::StreamBadge) {
+            return;
+        }
+        if let Some((bx, by)) = self.compute_stream_badge_pos(session) {
+            if self.last_badge_pos == Some((bx, by)) {
+                return;
+            }
+            if let Some(win) = session.window_mut(SurfaceRole::StreamBadge) {
+                win.set_position(bx, by);
+                self.last_badge_pos = Some((bx, by));
+            }
+        }
     }
 
     pub fn open_stream_badge(
@@ -340,25 +609,77 @@ impl WindowRegistry {
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::StreamBadge) {
             return Ok(existing);
         }
-        let spec = HostWindowSpec::for_role(SurfaceRole::StreamBadge, 180, 32);
+        let mut spec = HostWindowSpec::for_role(SurfaceRole::StreamBadge, 220, 32);
+        spec.title = "Holm LIVE".to_string();
+        spec.position = self.compute_stream_badge_pos(session);
+        let initial_pos = spec.position;
         let native = session.create_window(spec)?;
         let scale = session
             .window(SurfaceRole::StreamBadge)
             .map(|win| win.scale())
             .unwrap_or(1.0);
         self.engine
-            .attach_surface(SurfaceRole::StreamBadge, native, 180, 32, scale)
+            .attach_surface(SurfaceRole::StreamBadge, native, 220, 32, scale)
             .map_err(|e| HostError::Window(e.to_string()))?;
         self.open_surfaces.insert(SurfaceRole::StreamBadge, native);
+        self.last_badge_pos = initial_pos;
+
+        let names = self.stream.viewer_names();
+        let badge = StreamBadgeWindow::build(&mut self.engine, &names);
+        self.stream_badge = Some(badge);
+        if let Some(scene) = self.engine.scene_mut(SurfaceRole::StreamBadge) {
+            let root = scene.root;
+            self.stream.build_stream_badge(scene, root);
+        }
+        self.render_surface_tracked(SurfaceRole::StreamBadge);
         Ok(native)
     }
 
     pub fn close_surface(&mut self, session: &mut dyn HostSession, role: SurfaceRole) {
+        match role {
+            SurfaceRole::HubWindow => {
+                if let Some(mut hub) = self.hub.take() {
+                    if let Some(ref mut net) = hub.network_page {
+                        net.detach();
+                    }
+                    if let Some(ref upd) = hub.updates_page {
+                        upd.detach();
+                    }
+                }
+                let players = self.sharing.active_gif_players();
+                let refs: Vec<&GifPlayer> = players.iter().collect();
+                GifPlayer::release_decoded(&self.gif_cache, &refs, &mut self.engine.textures);
+                self.sharing.on_hub_closed();
+            }
+            SurfaceRole::ColorPickerOverlay => {
+                if let Some(cp) = self.color_picker.take() {
+                    cp.release_textures(&mut self.engine.textures);
+                }
+                if let Some(ref mut notch) = self.notch {
+                    notch.tools.picking_color = false;
+                }
+            }
+            SurfaceRole::StreamViewer => {
+                if let Some(mut sv) = self.stream_viewer.take() {
+                    sv.release_textures(&mut self.engine.textures);
+                }
+                self.stream.on_viewer_closed();
+            }
+            SurfaceRole::StreamBadge => {
+                self.stream_badge = None;
+                self.last_badge_pos = None;
+            }
+            SurfaceRole::OverlayNotch => {}
+        }
+
         self.open_surfaces.remove(&role);
         self.engine.detach_surface(role);
         session.close_window(role);
+
         if role == SurfaceRole::HubWindow {
             self.engine.trim_memory();
+        } else if role == SurfaceRole::ColorPickerOverlay && self.notch.is_some() {
+            self.apply_notch_state(Some(session), false, self.last_step_s);
         }
     }
 
@@ -444,14 +765,290 @@ impl WindowRegistry {
             self.execute_notch_commands(cmds, &mut session);
         }
 
+        self.step_secondary_windows(&mut session, now_s);
+        if let Some(sess) = session {
+            self.reposition_stream_badge(sess);
+        }
+
+        let notch_motion_running = !self.engine.motion.w.is_settled
+            || !self.engine.motion.h.is_settled
+            || !self.engine.motion.r.is_settled
+            || !self.engine.motion.ear.is_settled
+            || !self.engine.motion.scale.is_settled
+            || !self.engine.motion.drag_lean.is_settled
+            || !self.engine.motion.tweens.is_empty()
+            || self.engine.motion.continuous.any()
+            || motion_step.settled_this_frame;
+        let hub_jelly_running = !self.engine.motion.jelly_lean.is_settled
+            || !self.engine.motion.jelly_squash.is_settled;
+
         let roles: Vec<SurfaceRole> = self.engine.surfaces.keys().copied().collect();
         for role in roles {
-            let needs_render = motion_step.still_running
-                || self.engine.scene(role).is_some_and(|s| {
-                    s.needs_frames() || s.nodes.values().any(|n| !n.dirty.is_empty())
-                });
-            if needs_render {
-                let _ = self.engine.render_surface(role);
+            let scene_dirty = self.engine.scene(role).is_some_and(|s| {
+                s.needs_frames() || s.nodes.get(s.root).is_some_and(|r| !r.dirty.is_empty())
+            });
+            let surface_motion = match role {
+                SurfaceRole::OverlayNotch => notch_motion_running,
+                SurfaceRole::HubWindow => hub_jelly_running,
+                SurfaceRole::ColorPickerOverlay
+                | SurfaceRole::StreamViewer
+                | SurfaceRole::StreamBadge => false,
+            };
+            if scene_dirty || surface_motion {
+                self.render_surface_tracked(role);
+            }
+        }
+    }
+
+    fn step_secondary_windows(
+        &mut self,
+        session: &mut Option<&mut dyn HostSession>,
+        now_s: f64,
+    ) {
+        // 1. ColorPicker actions
+        let cp_actions = self
+            .color_picker
+            .as_ref()
+            .map(ColorPickerWindow::take_actions)
+            .unwrap_or_default();
+        for act in cp_actions {
+            match act {
+                ColorPickerAction::Picked {
+                    hex,
+                    r: _,
+                    g: _,
+                    b: _,
+                    for_design_page,
+                } => {
+                    let copied = session
+                        .as_deref()
+                        .is_some_and(|s| s.clipboard().set_text(&hex));
+                    if for_design_page
+                        && let Some(ref mut hub) = self.hub
+                    {
+                        hub.apply_picked_accent_hex(
+                            &mut self.engine,
+                            &mut self.state.settings,
+                            &hex,
+                        );
+                        if let Some(sess) = session.as_deref_mut()
+                            && let Some(win) = sess.window_mut(SurfaceRole::HubWindow)
+                        {
+                            win.activate();
+                        }
+                    }
+                    if let Some(ref mut notch) = self.notch {
+                        let _ = notch.achievements.add(AchievementBook::COLORS, 1);
+                        let title = if copied {
+                            format!("\u{EA3B} {hex}")
+                        } else {
+                            format!("\u{EA3B} {hex} (clipboard busy)")
+                        };
+                        notch.notify.show_peek(
+                            &title,
+                            "copied",
+                            4.0,
+                            now_s,
+                            &mut self.engine.motion,
+                        );
+                    }
+                    if let Some(sess) = session.as_deref_mut() {
+                        self.close_surface(sess, SurfaceRole::ColorPickerOverlay);
+                    }
+                }
+                ColorPickerAction::Cancelled { .. } => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        self.close_surface(sess, SurfaceRole::ColorPickerOverlay);
+                    }
+                }
+            }
+        }
+
+        // 2. Hub (SettingsWindow) step & actions
+        let hub_actions = if let Some(ref mut hub) = self.hub {
+            let clip = session.as_deref().map(|s| s.clipboard());
+            let avail = self
+                .notch
+                .as_ref()
+                .and_then(|n| n.notify.available_update.clone());
+            let busy = self
+                .notch
+                .as_ref()
+                .is_some_and(|n| n.notify.is_task_active());
+            let task_vis = self
+                .notch
+                .as_ref()
+                .is_some_and(|n| n.notify.is_task_active());
+            hub.step(
+                &mut self.engine,
+                &mut self.state.settings,
+                &self.platform,
+                &mut *self.sharing,
+                &mut *self.account,
+                clip,
+                self.runtime_handle.as_ref(),
+                Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
+                avail,
+                busy,
+                task_vis,
+                now_s,
+            )
+        } else {
+            Vec::new()
+        };
+        for act in hub_actions {
+            match act {
+                HubAction::Close => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        self.close_surface(sess, SurfaceRole::HubWindow);
+                    }
+                }
+                HubAction::BeginMoveDrag => {
+                    if let Some(sess) = session.as_deref_mut()
+                        && let Some(win) = sess.window_mut(SurfaceRole::HubWindow)
+                    {
+                        win.begin_move_drag();
+                    }
+                }
+                HubAction::SettingsApplied => {
+                    Spring::set_bounce(if self.state.settings.bounce {
+                        self.state.settings.bounce_level
+                    } else {
+                        0.0
+                    });
+                    Spring::set_jelly(self.state.settings.jelly);
+                    if let Some(ref mut notch) = self.notch {
+                        notch.apply_saved_settings(
+                            &mut self.engine,
+                            &mut self.state,
+                            &self.platform,
+                            &mut *self.sharing,
+                            session,
+                            self.dev_top,
+                            now_s,
+                        );
+                    }
+                }
+                HubAction::ResetNotchPosition => {
+                    self.state.settings.notch_position = None;
+                    self.state.settings.save();
+                    if let Some(ref mut notch) = self.notch {
+                        notch.apply_saved_settings(
+                            &mut self.engine,
+                            &mut self.state,
+                            &self.platform,
+                            &mut *self.sharing,
+                            session,
+                            self.dev_top,
+                            now_s,
+                        );
+                    }
+                }
+                HubAction::OpenColorPickerForDesign => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        let _ = self.trigger_color_picker(sess, true);
+                    }
+                }
+                HubAction::PickDesignFile => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        let files = sess.open_files(
+                            Some(SurfaceRole::HubWindow),
+                            &FilePickerOptions {
+                                title: "Import a Holm design".to_string(),
+                                allow_multiple: false,
+                                filters: vec![FileFilterSpec {
+                                    name: "Holm design".to_string(),
+                                    extensions: vec!["json".to_string()],
+                                }],
+                            },
+                        );
+                        if let Some(path) = files.first()
+                            && let Some(ref mut hub) = self.hub
+                        {
+                            hub.import_design_path(&mut self.engine, &mut self.state.settings, path);
+                        }
+                    }
+                }
+                HubAction::RestartApp => {
+                    if let Ok(exe) = std::env::current_exe() {
+                        let _ = std::process::Command::new(exe).arg("--restart").spawn();
+                    }
+                    self.should_quit = true;
+                    if let Some(sess) = session.as_deref_mut() {
+                        sess.quit();
+                    }
+                }
+                HubAction::AutoUpdatesToggled(_) => {}
+                HubAction::AvailableUpdateChanged(rel) => {
+                    if let Some(ref mut notch) = self.notch {
+                        notch.notify.available_update = rel;
+                    }
+                }
+                HubAction::AccountSignOut => self.account.sign_out(),
+                HubAction::AccountDelete => self.account.delete_account(),
+                HubAction::ChooseIdentity { .. } => self.account.sync_now(),
+            }
+        }
+
+        // 3. StreamViewer frames + actions
+        let sv_actions = if let Some(ref mut sv) = self.stream_viewer {
+            let frames = self.stream.drain_viewer_frames();
+            for frame in frames {
+                let _ = sv.submit_frame_async(
+                    frame,
+                    self.runtime_handle.as_ref(),
+                    Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
+                );
+            }
+            if let Some(why) = self.stream.take_viewer_ended() {
+                sv.ended(&mut self.engine, &why);
+            }
+            sv.step(&mut self.engine, now_s)
+        } else {
+            Vec::new()
+        };
+        for act in sv_actions {
+            match act {
+                StreamViewerAction::ToggleFullscreen(fs) => {
+                    if let Some(sess) = session.as_deref_mut()
+                        && let Some(win) = sess.window_mut(SurfaceRole::StreamViewer)
+                    {
+                        win.set_fullscreen(fs);
+                    }
+                }
+                StreamViewerAction::BeginMoveDrag => {
+                    if let Some(sess) = session.as_deref_mut()
+                        && let Some(win) = sess.window_mut(SurfaceRole::StreamViewer)
+                    {
+                        win.begin_move_drag();
+                    }
+                }
+                StreamViewerAction::Close => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        self.close_surface(sess, SurfaceRole::StreamViewer);
+                    }
+                }
+            }
+        }
+
+        // 4. StreamBadge viewer refresh + Stop action
+        let badge_actions = if let Some(ref mut badge) = self.stream_badge {
+            if self.stream.poll_badge_dirty() {
+                let names = self.stream.viewer_names();
+                badge.show_viewers(&mut self.engine, &names);
+            }
+            badge.take_actions()
+        } else {
+            Vec::new()
+        };
+        for act in badge_actions {
+            match act {
+                StreamBadgeAction::StopStream => {
+                    self.stream.stop_stream();
+                    if let Some(sess) = session.as_deref_mut() {
+                        self.close_surface(sess, SurfaceRole::StreamBadge);
+                    }
+                }
             }
         }
     }
@@ -464,24 +1061,55 @@ impl WindowRegistry {
         for cmd in cmds {
             match cmd {
                 NotchCommand::OpenHubPage(page) => {
+                    let norm = normalize_hub_page(&page);
                     if let Some(sess) = session.as_deref_mut() {
-                        let _ = self.open_settings(sess, Some(&page));
+                        if let Some(ref mut notch) = self.notch {
+                            notch.expanded_request = false;
+                            notch.hovered = false;
+                        }
+                        self.apply_notch_state(Some(sess), true, self.last_step_s);
+                        let _ = self.open_settings(sess, Some(&norm));
                     } else {
-                        self.last_hub_page = Some(page);
+                        if let Some(ref mut notch) = self.notch {
+                            notch.expanded_request = false;
+                            notch.hovered = false;
+                        }
+                        self.apply_notch_state(None, true, self.last_step_s);
+                        self.last_hub_page = Some(norm);
                     }
                 }
                 NotchCommand::OpenColorPicker => {
                     if let Some(sess) = session.as_deref_mut() {
-                        let _ = self.open_color_picker(sess);
+                        let _ = self.trigger_color_picker(sess, false);
                     }
                 }
                 NotchCommand::SaveSettings => {
                     self.state.settings.save();
+                    if let Some(ref mut hub) = self.hub {
+                        hub.refresh_switch(
+                            &mut self.engine,
+                            SettingKey::MutePopOuts,
+                            self.state.settings.mute_pop_outs,
+                            &self.state.settings,
+                            &self.platform,
+                            self.last_step_s,
+                        );
+                    }
                 }
                 NotchCommand::OpenUpdater => {
                     if let Some(sess) = session.as_deref_mut() {
+                        if let Some(ref mut notch) = self.notch {
+                            notch.expanded_request = false;
+                            notch.hovered = false;
+                        }
+                        self.apply_notch_state(Some(sess), true, self.last_step_s);
                         let _ = self.open_settings(sess, Some("updates"));
                     } else {
+                        if let Some(ref mut notch) = self.notch {
+                            notch.expanded_request = false;
+                            notch.hovered = false;
+                        }
+                        self.apply_notch_state(None, true, self.last_step_s);
                         self.last_hub_page = Some("updates".into());
                     }
                 }
@@ -559,14 +1187,95 @@ impl WindowRegistry {
         let session = sess_opt.expect("HostSession temporarily wrapped");
 
         match event {
-            HostEvent::Resized { role, .. } | HostEvent::RedrawRequested(role) => {
-                let _ = self.engine.render_surface(role);
+            HostEvent::Resized {
+                role,
+                width,
+                height,
+                scale,
+            } => {
+                match role {
+                    SurfaceRole::HubWindow => {
+                        if let Some(ref mut hub) = self.hub {
+                            hub.on_resized(&mut self.engine, width, height);
+                        }
+                    }
+                    SurfaceRole::ColorPickerOverlay => {
+                        if let Some(ref mut cp) = self.color_picker {
+                            cp.on_resized(&mut self.engine, width, height, scale);
+                        }
+                    }
+                    SurfaceRole::StreamViewer => {
+                        if let Some(ref mut sv) = self.stream_viewer {
+                            sv.on_resized(&mut self.engine, width, height);
+                        }
+                    }
+                    SurfaceRole::OverlayNotch => {
+                        self.reposition_stream_badge(session);
+                    }
+                    SurfaceRole::StreamBadge => {}
+                }
+                self.render_surface_tracked(role);
+            }
+            HostEvent::RedrawRequested(role) => {
+                self.render_surface_tracked(role);
+            }
+            HostEvent::Moved { role, x, y } => {
+                if role == SurfaceRole::HubWindow
+                    && let Some(ref mut hub) = self.hub
+                {
+                    let scale = session
+                        .window(SurfaceRole::HubWindow)
+                        .map(|w| w.scale())
+                        .unwrap_or(1.0);
+                    hub.on_moved(&mut self.engine, x, y, scale, &self.state.settings);
+                } else if role == SurfaceRole::OverlayNotch {
+                    self.reposition_stream_badge(session);
+                }
+            }
+            HostEvent::Focused { role, focused } if role != SurfaceRole::OverlayNotch => {
+                match role {
+                    SurfaceRole::HubWindow => {
+                        let now_ms = SystemTime::now()
+                            .duration_since(UNIX_EPOCH)
+                            .map(|d| d.as_millis() as u64)
+                            .unwrap_or(0);
+                        if let Some(ref mut hub) = self.hub {
+                            hub.on_focused(
+                                &mut self.engine,
+                                focused,
+                                &self.state.settings,
+                                &self.platform,
+                                &mut *self.sharing,
+                                now_ms,
+                                now_s,
+                            );
+                        }
+                    }
+                    SurfaceRole::ColorPickerOverlay => {
+                        if let Some(ref mut cp) = self.color_picker {
+                            cp.on_focus(focused);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            HostEvent::MonitorsChanged(_) => {
+                self.reposition_stream_badge(session);
             }
             HostEvent::PointerMove { role, x, y } | HostEvent::PointerEnter { role, x, y }
                 if role != SurfaceRole::OverlayNotch =>
             {
+                if role == SurfaceRole::ColorPickerOverlay
+                    && let Some(ref mut cp) = self.color_picker
+                {
+                    cp.move_to(&mut self.engine, x, y);
+                }
                 self.engine.dispatch_pointer_move(role, x as f32, y as f32);
-                let cursor = self.engine.resolve_cursor(role, x as f32, y as f32);
+                let cursor = if role == SurfaceRole::ColorPickerOverlay {
+                    holm_ui::CursorKind::Crosshair
+                } else {
+                    self.engine.resolve_cursor(role, x as f32, y as f32)
+                };
                 if let Some(win) = session.window_mut(role) {
                     win.set_cursor(cursor);
                 }
@@ -574,14 +1283,25 @@ impl WindowRegistry {
             HostEvent::PointerDown {
                 role, x, y, button, ..
             } if role != SurfaceRole::OverlayNotch => {
-                self.engine
-                    .dispatch_pointer_down(role, x as f32, y as f32, button);
+                if role == SurfaceRole::ColorPickerOverlay
+                    && let Some(ref mut cp) = self.color_picker
+                {
+                    cp.on_pointer_down(&mut self.engine, x, y, button);
+                } else {
+                    self.engine
+                        .dispatch_pointer_down(role, x as f32, y as f32, button);
+                }
             }
             HostEvent::PointerUp { role, x, y, button }
                 if role != SurfaceRole::OverlayNotch =>
             {
                 self.engine
                     .dispatch_pointer_up(role, x as f32, y as f32, button);
+                if role == SurfaceRole::HubWindow
+                    && let Some(ref mut hub) = self.hub
+                {
+                    hub.on_pointer_up(&mut self.engine, x, button, &self.state.settings);
+                }
             }
             HostEvent::Wheel {
                 role,
@@ -598,13 +1318,63 @@ impl WindowRegistry {
                 key,
                 modifiers,
             } if role != SurfaceRole::OverlayNotch => {
-                let mut bridge = HostClipboardBridge(session.clipboard());
-                let _ = self
-                    .engine
-                    .dispatch_key_down(role, key, modifiers, &mut bridge);
+                let hub_modal = role == SurfaceRole::HubWindow
+                    && self.hub.as_ref().is_some_and(|h| h.dialog_open.is_some());
+                if hub_modal {
+                    if let Some(ref mut hub) = self.hub {
+                        hub.on_key_down(
+                            &mut self.engine,
+                            key,
+                            modifiers,
+                            &self.state.settings,
+                            &self.platform,
+                        );
+                    }
+                } else {
+                    let mut bridge = HostClipboardBridge(session.clipboard());
+                    let res = self
+                        .engine
+                        .dispatch_key_down(role, key, modifiers, &mut bridge);
+                    match role {
+                        SurfaceRole::HubWindow => {
+                            if let Some(ref mut hub) = self.hub
+                                && (!res.handled || key == holm_ui::KeyCode::Escape)
+                            {
+                                hub.on_key_down(
+                                    &mut self.engine,
+                                    key,
+                                    modifiers,
+                                    &self.state.settings,
+                                    &self.platform,
+                                );
+                            }
+                        }
+                        SurfaceRole::ColorPickerOverlay => {
+                            if let Some(ref mut cp) = self.color_picker {
+                                cp.on_key_down(&mut self.engine, key, modifiers);
+                            }
+                        }
+                        SurfaceRole::StreamViewer => {
+                            if let Some(ref mut sv) = self.stream_viewer {
+                                sv.on_key_down(key);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
             }
             HostEvent::TextInput { role, text } if role != SurfaceRole::OverlayNotch => {
-                let _ = self.engine.dispatch_text_input(role, &text);
+                let hub_modal = role == SurfaceRole::HubWindow
+                    && self.hub.as_ref().is_some_and(|h| h.dialog_open.is_some());
+                if !hub_modal {
+                    let consumed = self.engine.dispatch_text_input(role, &text);
+                    if !consumed
+                        && role == SurfaceRole::HubWindow
+                        && let Some(ref mut hub) = self.hub
+                    {
+                        hub.on_text_input(&mut self.engine, &text);
+                    }
+                }
             }
             HostEvent::Drop { role, paths, .. } if role != SurfaceRole::OverlayNotch => {
                 self.sharing.handle_dropped_paths(&paths);
@@ -617,7 +1387,18 @@ impl WindowRegistry {
                     session.quit();
                     return LoopControl::Exit;
                 }
-                self.close_surface(session, role);
+                if role == SurfaceRole::HubWindow
+                    && let Some(ref mut hub) = self.hub
+                {
+                    hub.request_close(&mut self.engine, &self.state.settings, &self.platform);
+                } else {
+                    self.close_surface(session, role);
+                }
+            }
+            HostEvent::Closed(role) => {
+                if self.open_surfaces.contains_key(&role) {
+                    self.close_surface(session, role);
+                }
             }
             HostEvent::TimerDue | HostEvent::Wakeup => {}
             HostEvent::Quit => {

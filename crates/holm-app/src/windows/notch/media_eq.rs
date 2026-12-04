@@ -8,7 +8,9 @@ use std::sync::{Arc, Mutex};
 use holm_core::settings::AppSettings;
 use holm_core::tools::SleepTimer;
 use holm_platform::{AudioPlatform, PlatformServices, UiDispatcher};
-use holm_ui::display_list::{Brush, Color32, LineCap, LineJoin, Rect};
+use holm_ui::display_list::{
+    Brush, Color32, LineCap, LineJoin, PathSegment, Rect, VectorPath, VectorPathBuilder,
+};
 use holm_ui::text::{TextStyle, TextTrimming};
 use holm_ui::{
     CoverWashController, DirtyFlags, ImageNodeData, Look, MediaInfo, MediaService, MiniSlider,
@@ -31,11 +33,82 @@ pub const BAR_FLOOR: f64 = 0.22;
 pub const TIMER_EQ_INTERVAL_S: f64 = 0.040;
 pub const TIMER_SLEEP: u64 = 13;
 
-const PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
-const PAUSE_SVG: &str = "M3,1 L7,1 L7,17 L3,17 Z M11,1 L15,1 L15,17 L11,17 Z";
-const NEXT_SVG: &str = "M1,2 L9,9 L1,16 Z M9,2 L17,9 L9,16 Z";
-const PREV_SVG: &str = "M17,2 L9,9 L17,16 Z M9,2 L1,9 L9,16 Z";
+pub const PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
+pub const PAUSE_SVG: &str = "M3,1 L7,1 L7,17 L3,17 Z M11,1 L15,1 L15,17 L11,17 Z";
+pub const NEXT_SVG: &str = "M1,2 L9,9 L1,16 Z M9,2 L17,9 L9,16 Z";
+pub const PREV_SVG: &str = "M17,2 L9,9 L17,16 Z M9,2 L1,9 L9,16 Z";
 const TIMER_ORANGE: Color32 = Color32(0xFFFF_9F0A);
+
+/// Uniformly scales an SVG path to fit `[icon_w, icon_h]` and centers it inside
+/// `[0, box_w] x [0, box_h]`, matching C# `IconPath(Geometry, width, height)` (`Stretch.Uniform`).
+pub fn fit_icon_vector_path_in(
+    svg_d: &str,
+    icon_w: f32,
+    icon_h: f32,
+    box_w: f32,
+    box_h: f32,
+) -> VectorPath {
+    let raw = svg_path_to_vector_path(svg_d);
+    let b = raw.bounds();
+    if b.width <= 1e-4 || b.height <= 1e-4 || icon_w <= 0.0 || icon_h <= 0.0 {
+        return raw;
+    }
+    let scale = (icon_w / b.width).min(icon_h / b.height);
+    let src_cx = b.x + b.width * 0.5;
+    let src_cy = b.y + b.height * 0.5;
+    let dst_cx = box_w * 0.5;
+    let dst_cy = box_h * 0.5;
+    let map = |pt: [f32; 2]| -> [f32; 2] {
+        [
+            (pt[0] - src_cx) * scale + dst_cx,
+            (pt[1] - src_cy) * scale + dst_cy,
+        ]
+    };
+
+    let mut pb = VectorPathBuilder::new();
+    for seg in &raw.segments {
+        match *seg {
+            PathSegment::MoveTo(p) => {
+                pb.move_to(map(p));
+            }
+            PathSegment::LineTo(p) => {
+                pb.line_to(map(p));
+            }
+            PathSegment::QuadTo(c, p) => {
+                pb.quad_to(map(c), map(p));
+            }
+            PathSegment::CubicTo(c1, c2, p) => {
+                pb.cubic_to(map(c1), map(c2), map(p));
+            }
+            PathSegment::ArcTo {
+                rx,
+                ry,
+                x_rot_deg,
+                large_arc,
+                sweep_cw,
+                end,
+            } => {
+                pb.arc_to(
+                    rx * scale,
+                    ry * scale,
+                    x_rot_deg,
+                    large_arc,
+                    sweep_cw,
+                    map(end),
+                );
+            }
+            PathSegment::Close => {
+                pb.close();
+            }
+        }
+    }
+    pb.build()
+}
+
+/// Uniformly scales and centers an SVG path inside `[0, box_w] x [0, box_h]`.
+pub fn fit_icon_vector_path(svg_d: &str, box_w: f32, box_h: f32) -> VectorPath {
+    fit_icon_vector_path_in(svg_d, box_w, box_h, box_w, box_h)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SleepTickOutcome {
@@ -818,13 +891,13 @@ impl MediaEqController {
             prev_btn_node,
             Style {
                 size: Size {
-                    width: length(18.0),
-                    height: length(18.0),
+                    width: length(42.0),
+                    height: length(42.0),
                 },
                 ..Default::default()
             },
             NodeKind::Vector(Box::new(VectorNodeData {
-                path: svg_path_to_vector_path(PREV_SVG),
+                path: fit_icon_vector_path_in(PREV_SVG, 21.0, 15.0, 42.0, 42.0),
                 fill: Some(Brush::Solid(look.ink)),
                 even_odd: false,
                 stroke: Some((
@@ -846,13 +919,13 @@ impl MediaEqController {
             play_btn_node,
             Style {
                 size: Size {
-                    width: length(18.0),
-                    height: length(18.0),
+                    width: length(46.0),
+                    height: length(46.0),
                 },
                 ..Default::default()
             },
             NodeKind::Vector(Box::new(VectorNodeData {
-                path: svg_path_to_vector_path(PLAY_SVG),
+                path: fit_icon_vector_path_in(PLAY_SVG, 18.0, 20.0, 46.0, 46.0),
                 fill: Some(Brush::Solid(look.ink)),
                 even_odd: false,
                 stroke: Some((
@@ -874,13 +947,13 @@ impl MediaEqController {
             next_btn_node,
             Style {
                 size: Size {
-                    width: length(18.0),
-                    height: length(18.0),
+                    width: length(42.0),
+                    height: length(42.0),
                 },
                 ..Default::default()
             },
             NodeKind::Vector(Box::new(VectorNodeData {
-                path: svg_path_to_vector_path(NEXT_SVG),
+                path: fit_icon_vector_path_in(NEXT_SVG, 21.0, 15.0, 42.0, 42.0),
                 fill: Some(Brush::Solid(look.ink)),
                 even_odd: false,
                 stroke: Some((
@@ -1187,7 +1260,7 @@ impl MediaEqController {
         if let Some(n) = scene.nodes.get_mut(self.play_icon_vector)
             && let NodeKind::Vector(ref mut v) = n.kind
         {
-            v.path = svg_path_to_vector_path(path_svg);
+            v.path = fit_icon_vector_path_in(path_svg, 18.0, 20.0, 46.0, 46.0);
             scene.mark_dirty(self.play_icon_vector, DirtyFlags::PAINT);
         }
         self.play_btn.set_enabled(info.can_play_pause);
@@ -1413,7 +1486,7 @@ impl MediaEqController {
                         && let NodeKind::Vector(ref mut v) = n.kind
                     {
                         let next_svg = if info.is_playing { PLAY_SVG } else { PAUSE_SVG };
-                        v.path = svg_path_to_vector_path(next_svg);
+                        v.path = fit_icon_vector_path_in(next_svg, 18.0, 20.0, 46.0, 46.0);
                         scene.mark_dirty(self.play_icon_vector, DirtyFlags::PAINT);
                     }
                     self.media.play_pause();

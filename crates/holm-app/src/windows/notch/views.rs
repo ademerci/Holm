@@ -24,6 +24,8 @@ use crate::windows::notch::notify_center::NotifyCenterController;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ViewAction {
     StopPhone,
+    CopyPhoneLink,
+    PhoneAnswer(bool),
     CancelShare,
     CloseBigClock,
     OpenSettingsBigClock,
@@ -36,7 +38,15 @@ pub struct ExtraStateViews {
     pub phone_view: NodeId,
     pub phone_qr_image: NodeId,
     pub phone_title: NodeId,
+    pub phone_subtitle: NodeId,
+    pub phone_status: NodeId,
     pub phone_hint: NodeId,
+    pub phone_buttons: NodeId,
+    pub phone_ask_buttons: NodeId,
+    pub phone_done_btn: NodeId,
+    pub phone_copy_btn: NodeId,
+    pub phone_accept_btn: NodeId,
+    pub phone_decline_btn: NodeId,
     pub phone_hook_slot: NodeId,
     pub share_view: NodeId,
     pub share_title: NodeId,
@@ -126,10 +136,27 @@ impl ViewsController {
             ..TextStyle::default()
         };
 
-        // Phone QR receive view (300x284)
+        // Phone QR receive view (420x160 horizontal grid matching `NotchWindow.Views.cs`)
         let phone_view = scene.add_node(
             island_content,
-            overlay_style(14.0),
+            Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    left: length(0.0),
+                    right: length(0.0),
+                    top: length(0.0),
+                    bottom: length(0.0),
+                },
+                display: Display::Grid,
+                grid_template_columns: vec![auto(), fr(1.0)],
+                padding: taffy::Rect {
+                    left: length(16.0),
+                    right: length(16.0),
+                    top: length(14.0),
+                    bottom: length(14.0),
+                },
+                ..Default::default()
+            },
             NodeKind::Container {
                 bg: None,
                 border: None,
@@ -137,21 +164,16 @@ impl ViewsController {
                 shadow: None,
             },
         );
-        let phone_title = scene.add_node(
-            phone_view,
-            Style::default(),
-            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                "Receive from phone",
-                ts(13.5, 600, look.ink),
-            ))),
-        );
+        scene.set_visible(phone_view, false);
+
         let qr_box = scene.add_node(
             phone_view,
             Style {
                 size: Size {
-                    width: length(144.0),
-                    height: length(144.0),
+                    width: length(132.0),
+                    height: length(132.0),
                 },
+                align_self: Some(AlignSelf::CENTER),
                 align_items: AlignItems::CENTER,
                 justify_content: JustifyContent::CENTER,
                 ..Default::default()
@@ -178,22 +200,146 @@ impl ViewsController {
                 uv: Rect::new(0.0, 0.0, 1.0, 1.0),
                 tint: Color32::WHITE,
                 filter: TextureFilter::Nearest,
-                radii: [4.0; 4],
+                radii: [10.0; 4],
             }),
         );
-        let phone_hint = scene.add_node(
-            phone_view,
-            Style::default(),
-            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                "Scan the QR code with your phone camera",
-                ts(11.0, 400, look.dim_notch),
-            ))),
-        );
-        let phone_hook_slot = scene.add_node(
+
+        let phone_words = scene.add_node(
             phone_view,
             Style {
+                display: Display::Grid,
+                grid_template_rows: vec![auto(), auto(), fr(1.0), auto()],
+                margin: taffy::Rect {
+                    left: length(16.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+
+        let mut title_ts = ts(13.5, 600, look.ink);
+        title_ts.max_lines = Some(1);
+        let phone_title = scene.add_node(
+            phone_words,
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "Scan with your phone's camera",
+                title_ts,
+            ))),
+        );
+
+        let mut sub_ts = ts(11.5, 400, look.dim_notch);
+        sub_ts.max_lines = Some(1);
+        let phone_subtitle = scene.add_node(
+            phone_words,
+            Style {
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(4.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new("", sub_ts))),
+        );
+        scene.set_visible(phone_subtitle, false);
+
+        let phone_status_wrap = scene.add_node(
+            phone_words,
+            Style {
                 flex_direction: FlexDirection::Column,
-                align_items: AlignItems::CENTER,
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(4.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
+                overflow: taffy::Point {
+                    x: taffy::Overflow::Clip,
+                    y: taffy::Overflow::Clip,
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let mut status_ts = ts(11.5, 400, look.dim_notch);
+        status_ts.max_lines = Some(3);
+        let phone_status = scene.add_node(
+            phone_status_wrap,
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "Choose a file or folder on your phone.",
+                status_ts,
+            ))),
+        );
+        let phone_hint = phone_status;
+
+        let phone_hook_slot = scene.add_node(
+            phone_status_wrap,
+            Style {
+                flex_direction: FlexDirection::Column,
+                min_size: Size {
+                    width: length(0.0),
+                    height: length(0.0),
+                },
                 ..Default::default()
             },
             NodeKind::Container {
@@ -205,26 +351,131 @@ impl ViewsController {
         );
         sharing.build_phone_view(scene, phone_hook_slot);
 
-        let phone_done = NotchButton::pill(look, "Done", None);
-        let act_p = Arc::clone(&self.pending_actions);
-        phone_done.set_on_click(Some(Arc::new(move || {
-            act_p
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(ViewAction::StopPhone);
-        })));
-        let phone_done_id = scene.add_node(
-            phone_view,
+        let phone_actions_row = scene.add_node(
+            phone_words,
             Style {
-                size: Size {
-                    width: length(80.0),
-                    height: length(26.0),
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(10.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
                 },
                 ..Default::default()
             },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+
+        let phone_buttons = scene.add_node(
+            phone_actions_row,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                gap: Size {
+                    width: length(8.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let phone_done = NotchButton::pill(look, "Done", None);
+        {
+            let act_p = Arc::clone(&self.pending_actions);
+            phone_done.set_on_click(Some(Arc::new(move || {
+                act_p
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ViewAction::StopPhone);
+            })));
+        }
+        let phone_done_btn = scene.add_node(
+            phone_buttons,
+            Style::default(),
             NodeKind::Custom(Box::new(phone_done.clone())),
         );
-        wire_notch_button(scene, phone_done_id, &phone_done);
+        wire_notch_button(scene, phone_done_btn, &phone_done);
+
+        let phone_copy = NotchButton::pill(look, "Copy link", None);
+        {
+            let act_p = Arc::clone(&self.pending_actions);
+            phone_copy.set_on_click(Some(Arc::new(move || {
+                act_p
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ViewAction::CopyPhoneLink);
+            })));
+        }
+        let phone_copy_btn = scene.add_node(
+            phone_buttons,
+            Style::default(),
+            NodeKind::Custom(Box::new(phone_copy.clone())),
+        );
+        wire_notch_button(scene, phone_copy_btn, &phone_copy);
+
+        let phone_ask_buttons = scene.add_node(
+            phone_actions_row,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                gap: Size {
+                    width: length(8.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        scene.set_visible(phone_ask_buttons, false);
+        let phone_accept = NotchButton::pill(look, "Accept", None);
+        {
+            let act_p = Arc::clone(&self.pending_actions);
+            phone_accept.set_on_click(Some(Arc::new(move || {
+                act_p
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ViewAction::PhoneAnswer(true));
+            })));
+        }
+        let phone_accept_btn = scene.add_node(
+            phone_ask_buttons,
+            Style::default(),
+            NodeKind::Custom(Box::new(phone_accept.clone())),
+        );
+        wire_notch_button(scene, phone_accept_btn, &phone_accept);
+
+        let phone_decline = NotchButton::pill(look, "Decline", None);
+        {
+            let act_p = Arc::clone(&self.pending_actions);
+            phone_decline.set_on_click(Some(Arc::new(move || {
+                act_p
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(ViewAction::PhoneAnswer(false));
+            })));
+        }
+        let phone_decline_btn = scene.add_node(
+            phone_ask_buttons,
+            Style::default(),
+            NodeKind::Custom(Box::new(phone_decline.clone())),
+        );
+        wire_notch_button(scene, phone_decline_btn, &phone_decline);
 
         // Share drag-drop view (340x210..420)
         let mut share_style = overlay_style(14.0);
@@ -321,7 +572,15 @@ impl ViewsController {
             phone_view,
             phone_qr_image,
             phone_title,
+            phone_subtitle,
+            phone_status,
             phone_hint,
+            phone_buttons,
+            phone_ask_buttons,
+            phone_done_btn,
+            phone_copy_btn,
+            phone_accept_btn,
+            phone_decline_btn,
             phone_hook_slot,
             share_view,
             share_title,

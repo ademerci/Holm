@@ -17,8 +17,9 @@ use x11rb::protocol::Event;
 use x11rb::protocol::randr::{self, NotifyMask};
 use x11rb::protocol::xfixes::{self, SelectionEventMask};
 use x11rb::protocol::xproto::{
-    AtomEnum, ClientMessageEvent, ColormapAlloc, ConfigureWindowAux, ConnectionExt as _,
-    CreateWindowAux, EventMask, KeyButMask, PropMode, VisualClass, Window as XWindow, WindowClass,
+    AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ColormapAlloc, ConfigureWindowAux,
+    ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, VisualClass,
+    Window as XWindow, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -249,6 +250,9 @@ pub struct X11Window {
     position: (i32, i32),
     scale: f64,
     pending_redraw: Arc<Mutex<VecDeque<HostEvent>>>,
+    cursor_font: Option<u32>,
+    current_cursor: Option<u32>,
+    last_cursor_kind: Option<CursorKind>,
 }
 
 impl X11Window {
@@ -379,7 +383,65 @@ impl HostWindow for X11Window {
         }
     }
 
-    fn set_cursor(&mut self, _cursor: CursorKind) {}
+    fn set_cursor(&mut self, cursor: CursorKind) {
+        if self.last_cursor_kind == Some(cursor) {
+            return;
+        }
+        let shape: u16 = match cursor {
+            CursorKind::Default => 68,   // XC_left_ptr
+            CursorKind::Pointer => 60,   // XC_hand2
+            CursorKind::Text => 152,     // XC_xterm
+            CursorKind::Move => 52,      // XC_fleur
+            CursorKind::EwResize => 108, // XC_sb_h_double_arrow
+            CursorKind::NsResize => 116, // XC_sb_v_double_arrow
+            CursorKind::Grab => 58,      // XC_hand1
+            CursorKind::Grabbing => 52,  // XC_fleur
+            CursorKind::Crosshair => 34, // XC_crosshair
+        };
+        let font = match self.cursor_font {
+            Some(f) => f,
+            None => {
+                let Ok(fid) = self.conn.generate_id() else {
+                    return;
+                };
+                if self.conn.open_font(fid, b"cursor").is_err() {
+                    return;
+                }
+                self.cursor_font = Some(fid);
+                fid
+            }
+        };
+        let Ok(cid) = self.conn.generate_id() else {
+            return;
+        };
+        if self
+            .conn
+            .create_glyph_cursor(
+                cid,
+                font,
+                font,
+                shape,
+                shape + 1,
+                0,
+                0,
+                0,
+                u16::MAX,
+                u16::MAX,
+                u16::MAX,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let _ = self
+            .conn
+            .change_window_attributes(self.window, &ChangeWindowAttributesAux::new().cursor(cid));
+        if let Some(old) = self.current_cursor.replace(cid) {
+            let _ = self.conn.free_cursor(old);
+        }
+        self.last_cursor_kind = Some(cursor);
+        let _ = self.conn.flush();
+    }
 
     fn set_allow_drop(&mut self, allow: bool) {
         self.spec.allow_drop = allow;
@@ -410,6 +472,12 @@ impl HostWindow for X11Window {
     }
 
     fn close(&mut self) {
+        if let Some(cid) = self.current_cursor.take() {
+            let _ = self.conn.free_cursor(cid);
+        }
+        if let Some(fid) = self.cursor_font.take() {
+            let _ = self.conn.close_font(fid);
+        }
         let _ = self.conn.destroy_window(self.window);
         let _ = self.conn.flush();
     }
@@ -1008,6 +1076,9 @@ impl HostSession for X11Session {
             position: (x, y),
             scale: self.scale,
             pending_redraw: Arc::clone(&self.pending_events),
+            cursor_font: None,
+            current_cursor: None,
+            last_cursor_kind: None,
         };
         win.set_title(&title);
         let _ = self.conn.map_window(xid);

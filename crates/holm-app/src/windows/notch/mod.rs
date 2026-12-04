@@ -100,6 +100,8 @@ pub struct NotchWindow {
     pending_conn_events: Arc<Mutex<Vec<bool>>>,
     _conn_sub: Subscription,
     services_started: bool,
+    pub selftest_mode: bool,
+    pub screen_width_override: Option<f64>,
 }
 
 type OcrResultSlot = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
@@ -167,6 +169,7 @@ impl NotchWindow {
                 now_s,
             );
             let mut notify = NotifyCenterController::new();
+            notify.inbox.start_watching(Timestamp::now());
             notify.build_views(
                 scene,
                 shape.nodes.island_content,
@@ -250,6 +253,8 @@ impl NotchWindow {
             pending_conn_events,
             _conn_sub: conn_sub,
             services_started: false,
+            selftest_mode: false,
+            screen_width_override: None,
         };
 
         win.refresh_platform_once(&state.settings, platform);
@@ -350,7 +355,7 @@ impl NotchWindow {
         inp.sensors_in_use = self.notify.sensor_activities.len();
         inp.browser_in_front = self.notify.foreground_browser;
         inp.hidden_for_fullscreen =
-            state.settings.hide_over_browsers && self.notify.foreground_fullscreen;
+            !self.selftest_mode && state.settings.hide_over_browsers && self.notify.foreground_fullscreen;
         inp.instrument_look = state.look.instrument;
         inp.mini_idle = state.settings.mini_idle;
         inp.ai_usage = state.settings.ai_usage;
@@ -361,7 +366,9 @@ impl NotchWindow {
         inp.collapsed_scale = state.settings.collapsed_scale;
         inp.expanded_scale = state.settings.expanded_scale;
 
-        if let Some(screen_w) = self
+        if let Some(w_override) = self.screen_width_override {
+            inp.screen_width = w_override.max(320.0);
+        } else if let Some(screen_w) = self
             .monitors
             .iter()
             .find(|m| m.is_primary)
@@ -393,7 +400,12 @@ impl NotchWindow {
         {
             h += 88.0;
         }
-        if !self.home.home_layout.is_hidden("Today") && (state.settings.reminders || state.settings.notes) {
+        if !self
+            .home
+            .home_layout
+            .is_hidden(holm_core::layout::HomeLayout::TODAY)
+            && (state.settings.reminders || state.settings.notes)
+        {
             h += 76.0;
         }
         if !state.settings.shelf.is_empty() {
@@ -418,7 +430,9 @@ impl NotchWindow {
         animate: bool,
         now_s: f64,
     ) {
-        if let Some(sess) = session.as_deref() {
+        if let Some(w_override) = self.screen_width_override {
+            self.shape.screen_width = w_override.max(320.0);
+        } else if let Some(sess) = session.as_deref() {
             self.monitors = sess.monitors();
             if let Some(mon) = NotchShape::chosen_screen(sess, &state.settings) {
                 self.shape.screen_width = mon.work_area_px.width as f64 / mon.scale.max(0.5);
@@ -577,6 +591,13 @@ impl NotchWindow {
             && resolved.state == NotchState::Expanded
             && (resolved.height - self.last_resolved.height).abs() > 1.0;
 
+        if prev_state != NotchState::Expanded && resolved.state == NotchState::Expanded {
+            self.notify.volume_until_s = 0.0;
+            engine
+                .motion
+                .set_timer_enabled(timers::TIMER_VOLUME_1600MS, false, now_s);
+        }
+
         if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
             self.notify.place_privacy_dots(
                 &mut surf.scene,
@@ -644,6 +665,17 @@ impl NotchWindow {
             animate && state.settings.animations,
             now_s,
         );
+
+        // Expanded inline volume feedback when Status volume slider is hidden
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            let vol_slider_vis =
+                is_node_effectively_visible(&surf.scene, self.home.vol_slider_node);
+            let show_exp_vol = resolved.state == NotchState::Expanded
+                && self.notify.is_volume_active(now_s)
+                && !vol_slider_vis;
+            surf.scene
+                .set_visible(self.home.expanded_volume_view, show_exp_vol);
+        }
 
         // Unfold stagger on newly entering Expanded
         if prev_state != NotchState::Expanded && resolved.state == NotchState::Expanded && state.settings.animations {
@@ -1322,8 +1354,16 @@ impl NotchWindow {
                         return;
                     }
                     if state.typing {
-                        self.tools.end_typing(engine, state);
-                        self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+                        if self.home.choosing_place {
+                            self.end_choosing_place(
+                                engine, state, platform, sharing, session, dev_top, true, now_s,
+                            );
+                        } else {
+                            self.tools.end_typing(engine, state);
+                            self.apply_state(
+                                engine, state, platform, sharing, session, dev_top, true, now_s,
+                            );
+                        }
                         return;
                     }
                     if self.home.clock_view_open {
@@ -1699,9 +1739,21 @@ impl NotchWindow {
                 HomeEvent::SaveSettings => {
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
-                HomeEvent::OpenWeatherPlacePrompt => {
-                    self.pending_commands
-                        .push(NotchCommand::OpenHubPage("weather".into()));
+                HomeEvent::OpenWeatherPlacePrompt | HomeEvent::ChooseWeatherPlace => {
+                    self.choose_place(engine, state, platform, sharing, session, dev_top, true, now_s);
+                }
+                HomeEvent::FocusWeatherInput(id) => {
+                    self.tools.begin_typing(engine, state, session, id, false);
+                }
+                HomeEvent::SubmitWeatherPlace(place) => {
+                    let trimmed = place.trim().to_string();
+                    if !trimmed.is_empty() {
+                        state.settings.weather_place = Some(trimmed);
+                        self.pending_commands.push(NotchCommand::SaveSettings);
+                    }
+                    self.end_choosing_place(
+                        engine, state, platform, sharing, session, dev_top, true, now_s,
+                    );
                 }
                 HomeEvent::ToggleAudioMute => {
                     platform.audio.toggle_mute();
@@ -1756,6 +1808,16 @@ impl NotchWindow {
             dirty = true;
             match act {
                 ViewAction::StopPhone => sharing.stop_phone(),
+                ViewAction::CopyPhoneLink => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        let _ = sess.clipboard().set_text("https://holm.local/beam");
+                    }
+                }
+                ViewAction::PhoneAnswer(accept) => {
+                    if !accept {
+                        sharing.stop_phone();
+                    }
+                }
                 ViewAction::CancelShare => self.dragging_files = false,
                 ViewAction::CloseBigClock => {
                     let media_ref = self.media_eq.info.as_deref();
@@ -1974,17 +2036,23 @@ impl NotchWindow {
                     self.notify.peek = None;
                 }
                 NotifyAction::MarkItemRead(id) => {
-                    self.notify.inbox.mark_read(
+                    if self.notify.inbox.mark_read_and_save(
                         &id,
                         state.settings.all_notifications,
                         &state.settings.muted_apps,
-                    );
+                        Some(&mut state.settings.read_toasts),
+                    ) {
+                        state.settings.save();
+                    }
                 }
                 NotifyAction::ClearAllNotifications => {
-                    self.notify.inbox.clear_all(
+                    if self.notify.inbox.clear_all_and_save(
                         state.settings.all_notifications,
                         &state.settings.muted_apps,
-                    );
+                        Some(&mut state.settings.read_toasts),
+                    ) {
+                        state.settings.save();
+                    }
                 }
                 NotifyAction::EjectDrive(id) => {
                     self.notify.usb_eject_error = platform.drives.eject(&id);
@@ -2036,7 +2104,72 @@ impl NotchWindow {
         dirty
     }
 
-    fn current_window_left_logical(
+    /// Handles a system/UI volume change and updates expanded or closed-notch feedback.
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_volume_changed(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        level: f32,
+        muted: bool,
+        animate: bool,
+        now_s: f64,
+    ) {
+        self.notify.volume_level = level;
+        self.notify.volume_muted = muted;
+        self.notify
+            .show_volume(level, muted, now_s, &mut engine.motion);
+        self.apply_state(engine, state, platform, sharing, session, dev_top, animate, now_s);
+    }
+
+    /// Opens the inline weather location picker inside `clock_panel` (`NotchWindow.Weather.cs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn choose_place(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        animate: bool,
+        now_s: f64,
+    ) {
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            self.home
+                .choose_place(&mut surf.scene, &state.settings, &state.look);
+        }
+        self.tools
+            .begin_typing(engine, state, session, self.home.weather_input, true);
+        self.apply_state(engine, state, platform, sharing, session, dev_top, animate, now_s);
+    }
+
+    /// Closes the inline weather location picker and restores the media view if playing.
+    #[allow(clippy::too_many_arguments)]
+    pub fn end_choosing_place(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        animate: bool,
+        now_s: f64,
+    ) {
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            self.home
+                .end_choosing_place(&mut surf.scene, &state.settings, &state.look);
+        }
+        self.tools.end_typing(engine, state);
+        self.apply_state(engine, state, platform, sharing, session, dev_top, animate, now_s);
+    }
+
+    pub fn current_window_left_logical(
         &self,
         session: Option<&dyn HostSession>,
         settings: &AppSettings,
@@ -2212,6 +2345,60 @@ impl NotchWindow {
     pub fn open_from_ai_ring(&mut self, tool: AiTool) {
         self.ai_wings.ai_ring_hot = true;
         let _ = tool;
+    }
+
+    /// Applies updated `AppSettings` from Hub (`SettingsWindow` / `StartPage`) live onto `NotchWindow`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn apply_saved_settings(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        now_s: f64,
+    ) {
+        state.inputs.mini_idle = state.settings.mini_idle;
+        state.inputs.ai_usage = state.settings.ai_usage;
+        state.inputs.ai_rings = state.settings.ai_rings;
+        state.inputs.verity_closed =
+            state.settings.show_verity && state.settings.verity_in_closed_notch;
+        state.inputs.collapsed_scale = state.settings.collapsed_scale;
+        state.inputs.expanded_scale = state.settings.expanded_scale;
+        self.popups_muted = state.settings.mute_pop_outs;
+
+        let layout = holm_core::layout::HomeLayout::read(&state.settings);
+        let has_ai_usage = !self.ai_wings.snapshots.is_empty();
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            self.tools.rebuild_toolbar(
+                &mut surf.scene,
+                &state.look,
+                &state.settings,
+                &layout,
+                has_ai_usage,
+            );
+        }
+        self.refresh_platform_once(&state.settings, platform);
+        if let Some(sess) = session.as_deref_mut() {
+            self.shape.position_window(sess, &state.settings, dev_top);
+        }
+        self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+    }
+}
+
+pub fn is_node_effectively_visible(scene: &holm_ui::Scene, mut cur: holm_ui::NodeId) -> bool {
+    loop {
+        let Some(n) = scene.nodes.get(cur) else {
+            return false;
+        };
+        if !n.visible {
+            return false;
+        }
+        match n.parent {
+            Some(p) => cur = p,
+            None => return true,
+        }
     }
 }
 

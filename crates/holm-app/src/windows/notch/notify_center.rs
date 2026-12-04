@@ -12,7 +12,7 @@ use holm_core::notify::{
     BadgeCounter, ChatMessage, Download, DownloadEvent, DownloadWatcher, Messengers,
     NotificationBadges,
 };
-use holm_core::settings::AppSettings;
+use holm_core::settings::{AppSettings, ReadToast};
 use holm_core::system::{
     Browsers, CallPause, Calls, DiskSpace, NetAdapter, Outage, QuietHours, Sensor, SensorUse,
     VpnNames,
@@ -79,6 +79,8 @@ pub struct InboxItem {
 pub struct Inbox {
     read_order: VecDeque<u32>,
     read_set: HashSet<u32>,
+    seen_toasts: HashMap<u32, SystemNotification>,
+    watching_since: Option<Timestamp>,
     app_ids_by_name: HashMap<String, String>,
     raw_toasts: Vec<SystemNotification>,
     raw_badges: HashMap<String, String>,
@@ -88,6 +90,12 @@ pub struct Inbox {
     pub badge_total: u32,
     pub other_arrived: bool,
     pub other_summary: String,
+}
+
+/// Converts a `jiff::Timestamp` to .NET `DateTimeOffset.UtcTicks` (100ns ticks since 0001-01-01).
+pub fn timestamp_to_dotnet_ticks(ts: Timestamp) -> i64 {
+    const UNIX_EPOCH_DOTNET_TICKS: i64 = 621_355_968_000_000_000;
+    UNIX_EPOCH_DOTNET_TICKS + ts.as_second() * 10_000_000 + (ts.subsec_nanosecond() as i64) / 100
 }
 
 impl Default for Inbox {
@@ -101,6 +109,8 @@ impl Inbox {
         Self {
             read_order: VecDeque::new(),
             read_set: HashSet::new(),
+            seen_toasts: HashMap::new(),
+            watching_since: None,
             app_ids_by_name: HashMap::new(),
             raw_toasts: Vec::new(),
             raw_badges: HashMap::new(),
@@ -113,9 +123,19 @@ impl Inbox {
         }
     }
 
+    pub fn start_watching(&mut self, since: Timestamp) {
+        self.watching_since = Some(since);
+    }
+
+    pub fn watching_since(&self) -> Option<Timestamp> {
+        self.watching_since
+    }
+
     pub fn reset(&mut self) {
         self.read_order.clear();
         self.read_set.clear();
+        self.seen_toasts.clear();
+        self.watching_since = None;
         self.app_ids_by_name.clear();
         self.raw_toasts.clear();
         self.raw_badges.clear();
@@ -127,6 +147,27 @@ impl Inbox {
         self.other_summary.clear();
     }
 
+    fn toast_app_key(t: &SystemNotification) -> String {
+        let app_id = t.app_id.as_deref().unwrap_or("");
+        let app_name = t.app_name.as_deref().unwrap_or(app_id);
+        Messengers::for_app(t.app_id.as_deref(), t.app_name.as_deref())
+            .map(|m| m.key.to_string())
+            .unwrap_or_else(|| app_name.to_string())
+    }
+
+    fn toast_same_content(a: &SystemNotification, b: &SystemNotification) -> bool {
+        a.app_id == b.app_id
+            && a.app_name == b.app_name
+            && a.time == b.time
+            && a.lines == b.lines
+    }
+
+    fn unmark_read_toast(&mut self, tid: u32) {
+        if self.read_set.remove(&tid) {
+            self.read_order.retain(|&id| id != tid);
+        }
+    }
+
     pub fn apply(
         &mut self,
         snap: &NotificationSnapshot,
@@ -134,12 +175,120 @@ impl Inbox {
         excluded_apps: &[String],
         retains_across_restarts: bool,
     ) -> bool {
+        self.apply_with_saved_read(
+            snap,
+            every_app,
+            excluded_apps,
+            retains_across_restarts,
+            &[],
+        )
+        .0
+    }
+
+    /// Applies `snap` using `watching_since` (if set via `start_watching`) and `saved_read` receipts
+    /// (`ReadToast`), clearing read suppression whenever an existing toast ID is reused with new
+    /// content or time (`CheckNotificationRestart` parity). Returns `(arrived, latest_popped_item)`.
+    pub fn apply_with_saved_read(
+        &mut self,
+        snap: &NotificationSnapshot,
+        every_app: bool,
+        excluded_apps: &[String],
+        retains_across_restarts: bool,
+        saved_read: &[ReadToast],
+    ) -> (bool, Option<InboxItem>) {
         let mut arrived = false;
         let mut latest_summary = String::new();
+        let mut popped_item: Option<InboxItem> = None;
 
         if let Some(toasts) = snap.toasts.as_ref() {
-            if !self.seeded && retains_across_restarts {
+            let present: HashSet<u32> = toasts.iter().map(|t| t.id).collect();
+            if let Some(watching_since) = self.watching_since {
                 for t in toasts {
+                    let app_id = t.app_id.as_deref().unwrap_or("");
+                    let app_name = t.app_name.as_deref().unwrap_or(app_id);
+                    let app_key = Self::toast_app_key(t);
+                    if let Some(id) = t.app_id.as_ref() {
+                        if let Some(m) = Messengers::for_app(Some(id), t.app_name.as_deref()) {
+                            self.app_ids_by_name.insert(m.key.to_string(), id.clone());
+                        }
+                        if let Some(name) = t.app_name.as_ref() {
+                            self.app_ids_by_name
+                                .insert(name.to_ascii_lowercase(), id.clone());
+                        }
+                    }
+
+                    let prev = self.seen_toasts.get(&t.id).cloned();
+                    let seen = prev.is_some();
+                    let changed = prev
+                        .as_ref()
+                        .is_some_and(|old| !Self::toast_same_content(old, t));
+                    if !seen || changed {
+                        self.seen_toasts.insert(t.id, t.clone());
+                        self.unmark_read_toast(t.id);
+                        let ticks = timestamp_to_dotnet_ticks(t.time);
+                        let saved_match = !seen
+                            && saved_read.iter().any(|r| {
+                                r.id == t.id
+                                    && r.app.eq_ignore_ascii_case(&app_key)
+                                    && r.utc_ticks == ticks
+                            });
+                        if saved_match {
+                            self.record_read_toast(t.id);
+                        } else {
+                            let shown = every_app
+                                || Messengers::for_app(t.app_id.as_deref(), t.app_name.as_deref())
+                                    .is_some();
+                            let live = t.time >= watching_since;
+                            if live && shown && !Self::is_excluded(app_id, app_name, excluded_apps)
+                            {
+                                arrived = true;
+                                let title = t
+                                    .lines
+                                    .first()
+                                    .cloned()
+                                    .unwrap_or_else(|| app_name.to_string());
+                                let body = if t.lines.len() > 1 {
+                                    t.lines[1..].join(" · ")
+                                } else {
+                                    String::new()
+                                };
+                                latest_summary = if title.is_empty() {
+                                    app_name.to_string()
+                                } else {
+                                    format!("{app_name}: {title}")
+                                };
+                                if popped_item
+                                    .as_ref()
+                                    .is_none_or(|cur| t.time >= cur.time)
+                                {
+                                    popped_item = Some(InboxItem {
+                                        id: format!("toast:{}", t.id),
+                                        toast_id: Some(t.id),
+                                        app_id: app_id.to_string(),
+                                        app_name: app_name.to_string(),
+                                        title,
+                                        body,
+                                        count: 1,
+                                        time: t.time,
+                                        is_badge: false,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+                self.seen_toasts.retain(|id, _| present.contains(id));
+                let retained_ids: Vec<u32> = self
+                    .read_order
+                    .iter()
+                    .copied()
+                    .filter(|id| present.contains(id))
+                    .collect();
+                self.read_order = retained_ids.into_iter().collect();
+                self.read_set.retain(|id| present.contains(id));
+            } else if !self.seeded && retains_across_restarts {
+                for t in toasts {
+                    self.seen_toasts.insert(t.id, t.clone());
                     self.record_read_toast(t.id);
                 }
             } else {
@@ -148,8 +297,16 @@ impl Inbox {
                         self.app_ids_by_name
                             .insert(name.to_ascii_lowercase(), id.clone());
                     }
+                    let prev = self.seen_toasts.get(&t.id).cloned();
                     let is_known_prev = self.raw_toasts.iter().any(|old| old.id == t.id);
-                    if !is_known_prev && !self.read_set.contains(&t.id) {
+                    let changed = prev
+                        .as_ref()
+                        .is_some_and(|old| !Self::toast_same_content(old, t));
+                    if changed {
+                        self.unmark_read_toast(t.id);
+                    }
+                    self.seen_toasts.insert(t.id, t.clone());
+                    if (!is_known_prev || changed) && !self.read_set.contains(&t.id) {
                         let app_id = t.app_id.as_deref().unwrap_or("");
                         let app_name = t.app_name.as_deref().unwrap_or(app_id);
                         if !Self::is_excluded(app_id, app_name, excluded_apps) {
@@ -213,33 +370,142 @@ impl Inbox {
                 self.other_summary = latest_summary;
             }
         }
-        arrived
+        (arrived, popped_item)
     }
 
     pub fn refilter(&mut self, every_app: bool, excluded_apps: &[String]) {
         self.rebuild_items(every_app, excluded_apps);
     }
 
+    /// Marks all notifications matching `app_key` (messenger key, `app_name`, or `app_id`) read
+    /// and optionally appends minimal `ReadToast` receipts (`id`, `app`, `utc_ticks`) without
+    /// persisting sender/message text (`CheckNotificationRestart` parity).
+    pub fn mark_app_read(
+        &mut self,
+        app_key: &str,
+        every_app: bool,
+        excluded_apps: &[String],
+        mut saved_read: Option<&mut Vec<ReadToast>>,
+    ) -> bool {
+        let mut changed = false;
+        let toasts = self.raw_toasts.clone();
+        for t in &toasts {
+            let key = Self::toast_app_key(t);
+            let app_id = t.app_id.as_deref().unwrap_or("");
+            let app_name = t.app_name.as_deref().unwrap_or("");
+            if key.eq_ignore_ascii_case(app_key)
+                || app_id.eq_ignore_ascii_case(app_key)
+                || app_name.eq_ignore_ascii_case(app_key)
+            {
+                if !self.read_set.contains(&t.id) {
+                    changed = true;
+                }
+                self.record_read_toast(t.id);
+                if let Some(ref mut list) = saved_read {
+                    let receipt = ReadToast {
+                        id: t.id,
+                        app: key,
+                        utc_ticks: timestamp_to_dotnet_ticks(t.time),
+                    };
+                    if !list.contains(&receipt) {
+                        list.push(receipt);
+                        if list.len() > INBOX_READ_CAP {
+                            let drop_count = list.len() - INBOX_READ_CAP;
+                            list.drain(0..drop_count);
+                        }
+                    }
+                }
+            }
+        }
+        let badge_keys: Vec<String> = self
+            .raw_badges
+            .keys()
+            .filter(|k| {
+                k.eq_ignore_ascii_case(app_key)
+                    || Messengers::for_app(Some(k.as_str()), Some(k.as_str()))
+                        .is_some_and(|m| m.key.eq_ignore_ascii_case(app_key))
+            })
+            .cloned()
+            .collect();
+        for k in badge_keys {
+            self.raw_badges.remove(&k);
+            changed = true;
+        }
+        self.rebuild_items(every_app, excluded_apps);
+        changed
+    }
+
+    fn push_saved_read(list: &mut Vec<ReadToast>, t: &SystemNotification) -> bool {
+        let receipt = ReadToast {
+            id: t.id,
+            app: Self::toast_app_key(t),
+            utc_ticks: timestamp_to_dotnet_ticks(t.time),
+        };
+        if !list.contains(&receipt) {
+            list.push(receipt);
+            if list.len() > INBOX_READ_CAP {
+                let drop_count = list.len() - INBOX_READ_CAP;
+                list.drain(0..drop_count);
+            }
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn mark_read(&mut self, id: &str, every_app: bool, excluded_apps: &[String]) {
+        let _ = self.mark_read_and_save(id, every_app, excluded_apps, None);
+    }
+
+    pub fn mark_read_and_save(
+        &mut self,
+        id: &str,
+        every_app: bool,
+        excluded_apps: &[String],
+        mut saved_read: Option<&mut Vec<ReadToast>>,
+    ) -> bool {
+        let mut saved_changed = false;
         if let Some(rest) = id.strip_prefix("toast:") {
             if let Ok(tid) = rest.parse::<u32>() {
                 self.record_read_toast(tid);
+                if let Some(ref mut list) = saved_read
+                    && let Some(t) = self.raw_toasts.iter().find(|t| t.id == tid)
+                {
+                    saved_changed = Self::push_saved_read(list, t);
+                }
             }
         } else if let Some(app) = id.strip_prefix("badge:") {
             self.raw_badges.remove(app);
         }
         self.rebuild_items(every_app, excluded_apps);
+        saved_changed
     }
 
     pub fn clear_all(&mut self, every_app: bool, excluded_apps: &[String]) {
-        let ids: Vec<u32> = self.raw_toasts.iter().map(|t| t.id).collect();
-        for tid in ids {
-            self.record_read_toast(tid);
+        let _ = self.clear_all_and_save(every_app, excluded_apps, None);
+    }
+
+    pub fn clear_all_and_save(
+        &mut self,
+        every_app: bool,
+        excluded_apps: &[String],
+        mut saved_read: Option<&mut Vec<ReadToast>>,
+    ) -> bool {
+        let mut saved_changed = false;
+        let toasts = self.raw_toasts.clone();
+        for t in &toasts {
+            self.record_read_toast(t.id);
+            if let Some(ref mut list) = saved_read
+                && Self::push_saved_read(list, t)
+            {
+                saved_changed = true;
+            }
         }
         self.raw_badges.clear();
         self.other_arrived = false;
         self.other_summary.clear();
         self.rebuild_items(every_app, excluded_apps);
+        saved_changed
     }
 
     pub fn unread_count(&self) -> usize {
@@ -1675,11 +1941,12 @@ impl NotifyCenterController {
     ) {
         self.set_quiet_config(settings);
         let retains = platform.notifications.retains_toasts_across_restarts();
-        let arrived = self.inbox.apply(
+        let (arrived, popped_item) = self.inbox.apply_with_saved_read(
             snap,
             settings.all_notifications,
             &settings.muted_apps,
             retains,
+            &settings.read_toasts,
         );
 
         if let Some(badges) = snap.badges.as_ref() {
@@ -1696,7 +1963,7 @@ impl NotifyCenterController {
         }
 
         if arrived {
-            if let Some(top) = self.inbox.items().first().cloned() {
+            if let Some(top) = popped_item.or_else(|| self.inbox.items().first().cloned()) {
                 if !self.is_message_silenced(
                     &top.app_id,
                     &top.app_name,

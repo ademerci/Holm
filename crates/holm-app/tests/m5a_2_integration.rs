@@ -93,6 +93,7 @@ fn integration_window_registry_input_clipboard_and_selftest_bootstrap() {
         scene.add_node(
             scene.root,
             Style {
+                position: Position::Absolute,
                 size: Size {
                     width: length(240.0),
                     height: length(40.0),
