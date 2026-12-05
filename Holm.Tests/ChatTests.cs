@@ -644,4 +644,63 @@ public class ChatTests
             new FriendNote(FriendNoteKind.GroupChatEdit, "Laptop", now, Text: "my group fix", MessageId: gMsgId, GroupId: groupId, Device: otherDevice)));
         Assert.Equal((groupId, gMsgId, "my group fix"), ownGroupEdit);
     }
+
+    [Fact]
+    public void Chat_and_own_sync_clamp_timestamps_to_server_arrival_and_use_live_age_for_presence()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+        using var alice = FriendIdentity.Create("Alice", null);
+        using var bob = FriendIdentity.Create("Bob", null);
+        var aliceFriend = alice.AsFriend();
+        var bobFriend = bob.AsFriend();
+        var settings = new AppSettings { Beam = false };
+        settings.Friends.Add(aliceFriend);
+        settings.Friends.Add(bobFriend);
+        var svc = new FriendsService(settings, a => { a(); return Task.CompletedTask; });
+        var me = svc.EnsureMe();
+
+        long? ownChatSent = null;
+        long? ownGroupSent = null;
+        long? groupSent = null;
+        svc.OwnChatSynced += (_, _, _, sent, _) => ownChatSent = sent;
+        svc.OwnGroupChatSynced += (_, _, _, sent, _) => ownGroupSent = sent;
+        svc.GroupChatReceived += (_, _, _, _, _, sent, _) => groupSent = sent;
+
+        string groupId = ChatGroup.NewId();
+        string otherDevice = OwnDevice.NewId();
+
+        // Own PC whose clock is 50s ahead: sent 60s ago (serverAge=60) with note.Sent = now - 10 must clamp to now - 60.
+        long before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        svc.HandleNoteForTest("own-fast-1to1", 60, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.Chat, "Laptop", before - 10, Code: alice.PublicKey, Text: "synced 1:1", MessageId: Id(), Device: otherDevice)));
+        svc.HandleNoteForTest("own-fast-group", 60, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Laptop", before - 10, Text: "synced group", MessageId: Id(), GroupId: groupId, Device: otherDevice)));
+        long after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        Assert.NotNull(ownChatSent);
+        Assert.InRange(ownChatSent!.Value, before - 60, after - 60);
+        Assert.NotNull(ownGroupSent);
+        Assert.InRange(ownGroupSent!.Value, before - 60, after - 60);
+
+        // Negative raw server age must clamp serverAge to 0 so future sender timestamps cannot exceed now.
+        before = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        svc.HandleNoteForTest("grp-neg-age", -60, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Alice", before + 30, Text: "skewed", MessageId: Id(), GroupId: groupId)));
+        after = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+        Assert.NotNull(groupSent);
+        Assert.InRange(groupSent!.Value, before, after);
+
+        // Online presence uses liveAge: Alice's fresh note marked her online, while Bob's stale note (both ages > 30s) does not.
+        Assert.True(svc.IsOnline(aliceFriend));
+        svc.HandleNoteForTest("bob-stale-edit", 120, FriendNotes.Seal(bob, me.AsFriend(),
+            new FriendNote(FriendNoteKind.ChatEdit, "Bob", before - 120, Text: "old edit", MessageId: Id())));
+        Assert.False(svc.IsOnline(bobFriend));
+
+        // If Bob's sender timestamp is fresh (liveAge <= 30s) even with a larger server age, liveAge marks Bob online, matching 1:1 Chat.
+        svc.HandleNoteForTest("bob-live-edit", 120, FriendNotes.Seal(bob, me.AsFriend(),
+            new FriendNote(FriendNoteKind.ChatEdit, "Bob", after - 5, Text: "live edit", MessageId: Id())));
+        Assert.True(svc.IsOnline(bobFriend));
+    }
 }

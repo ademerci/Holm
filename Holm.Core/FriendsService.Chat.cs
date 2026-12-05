@@ -195,7 +195,7 @@ internal sealed partial class FriendsService
         }
     }
 
-    void HandleChatNote(FriendIdentity me, string sender, Friend? friend, FriendNote note, long age)
+    void HandleChatNote(FriendIdentity me, string sender, Friend? friend, FriendNote note, long liveAge, long serverAge)
     {
         switch (note.Kind)
         {
@@ -204,41 +204,41 @@ internal sealed partial class FriendsService
                                                  && part.Id == invGrpId:
                 if (_groupInvites.Add(sender, part, DateTime.UtcNow) is { } invitedGroup)
                 {
-                    if (friend != null && age <= FreshSeconds) SawOnline(friend);
+                    if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                     GroupInviteReceived?.Invoke(invitedGroup, sender, friend != null);
                 }
                 break;
             case FriendNoteKind.GroupChat when note.GroupId is { } grpId && note.MessageId is { } grpMsgId && note.Text is { } grpText:
-                if (friend != null && age <= FreshSeconds) SawOnline(friend);
-                long sent = Math.Min(note.Sent, Now - age);
+                if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
+                long sent = Math.Min(note.Sent, Now - serverAge);
                 GroupChatReceived?.Invoke(grpId, sender, friend?.Name ?? note.From, grpMsgId, grpText, sent, note.Gif);
                 break;
             case FriendNoteKind.GroupReaction when note.GroupId is { } rGrpId && note.MessageId is { } rMsgId:
-                if (friend != null && age <= FreshSeconds) SawOnline(friend);
+                if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupReactionReceived?.Invoke(rGrpId, sender, rMsgId, note.Text);
                 break;
             case FriendNoteKind.GroupLeave when note.GroupId is { } lGrpId:
-                if (friend != null && age <= FreshSeconds) SawOnline(friend);
+                if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupLeaveReceived?.Invoke(lGrpId, sender, friend?.Name ?? note.From);
                 break;
             case FriendNoteKind.ChatEdit when friend != null && note.MessageId is { } editId && note.Text is { } editedBody:
-                if (age <= FreshSeconds) SawOnline(friend);
+                if (liveAge <= FreshSeconds) SawOnline(friend);
                 ChatEditReceived?.Invoke(friend, editId, editedBody);
                 break;
             case FriendNoteKind.GroupChatEdit when note.GroupId is { } egId && note.MessageId is { } egMsgId && note.Text is { } egText:
-                if (friend != null && age <= FreshSeconds) SawOnline(friend);
+                if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupChatEditReceived?.Invoke(egId, sender, egMsgId, egText);
                 break;
         }
     }
 
-    void HandleOwnChatNote(FriendIdentity me, FriendNote note, long age)
+    void HandleOwnChatNote(FriendIdentity me, FriendNote note, long serverAge)
     {
         switch (note.Kind)
         {
             case FriendNoteKind.Chat when note.Code is { } peerKey && Find(peerKey) is { } chatFriend
                                           && note.MessageId is { } msgId && note.Text is { } msgText:
-                OwnChatSynced?.Invoke(chatFriend, msgId, msgText, Math.Min(note.Sent, Now - age), note.Gif);
+                OwnChatSynced?.Invoke(chatFriend, msgId, msgText, Math.Min(note.Sent, Now - serverAge), note.Gif);
                 break;
             case FriendNoteKind.Reaction when note.Code is { } reactKey && Find(reactKey) is { } reactFriend
                                               && note.MessageId is { } reactId:
@@ -255,7 +255,7 @@ internal sealed partial class FriendsService
                     GroupInviteReceived?.Invoke(syncedGroup, me.PublicKey, true);
                 break;
             case FriendNoteKind.GroupChat when note.GroupId is { } grpId && note.MessageId is { } grpMsgId && note.Text is { } grpText:
-                OwnGroupChatSynced?.Invoke(grpId, grpMsgId, grpText, Math.Min(note.Sent, Now - age), note.Gif);
+                OwnGroupChatSynced?.Invoke(grpId, grpMsgId, grpText, Math.Min(note.Sent, Now - serverAge), note.Gif);
                 break;
             case FriendNoteKind.GroupReaction when note.GroupId is { } rgId && note.MessageId is { } rgMsgId:
                 OwnGroupReactionSynced?.Invoke(rgId, rgMsgId, note.Text);

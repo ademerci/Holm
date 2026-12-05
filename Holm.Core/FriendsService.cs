@@ -632,7 +632,7 @@ internal sealed partial class FriendsService
     }
 
     /// <summary>A note sealed by our own identity: from another PC of this account, or our own coming back.</summary>
-    void HandleOwn(FriendIdentity me, FriendNote note, long liveAge)
+    void HandleOwn(FriendIdentity me, FriendNote note, long liveAge, long serverAge)
     {
         if (note.Device is not { } id || id == DeviceId) return;
         switch (note.Kind)
@@ -651,7 +651,7 @@ internal sealed partial class FriendsService
                 FilesOffered?.Invoke(OwnCard(me, _devices.Find(id)?.Name ?? note.From), note.Secret!);
                 break;
             default:
-                HandleOwnChatNote(me, note, liveAge);
+                HandleOwnChatNote(me, note, serverAge);
                 break;
         }
     }
@@ -1067,7 +1067,7 @@ internal sealed partial class FriendsService
 
         if (sender == me.PublicKey)
         {
-            HandleOwn(me, note, liveAge);
+            HandleOwn(me, note, liveAge, serverAge);
             return;
         }
         if (friend != null && FriendIdentity.IsBlockedServer(friend.Server))
@@ -1218,7 +1218,7 @@ internal sealed partial class FriendsService
                 SyncProfiles(); // they may not have ours yet, e.g. added before profiles existed
                 break;
             default:
-                HandleChatNote(me, sender, friend, note, age);
+                HandleChatNote(me, sender, friend, note, liveAge, serverAge);
                 break;
         }
     }
