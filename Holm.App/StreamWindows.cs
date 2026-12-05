@@ -63,8 +63,8 @@ internal sealed class StreamViewerWindow : Window
         bar.Children.Add(who);
 
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 6, 0) };
-        buttons.Children.Add(BarButton("", L10n.T("Full screen (double-click)"), ToggleFullScreen));
-        buttons.Children.Add(BarButton("", L10n.T("Stop watching (Esc)"), Close));
+        buttons.Children.Add(BarButton("\uE740", L10n.T("Full screen"), L10n.T("Full screen (double-click)"), ToggleFullScreen));
+        buttons.Children.Add(BarButton("\uE711", L10n.T("Stop watching"), L10n.T("Stop watching (Esc)"), Close));
         Grid.SetColumn(buttons, 2);
         bar.Children.Add(buttons);
         // The bar moves the window, as a title bar does.
@@ -105,15 +105,24 @@ internal sealed class StreamViewerWindow : Window
         };
     }
 
-    static Border BarButton(string glyph, string tip, Action click)
+    static readonly IBrush BarButtonHover = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)).ToImmutable();
+
+    static Border BarButton(string glyph, string label, string tip, Action click)
     {
+        var content = new StackPanel
+        {
+            Orientation = Orientation.Horizontal, Spacing = 6,
+            VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        content.Children.Add(HubTheme.Glyph(glyph, 12, Brushes.White));
+        content.Children.Add(new TextBlock { Text = label, FontSize = 12, Foreground = Brushes.White, VerticalAlignment = VerticalAlignment.Center });
         var button = new Border
         {
-            Width = 34, Height = 30, CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand),
-            Child = HubTheme.Glyph(glyph, 12), Margin = new Thickness(2, 0, 0, 0),
+            Height = 30, Padding = new Thickness(10, 0, 10, 0), CornerRadius = new CornerRadius(6), Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand),
+            Child = content, Margin = new Thickness(2, 0, 0, 0),
         };
         ToolTip.SetTip(button, tip);
-        button.PointerEntered += (_, _) => button.Background = HubTheme.Card;
+        button.PointerEntered += (_, _) => button.Background = BarButtonHover;
         button.PointerExited += (_, _) => button.Background = Brushes.Transparent;
         button.PointerPressed += (_, e) => e.Handled = true; // not a drag of the bar
         button.PointerReleased += (_, e) => { e.Handled = true; click(); };
@@ -135,6 +144,7 @@ internal sealed class StreamViewerWindow : Window
                 if (_closed.IsCancellationRequested) { frame.Dispose(); return; }
                 var old = _shown;
                 _picture.Source = _shown = frame;
+                _picture.Opacity = 1;
                 old?.Dispose();
                 _state.IsVisible = false;
                 GotFrame = true;
@@ -154,6 +164,15 @@ internal sealed class StreamViewerWindow : Window
         }
         finally { Interlocked.Exchange(ref _decoding, 0); }
     }
+
+    /// <summary>Connection dropped unexpectedly: show a reconnecting status over the last frame.</summary>
+    public void Reconnecting(string why) => Dispatcher.UIThread.Post(() =>
+    {
+        _state.Text = why;
+        _state.IsVisible = true;
+        _picture.Opacity = 0.45;
+        _rate.Text = L10n.T("Reconnecting…");
+    });
 
     /// <summary>The stream ended: say so over the last picture.</summary>
     public void Ended(string why) => Dispatcher.UIThread.Post(() =>
@@ -205,15 +224,15 @@ internal sealed class StreamBadge : Window
         };
     }
 
-    public void ShowViewers(IReadOnlyList<string> names)
+    public void ShowViewers(IReadOnlyList<string> names, bool reconnecting = false)
     {
         _who.Text = names.Count switch
         {
-            0 => L10n.T("Waiting for viewers…"),
+            0 => reconnecting ? L10n.T("Reconnecting…") : L10n.T("Waiting for viewers…"),
             1 => L10n.Format("{0} is watching", names[0]),
             _ => L10n.Format("{0} watching", names.Count),
         };
-        ToolTip.SetTip(this, string.Join(", ", names));
+        ToolTip.SetTip(this, names.Count > 0 ? string.Join(", ", names) : _who.Text);
     }
 }
 

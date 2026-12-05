@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -34,9 +35,13 @@ public static class SecurityGuards
         ".ps1", ".psm1", ".psd1", ".ps2", ".ps1xml", ".vbs", ".vbe", ".vb", ".js", ".jse", ".wsf", ".wsh", ".ws", ".wsc",
         ".hta", ".lnk", ".url", ".reg", ".inf", ".cpl", ".msc", ".chm", ".gadget", ".scf",
         ".settingcontent-ms", ".library-ms", ".application", ".jnlp", ".sct", ".shb", ".shs",
+        ".appref-ms", ".psc1", ".job", ".ins", ".isp", ".ocx", ".sys", ".drv", ".ahk", ".au3", ".website",
         // Cross-platform / Unix / macOS / mobile executables, launchers, scripts & packages
-        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".appimage", ".jar",
-        ".py", ".pyw", ".rb", ".pl", ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm",
+        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".fish", ".appimage", ".jar",
+        ".py", ".pyw", ".pyc", ".rb", ".pl", ".pm", ".lua", ".tcl", ".php", ".phtml",
+        ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm", ".run", ".bin", ".snap", ".flatpak", ".webloc",
+        // systemd units: executable service entries a file manager may hand to systemctl
+        ".service", ".socket", ".timer", ".target", ".mount", ".automount", ".swap", ".path",
         // Disk images that auto-mount and bypass MotW or host payloads
         ".iso", ".img", ".vhd", ".vhdx",
     };
@@ -120,8 +125,11 @@ public static class SecurityGuards
     public static bool IsSafePublicHttpsUri(string? url, bool allowLoopbackWhenTesting = false)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
+        if (url.Length is < 8 or > 2048 || url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+        // Also reject empty '@', '?' and '#' markers that Uri.UserInfo/Query/Fragment report as empty strings.
+        if (url.Contains('@') || url.Contains('?') || url.Contains('#')
+            || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
             return false;
 
         bool loopbackAllowed = allowLoopbackWhenTesting && IsTestLoopbackAllowed();
@@ -142,7 +150,10 @@ public static class SecurityGuards
         if (!host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".home", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".test", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase))
             return false;
 
         return true;
@@ -205,6 +216,21 @@ public static class SecurityGuards
         UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute |
         UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
 
+    /// <summary>True when <paramref name="path"/> is a symbolic link or reparse point, also a dangling one; a path that does not exist is not.</summary>
+    public static bool IsLink(string path)
+    {
+        try
+        {
+            var info = new FileInfo(path);
+            return info.LinkTarget != null || (info.Exists && (info.Attributes & FileAttributes.ReparsePoint) != 0)
+                || (Directory.Exists(path) && (new DirectoryInfo(path).Attributes & FileAttributes.ReparsePoint) != 0);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            return true; // can't tell: don't trust it
+        }
+    }
+
     /// <summary>Creates <paramref name="path"/> and enforces mode <c>0700</c> on Unix.</summary>
     public static void EnsurePrivateDirectory(string path)
     {
@@ -215,23 +241,54 @@ public static class SecurityGuards
         }
         if (Directory.Exists(path))
         {
-            if (new DirectoryInfo(path).LinkTarget != null)
-                throw new IOException("Refusing to use symlinked private directory.");
+            if (IsLink(path)) throw new IOException("Refusing to use symlinked private directory.");
         }
         else
         {
+            if (IsLink(path)) throw new IOException("Refusing to use symlinked private directory."); // dangling link
             Directory.CreateDirectory(path, PrivateDirMode);
         }
         try { File.SetUnixFileMode(path, PrivateDirMode); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
     }
 
-    /// <summary>Enforces mode <c>0600</c> on <paramref name="path"/> on Unix (no-op on Windows).</summary>
+    /// <summary>
+    /// Enforces mode <c>0600</c> on <paramref name="path"/> on Unix (no-op on Windows). A link is left alone: chmod would
+    /// follow it and change the permissions of whatever it points at.
+    /// </summary>
     public static void SetPrivatePermissions(string path)
     {
-        if (OperatingSystem.IsWindows()) return;
+        if (OperatingSystem.IsWindows() || IsLink(path)) return;
         try { File.SetUnixFileMode(path, PrivateFileMode); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
+    }
+
+    /// <summary>Mode <c>0600</c> through the open handle (fchmod): the file that was opened, never one a path was swapped for.</summary>
+    public static void SetPrivatePermissions(FileStream stream)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try { File.SetUnixFileMode(stream.SafeFileHandle, PrivateFileMode); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
+    }
+
+    /// <summary>
+    /// Tightens what older versions left in Holm's data folder (logs, queues, settings: files to 0600, folders to 0700)
+    /// without following links, on Unix. Only the folder's own entries; a no-op on Windows.
+    /// </summary>
+    public static void SecureDataFolder(string folder)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try
+        {
+            EnsurePrivateDirectory(folder);
+            foreach (FileSystemInfo entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
+            {
+                if (entry.LinkTarget != null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                try { File.SetUnixFileMode(entry.FullName, entry is DirectoryInfo ? PrivateDirMode : PrivateFileMode); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or PlatformNotSupportedException) { }
+            }
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     /// <summary>Atomically writes UTF-8 text to <paramref name="path"/> with <c>0600</c> permissions on Unix.</summary>
@@ -247,8 +304,10 @@ public static class SecurityGuards
         try
         {
             using (var stream = OpenNewPrivateFile(temp))
+            {
+                SetPrivatePermissions(stream); // before any byte is written
                 stream.Write(content, 0, content.Length);
-            SetPrivatePermissions(temp);
+            }
             File.Move(temp, path, overwrite: true);
             SetPrivatePermissions(path);
         }
@@ -336,16 +395,20 @@ public static class SecurityGuards
         return fallback;
     }
 
+    /// <summary>Whether a directory is a real directory of this user (the app sets it to <c>UnixIdentityPlatform.IsOwnedByCurrentUser</c> on Linux).</summary>
+    internal static Func<string, bool>? RuntimeDirectoryOwner { get; set; }
+
     static bool IsOwnedPrivateDir(string path)
     {
         if (OperatingSystem.IsWindows()) return false;
         try
         {
             if (!Directory.Exists(path)) return false;
-            var info = new DirectoryInfo(path);
-            if (info.LinkTarget != null) return false;
+            if (IsLink(path)) return false;
             var mode = File.GetUnixFileMode(path);
             if ((mode & GroupOrOtherBits) != 0) return false;
+            // Preferred: the owner read from the opened directory (set by the app from the platform layer).
+            if (RuntimeDirectoryOwner is { } owner) return owner(path);
             // POSIX chmod(2) succeeds only when the calling process owns the directory (or is root).
             File.SetUnixFileMode(path, mode);
             return true;

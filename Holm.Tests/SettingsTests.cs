@@ -15,6 +15,14 @@ public class SettingsTests
     }
 
     [Fact]
+    public void Synced_lyrics_preference_defaults_off_and_round_trips()
+    {
+        Assert.False(Read("{}").Lyrics);
+        var settings = new AppSettings { Lyrics = true };
+        Assert.True(Read(JsonSerializer.Serialize(settings)).Lyrics);
+    }
+
+    [Fact]
     public void Missing_sizes_default_to_normal()
     {
         var settings = Read("{}");
@@ -79,6 +87,19 @@ public class SettingsTests
         var reloaded = Read(json);
         Assert.Equal(0.85, reloaded.CollapsedScale);
         Assert.Equal(1.3, reloaded.ExpandedScale);
+    }
+
+    [Fact]
+    public void Expanded_width_defaults_to_520_and_clamps_to_valid_range()
+    {
+        Assert.Equal(520, Read("{}").ExpandedWidth);
+        Assert.Equal(520, AppSettings.ClampExpandedWidth(0));
+        Assert.Equal(520, AppSettings.ClampExpandedWidth(-10));
+        Assert.Equal(520, AppSettings.ClampExpandedWidth(double.NaN));
+        Assert.Equal(420, AppSettings.ClampExpandedWidth(300));
+        Assert.Equal(460, AppSettings.ClampExpandedWidth(460));
+        Assert.Equal(820, AppSettings.ClampExpandedWidth(820));
+        Assert.Equal(820, AppSettings.ClampExpandedWidth(1200));
     }
 
     static AppSettings Read(string json) => JsonSerializer.Deserialize<AppSettings>(json)!;

@@ -160,6 +160,7 @@ public sealed partial class NotchWindow
             remove.Click += () =>
             {
                 if (Environment.TickCount64 - _lastReminderRemove < 400) return;
+                HoldOpenAfterUiRebuild();
                 _lastReminderRemove = Environment.TickCount64;
                 _reminders.Remove(id);
                 _settings.Save();

@@ -22,20 +22,26 @@ public sealed record NearbyPeer(Guid Id, string Name, IPEndPoint Endpoint, DateT
 /// <summary>
 /// Finds other Holm apps on the local network (a small UDP broadcast) and accepts their transfers
 /// (TCP). Each connection agrees on a fresh key (ECDH P-256), so nothing crosses the network in clear text.
-/// Nothing polls: there is one announcement a minute, and others answer when someone asks.
+/// Nothing polls: there is one small query every 30 seconds (and one when the network changes), and others answer it.
 /// </summary>
 public sealed class NearbyService : IDisposable
 {
     public const int DefaultDiscoveryPort = 47811;
     const string App = "WinNotch"; // the app's former name, kept so Holm and older versions still find each other
     static readonly TimeSpan PeerLifetime = TimeSpan.FromMinutes(3);
+    /// <summary>A connection has this long for its key exchange and its first Offer before it is closed.</summary>
+    public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(20);
+    /// <summary>Key exchanges run side by side up to this many; only a valid Offer then competes for the one transfer slot.</summary>
+    internal const int MaxConcurrentHandshakes = 4;
 
     readonly Guid _id = Guid.NewGuid();
     readonly string _name;
     readonly int _discoveryPort;
+    readonly TimeSpan _handshakeTimeout;
     readonly IReadOnlyList<IPEndPoint> _extraTargets;
     readonly ConcurrentDictionary<Guid, NearbyPeer> _peers = new();
     readonly SemaphoreSlim _incomingSlot = new(1, 1);
+    readonly SemaphoreSlim _handshakes = new(MaxConcurrentHandshakes, MaxConcurrentHandshakes);
     UdpClient? _udp;
     TcpListener? _tcp;
     CancellationTokenSource? _cts;
@@ -53,9 +59,13 @@ public sealed class NearbyService : IDisposable
 
     /// <param name="extraTargets">Also announce to these endpoints (used by the tests, which run two services on one machine).</param>
     public NearbyService(string name, int discoveryPort = DefaultDiscoveryPort, IReadOnlyList<IPEndPoint>? extraTargets = null)
+        : this(name, discoveryPort, extraTargets, HandshakeTimeout) { }
+
+    internal NearbyService(string name, int discoveryPort, IReadOnlyList<IPEndPoint>? extraTargets, TimeSpan handshakeTimeout)
     {
         _name = name;
         _discoveryPort = discoveryPort;
+        _handshakeTimeout = handshakeTimeout > TimeSpan.Zero ? handshakeTimeout : HandshakeTimeout;
         _extraTargets = extraTargets ?? Array.Empty<IPEndPoint>();
     }
 
@@ -146,10 +156,13 @@ public sealed class NearbyService : IDisposable
         try
         {
             Broadcast("query"); // introduces us and asks the others to say hello
+            await Task.Delay(TimeSpan.FromMilliseconds(900), ct).ConfigureAwait(false);
+            Broadcast("query"); // once more, in case Wi-Fi dropped the first broadcast
             while (!ct.IsCancellationRequested)
             {
-                await Task.Delay(TimeSpan.FromSeconds(60), ct).ConfigureAwait(false);
-                Broadcast("hello");
+                // A query rather than a hello: the others answer it, so a peer that missed us finds us within 30 s.
+                await Task.Delay(TimeSpan.FromSeconds(30), ct).ConfigureAwait(false);
+                Broadcast("query");
             }
         }
         catch (OperationCanceledException) { }
@@ -171,7 +184,12 @@ public sealed class NearbyService : IDisposable
     byte[] Serialize(string type)
         => JsonSerializer.SerializeToUtf8Bytes(new Packet(App, 1, type, _id, _name, _tcpPort));
 
-    void OnAddressChanged(object? sender, EventArgs e) => _targets = null;
+    void OnAddressChanged(object? sender, EventArgs e)
+    {
+        _targets = null;
+        // A new network (Wi-Fi switched, VPN, wake from sleep): ask who's there now instead of waiting for the next round.
+        try { Broadcast("query"); } catch { }
+    }
 
     /// <summary>
     /// The broadcast address of every IPv4 network we're on, plus the extra targets. Listing the network adapters
@@ -241,10 +259,13 @@ public sealed class NearbyService : IDisposable
                 continue;
             }
 
-            string name = new string((packet.Name ?? "").Where(c => !char.IsControl(c)).Take(40).ToArray()).Trim();
+            string name = FileTransfer.CleanDisplayName(packet.Name, 40);
             var peer = new NearbyPeer(packet.Id, name.Length > 0 ? name : "Holm", new IPEndPoint(senderIp, packet.Port), now, Authenticated: false);
             bool isNew = !_peers.ContainsKey(packet.Id);
             _peers[packet.Id] = peer;
+            // The same device started again (an update, a restart): same name and address, new id. Its old entry goes
+            // now, not after three minutes, or it shows twice. Names never authenticate or merge anything else.
+            if (isNew) RemoveRestartedDuplicates(_peers, peer);
             if (isNew) PeersChanged?.Invoke();
 
             if (packet.T == "query")
@@ -254,6 +275,14 @@ public sealed class NearbyService : IDisposable
                 catch (Exception) { }
             }
         }
+    }
+
+    /// <summary>Drops older entries with the same name and address as <paramref name="peer"/> but another id.</summary>
+    internal static void RemoveRestartedDuplicates(ConcurrentDictionary<Guid, NearbyPeer> peers, NearbyPeer peer)
+    {
+        foreach (var old in peers.Values.Where(p => p.Id != peer.Id && p.Name == peer.Name
+                                                    && p.Endpoint.Address.Equals(peer.Endpoint.Address)).ToList())
+            peers.TryRemove(old.Id, out _);
     }
 
     // ───────────── incoming transfers ─────────────
@@ -268,33 +297,49 @@ public sealed class NearbyService : IDisposable
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             catch (SocketException) { continue; }
+            if (!_handshakes.Wait(0)) { client.Dispose(); continue; } // too many half-open connections at once
             _ = HandleAsync(client, ct);
         }
     }
 
+    /// <summary>
+    /// One incoming connection. The key exchange and the first frame run under a short timeout and only take one of
+    /// a few handshake permits; the single transfer slot is taken only once a valid Offer has arrived (HOLM-SEC-005),
+    /// so silent connections from someone on the network cannot block real transfers.
+    /// </summary>
     async Task HandleAsync(TcpClient client, CancellationToken ct)
     {
-        using (client)
+        bool handshakeHeld = true;
+        bool hasSlot = false;
+        try
         {
-            if (!await _incomingSlot.WaitAsync(0, ct).ConfigureAwait(false)) return; // already busy with someone
-            try
+            using (client)
             {
+                var handler = Incoming;
+                if (handler == null) return;
                 client.NoDelay = true;
                 var stream = new NetworkStream(client.Client, ownsSocket: false);
-                byte[] key;
-                string sas;
-                using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-                {
-                    timeout.CancelAfter(TimeSpan.FromSeconds(10));
-                    (key, sas) = await AgreeKeyWithSasAsync(stream, initiator: false, timeout.Token).ConfigureAwait(false);
-                }
+                using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                handshake.CancelAfter(_handshakeTimeout);
+                var (key, sas) = await AgreeKeyWithSasAsync(stream, initiator: false, handshake.Token).ConfigureAwait(false);
                 await using var channel = new SecureChannel(stream, key, initiator: false, verificationCode: sas, authenticated: false);
-                var handler = Incoming;
-                if (handler != null)
-                    await handler(channel, ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString()).ConfigureAwait(false);
+
+                // Check and keep the Offer; the handler then reads that same frame, so the conversation is unchanged.
+                var first = await channel.ReceiveAndBufferAsync(handshake.Token).ConfigureAwait(false);
+                FileTransfer.ParseOfferFrame(first);
+                _handshakes.Release();
+                handshakeHeld = false;
+
+                if (!await _incomingSlot.WaitAsync(0, ct).ConfigureAwait(false)) return; // already busy with someone
+                hasSlot = true;
+                await handler(channel, ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString()).ConfigureAwait(false);
             }
-            catch (Exception ex) { Diag.Log("Incoming transfer failed: " + ex.Message); }
-            finally { _incomingSlot.Release(); }
+        }
+        catch (Exception ex) { Diag.Log("Incoming transfer failed: " + ex.Message); }
+        finally
+        {
+            if (hasSlot) _incomingSlot.Release();
+            if (handshakeHeld) _handshakes.Release();
         }
     }
 

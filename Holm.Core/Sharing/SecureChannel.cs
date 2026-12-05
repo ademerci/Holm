@@ -23,6 +23,7 @@ public sealed class SecureChannel : IAsyncDisposable, IDisposable
     readonly uint _sendDirection, _receiveDirection;
     ulong _sent, _received;
     int _disposed;
+    byte[]? _bufferedReceive;
 
     /// <summary>
     /// Optional 6-digit Short Authentication String (SAS) derived from the handshake transcript for
@@ -70,6 +71,11 @@ public sealed class SecureChannel : IAsyncDisposable, IDisposable
     /// <exception cref="AuthenticationTagMismatchException">Wrong key, or the data was tampered with.</exception>
     public async Task<byte[]> ReceiveAsync(CancellationToken ct)
     {
+        if (_bufferedReceive is { } buffered)
+        {
+            _bufferedReceive = null;
+            return buffered;
+        }
         var header = new byte[4];
         await _stream.ReadExactlyAsync(header, ct).ConfigureAwait(false);
         int length = BinaryPrimitives.ReadInt32BigEndian(header);
@@ -80,6 +86,16 @@ public sealed class SecureChannel : IAsyncDisposable, IDisposable
         _aes.Decrypt(Nonce(_receiveDirection, _received++), data.AsSpan(0, length - TagSize),
                      data.AsSpan(length - TagSize), plaintext);
         return plaintext;
+    }
+
+    /// <summary>
+    /// Reads one frame now and hands it out again on the next <see cref="ReceiveAsync"/>. Nearby uses this to check
+    /// an Offer before it takes its single transfer slot; the handler still sees the unchanged conversation.
+    /// </summary>
+    internal async Task<byte[]> ReceiveAndBufferAsync(CancellationToken ct)
+    {
+        _bufferedReceive ??= await ReceiveAsync(ct).ConfigureAwait(false);
+        return _bufferedReceive;
     }
 
     static byte[] Nonce(uint direction, ulong counter)

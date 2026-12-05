@@ -79,6 +79,7 @@ public sealed partial class NotchWindow : Window
         InitDevices(platform);
         InitClipboard(platform);
         InitColorPicker(platform);
+        InitTotp(platform);
         InitMixer(platform);
         InitDownloads(platform);
         InitDiskSpace();
@@ -188,6 +189,7 @@ public sealed partial class NotchWindow : Window
         StartCapsLock();
         StartMediaKeys();
         StartHotKey();
+        if (SelfTestFolder == null) ApplyHideNotch(); // "Hide the notch": out of sight from the start
         StartScreenshots();
         StartUsb();
         StartVpn();
@@ -205,11 +207,13 @@ public sealed partial class NotchWindow : Window
         _trimTimer.Start();
         _audio.Start();
         _ = _media.StartAsync();
+        Program.WakeRunningInstance = () => Dispatcher.UIThread.Post(OpenSettings);
         StartSelfTest();
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        Program.WakeRunningInstance = null;
         _opened = false;
         _snowfall?.SetScene(default);
         _animationTiming?.Dispose();
@@ -225,6 +229,9 @@ public sealed partial class NotchWindow : Window
         _mediaKeys.Stop();
         _weatherClosed = true;
         _locationCancel?.Cancel();
+        _placeSuggest?.Cancel();
+        _fade?.Stop();
+        _fade = null;
         _hotKey.Stop();
         _clickAway.Watch(false);
         StopScreenshots();
@@ -238,6 +245,7 @@ public sealed partial class NotchWindow : Window
         StopPhone();
         StopAiUsage();
         StopAccount();
+        StopLyrics();
         ForgetClipFiles();
         base.OnClosed(e);
     }
@@ -309,7 +317,7 @@ public sealed partial class NotchWindow : Window
                    : _info?.IsPlaying == true ? NotchState.Media // a running timer shows in place of the equalizer
                    : _timer != null ? NotchState.Timer
                    : HasFocumon ? NotchState.Focumon
-                   : _messages.Count > 0 || HasUpdateNotification ? NotchState.Badge
+                   : (_settings.ClosedNotchMessages && _messages.Count > 0) || HasUpdateNotification ? NotchState.Badge
                    : NotchState.Idle;
 
         // Over a maximized browser the notch is the idle pill, so the tabs under it can be clicked.
@@ -330,12 +338,14 @@ public sealed partial class NotchWindow : Window
                 _expandedView.IsVisible = true;
                 ShowQuietNote();
                 if (_clockPanel.IsVisible) ShowToday();
+                if (_lyricsCard.IsVisible) TickLyrics();
                 SpaceHome();
                 // A page that just changed (rows added, a longer note) is still waiting for layout, and measuring
                 // only the top would hand back its old size: lay out first.
                 UpdateLayout();
-                _expandedView.Measure(new Size(ExpandedWidth, double.PositiveInfinity));
-                (w, h, r) = (ExpandedWidth, Math.Ceiling(_expandedView.DesiredSize.Height) + 18, 32);
+                double expW = CurrentExpandedWidth;
+                _expandedView.Measure(new Size(expW, double.PositiveInfinity));
+                (w, h, r) = (expW, Math.Ceiling(_expandedView.DesiredSize.Height) + 18, 32);
                 break;
             case NotchState.Share:
                 _shareView.IsVisible = true;
@@ -417,6 +427,7 @@ public sealed partial class NotchWindow : Window
         }
         UpdateBackdrop();
         UpdateEqualizer();
+        UpdateLyricsTimerState();
         ShowSky();
         ShowVerity();
     }
@@ -426,12 +437,13 @@ public sealed partial class NotchWindow : Window
 
     double CollapsedScale => Math.Clamp(_settings.CollapsedScale, 0.7, 1.5);
     double ExpandedScale => Math.Clamp(_settings.ExpandedScale, 0.7, 1.5);
+    double CurrentExpandedWidth => AppSettings.ClampExpandedWidth(_settings.ExpandedWidth);
 
     void FitWindowWidth(double width)
     {
         // Room for the opening spring's overshoot (the same 12 % as the hit region): growing the window frame by frame
         // moved it on the screen by a pixel each time, and the opening notch shook.
-        double preferred = Math.Ceiling(Math.Max(BaseWidth, (ExpandedWidth + 2 * MaxEar) * 1.12) * Math.Max(CollapsedScale, ExpandedScale));
+        double preferred = Math.Ceiling(Math.Max(BaseWidth, (CurrentExpandedWidth + 2 * MaxEar) * 1.12) * Math.Max(CollapsedScale, ExpandedScale));
         double needed = Math.Min(_screenWidth, Math.Max(preferred, Math.Ceiling(width) + NotchPlacement.WidthPadding));
         if (Width == needed) return;
         Width = needed;

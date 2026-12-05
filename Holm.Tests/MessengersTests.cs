@@ -17,6 +17,38 @@ public class MessengersTests
         => Assert.Equal(key, Messengers.ForApp(appId)?.Key);
 
     [Theory]
+    [InlineData("MSTeams_8wekyb3d8bbwe!MSTeams", true)]
+    [InlineData("com.squirrel.Teams.Teams", true)]
+    [InlineData("MicrosoftTeams_8wekyb3d8bbwe!MicrosoftTeams", true)]
+    [InlineData("Microsoft Teams", true)]
+    [InlineData("Teams", true)]
+    [InlineData("com.squirrel.slack.slack", false)]
+    [InlineData("Microsoft.OutlookForWindows_8wekyb3d8bbwe!Microsoft.OutlookforWindows", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Knows_Teams_so_it_can_be_muted(string? app, bool teams)
+        => Assert.Equal(teams, Messengers.IsTeams(app));
+
+    [Theory]
+    [InlineData("SpotifyAB.SpotifyMusic_zpdnekdrzrea0!Spotify", true)]
+    [InlineData("Spotify", true)]
+    [InlineData("spotify-client", true)]
+    [InlineData("Discord", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Knows_Spotify_so_it_can_be_muted(string? app, bool spotify)
+        => Assert.Equal(spotify, Messengers.IsSpotify(app));
+
+    [Fact]
+    public void Teams_pops_out_and_Spotify_stays_muted_by_default()
+    {
+        var settings = new AppSettings();
+        Assert.True(settings.TeamsPopups);
+        Assert.False(settings.SpotifyPopups);
+        Assert.True(settings.ClosedNotchMessages);
+    }
+
+    [Theory]
     [InlineData("Claude_pzs8sxrjxfjjc!Claude")]
     [InlineData("DolbyLaboratories.DolbySettings_rz1tebttyb220!App")]
     [InlineData("Windows.SystemToast.WiFiNetworkManager")]

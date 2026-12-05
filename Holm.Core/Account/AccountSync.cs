@@ -135,15 +135,15 @@ internal static class SettingsSync
     /// </summary>
     public static readonly IReadOnlyList<string> Names = new[]
     {
-        nameof(AppSettings.Animations), nameof(AppSettings.Bounce), nameof(AppSettings.BounceLevel), nameof(AppSettings.ReactiveEqualizer),
+        nameof(AppSettings.Animations), nameof(AppSettings.Bounce), nameof(AppSettings.BounceLevel), nameof(AppSettings.ReactiveEqualizer), nameof(AppSettings.Lyrics),
         nameof(AppSettings.MiniIdle), nameof(AppSettings.Draggable), nameof(AppSettings.HideOverBrowsers), nameof(AppSettings.MediaControls),
         nameof(AppSettings.CheckForUpdatesAutomatically), nameof(AppSettings.Ai), nameof(AppSettings.Messages), nameof(AppSettings.MutedApps),
         nameof(AppSettings.QuietHours), nameof(AppSettings.QuietFrom), nameof(AppSettings.QuietUntil), nameof(AppSettings.QuietVips),
         nameof(AppSettings.Downloads), nameof(AppSettings.Vpn), nameof(AppSettings.Privacy), nameof(AppSettings.Calls),
         nameof(AppSettings.PauseForCalls), nameof(AppSettings.Screenshots), nameof(AppSettings.ScreenshotText), nameof(AppSettings.SleepTimer),
         nameof(AppSettings.Notes), nameof(AppSettings.Reminders), nameof(AppSettings.Calculator), nameof(AppSettings.CalculatorKeypad), nameof(AppSettings.CalculatorScientific), nameof(AppSettings.WebSearch), nameof(AppSettings.SearchEngine), nameof(AppSettings.ClipboardHistory),
-        nameof(AppSettings.AppVolume), nameof(AppSettings.ClearPasswords), nameof(AppSettings.ColorPicker), nameof(AppSettings.Focumon),
-        nameof(AppSettings.CapsLock), nameof(AppSettings.AllNotifications), nameof(AppSettings.NotchOnlyPopups), nameof(AppSettings.Dictation),
+        nameof(AppSettings.AppVolume), nameof(AppSettings.ClearPasswords), nameof(AppSettings.ColorPicker), nameof(AppSettings.Focumon), nameof(AppSettings.Totp),
+        nameof(AppSettings.CapsLock), nameof(AppSettings.AllNotifications), nameof(AppSettings.TeamsPopups), nameof(AppSettings.SpotifyPopups), nameof(AppSettings.ClosedNotchMessages), nameof(AppSettings.NotchOnlyPopups), nameof(AppSettings.Dictation),
         nameof(AppSettings.HotKey), nameof(AppSettings.DiskWarning), nameof(AppSettings.UsbDrives), nameof(AppSettings.Connectivity),
         nameof(AppSettings.Weather), nameof(AppSettings.SkyColors), nameof(AppSettings.InstrumentLook), nameof(AppSettings.AiUsage), nameof(AppSettings.AiRings),
         nameof(AppSettings.ClockShowSeconds), nameof(AppSettings.ClockShowDate), nameof(AppSettings.ClockShowMedia), nameof(AppSettings.ClockStyle),

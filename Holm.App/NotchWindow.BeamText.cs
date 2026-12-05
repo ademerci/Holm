@@ -176,6 +176,12 @@ public sealed partial class NotchWindow
 
     void StartSendLater()
     {
+        try
+        {
+            // Versions before this one kept the queue's files in a temp folder: bring them along.
+            if (SendLater.MigrateLegacyPaths(_settings.SendQueue)) _settings.Save();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Diag.Log("Send later: migrate " + ex.GetType().Name); }
         ForgetOrphanedLater();
         ShowLaterRows();
         PlanLaterLook();
@@ -218,7 +224,7 @@ public sealed partial class NotchWindow
         try
         {
             string own = Path.Combine(SendLater.Folder, send.Id);
-            if (Directory.Exists(own)) Directory.Delete(own, recursive: true);
+            if (SendLater.IsSafeId(send.Id) && Directory.Exists(own) && !SecurityGuards.IsLink(own)) Directory.Delete(own, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         ShowLaterRows();
@@ -233,7 +239,7 @@ public sealed partial class NotchWindow
             if (!Directory.Exists(SendLater.Folder)) return;
             var ids = _settings.SendQueue.Select(q => q.Id).ToHashSet();
             foreach (var dir in Directory.GetDirectories(SendLater.Folder))
-                if (!ids.Contains(Path.GetFileName(dir))) Directory.Delete(dir, recursive: true);
+                if (!ids.Contains(Path.GetFileName(dir)) && !SecurityGuards.IsLink(dir)) Directory.Delete(dir, recursive: true);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
@@ -275,7 +281,7 @@ public sealed partial class NotchWindow
     async void TrySendQueued(Friend friend)
     {
         if (Queued(friend).FirstOrDefault() is not { } send || _laterSending.Contains(send.Id)) return;
-        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || !_settings.Beam)
+        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam)
         {
             _laterSoon.Stop();
             _laterSoon.Start();

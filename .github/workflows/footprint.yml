@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       variant:
-        description: "Extra MSBuild properties for a second build to compare (optional)"
+        description: "Space-separated supported boolean MSBuild properties for a second build (optional)"
         required: false
         default: ""
 
@@ -29,11 +29,22 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
+          # Only known boolean build switches are accepted; arbitrary MSBuild properties can change what the build executes.
+          $variantArgs = @()
+          if ($env:VARIANT) {
+            if ($env:VARIANT -match '[\r\n\t]') { throw "Separate MSBuild properties with spaces." }
+            $variantArgs = @($env:VARIANT -split ' ' | Where-Object { $_ })
+            if ($variantArgs.Count -eq 0) { throw "The variant must contain at least one MSBuild property." }
+            $allowed = '^-p:(EnableCompressionInSingleFile|PublishReadyToRunComposite|TieredCompilation|TieredPGO|ConcurrentGarbageCollection|IncludeNativeLibrariesForSelfExtract|PublishSingleFile|PublishReadyToRun|SelfContained|PublishTrimmed|InvariantGlobalization)=(true|false)$'
+            foreach ($arg in $variantArgs) {
+              if ($arg -cnotmatch $allowed) { throw "Unsupported variant property '$arg'. Use supported -p:Name=true|false switches only." }
+            }
+          }
           # The same build the Release workflow ships.
           $common = @('-c', 'Release', '-r', 'win-x64', '-p:SelfContained=true', '-p:PublishSingleFile=true', '-p:PublishReadyToRun=true',
                       '-p:DebugType=none', '-p:IncludeNativeLibrariesForSelfExtract=true')
           dotnet publish Holm.App @common -o out/release
-          if ($env:VARIANT) { dotnet publish Holm.App @common @($env:VARIANT -split '\s+' | Where-Object { $_ }) -o out/variant }
+          if ($env:VARIANT) { dotnet publish Holm.App @common @variantArgs -o out/variant }
           Get-ChildItem out/*/Holm.App.exe | Format-Table FullName, Length
 
       - name: Measure

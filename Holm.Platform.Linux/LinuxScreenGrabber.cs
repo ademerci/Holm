@@ -59,10 +59,8 @@ sealed unsafe class LinuxScreenGrabber : IScreenGrabber
             if (XGetGeometry(_display, _root, out _, out _, out _, out uint rootW, out uint rootH, out _, out _) == 0)
                 return null;
 
-            int x0 = Math.Max(0, _x), y0 = Math.Max(0, _y);
-            int x1 = Math.Min((int)rootW, _x + _areaWidth), y1 = Math.Min((int)rootH, _y + _areaHeight);
-            int rw = x1 - x0, rh = y1 - y0;
-            if (rw <= 0 || rh <= 0) return null;
+            if (!TryCaptureBounds(_x, _y, _areaWidth, _areaHeight, rootW, rootH, out int x0, out int y0, out int rw, out int rh))
+                return null;
 
             image = XGetImage(_display, _root, x0, y0, (uint)rw, (uint)rh, ulong.MaxValue, ZPixmap);
             if (image == IntPtr.Zero) return null;
@@ -117,6 +115,21 @@ sealed unsafe class LinuxScreenGrabber : IScreenGrabber
         }
     }
 
+    internal static bool TryCaptureBounds(int x, int y, int areaWidth, int areaHeight, uint rootWidth, uint rootHeight,
+                                          out int left, out int top, out int width, out int height)
+    {
+        left = Math.Max(0, x);
+        top = Math.Max(0, y);
+        long right = Math.Min((long)rootWidth, (long)x + areaWidth);
+        long bottom = Math.Min((long)rootHeight, (long)y + areaHeight);
+        width = (int)Math.Max(0, right - left);
+        height = (int)Math.Max(0, bottom - top);
+        return width > 0 && height > 0;
+    }
+
+    internal static bool CanDrawCursor(ushort width, ushort height, IntPtr pixels)
+        => width > 0 && height > 0 && width <= 256 && height <= 256 && pixels != IntPtr.Zero;
+
     /// <summary>The pointer as XFixes has it (premultiplied ARGB in longs), shrunk like the windows' picture on Windows.</summary>
     void DrawPointer(byte* target)
     {
@@ -124,7 +137,7 @@ sealed unsafe class LinuxScreenGrabber : IScreenGrabber
         if (cursor == null) return;
         try
         {
-            if (cursor->Width == 0 || cursor->Height == 0 || cursor->Pixels == null) return;
+            if (!CanDrawCursor(cursor->Width, cursor->Height, (IntPtr)cursor->Pixels)) return;
             double scale = _width / (double)_areaWidth;
             // As on Windows: a smaller picture gets a smaller pointer, never smaller than 12 pixels on a 32-pixel pointer.
             double size = scale < 1 ? Math.Max(12, 32 * scale) / 32 : 1;

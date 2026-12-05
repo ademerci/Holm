@@ -88,6 +88,7 @@ public sealed partial class NotchWindow
         if (_settings.ClearPasswords)
             DispatcherTimer.RunOnce(() => _ = CheckPasswordAsync(sequence), TimeSpan.FromMilliseconds(120));
         if (_settings.Beam) DispatcherTimer.RunOnce(() => _ = OnClipboardForBeamAsync(), TimeSpan.FromMilliseconds(150));
+        if (_settings.Totp) DispatcherTimer.RunOnce(() => _ = CheckClipboardForTotpAsync(), TimeSpan.FromMilliseconds(180));
         if (!_settings.ClipboardHistory || _clipCapturePending) return;
         _clipCapturePending = true;
         // Let the app that copied finish with the clipboard first.
@@ -236,6 +237,7 @@ public sealed partial class NotchWindow
 
     void ClearClips()
     {
+        HoldOpenAfterUiRebuild();
         ForgetClips(_clips.Clear());
         foreach (var thumb in _clipThumbs.Values) thumb.Dispose();
         _clipThumbs.Clear();
@@ -290,6 +292,7 @@ public sealed partial class NotchWindow
             string key = entry.Key;
             remove.Click += () =>
             {
+                HoldOpenAfterUiRebuild();
                 if (_clips.Remove(key) is { } gone) ForgetClips(new List<ClipEntry> { gone });
                 ShowClipRows();
             };

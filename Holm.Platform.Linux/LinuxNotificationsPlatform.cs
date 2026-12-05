@@ -21,14 +21,14 @@ namespace Holm.Platform.Linux;
 public sealed class LinuxNotificationsPlatform : INotificationsPlatform
 {
     const int Keep = 60; // notifications remembered (the newest)
-    const int MaxLogoBytes = 2 * 1024 * 1024;
-    const int MaxDesktopFileBytes = 256 * 1024;
-    const int MaxLogos = 64;
+    const int MaxLogoBytes = 1024 * 1024;
+    const int MaxDesktopFileBytes = 64 * 1024;
+    const int MaxLogos = 128;
+    const int MaxText = 4096;
 
     static readonly Regex Value = new(@"^(\s+)(string|int16|uint16|int32|uint32|int64|uint64|double|byte|boolean|variant|array \[|dict entry\(|object path|signature|struct \{|\]|\)|\}|file descriptor|unix fd)",
                                       RegexOptions.Compiled);
     static readonly Regex Markup = new(@"<[^>]{1,200}>", RegexOptions.Compiled);
-    static readonly char[] InvalidEntryChars = Path.GetInvalidFileNameChars().Concat(new[] { '/', '\\', '\0' }).Distinct().ToArray();
 
     readonly object _gate = new();
     readonly List<SystemNotification> _toasts = new();
@@ -142,12 +142,14 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
         try
         {
             var reader = message.GetBodyReader();
-            string app = reader.ReadString();
+            string app = ClampText(reader.ReadString(), 256);
             _ = reader.ReadUInt32(); // replaces_id
-            string icon = reader.ReadString();
-            string summary = reader.ReadString();
-            string body = reader.ReadString();
-            _ = reader.ReadArrayOfString(); // actions
+            string icon = ClampText(reader.ReadString(), MaxText);
+            string summary = ClampText(reader.ReadString(), MaxText);
+            string body = ClampText(reader.ReadString(), MaxText);
+            ArrayEnd actionsEnd = reader.ReadArrayStart(DBusType.String);
+            while (reader.HasNext(actionsEnd))
+                _ = reader.ReadString();
             string? desktopEntry = null;
             ArrayEnd hintsEnd = reader.ReadDictionaryStart();
             while (reader.HasNext(hintsEnd))
@@ -155,7 +157,7 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
                 string key = reader.ReadString();
                 var value = reader.ReadVariantValue();
                 if (key == "desktop-entry" && value.Type == VariantValueType.String)
-                    desktopEntry = value.GetString();
+                    desktopEntry = ClampText(value.GetString(), 256);
             }
             _ = reader.ReadInt32(); // expire_timeout
             return (app, icon, summary, body, desktopEntry);
@@ -165,6 +167,8 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
             return null;
         }
     }
+
+    static string ClampText(string? value, int maximum) => value == null ? "" : value.Length <= maximum ? value : value[..maximum];
 
     /// <summary>Legacy text-parser helper kept for existing unit tests; production uses binary <see cref="ReadNotify"/>.</summary>
     internal static bool IsLastArgument(IReadOnlyList<string> block)
@@ -207,7 +211,7 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
 
     void Take((string App, string Icon, string Summary, string Body, string? DesktopEntry) n)
     {
-        string appId = n.DesktopEntry is { Length: > 0 } entry ? entry : n.App;
+        string appId = IsSafeDesktopEntry(n.DesktopEntry) ? n.DesktopEntry! : SafeAppId(n.App);
         if (appId.Length == 0) return;
         // A browser names the site in the body (Chrome: the first line, as a link): put it last, where Windows has it.
         var lines = new List<string> { Plain(n.Summary) };
@@ -222,28 +226,50 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
             _toasts.RemoveAll(t => t.AppId == appId && t.Lines.SequenceEqual(lines));
             _toasts.Add(new SystemNotification(_nextId++, appId, n.App, lines, DateTimeOffset.Now));
             if (_toasts.Count > Keep) _toasts.RemoveRange(0, _toasts.Count - Keep);
-            needLogo = !_logos.ContainsKey(appId) && _logos.Count < MaxLogos;
+            needLogo = !_logos.ContainsKey(appId);
         }
 
-        if (needLogo && IconFile(n.Icon, n.DesktopEntry ?? n.App) is { } file
-            && LinuxFileChecks.ReadBoundedFile(file, MaxLogoBytes) is { } logoBytes)
+        if (needLogo && IconBytes(n.Icon, IsSafeDesktopEntry(n.DesktopEntry) ? n.DesktopEntry! : n.App) is { } logoBytes)
         {
             lock (_gate)
             {
-                if (_running && !_logos.ContainsKey(appId) && _logos.Count < MaxLogos)
+                if (_running && !_logos.ContainsKey(appId))
+                {
+                    if (_logos.Count >= MaxLogos && _logos.Keys.FirstOrDefault() is { } old) _logos.Remove(old);
                     _logos[appId] = logoBytes;
+                }
             }
         }
         Changed?.Invoke();
     }
 
-    static string Plain(string text) => System.Net.WebUtility.HtmlDecode(Markup.Replace(text, ""));
+    internal static string Plain(string text) => System.Net.WebUtility.HtmlDecode(Markup.Replace(text, ""));
 
     internal static bool IsSafeDesktopEntry(string? desktopEntry)
+        => !string.IsNullOrWhiteSpace(desktopEntry) && desktopEntry.Length <= 128
+            && desktopEntry is not ("." or "..") && !desktopEntry.Contains("..", StringComparison.Ordinal)
+            && !desktopEntry.Contains('/') && !desktopEntry.Contains('\\') && !Path.IsPathRooted(desktopEntry)
+            && desktopEntry.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '@');
+
+    internal static string SafeAppId(string app)
+        => app.Length is > 0 and <= 256 && !app.Contains("..", StringComparison.Ordinal)
+            && !app.Any(c => char.IsControl(c) || c is '/' or '\\') ? app : "";
+
+    /// <summary>The app's icon bytes (bounded regular PNG), or null.</summary>
+    internal static byte[]? IconBytes(string icon, string desktopEntry)
     {
-        if (string.IsNullOrWhiteSpace(desktopEntry) || desktopEntry.Length > 128) return false;
-        if (desktopEntry is "." or ".." || desktopEntry.Contains("..", StringComparison.Ordinal)) return false;
-        return desktopEntry.IndexOfAny(InvalidEntryChars) < 0;
+        string? file = IconFile(icon, desktopEntry);
+        return file == null ? null : ReadPng(file);
+    }
+
+    static byte[]? ReadPng(string path)
+    {
+        if (!path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)) return null;
+        byte[]? bytes = LinuxFileChecks.ReadBoundedFile(path, MaxLogoBytes);
+        return bytes is { Length: >= 8 }
+            && bytes[0] == 0x89 && bytes[1] == (byte)'P' && bytes[2] == (byte)'N' && bytes[3] == (byte)'G'
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A
+            ? bytes : null;
     }
 
     /// <summary>The app's icon: the notification's own PNG, or the icon its desktop file names.</summary>
@@ -251,10 +277,11 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
     {
         if (icon.StartsWith("file://", StringComparison.OrdinalIgnoreCase))
         {
-            if (!Uri.TryCreate(icon, UriKind.Absolute, out var uri) || !uri.IsFile) icon = "";
-            else icon = uri.LocalPath;
+            if (!Uri.TryCreate(icon, UriKind.Absolute, out var uri) || !uri.IsFile || uri.Host.Length != 0
+                || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment)) return null;
+            icon = uri.LocalPath;
         }
-        if (icon.StartsWith('/') && icon.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+        if (Path.IsPathRooted(icon) && icon.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
             && LinuxFileChecks.IsRegularFile(icon, MaxLogoBytes))
             return icon;
         if (LinuxAppVolumePlatform.FindIcon(icon) is { } named && LinuxFileChecks.IsRegularFile(named, MaxLogoBytes))

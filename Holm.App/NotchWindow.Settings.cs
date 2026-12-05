@@ -2,7 +2,10 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using WinNotch;
@@ -69,6 +72,8 @@ public sealed partial class NotchWindow
                     s => s.VerityInClosedNotch, on => { _settings.VerityInClosedNotch = on; Save(); ApplyState(animate: true); }),
                 Switch(L10n.T("Equalizer follows the music"), "", L10n.T("Reads volume without recording audio."),
                     s => s.ReactiveEqualizer, on => { _settings.ReactiveEqualizer = on; Save(); UpdateEqualizer(); }),
+                Switch(L10n.T("Synced lyrics"), "\uEC4F", L10n.T("Shows time-synced lyrics in the open player when available. Sends the current track title and artist to lrclib.net."),
+                    s => s.Lyrics, SetLyrics),
                 Switch(L10n.T("Drag notch position"), "\uE7C2", L10n.T("Drag the top edge left or right."),
                     s => s.Draggable, on => { FinishPositionDrag(); _settings.Draggable = on; Save(); }, L10n.T("Reset Position"), ResetNotchPosition),
                 Switch(L10n.T("Minimize when idle"), "\uE921", null, s => s.MiniIdle,
@@ -79,8 +84,12 @@ public sealed partial class NotchWindow
                 new SettingsSwitch(OperatingSystem.IsWindows() ? L10n.T("Start with Windows") : L10n.T("Start at sign-in"), "",
                     null, () => _autostart.IsEnabled,
                     on => _autostart.Set(on), false),
-                Switch(L10n.T("Ctrl+H opens and closes the notch"), "\uE765", L10n.T("Reserves Ctrl+H across all apps."),
-                    s => s.HotKey, SetHotKey),
+                Switch(L10n.T("Keyboard shortcut opens and closes the notch"), "\uE765",
+                    L10n.Format("Press {0} anywhere to open or close the notch. Reserves {0} across all apps.", Shortcut),
+                    s => s.HotKey, SetHotKey, L10n.T("Change…"), ChangeShortcut),
+                Switch(L10n.T("Hide the notch"), "\uE8F8",
+                    L10n.Format("Hides the notch and its pop-outs until you press {0}.", Shortcut),
+                    s => s.HideNotch, SetHideNotch),
                 Switch(L10n.T("Minimize over browser tabs"), "\uE774", L10n.T("Keeps tabs clickable in maximized browsers."),
                     s => s.HideOverBrowsers, on => { _settings.HideOverBrowsers = on; Save(); WatchFullscreen(); }),
             }),
@@ -97,6 +106,8 @@ public sealed partial class NotchWindow
                 Switch(L10n.T("Record clipboard history"), "", L10n.T("Stores 20 recent items. Switching off clears them."), s => s.ClipboardHistory, SetClipboardHistory),
                 Switch(L10n.T("Clear copied passwords after 30 s"), "\uE8D7", L10n.T("Private clipboard entries are skipped. Pictures stay in temp storage until cleared or Holm restarts."),
                     s => s.ClearPasswords, SetClearPasswords),
+                Switch(L10n.T("Authenticator (2FA)"), TotpGlyph, L10n.T("2FA codes in the open notch and clipboard offer for copied 2FA keys. Stored encrypted on this computer."),
+                    s => s.Totp, SetTotp),
             }),
             new("beam", "Beam", "\uE724", Color.FromRgb(0x0A, 0x84, 0xFF), L10n.T("Share with friends, nearby devices or your phone."), new[]
             {
@@ -134,6 +145,8 @@ public sealed partial class NotchWindow
         CloseFromInside();
         if (_settingsWindow != null)
         {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+                _settingsWindow.WindowState = WindowState.Normal;
             _settingsWindow.Navigate(page);
             _settingsWindow.Activate();
             return;
@@ -149,10 +162,15 @@ public sealed partial class NotchWindow
             new[] { new HubPage(StartPage.Key, "\uE8A9", L10n.T("Start page"), L10n.T("Arrange sections and tools."), BuildStartPage),
                 new HubPage("language", "", L10n.T("Language"), L10n.T("The language Holm speaks."), LanguagePage, Top: true),
                 new HubPage("design", "", L10n.T("Design"), L10n.T("Theme and accent colour."), DesignPage),
+                new HubPage("lock", LockGlyph, L10n.T("Settings lock"), L10n.T("Protect Holm Settings with a password"), BuildSettingsLockPage),
                 new HubPage("updates", "\uE896", L10n.T("Updates"), "", UpdatesPage) },
-            new[] { new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)),
+            new[] { new HubPage("totp", TotpGlyph, L10n.T("Authenticator"), L10n.T("Two-factor codes, screen QR scanner and backup import"), BuildTotpSettingsPage),
+                new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)),
                 new HubPage("color", EyedropperGlyph, L10n.T("Color picker"), L10n.T("Pick a color from the screen and copy its hex code"), BuildColorPickerPage) },
-            BuildAccountPage);
+            BuildAccountPage,
+            _settings.SettingsLockEnabled && !string.IsNullOrEmpty(_settings.SettingsLockHash)
+                ? pw => SettingsLock.Verify(_settings.SettingsLockHash, pw)
+                : null);
         if ((Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null)) is { } screen)
             _settingsWindow.Height = Math.Min(740, screen.WorkingArea.Height / screen.Scaling - 24);
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; GifCache.ReleaseDecoded(); UpdateStreamMask(); HandMemoryBackSoon(); };
@@ -174,6 +192,12 @@ public sealed partial class NotchWindow
             Switch(L10n.T("Caps Lock hint"), "\uE765", null, s => s.CapsLock, SetCapsLock),
             Switch(L10n.T("All notifications in the notch"), "\uE7E7", L10n.T("Use Do Not Disturb to hide duplicate system banners."),
                 s => s.AllNotifications, SetAllNotifications),
+            Switch(L10n.T("Teams notifications"), "\uE74F", L10n.T("Requires all notifications. Off mutes Microsoft Teams in the notch."),
+                s => s.TeamsPopups, on => { _settings.TeamsPopups = on; Save(); }),
+            Switch(L10n.T("Spotify notifications"), "\uE8D6", L10n.T("Requires all notifications. Off by default so track changes don't pop out."),
+                s => s.SpotifyPopups, on => { _settings.SpotifyPopups = on; Save(); }),
+            Switch(L10n.T("Messages in closed notch"), "\uE8BD", L10n.T("Show unread messenger badges on the closed notch. Off shows them only when open."),
+                s => s.ClosedNotchMessages, on => { _settings.ClosedNotchMessages = on; Save(); RefreshMessages(); ApplyState(animate: true); }),
         };
         if (_mediaKeys.IsSupported)
             list.Add(Switch(L10n.T("Volume and media only in the notch"), "\uE995", L10n.T("Replaces Windows volume and media pop-ups."),
@@ -260,5 +284,128 @@ public sealed partial class NotchWindow
             };
             menu.Items.Add(item);
         }
+    }
+
+    HubView BuildSettingsLockPage() => new SettingsLockPage(
+        () => _settings.SettingsLockEnabled && !string.IsNullOrEmpty(_settings.SettingsLockHash),
+        pw => SettingsLock.Verify(_settings.SettingsLockHash, pw),
+        newPw =>
+        {
+            _settings.SettingsLockHash = SettingsLock.Hash(newPw);
+            _settings.SettingsLockEnabled = true;
+            _settings.Save();
+        },
+        () =>
+        {
+            _settings.SettingsLockEnabled = false;
+            _settings.SettingsLockHash = null;
+            _settings.Save();
+        });
+
+    sealed class SettingsLockPage : HubView
+    {
+        readonly Func<bool> _isEnabled;
+        readonly Func<string, bool> _verify;
+        readonly Action<string> _setPassword;
+        readonly Action _disable;
+        readonly StackPanel _body = new() { Spacing = 14 };
+
+        public SettingsLockPage(Func<bool> isEnabled, Func<string, bool> verify, Action<string> setPassword, Action disable)
+        {
+            _isEnabled = isEnabled;
+            _verify = verify;
+            _setPassword = setPassword;
+            _disable = disable;
+            Child = HubTheme.Scroller(_body);
+            Refresh();
+        }
+
+        void Refresh(string? notice = null)
+        {
+            _body.Children.Clear();
+            bool enabled = _isEnabled();
+
+            _body.Children.Add(new TextBlock
+            {
+                Text = L10n.T("Require a password each time Holm Settings is opened on this computer (off by default). This locks the Settings window only; it does not encrypt settings.json on disk."),
+                FontSize = 13, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap,
+            });
+
+            if (!string.IsNullOrEmpty(notice))
+                _body.Children.Add(new TextBlock { Text = notice, FontSize = 13, Foreground = HubTheme.Green, TextWrapping = TextWrapping.Wrap });
+
+            if (!enabled)
+            {
+                var stack = new StackPanel { Spacing = 10 };
+                stack.Children.Add(new TextBlock { Text = L10n.T("Status: Off"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim });
+                var pw1 = HubTheme.Field(L10n.T("New password")); pw1.PasswordChar = '•';
+                var pw2 = HubTheme.Field(L10n.T("Confirm password")); pw2.PasswordChar = '•';
+                var err = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, IsVisible = false, TextWrapping = TextWrapping.Wrap };
+                void Enable()
+                {
+                    string a = pw1.Text ?? "", b = pw2.Text ?? "";
+                    if (a.Length < 4) { err.Text = L10n.T("Use at least 4 characters."); err.IsVisible = true; return; }
+                    if (a != b) { err.Text = L10n.T("Passwords do not match."); err.IsVisible = true; return; }
+                    _setPassword(a);
+                    Refresh(L10n.T("Settings lock enabled. It will ask for your password next time you open Settings."));
+                }
+                pw2.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Enable(); } };
+                var enableBtn = HubTheme.Action(L10n.T("Enable password lock"), primary: true);
+                enableBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                enableBtn.Click += (_, _) => Enable();
+                stack.Children.Add(pw1);
+                stack.Children.Add(pw2);
+                stack.Children.Add(err);
+                stack.Children.Add(enableBtn);
+                _body.Children.Add(CardBox(stack));
+            }
+            else
+            {
+                var changeStack = new StackPanel { Spacing = 10 };
+                changeStack.Children.Add(new TextBlock { Text = L10n.T("Status: Locked with password"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Green });
+                var curPw = HubTheme.Field(L10n.T("Current password")); curPw.PasswordChar = '•';
+                var newPw1 = HubTheme.Field(L10n.T("New password")); newPw1.PasswordChar = '•';
+                var newPw2 = HubTheme.Field(L10n.T("Confirm new password")); newPw2.PasswordChar = '•';
+                var err = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, IsVisible = false, TextWrapping = TextWrapping.Wrap };
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                void Change()
+                {
+                    if (!_verify(curPw.Text ?? "")) { err.Text = L10n.T("Current password is incorrect."); err.IsVisible = true; return; }
+                    string a = newPw1.Text ?? "", b = newPw2.Text ?? "";
+                    if (a.Length < 4) { err.Text = L10n.T("Use at least 4 characters."); err.IsVisible = true; return; }
+                    if (a != b) { err.Text = L10n.T("New passwords do not match."); err.IsVisible = true; return; }
+                    _setPassword(a);
+                    Refresh(L10n.T("Password updated."));
+                }
+                newPw2.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Change(); } };
+                var updateBtn = HubTheme.Action(L10n.T("Change password"), primary: true);
+                updateBtn.Click += (_, _) => Change();
+                var disableBtn = HubTheme.Action(L10n.T("Disable lock"), primary: false);
+                disableBtn.Click += (_, _) =>
+                {
+                    if (!_verify(curPw.Text ?? "")) { err.Text = L10n.T("Enter your current password to disable the lock."); err.IsVisible = true; return; }
+                    _disable();
+                    Refresh(L10n.T("Settings lock disabled."));
+                };
+                btns.Children.Add(updateBtn);
+                btns.Children.Add(disableBtn);
+                changeStack.Children.Add(curPw);
+                changeStack.Children.Add(newPw1);
+                changeStack.Children.Add(newPw2);
+                changeStack.Children.Add(err);
+                changeStack.Children.Add(btns);
+                _body.Children.Add(CardBox(changeStack));
+            }
+        }
+
+        static Border CardBox(Control child) => new()
+        {
+            Background = HubTheme.Card,
+            BorderBrush = HubTheme.Edge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(HubTheme.Round(12)),
+            Padding = new Thickness(14),
+            Child = child,
+        };
     }
 }

@@ -6,6 +6,8 @@ namespace Holm.App;
 
 class Program
 {
+    internal static Action? WakeRunningInstance;
+
     // Initialization code. Don't use any Avalonia, third-party APIs or any
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
     // yet and stuff might break.
@@ -15,7 +17,9 @@ class Program
         // One Holm at a time, the same way on every system: the first one holds a lock file, a second start finds it
         // taken and quits. The lock goes with the process, also when it crashes.
         // As in the WPF app: Holm --diag writes what it does to diag.log next to the settings.
-        WinNotch.Diag.Enabled = Array.IndexOf(args, "--diag") >= 0;
+        WinNotch.Diag.Enabled = Array.IndexOf(args, "--diag") >= 0 || File.Exists(Path.Combine(WinNotch.Diag.Folder, "diag.on"));
+        // XDG_RUNTIME_DIR is only trusted when it is a real directory of this user, read from the opened directory.
+        if (OperatingSystem.IsLinux()) WinNotch.SecurityGuards.RuntimeDirectoryOwner = Holm.Platform.UnixIdentityPlatform.IsOwnedByCurrentUser;
         // Restarting (a new design): the old Holm is still letting go of the lock, so wait for it a few seconds.
         bool restart = Array.IndexOf(args, "--restart") >= 0;
         var instance = SingleInstance();
@@ -25,7 +29,11 @@ class Program
             instance = SingleInstance();
         }
         using var _ = instance;
-        if (instance == null) return;
+        if (instance == null)
+        {
+            WinNotch.InstanceWake.Signal(WinNotch.Diag.Folder);
+            return;
+        }
 #if HOLM_WINDOWS
         if (WinNotch.Diag.DevFolder == null && Holm.Platform.Windows.WindowsStoreInstance.IsRunning())
         {
@@ -33,6 +41,7 @@ class Program
             return;
         }
 #endif
+        using var wake = WinNotch.InstanceWake.Listen(WinNotch.Diag.Folder, () => WakeRunningInstance?.Invoke());
         L10n.Initialize(WinNotch.AppSettings.Load().Language);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
@@ -47,8 +56,8 @@ class Program
                 var dirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
                 Directory.CreateDirectory(folder, dirMode);
                 TrySetUnixMode(folder, dirMode);
-                HardenExistingFile(Path.Combine(folder, "diag.log"));
-                HardenExistingFile(Path.Combine(folder, "error.log"));
+                // The data folder and what older versions left in it (logs, queues, settings) are for this user alone.
+                WinNotch.SecurityGuards.SecureDataFolder(folder);
             }
             else
             {
@@ -74,12 +83,6 @@ class Program
         }
         catch (IOException) { return null; } // held by the running one
         catch (UnauthorizedAccessException) { return new MemoryStream(); } // can't tell: start rather than not at all
-    }
-
-    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
-    static void HardenExistingFile(string path)
-    {
-        if (File.Exists(path)) TrySetUnixMode(path, UnixFileMode.UserRead | UnixFileMode.UserWrite);
     }
 
     [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]

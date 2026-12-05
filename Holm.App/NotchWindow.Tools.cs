@@ -22,7 +22,7 @@ namespace Holm.App;
 /// </summary>
 public sealed partial class NotchWindow
 {
-    enum Tool { None, Notes, Reminders, Calculator, Search, Clipboard, Mixer, Ai, Beam }
+    enum Tool { None, Notes, Reminders, Calculator, Search, Totp, Clipboard, Mixer, Ai, Beam }
 
     static readonly IBrush ToolLit = Look.InkA(0x29);
 
@@ -125,6 +125,7 @@ public sealed partial class NotchWindow
             Dispatcher.UIThread.Post(() => OpenChat(null), DispatcherPriority.Background);
         };
         _toolBar.Children.Add(_chatsToolBtn);
+        _totpToolBtn = ToolButton(L10n.T("2FA"), TotpGlyph, Tool.Totp, L10n.T("Authenticator"));
         _beamToolBtn = ToolButton("Beam", "", Tool.Beam, L10n.T("Beam: send and receive files"));
         _clipboardToolBtn = ToolButton(L10n.T("Clipboard"), ClipboardGlyph, Tool.Clipboard, L10n.T("Clipboard history"));
         _mixerToolBtn = ToolButton(L10n.T("Mixer"), MixerGlyph, Tool.Mixer, L10n.T("Volume per app"));
@@ -238,6 +239,7 @@ public sealed partial class NotchWindow
         _toolPage.Children.Add(BuildRemindersPage());
         _toolPage.Children.Add(_calculatorPage);
         _toolPage.Children.Add(BuildSearchPage());
+        _toolPage.Children.Add(BuildTotpPage());
         _toolPage.Children.Add(BuildClipboardPage());
         _toolPage.Children.Add(BuildMixerPage());
         _toolPage.Children.Add(_aiPage);
@@ -254,6 +256,7 @@ public sealed partial class NotchWindow
         (_remindersPage, _remindersToolBtn, Tool.Reminders),
         (_calculatorPage, _calculatorToolBtn, Tool.Calculator),
         (_searchPage, _searchToolBtn, Tool.Search),
+        (_totpPage, _totpToolBtn, Tool.Totp),
         (_clipboardPage, _clipboardToolBtn, Tool.Clipboard),
         (_mixerPage, _mixerToolBtn, Tool.Mixer),
         (_aiPage, _aiToolBtn, Tool.Ai),
@@ -298,10 +301,12 @@ public sealed partial class NotchWindow
             if (match) activePage = page;
         }
         if (tool != Tool.Mixer) HideMixer();
+        if (tool != Tool.Totp) _totpTick.Stop();
         if (tool == Tool.Notes) ShowNotes();
         else if (tool == Tool.Reminders) ShowRemindersPage();
         else if (tool == Tool.Calculator) ShowCalculator();
         else if (tool == Tool.Search) ShowSearchPage();
+        else if (tool == Tool.Totp) ShowTotpPage();
         else if (tool == Tool.Clipboard) ShowClipboardPage();
         else if (tool == Tool.Mixer) ShowMixerPage();
         else if (tool == Tool.Ai)
@@ -325,6 +330,7 @@ public sealed partial class NotchWindow
         _calculatorToolBtn.IsVisible = _settings.Calculator && !_home.IsToolHidden(HomeLayout.Calculator);
         _searchToolBtn.IsVisible = _settings.WebSearch && !_home.IsToolHidden(HomeLayout.Search);
         _chatsToolBtn.IsVisible = !_home.IsToolHidden(HomeLayout.Chats);
+        _totpToolBtn.IsVisible = _settings.Totp && !_home.IsToolHidden(HomeLayout.Totp);
         _beamToolBtn.IsVisible = _settings.Beam && !_home.IsToolHidden(HomeLayout.Beam);
         _clipboardToolBtn.IsVisible = _settings.ClipboardHistory && !_home.IsToolHidden(HomeLayout.Clipboard);
         _mixerToolBtn.IsVisible = _settings.AppVolume && !_home.IsToolHidden(HomeLayout.Mixer);

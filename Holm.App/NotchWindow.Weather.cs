@@ -31,7 +31,10 @@ public sealed partial class NotchWindow
     DateTime? _weatherAt;
     readonly DispatcherTimer _weatherTick = new() { Interval = Weather.Every };
     bool _fetchingWeather, _choosingPlace, _locatingWeather, _locationAttempted, _weatherClosed;
-    CancellationTokenSource? _locationCancel, _placeSearch;
+    CancellationTokenSource? _locationCancel, _placeSearch, _placeSuggest;
+    IReadOnlyList<WeatherPlace> _weatherSuggestions = Array.Empty<WeatherPlace>();
+    readonly List<(Border Row, TextBlock Name)> _weatherSuggestRows = new();
+    int _weatherSuggestIndex = -1;
 
     void InitWeather(IPlatformServices platform) => _location = platform.Location;
 
@@ -48,7 +51,18 @@ public sealed partial class NotchWindow
     readonly StackPanel _weatherSetup = new() { Margin = new Thickness(0, 10, 0, 0), IsVisible = false };
     readonly TextBox _weatherBox = NotchTextBox();
     readonly TextBlock _weatherPlaceholder = Placeholder(L10n.T("Your city, for the weather"));
-    readonly TextBlock _weatherHint = new() { Text = L10n.T("Type a city and press Enter"), FontSize = 11, Foreground = Dim, Margin = new Thickness(4, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly TextBlock _weatherHint = new() { Text = L10n.T("Type a city to see suggestions"), FontSize = 11, Foreground = Dim, Margin = new Thickness(4, 6, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly StackPanel _weatherSuggestList = new() { Spacing = 2 };
+    readonly Border _weatherSuggestBox = new()
+    {
+        Margin = new Thickness(0, 6, 0, 0),
+        Padding = new Thickness(4),
+        CornerRadius = new CornerRadius(Look.Pick(3, 10)),
+        Background = Look.InkA(0x12),
+        BorderBrush = Look.InkA(0x1C),
+        BorderThickness = new Thickness(1),
+        IsVisible = false,
+    };
 
     /// <summary>Builds the weather's parts and puts them beside the idle clock and the open notch's clock.</summary>
     void BuildWeather(Grid clockHeader)
@@ -73,18 +87,41 @@ public sealed partial class NotchWindow
         _weatherAdd.PointerReleased += ChoosePlaceOnClick;
 
         _weatherBox.MaxLength = 80;
-        _weatherBox.TextChanged += (_, _) => _weatherPlaceholder.IsVisible = string.IsNullOrEmpty(_weatherBox.Text);
+        _weatherBox.TextChanged += (_, _) =>
+        {
+            _weatherPlaceholder.IsVisible = string.IsNullOrEmpty(_weatherBox.Text);
+            if (_choosingPlace) _ = SuggestPlacesAsync(_weatherBox.Text ?? "");
+        };
         _weatherBox.AddHandler(KeyDownEvent, (_, e) =>
         {
+            if (e.Key == Key.Down && _weatherSuggestions.Count > 0)
+            {
+                e.Handled = true;
+                SetWeatherSuggestHighlight((_weatherSuggestIndex + 1) % _weatherSuggestions.Count);
+                return;
+            }
+            if (e.Key == Key.Up && _weatherSuggestions.Count > 0)
+            {
+                e.Handled = true;
+                SetWeatherSuggestHighlight(_weatherSuggestIndex <= 0 ? _weatherSuggestions.Count - 1 : _weatherSuggestIndex - 1);
+                return;
+            }
             if (e.Key != Key.Enter) return;
             e.Handled = true;
-            _ = SearchPlaceAsync();
+            if (_weatherSuggestions.Count > 0 && _weatherSuggestIndex >= 0 && _weatherSuggestIndex < _weatherSuggestions.Count)
+                ApplyPlace(_weatherSuggestions[_weatherSuggestIndex]);
+            else if (_weatherSuggestions.Count > 0)
+                ApplyPlace(_weatherSuggestions[0]);
+            else
+                _ = SearchPlaceAsync();
         }, RoutingStrategies.Tunnel);
         AllowTyping(_weatherBox);
         var field = new Grid();
         field.Children.Add(_weatherBox);
         field.Children.Add(_weatherPlaceholder);
+        _weatherSuggestBox.Child = _weatherSuggestList;
         _weatherSetup.Children.Add(field);
+        _weatherSetup.Children.Add(_weatherSuggestBox);
         _weatherSetup.Children.Add(_weatherHint);
         _clockPanel.Children.Add(_weatherSetup);
 
@@ -221,12 +258,159 @@ public sealed partial class NotchWindow
         _locationCancel?.Cancel();
         _placeSearch?.Cancel(); // a search from an earlier visit must not save a place later
         _placeSearch = null;
+        ClearWeatherSuggestions();
         ShowTool(Tool.None);
         _choosingPlace = true;
         _weatherBox.Text = "";
-        _weatherHint.Text = _settings.WeatherPlace is { } place ? L10n.T("Now: ") + WeatherPlaceLabel(place) : L10n.T("Type a city and press Enter");
+        _weatherHint.Text = _settings.WeatherPlace is { } place ? L10n.T("Now: ") + WeatherPlaceLabel(place) : L10n.T("Type a city to see suggestions");
         ShowWeather();
         BeginTyping(_weatherBox);
+    }
+
+    void ApplyPlace(WeatherPlace place)
+    {
+        _placeSearch?.Cancel();
+        _placeSearch = null;
+        ClearWeatherSuggestions();
+        _settings.WeatherPlace = place.Label;
+        _settings.WeatherLatitude = place.Latitude;
+        _settings.WeatherLongitude = place.Longitude;
+        _settings.Save();
+        _choosingPlace = false;
+        _weather = null;
+        _weatherAt = null; // a new place is asked about at once
+        EndTyping();
+        StartWeather();
+    }
+
+    void ClearWeatherSuggestions()
+    {
+        _placeSuggest?.Cancel();
+        _placeSuggest?.Dispose();
+        _placeSuggest = null;
+        _weatherSuggestions = Array.Empty<WeatherPlace>();
+        _weatherSuggestRows.Clear();
+        _weatherSuggestIndex = -1;
+        _weatherSuggestList.Children.Clear();
+        bool wasVisible = _weatherSuggestBox.IsVisible;
+        _weatherSuggestBox.IsVisible = false;
+        if (wasVisible && _state == NotchState.Expanded) ApplyState(animate: true);
+    }
+
+    async Task SuggestPlacesAsync(string raw)
+    {
+        _placeSuggest?.Cancel();
+        _placeSuggest?.Dispose();
+        _placeSuggest = null;
+
+        string name = raw.Trim();
+        if (name.Length < 2)
+        {
+            ClearWeatherSuggestions();
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _placeSuggest = cts;
+        try
+        {
+            await Task.Delay(250, cts.Token);
+            if (_weatherClosed || _placeSuggest != cts || !_choosingPlace) return;
+            var results = await Weather.SuggestAsync(name, cts.Token, count: 5);
+            if (_weatherClosed || _placeSuggest != cts || !_choosingPlace) return;
+            _weatherSuggestions = results;
+            _weatherSuggestIndex = results.Count > 0 ? 0 : -1;
+            RenderWeatherSuggestions();
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
+        {
+            Diag.Log("Weather suggestions: " + ex.GetType().Name);
+        }
+    }
+
+    void RenderWeatherSuggestions()
+    {
+        _weatherSuggestList.Children.Clear();
+        _weatherSuggestRows.Clear();
+        if (_weatherSuggestions.Count == 0)
+        {
+            bool wasVisible = _weatherSuggestBox.IsVisible;
+            _weatherSuggestBox.IsVisible = false;
+            if (wasVisible && _state == NotchState.Expanded) ApplyState(animate: true);
+            return;
+        }
+        for (int i = 0; i < _weatherSuggestions.Count; i++)
+        {
+            var place = _weatherSuggestions[i];
+            int idx = i;
+            bool active = idx == _weatherSuggestIndex;
+            string detail = place.Label.Length > place.Name.Length && place.Label.StartsWith(place.Name + ", ", StringComparison.Ordinal)
+                ? place.Label[(place.Name.Length + 2)..]
+                : "";
+
+            var nameBlock = new TextBlock
+            {
+                Text = place.Name,
+                FontSize = 12,
+                FontWeight = active ? FontWeight.SemiBold : FontWeight.Normal,
+                Foreground = Look.Ink,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            var textRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+            textRow.Children.Add(nameBlock);
+            if (detail.Length > 0)
+            {
+                textRow.Children.Add(new TextBlock
+                {
+                    Text = detail,
+                    FontSize = 11,
+                    Foreground = Dim,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+
+            var row = new Border
+            {
+                Padding = new Thickness(8, 5),
+                CornerRadius = new CornerRadius(Look.Pick(3, 7)),
+                Background = active ? Look.InkA(0x20) : Brushes.Transparent,
+                Cursor = new Cursor(StandardCursorType.Hand),
+                Child = textRow,
+            };
+            row.PointerEntered += (_, _) => SetWeatherSuggestHighlight(idx);
+            row.PointerPressed += (_, e) =>
+            {
+                if (e.GetCurrentPoint(row).Properties.IsLeftButtonPressed)
+                {
+                    e.Handled = true;
+                    ApplyPlace(place);
+                }
+            };
+            _weatherSuggestRows.Add((row, nameBlock));
+            _weatherSuggestList.Children.Add(row);
+        }
+        _weatherSuggestBox.IsVisible = true;
+        if (_state == NotchState.Expanded) ApplyState(animate: true);
+    }
+
+    void SetWeatherSuggestHighlight(int index)
+    {
+        if (_weatherSuggestIndex == index) return;
+        if (_weatherSuggestIndex >= 0 && _weatherSuggestIndex < _weatherSuggestRows.Count)
+        {
+            var (prevRow, prevName) = _weatherSuggestRows[_weatherSuggestIndex];
+            prevRow.Background = Brushes.Transparent;
+            prevName.FontWeight = FontWeight.Normal;
+        }
+        _weatherSuggestIndex = index;
+        if (index >= 0 && index < _weatherSuggestRows.Count)
+        {
+            var (row, name) = _weatherSuggestRows[index];
+            row.Background = Look.InkA(0x20);
+            name.FontWeight = FontWeight.SemiBold;
+        }
     }
 
     async Task SearchPlaceAsync()
@@ -241,15 +425,7 @@ public sealed partial class NotchWindow
             var place = await Weather.FindAsync(name, cancel.Token);
             if (_placeSearch != cancel || !_choosingPlace) return; // Esc or closing meanwhile: save nothing
             if (place == null) { _weatherHint.Text = L10n.Format("No place called “{0}” – check the spelling or try a larger town nearby", name); return; }
-            _settings.WeatherPlace = place.Label;
-            _settings.WeatherLatitude = place.Latitude;
-            _settings.WeatherLongitude = place.Longitude;
-            _settings.Save();
-            _choosingPlace = false;
-            _weather = null;
-            _weatherAt = null; // a new place is asked about at once
-            EndTyping();
-            StartWeather();
+            ApplyPlace(place);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException or KeyNotFoundException or FormatException)
         {
@@ -265,6 +441,7 @@ public sealed partial class NotchWindow
         if (!_choosingPlace) return;
         _placeSearch?.Cancel();
         _placeSearch = null;
+        ClearWeatherSuggestions();
         _choosingPlace = false;
         ShowWeather();
     }

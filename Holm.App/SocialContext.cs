@@ -42,6 +42,8 @@ internal sealed class SocialContext
     public Action<Friend, string[]> SendFiles { get; init; } = (_, _) => { };
     /// <summary>Reacts to a message with an emoji, or takes our reaction away (null).</summary>
     public Action<Friend, FriendMessage, string?> React { get; init; } = (_, _, _) => { };
+    /// <summary>Edits one of our previously sent 1:1 text messages.</summary>
+    public Action<Friend, FriendMessage, string> Edit { get; init; } = (_, _, _) => { };
     /// <summary>The quick reactions in the reaction bar, in order.</summary>
     public Func<IReadOnlyList<string>> QuickReactions { get; init; } = () => ChatReaction.Defaults;
     /// <summary>Saves new quick reactions.</summary>
@@ -52,6 +54,26 @@ internal sealed class SocialContext
     public Func<string?> GifKey { get; init; } = () => null;
     /// <summary>Saves a GIPHY key typed into the picker.</summary>
     public Action<string?> SetGifKey { get; init; } = _ => { };
+    /// <summary>Our own public key, for E2E safety number verification.</summary>
+    public Func<string?> MyKey { get; init; } = () => null;
+    /// <summary>All end-to-end encrypted group chats.</summary>
+    public Func<IReadOnlyList<ChatGroup>> Groups { get; init; } = () => Array.Empty<ChatGroup>();
+    /// <summary>Creates a new E2E group chat and sends its member list to the chosen friends.</summary>
+    public Func<string, IReadOnlyList<Friend>, Task<ChatGroup?>> CreateGroup { get; init; } = (_, _) => Task.FromResult<ChatGroup?>(null);
+    /// <summary>Sends a text message to a group chat.</summary>
+    public Action<ChatGroup, string> SendGroup { get; init; } = (_, _) => { };
+    /// <summary>Sends a GIF to a group chat.</summary>
+    public Action<ChatGroup, string> SendGroupGif { get; init; } = (_, _) => { };
+    /// <summary>Retries a failed group message.</summary>
+    public Action<ChatGroup, FriendMessage> RetryGroup { get; init; } = (_, _) => { };
+    /// <summary>Reacts to a group chat message (null takes our reaction away).</summary>
+    public Action<ChatGroup, FriendMessage, string?> ReactGroup { get; init; } = (_, _, _) => { };
+    /// <summary>Edits one of our previously sent group text messages.</summary>
+    public Action<ChatGroup, FriendMessage, string> EditGroup { get; init; } = (_, _, _) => { };
+    /// <summary>Adds a friend to an existing group chat and sends the updated member list.</summary>
+    public Func<ChatGroup, Friend, Task> AddGroupMember { get; init; } = (_, _) => Task.CompletedTask;
+    /// <summary>Leaves a group chat, notifies the other members, and deletes its local history.</summary>
+    public Func<ChatGroup, Task> LeaveGroup { get; init; } = _ => Task.CompletedTask;
     /// <summary>Whether GIFs move (off with Animations).</summary>
     public Func<bool> Animate { get; init; } = () => true;
     /// <summary>How many achievements a friend has, if their notch said.</summary>

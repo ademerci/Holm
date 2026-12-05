@@ -100,6 +100,8 @@ internal sealed class AppSettings
     public string SearchEngine { get; set; } = "google";
     /// <summary>The last 20 things copied, in the open notch. The list itself is never saved.</summary>
     public bool ClipboardHistory { get; set; } = true;
+    /// <summary>The authenticator in the open notch: 2FA codes, and a offer to add a 2FA key or QR link you copy. The codes themselves stay sealed on this PC.</summary>
+    public bool Totp { get; set; } = true;
     /// <summary>The mixer in the open notch: a slider per app.</summary>
     public bool AppVolume { get; set; } = true;
     /// <summary>A password copied from a password manager leaves the clipboard after 30 seconds, if it is still there.</summary>
@@ -122,12 +124,32 @@ internal sealed class AppSettings
     public bool CapsLock { get; set; } = true;
     /// <summary>Every app's notification pops out at the top in the notch, not only messengers'. Off by default.</summary>
     public bool AllNotifications { get; set; }
+    /// <summary>With <see cref="AllNotifications"/>: Microsoft Teams' notifications pop out too. Off mutes Teams in the notch.</summary>
+    public bool TeamsPopups { get; set; } = true;
+    /// <summary>With <see cref="AllNotifications"/>: Spotify notifications pop out too. Off by default (Spotify sends a toast on every track change).</summary>
+    public bool SpotifyPopups { get; set; }
+    /// <summary>Show unread messenger badges (e.g. WhatsApp, Discord) on the closed/minimized notch. On by default.</summary>
+    public bool ClosedNotchMessages { get; set; } = true;
+    /// <summary>Custom width (in DIPs) of the expanded desktop notch (420–820, default 520).</summary>
+    public double ExpandedWidth { get; set; } = DefaultExpandedWidth;
+
+    internal const double DefaultExpandedWidth = 520, MinExpandedWidth = 420, MaxExpandedWidth = 820;
+
+    internal static double ClampExpandedWidth(double width)
+        => double.IsFinite(width) && width > 0 ? Math.Clamp(width, MinExpandedWidth, MaxExpandedWidth) : DefaultExpandedWidth;
     /// <summary>Holm takes the volume and media keys, so Windows' own pop-up stays away and only the notch shows them. Off by default.</summary>
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>
     public bool Dictation { get; set; }
-    /// <summary>Ctrl+H opens and closes the notch from anywhere.</summary>
+    /// <summary>The keyboard shortcut (<see cref="HotKeyCombo"/>) opens and closes the notch from anywhere.</summary>
     public bool HotKey { get; set; } = true;
+    /// <summary>The shortcut, as "Ctrl+Alt+N" (Holm.Platform HotKeyCombo); Ctrl+H unless chosen in Settings › General.</summary>
+    public string HotKeyCombo { get; set; } = "Ctrl+H";
+    /// <summary>
+    /// The notch stays out of sight, its pop-outs too, and the mouse doesn't open it: only the shortcut shows it and
+    /// hides it again. Off by default; this computer only (not synced).
+    /// </summary>
+    public bool HideNotch { get; set; }
     /// <summary>A word when the system drive gets under 10 % or 10 GB free.</summary>
     public bool DiskWarning { get; set; } = true;
     /// <summary>This low spell was told already; cleared once the drive has room again.</summary>
@@ -241,6 +263,8 @@ internal sealed class AppSettings
     public long? FriendsRelaySince { get; set; }
     /// <summary>Ids of the last notes handled, so catching up never handles one twice.</summary>
     public List<string> FriendsSeen { get; set; } = new();
+    /// <summary>Local Unix times parallel to <see cref="FriendsSeen"/>. Missing entries are treated as migrated now.</summary>
+    public List<long> FriendsSeenTimes { get; set; } = new();
     /// <summary>
     /// This PC among the account's devices (Sharing/OwnDevices.cs): made once, never synced, so each PC has
     /// its own and skips its own notes in the shared inbox.
@@ -256,6 +280,13 @@ internal sealed class AppSettings
     public bool AccountOffered { get; set; }
     /// <summary>The sign-in card on the profile page was closed with its cross: only a small "Sign in" row is left.</summary>
     public bool AccountHidden { get; set; }
+
+    /// <summary>Optional time-synced lyrics via LRCLIB in the open music player (off by default).</summary>
+    public bool Lyrics { get; set; } = false;
+    /// <summary>Optional per-device password lock for opening Holm Settings (off by default, never synced).</summary>
+    public bool SettingsLockEnabled { get; set; }
+    /// <summary>PBKDF2-SHA256 hash of the local Settings password (<see cref="SettingsLock"/>); never synced.</summary>
+    public string? SettingsLockHash { get; set; }
 
     static string FilePath => Path.Combine(Diag.Folder, "settings.json");
     static readonly object SaveGate = new();
@@ -383,14 +414,28 @@ internal static class Diag
 
     public static void Error(Exception ex) => Write("error.log", ex.ToString());
 
+    static readonly object WriteGate = new();
+
+    /// <summary>
+    /// One writer at a time (log lines from several threads never interleave). The log is created private, 0600 on
+    /// Unix, before the first line goes in, through the open handle; a link in its place is refused, not followed.
+    /// </summary>
     static void Write(string file, string message)
     {
         try
         {
-            SecurityGuards.EnsurePrivateDirectory(Folder);
-            string logPath = Path.Combine(Folder, file);
-            File.AppendAllText(logPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
-            SecurityGuards.SetPrivatePermissions(logPath);
+            lock (WriteGate)
+            {
+                SecurityGuards.EnsurePrivateDirectory(Folder);
+                string logPath = Path.Combine(Folder, file);
+                if (SecurityGuards.IsLink(logPath)) return;
+                var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using var stream = new FileStream(logPath, options);
+                SecurityGuards.SetPrivatePermissions(stream);
+                byte[] line = new System.Text.UTF8Encoding(false).GetBytes($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+                stream.Write(line, 0, line.Length);
+            }
         }
         catch { }
     }

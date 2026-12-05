@@ -129,6 +129,7 @@ public sealed partial class NotchWindow
         ToolTip.SetTip(_clearNotificationsBtn, L10n.T("Clear message notifications"));
         _clearNotificationsBtn.Click += () =>
         {
+            HoldOpenAfterUiRebuild();
             _chat.MarkRead();
             _messages = _chat.Messages;
             _peekActive = false;
@@ -181,6 +182,8 @@ public sealed partial class NotchWindow
     void OnOtherNotification(ChatMessage notification)
     {
         if (!_settings.AllNotifications) return;
+        if (!_settings.TeamsPopups && Messengers.IsTeams(notification.App)) { Diag.Log("Teams is muted: no pop-out"); return; }
+        if (!_settings.SpotifyPopups && Messengers.IsSpotify(notification.App)) { Diag.Log("Spotify is muted: no pop-out"); return; }
         if (Silenced(notification)) { Diag.Log("Quiet hours: no pop-out"); return; }
         ShowMessage(notification);
         ApplyState(animate: true);
@@ -217,7 +220,7 @@ public sealed partial class NotchWindow
     /// <summary>Pops out a message that just came in. The caller applies the state.</summary>
     void ShowMessage(ChatMessage message)
     {
-        if (_hiddenForFullscreen || _state == NotchState.Expanded) return;
+        if (_hiddenForFullscreen || HiddenByChoice || _state == NotchState.Expanded) return;
         _updateNotification = false;
         _messageLogoHost.Child = AppLogo(message.App, 28);
         _messageTitle.Text = message.Title;
@@ -235,9 +238,12 @@ public sealed partial class NotchWindow
     {
         _clearNotificationsBtn.IsVisible = _messages.Count > 0;
         int count = _messages.Sum(m => m.Count) + (HasUpdateNotification ? 1 : 0);
-        string totalText = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture);
-        _badgeText.Text = _mediaBadgeText.Text = totalText;
-        _mediaBadge.IsVisible = count > 0;
+        bool showClosed = _settings.ClosedNotchMessages;
+        int closedCount = (showClosed ? _messages.Sum(m => m.Count) : 0) + (HasUpdateNotification ? 1 : 0);
+        string closedText = closedCount > 99 ? "99+" : closedCount.ToString(CultureInfo.InvariantCulture);
+        _badgeText.Text = _mediaBadgeText.Text = closedText;
+        _mediaBadge.IsVisible = closedCount > 0;
+        _mediaBadgeLogos.IsVisible = closedCount > 0;
         _badgeLogoList.Children.Clear();
         _mediaBadgeLogos.Children.Clear();
         _messageRows.Children.Clear();
@@ -257,7 +263,7 @@ public sealed partial class NotchWindow
             .OrderByDescending(g => g.Latest.Time)
             .ToList();
 
-        if (!Look.Instrument) // the instrument look shows only the count; the open notch says which apps wrote
+        if (!Look.Instrument && showClosed) // the instrument look shows only the count; the open notch says which apps wrote
         {
             PopulateAppLogos(_badgeLogoList, groups.Select(g => g.App), BadgeLogoSize);
             PopulateAppLogos(_mediaBadgeLogos, groups.Select(g => g.App), MediaBadgeLogoSize);
@@ -338,7 +344,7 @@ public sealed partial class NotchWindow
         host.Children.Add(close);
         host.PointerEntered += (_, _) => { close.Opacity = 1; close.IsHitTestVisible = true; if (badge != null) badge.Opacity = 0; };
         host.PointerExited += (_, _) => { close.Opacity = 0; close.IsHitTestVisible = false; if (badge != null) badge.Opacity = 1; };
-        close.Click += dismiss;
+        close.Click += () => { HoldOpenAfterUiRebuild(); dismiss(); };
         return host;
     }
 
