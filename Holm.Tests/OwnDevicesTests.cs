@@ -117,4 +117,80 @@ public class OwnDevicesTests
         devices.Forget(Pc);
         Assert.Null(devices.Find(Pc));
     }
+
+    [Fact]
+    public void Own_chat_and_reaction_sync_notes_round_trip()
+    {
+        using var me = FriendIdentity.Create("Elias", null);
+        using var friend = FriendIdentity.Create("Lena", null);
+        var own = me.AsFriend();
+
+        string msgId = Guid.NewGuid().ToString("N");
+        string chatSealed = FriendNotes.Seal(me, own, new FriendNote(FriendNoteKind.Chat, "Work Laptop", 20, Code: friend.PublicKey, Text: "synced hello", MessageId: msgId, Device: Laptop));
+        var chatNote = FriendNotes.Open(me, chatSealed, out string sender);
+        Assert.NotNull(chatNote);
+        Assert.Equal(me.PublicKey, sender);
+        Assert.Equal(FriendNoteKind.Chat, chatNote!.Kind);
+        Assert.Equal(friend.PublicKey, chatNote.Code);
+        Assert.Equal("synced hello", chatNote.Text);
+        Assert.Equal(msgId, chatNote.MessageId);
+        Assert.Equal(Laptop, chatNote.Device);
+
+        string gifUrl = "https://media.giphy.com/media/abc123/giphy.gif";
+        string gifSealed = FriendNotes.Seal(me, own, new FriendNote(FriendNoteKind.Chat, "Work Laptop", 25, Code: friend.PublicKey, Text: gifUrl, MessageId: Guid.NewGuid().ToString("N"), Gif: gifUrl, Device: Laptop));
+        var gifNote = FriendNotes.Open(me, gifSealed, out _);
+        Assert.NotNull(gifNote);
+        Assert.Equal(gifUrl, gifNote!.Gif);
+        Assert.Equal(friend.PublicKey, gifNote.Code);
+
+        string reactSealed = FriendNotes.Seal(me, own, new FriendNote(FriendNoteKind.Reaction, "Work Laptop", 30, Code: friend.PublicKey, Text: "❤️", MessageId: msgId, Device: Laptop));
+        var reactNote = FriendNotes.Open(me, reactSealed, out _);
+        Assert.NotNull(reactNote);
+        Assert.Equal(FriendNoteKind.Reaction, reactNote!.Kind);
+        Assert.Equal(friend.PublicKey, reactNote.Code);
+        Assert.Equal("❤️", reactNote.Text);
+        Assert.Equal(msgId, reactNote.MessageId);
+        Assert.Equal(Laptop, reactNote.Device);
+    }
+
+    [Fact]
+    public void A_message_and_reaction_sent_from_another_PC_sync_into_this_PCs_chat()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+        using var lena = FriendIdentity.Create("Lena", null);
+        using var stranger = FriendIdentity.Create("Stranger", null);
+        var settings = new AppSettings { Beam = false };
+        settings.Friends.Add(lena.AsFriend());
+        var pc = new FriendsService(settings, a => { a(); return System.Threading.Tasks.Task.CompletedTask; });
+        var me = pc.EnsureMe();
+
+        (string Key, string Id, string Text)? syncedChat = null;
+        (string Key, string Id, string? Emoji)? syncedReaction = null;
+        pc.OwnChatSynced += (friend, id, text, _, _) => syncedChat = (friend.Key, id, text);
+        pc.OwnReactionSynced += (friend, id, emoji) => syncedReaction = (friend.Key, id, emoji);
+
+        string msgId = Guid.NewGuid().ToString("N");
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string otherDevice = Laptop == pc.DeviceId ? Pc : Laptop;
+
+        // Echo from our own DeviceId must be ignored.
+        string selfEcho = FriendNotes.Seal(me, me.AsFriend(), new FriendNote(FriendNoteKind.Chat, "This PC", now, Code: lena.PublicKey, Text: "self", MessageId: msgId, Device: pc.DeviceId));
+        pc.HandleNoteForTest("self-echo", 0, selfEcho);
+        Assert.Null(syncedChat);
+
+        // Echo for someone not in our friends list must be ignored.
+        string unknownEcho = FriendNotes.Seal(me, me.AsFriend(), new FriendNote(FriendNoteKind.Chat, "Work Laptop", now, Code: stranger.PublicKey, Text: "unknown", MessageId: msgId, Device: otherDevice));
+        pc.HandleNoteForTest("unknown-echo", 0, unknownEcho);
+        Assert.Null(syncedChat);
+
+        // Echo from our other PC syncs the chat and reaction.
+        string chatEcho = FriendNotes.Seal(me, me.AsFriend(), new FriendNote(FriendNoteKind.Chat, "Work Laptop", now, Code: lena.PublicKey, Text: "from my laptop", MessageId: msgId, Device: otherDevice));
+        pc.HandleNoteForTest("laptop-chat", 0, chatEcho);
+        Assert.Equal((lena.PublicKey, msgId, "from my laptop"), syncedChat);
+
+        string reactEcho = FriendNotes.Seal(me, me.AsFriend(), new FriendNote(FriendNoteKind.Reaction, "Work Laptop", now, Code: lena.PublicKey, Text: "🔥", MessageId: msgId, Device: otherDevice));
+        pc.HandleNoteForTest("laptop-react", 0, reactEcho);
+        Assert.Equal((lena.PublicKey, msgId, "🔥"), syncedReaction);
+    }
 }

@@ -36,6 +36,8 @@ public sealed partial class NotchWindow
         _friends.ChatReceived += OnChatReceived;
         _friends.GifReceived += OnGifReceived;
         _friends.ReactionReceived += OnReactionReceived;
+        _friends.OwnChatSynced += OnOwnChatSynced;
+        _friends.OwnReactionSynced += (friend, id, emoji) => _chats.SetReaction(friend.Key, id, mine: true, emoji);
         _friends.RemovedUs += friend => _chats.Forget(friend.Key);
 
         _friends.InviteAccepted += card =>
@@ -246,6 +248,16 @@ public sealed partial class NotchWindow
         if (ChatGif.Clean(url) is not { } clean) return;
         Received(friend, new FriendMessage { Id = id, Mine = false, Text = clean, Gif = clean, Sent = sent, State = ChatState.Received });
         RememberGif(clean);
+    }
+
+    void OnOwnChatSynced(Friend friend, string id, string text, long sent, string? gif)
+    {
+        string? cleanGif = gif != null ? ChatGif.Clean(gif) : null;
+        _chats.Add(friend.Key, new FriendMessage
+        {
+            Id = id, Mine = true, Text = cleanGif ?? text, Gif = cleanGif, Sent = sent, State = ChatState.Sent,
+        }, unread: false);
+        if (cleanGif != null) RememberGif(cleanGif);
     }
 
     void Received(Friend friend, FriendMessage message)

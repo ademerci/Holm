@@ -498,11 +498,12 @@ public static class FriendNotes
                 "stream" when dto.S != null && Convert.FromBase64String(dto.S) is { Length: ShareCode.SecretLength } streamSecret
                     => new FriendNote(FriendNoteKind.Stream, from, dto.T, Secret: streamSecret),
                 "chat" when ChatText.Clean(ChatText.FromNote(dto.M)) is { } message && Guid.TryParseExact(dto.I, "N", out _)
-                    => new FriendNote(FriendNoteKind.Chat, from, dto.T, Text: message, MessageId: dto.I,
+                    => new FriendNote(FriendNoteKind.Chat, from, dto.T, Code: dto.C is { Length: <= 200 } ? dto.C : null, Text: message, MessageId: dto.I,
                                       Gif: dto.G == true ? ChatGif.Clean(message) : null),
                 // An emoji, or none (the reaction was taken away); anything else in it and the note is left unopened.
                 "react" when Guid.TryParseExact(dto.I, "N", out _) && (dto.M == null || ChatReaction.Clean(ChatText.FromNote(dto.M)) != null)
-                    => new FriendNote(FriendNoteKind.Reaction, from, dto.T, Text: dto.M == null ? null : ChatReaction.Clean(ChatText.FromNote(dto.M)), MessageId: dto.I),
+                    => new FriendNote(FriendNoteKind.Reaction, from, dto.T, Code: dto.C is { Length: <= 200 } ? dto.C : null,
+                                      Text: dto.M == null ? null : ChatReaction.Clean(ChatText.FromNote(dto.M)), MessageId: dto.I),
                 "device" when OwnDevice.IsId(dto.D) => new FriendNote(FriendNoteKind.Device, from, dto.T, Query: dto.H == true ? true : null),
                 _ => null, // a kind from a newer or retired Holm: left unopened, as older ones leave "wave"
             };

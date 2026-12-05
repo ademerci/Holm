@@ -515,6 +515,9 @@ internal sealed partial class FriendsService
                 if (_devices.Saw(id, note.From, DateTime.UtcNow)) OwnDevicesChanged?.Invoke();
                 FilesOffered?.Invoke(OwnCard(me, _devices.Find(id)?.Name ?? note.From), note.Secret!);
                 break;
+            default:
+                HandleOwnChatNote(me, note, age);
+                break;
         }
     }
 
@@ -723,20 +726,25 @@ internal sealed partial class FriendsService
 
     /// <summary>Sends one chat message (<see cref="ChatText.MaxBytes"/> at most).</summary>
     /// <exception cref="IOException">The note couldn't be delivered to their inbox.</exception>
-    public Task SendChatAsync(Friend to, string id, string text, long sent, CancellationToken ct, string? gif = null)
+    public async Task SendChatAsync(Friend to, string id, string text, long sent, CancellationToken ct, string? gif = null)
     {
         var me = EnsureMe();
         var note = new FriendNote(FriendNoteKind.Chat, me.Name, sent, Text: gif ?? text, MessageId: id, Gif: gif);
-        return FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct);
+        await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
+        if (to.Key != me.PublicKey)
+            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Chat, DeviceName(), sent, Code: to.Key, Text: gif ?? text, MessageId: id, Gif: gif, Device: DeviceId));
     }
 
     /// <summary>Reacts to a chat message with an emoji, or takes the reaction away (null).</summary>
     /// <exception cref="IOException">The note couldn't be delivered to their inbox.</exception>
-    public Task SendReactionAsync(Friend to, string messageId, string? emoji, CancellationToken ct)
+    public async Task SendReactionAsync(Friend to, string messageId, string? emoji, CancellationToken ct)
     {
         var me = EnsureMe();
-        var note = new FriendNote(FriendNoteKind.Reaction, me.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Text: emoji, MessageId: messageId);
-        return FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct);
+        long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var note = new FriendNote(FriendNoteKind.Reaction, me.Name, sent, Text: emoji, MessageId: messageId);
+        await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
+        if (to.Key != me.PublicKey)
+            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Reaction, DeviceName(), sent, Code: to.Key, Text: emoji, MessageId: messageId, Device: DeviceId));
     }
 
     /// <summary>Asks one friend whether their Holm runs (if not asked a minute ago); <see cref="FriendOnline"/> follows if so.</summary>
