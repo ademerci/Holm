@@ -43,6 +43,7 @@ public sealed partial class NotchWindow
         new(HomeLayout.Calculator, L10n.T("Calculator"), (brush, size) => ToolIcon("", brush, size), () => _settings.Calculator, () => _settings.Calculator = true),
         new(HomeLayout.Search, L10n.T("Search the web"), (brush, size) => ToolIcon("", brush, size), () => _settings.WebSearch, () => _settings.WebSearch = true),
         new(HomeLayout.Chats, "Chats", (brush, size) => ToolIcon(ChatsGlyph, brush, size)),
+        new(HomeLayout.Totp, L10n.T("Authenticator"), (brush, size) => ToolIcon(TotpGlyph, brush, size), () => _settings.Totp, () => SetTotp(true)),
         new(HomeLayout.Clipboard, L10n.T("Clipboard history"), (brush, size) => ToolIcon(ClipboardGlyph, brush, size), () => _settings.ClipboardHistory,
             DisabledHint: L10n.T("Enable clipboard recording in Settings › Calls and privacy to use this tool.")),
         new(HomeLayout.Mixer, L10n.T("Volume per app"), (brush, size) => ToolIcon(MixerGlyph, brush, size), () => _settings.AppVolume, () => _settings.AppVolume = true),
@@ -100,7 +101,7 @@ public sealed partial class NotchWindow
         var buttons = new Dictionary<string, Control>
         {
             [HomeLayout.Notes] = _notesToolBtn, [HomeLayout.Reminders] = _remindersToolBtn, [HomeLayout.Calculator] = _calculatorToolBtn, [HomeLayout.Search] = _searchToolBtn,
-            [HomeLayout.Chats] = _chatsToolBtn, [HomeLayout.Beam] = _beamToolBtn, [HomeLayout.Clipboard] = _clipboardToolBtn, [HomeLayout.Mixer] = _mixerToolBtn,
+            [HomeLayout.Chats] = _chatsToolBtn, [HomeLayout.Totp] = _totpToolBtn, [HomeLayout.Beam] = _beamToolBtn, [HomeLayout.Clipboard] = _clipboardToolBtn, [HomeLayout.Mixer] = _mixerToolBtn,
             [HomeLayout.Ai] = _aiToolBtn, [HomeLayout.ColorPicker] = _colorPickerBtn, [HomeLayout.Settings] = _settingsToolBtn,
         };
         var wanted = _home.ToolOrder.Select(tool => buttons[tool]).ToList();
