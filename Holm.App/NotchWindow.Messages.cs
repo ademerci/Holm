@@ -217,7 +217,7 @@ public sealed partial class NotchWindow
     /// <summary>Pops out a message that just came in. The caller applies the state.</summary>
     void ShowMessage(ChatMessage message)
     {
-        if (_hiddenForFullscreen || _state == NotchState.Expanded) return;
+        if (_hiddenForFullscreen || HiddenByChoice || _state == NotchState.Expanded) return;
         _updateNotification = false;
         _messageLogoHost.Child = AppLogo(message.App, 28);
         _messageTitle.Text = message.Title;

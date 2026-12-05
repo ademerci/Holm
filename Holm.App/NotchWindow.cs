@@ -188,6 +188,7 @@ public sealed partial class NotchWindow : Window
         StartCapsLock();
         StartMediaKeys();
         StartHotKey();
+        if (SelfTestFolder == null) ApplyHideNotch(); // "Hide the notch": out of sight from the start
         StartScreenshots();
         StartUsb();
         StartVpn();
@@ -225,6 +226,8 @@ public sealed partial class NotchWindow : Window
         _mediaKeys.Stop();
         _weatherClosed = true;
         _locationCancel?.Cancel();
+        _fade?.Stop();
+        _fade = null;
         _hotKey.Stop();
         _clickAway.Watch(false);
         StopScreenshots();

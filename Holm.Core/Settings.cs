@@ -126,8 +126,15 @@ internal sealed class AppSettings
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>
     public bool Dictation { get; set; }
-    /// <summary>Ctrl+H opens and closes the notch from anywhere.</summary>
+    /// <summary>The keyboard shortcut (<see cref="HotKeyCombo"/>) opens and closes the notch from anywhere.</summary>
     public bool HotKey { get; set; } = true;
+    /// <summary>The shortcut, as "Ctrl+Alt+N" (Holm.Platform HotKeyCombo); Ctrl+H unless chosen in Settings › General.</summary>
+    public string HotKeyCombo { get; set; } = "Ctrl+H";
+    /// <summary>
+    /// The notch stays out of sight, its pop-outs too, and the mouse doesn't open it: only the shortcut shows it and
+    /// hides it again. Off by default; this computer only (not synced).
+    /// </summary>
+    public bool HideNotch { get; set; }
     /// <summary>A word when the system drive gets under 10 % or 10 GB free.</summary>
     public bool DiskWarning { get; set; } = true;
     /// <summary>This low spell was told already; cleared once the drive has room again.</summary>
