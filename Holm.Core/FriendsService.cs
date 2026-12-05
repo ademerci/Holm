@@ -128,6 +128,7 @@ internal sealed partial class FriendsService
         // An inbox on this computer or an unsafe server URL: nothing else reaches it. Holm's relay instead.
         if (_settings.FriendsServer != null
             && ((!AllowLoopbackServers && IsLoopbackServer(_settings.FriendsServer))
+                || FriendIdentity.IsBlockedServer(_settings.FriendsServer)
                 || !SecurityGuards.IsSafePublicHttpsUri(FriendIdentity.NormalizeServer(_settings.FriendsServer), allowLoopbackWhenTesting: true)))
         {
             _settings.FriendsServer = null;
@@ -504,6 +505,7 @@ internal sealed partial class FriendsService
         _settings.FriendsTopic = identity.Topic;
         if (identity.Server != null
             && ((!AllowLoopbackServers && IsLoopbackServer(identity.Server))
+                || FriendIdentity.IsBlockedServer(identity.Server)
                 || !SecurityGuards.IsSafePublicHttpsUri(FriendIdentity.NormalizeServer(identity.Server), allowLoopbackWhenTesting: true)))
         {
             _settings.FriendsServer = null;

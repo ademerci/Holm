@@ -36,7 +36,7 @@ public sealed class GroupMember
         if (Server != null)
         {
             string normalized = FriendIdentity.NormalizeServer(Server);
-            if (normalized.Length > 200 || !SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true)) return false;
+            if (normalized.Length > 200 || FriendIdentity.IsBlockedServer(normalized) || !SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true)) return false;
         }
         return true;
     }
@@ -187,7 +187,7 @@ public static class GroupInvite
         try { if (!SecurityGuards.IsP256Spki(FriendIdentity.FromBase64Url(m.Key))) return null; }
         catch (FormatException) { return null; }
         string? server = m.Server == null ? null : FriendIdentity.NormalizeServer(m.Server);
-        if (server != null && (server.Length > 200 || !SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true))) return null;
+        if (server != null && (server.Length > 200 || FriendIdentity.IsBlockedServer(server) || !SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true))) return null;
         return new GroupMember { Key = m.Key, Name = FriendProfile.CleanText(m.Name, FriendProfile.MaxName) ?? "Friend", Topic = m.Topic, Server = server };
     }
 }

@@ -195,7 +195,8 @@ public sealed class FriendIdentity : IDisposable
             if (!SecurityGuards.IsP256Spki(FromBase64Url(friend.Key))) return false;
         }
         catch (Exception ex) when (ex is FormatException or ArgumentException) { return false; }
-        return SecurityGuards.IsSafePublicHttpsUri(NormalizeServer(friend.Server), allowLoopbackWhenTesting: true);
+        string normalized = NormalizeServer(friend.Server);
+        return !IsBlockedServer(normalized) && SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true);
     }
 
     /// <summary>

@@ -5,6 +5,7 @@ using WinNotch.Sharing;
 namespace WinNotch.Tests;
 
 /// <summary>Client-side rejection of HolyNotch, HolyNotch Bridge (commit a24bf32), and fork protocol markers.</summary>
+[Collection("Inbox servers")]
 public sealed class BridgeBlockTests
 {
     [Theory]
@@ -133,5 +134,69 @@ public sealed class BridgeBlockTests
         {
             FriendNotes.RequireClientMarker = false;
         }
+    }
+
+    [Fact]
+    public async Task Add_friend_and_group_chat_reject_blocked_fork_servers()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+        using var fork = FriendIdentity.Create("Fork User", "https://holynotch.elifox.ch");
+        using var honest = FriendIdentity.Create("Honest User", FriendIdentity.RelayServer);
+        var forkCard = fork.AsFriend();
+
+        Assert.False(FriendIdentity.IsValidFriend(forkCard));
+        Assert.True(FriendIdentity.IsValidFriend(honest.AsFriend()));
+
+        var settings = new AppSettings { Beam = false };
+        var service = new FriendsService(settings, _ => Task.CompletedTask);
+        service.EnsureMe();
+
+        await Assert.ThrowsAsync<ArgumentException>(() => service.AddAsync(forkCard, tellThem: false));
+        await Assert.ThrowsAsync<ArgumentException>(() => service.RequestAddAsync(forkCard, TimeSpan.Zero, CancellationToken.None));
+        Assert.Empty(service.Friends);
+        Assert.Empty(service.Pending);
+
+        var blockedMember = GroupMember.FromFriend(forkCard);
+        Assert.False(blockedMember.IsValid());
+        Assert.True(GroupMember.FromFriend(honest.AsFriend()).IsValid());
+
+        var poisonedGroup = new ChatGroup
+        {
+            Id = ChatGroup.NewId(),
+            Name = "Squad",
+            Version = 1,
+            Members = new() { GroupMember.FromFriend(honest.AsFriend()), blockedMember },
+        };
+        string part = Assert.Single(GroupInvite.Parts(poisonedGroup));
+        Assert.Null(GroupInvite.ParsePart(part));
+    }
+
+    [Fact]
+    public void Saved_and_adopted_blocked_fork_inbox_servers_reset_to_holm_relay()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+
+        var settings = new AppSettings
+        {
+            Beam = false,
+            FriendsServer = "https://holynotch.62-83-85-236.sslip.io",
+            FriendsRelay = false,
+        };
+        var service = new FriendsService(settings, _ => Task.CompletedTask);
+        Assert.Null(settings.FriendsServer);
+        Assert.True(settings.FriendsRelay);
+
+        var me = service.EnsureMe();
+        var exported = service.ExportIdentity()!;
+        exported.Server = "https://api.elifox.ch";
+        settings.FriendsRelay = false;
+
+        service.AdoptIdentity(exported);
+        Assert.Null(settings.FriendsServer);
+        Assert.True(settings.FriendsRelay);
+        Assert.Equal(FriendIdentity.RelayServer, service.Me!.Server);
+        Assert.Equal(me.PublicKey, service.Me.PublicKey);
     }
 }
