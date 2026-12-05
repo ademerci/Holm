@@ -206,11 +206,13 @@ public sealed partial class NotchWindow : Window
         _trimTimer.Start();
         _audio.Start();
         _ = _media.StartAsync();
+        Program.WakeRunningInstance = () => Dispatcher.UIThread.Post(OpenSettings);
         StartSelfTest();
     }
 
     protected override void OnClosed(EventArgs e)
     {
+        Program.WakeRunningInstance = null;
         _opened = false;
         _snowfall?.SetScene(default);
         _animationTiming?.Dispose();

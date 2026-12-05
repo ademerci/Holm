@@ -6,6 +6,8 @@ namespace Holm.App;
 
 class Program
 {
+    internal static Action? WakeRunningInstance;
+
     // Initialization code. Don't use any Avalonia, third-party APIs or any
     // SynchronizationContext-reliant code before AppMain is called: things aren't initialized
     // yet and stuff might break.
@@ -25,7 +27,11 @@ class Program
             instance = SingleInstance();
         }
         using var _ = instance;
-        if (instance == null) return;
+        if (instance == null)
+        {
+            WinNotch.InstanceWake.Signal(WinNotch.Diag.Folder);
+            return;
+        }
 #if HOLM_WINDOWS
         if (WinNotch.Diag.DevFolder == null && Holm.Platform.Windows.WindowsStoreInstance.IsRunning())
         {
@@ -33,6 +39,7 @@ class Program
             return;
         }
 #endif
+        using var wake = WinNotch.InstanceWake.Listen(WinNotch.Diag.Folder, () => WakeRunningInstance?.Invoke());
         L10n.Initialize(WinNotch.AppSettings.Load().Language);
         BuildAvaloniaApp().StartWithClassicDesktopLifetime(args);
     }
