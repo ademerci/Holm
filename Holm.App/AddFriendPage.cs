@@ -52,9 +52,9 @@ internal sealed class AddFriendPage : HubView
         _copyMessage = HubTheme.Action(L10n.T("Copy invite message"));
         _copy.Margin = _copyMessage.Margin = new Thickness(0, 0, 8, 8);
         _copyMessage.Click += (_, _) => _ = CopyAsync(_invite == null ? null : Message(_invite.Code), L10n.T("Message copied: paste it into any chat"));
-        _newCode = HubTheme.Action(L10n.T("New code"));
+        _newCode = HubTheme.Action(L10n.T("Revoke and renew"));
         _newCode.Margin = new Thickness(0, 0, 8, 8);
-        ToolTip.SetTip(_newCode, L10n.T("The old code works until it expires."));
+        ToolTip.SetTip(_newCode, L10n.T("Makes a new code and revokes the old one here. A copy already fetched can still ask to be added."));
         _newCode.Click += async (_, _) => await LoadInvite(fresh: true);
         buttons.Children.Add(_copy);
         buttons.Children.Add(_copyMessage);
@@ -163,8 +163,8 @@ internal sealed class AddFriendPage : HubView
         _code.Text = _invite.Code;
         var until = DateTimeOffset.FromUnixTimeSeconds(_invite.Expires).LocalDateTime;
         string when = until.Date == DateTime.Today ? until.ToString("t", CultureInfo.CurrentCulture) : L10n.T("tomorrow, ") + until.ToString("t", CultureInfo.CurrentCulture);
-        _codeNote.Text = L10n.Format("Valid until {0}. Only share with people you trust.", when);
-        _newCode.Content = L10n.T("New code");
+        _codeNote.Text = L10n.Format("Adds one friend automatically, then stops working here (or at {0}). Only share with people you trust.", when);
+        _newCode.Content = L10n.T("Revoke and renew");
         _newCode.IsEnabled = _copy.IsEnabled = _copyMessage.IsEnabled = true;
     }
 

@@ -86,4 +86,24 @@ public sealed class FriendSecurityTests
         friend.Server = "https://router.home";
         await Assert.ThrowsAsync<IOException>(() => FriendInbox.PostAsync(friend, "wnf1 test", CancellationToken.None));
     }
+
+    [Fact]
+    public async Task Renewing_an_invite_revokes_earlier_codes()
+    {
+        using var relay = new FakeInboxServer();
+        string wasRelay = FriendIdentity.RelayServer;
+        FriendIdentity.RelayServer = relay.Url;
+        try
+        {
+            var settings = new AppSettings { Beam = false };
+            var service = new FriendsService(settings, _ => Task.CompletedTask);
+            var first = await service.InviteAsync(fresh: false, Net.Timeout());
+            var second = await service.InviteAsync(fresh: true, Net.Timeout());
+
+            Assert.NotEqual(first.Code, second.Code);
+            Assert.Same(second, Assert.Single(service.Invites));
+            Assert.DoesNotContain(settings.FriendInvites, i => i.Code == first.Code);
+        }
+        finally { FriendIdentity.RelayServer = wasRelay; }
+    }
 }

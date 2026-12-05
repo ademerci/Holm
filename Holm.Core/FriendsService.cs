@@ -184,6 +184,7 @@ internal sealed partial class FriendsService
         long expires = now + (long)FriendInvite.Lifetime.TotalSeconds - 120; // a little before the server lets the card go
         await FriendInbox.PublishInviteAsync(FriendInvite.Topic(code), FriendInvite.Seal(code, me.FriendCode, expires), ct);
         var invite = new OwnInvite { Code = code, Proof = FriendInvite.Proof(code), Expires = expires };
+        if (fresh) _settings.FriendInvites.Clear();
         _settings.FriendInvites.Add(invite);
         _settings.Save();
         InvitesChanged?.Invoke();
