@@ -649,7 +649,7 @@ internal sealed partial class FriendsService
                 FilesOffered?.Invoke(OwnCard(me, _devices.Find(id)?.Name ?? note.From), note.Secret!);
                 break;
             default:
-                HandleOwnChatNote(me, note, age);
+                HandleOwnChatNote(me, note, liveAge);
                 break;
         }
     }
@@ -1068,7 +1068,6 @@ internal sealed partial class FriendsService
             HandleOwn(me, note, liveAge);
             return;
         }
-        var friend = Find(sender);
         if (friend != null && FriendIdentity.IsBlockedServer(friend.Server))
         {
             Diag.Log("Friends: ignored note from blocked server");
