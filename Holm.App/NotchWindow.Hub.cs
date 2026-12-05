@@ -265,7 +265,7 @@ public sealed partial class NotchWindow
 
     /// <summary>Whether the Holm window is in front, showing the chat with this friend.</summary>
     bool Reading(Friend friend)
-        => _settingsWindow is { IsActive: true, ShownView: ChatPage page } && page.Friend?.Key == friend.Key;
+        => _settingsWindow is { IsActive: true, IsLocked: false, ShownView: ChatPage page } && page.Friend?.Key == friend.Key;
 
     void OnChatReceived(Friend friend, string id, string text, long sent)
         => Received(friend, new FriendMessage { Id = id, Mine = false, Text = text, Sent = sent, State = ChatState.Received });
@@ -470,7 +470,7 @@ public sealed partial class NotchWindow
     // ───────────── group chats ─────────────
 
     bool ReadingGroup(string groupId)
-        => _settingsWindow is { IsActive: true, ShownView: ChatPage page } && page.Group?.Id == groupId;
+        => _settingsWindow is { IsActive: true, IsLocked: false, ShownView: ChatPage page } && page.Group?.Id == groupId;
 
     static Avalonia.Media.IBrush GroupColorBrush(ChatGroup group)
     {

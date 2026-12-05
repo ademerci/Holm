@@ -91,11 +91,14 @@ sealed partial class SettingsWindow : Window
     string _typed = "";
     readonly Button _apply;
     readonly Border _surface, _dialog, _backButton;
+    Border? _lockOverlay;
+    string? _pendingPage;
     readonly Stack<string> _history = new();
     readonly Func<bool> _animations;
     bool _allowClose;
 
     public string Page { get; private set; } = "";
+    public bool IsLocked => _lockOverlay?.IsVisible == true;
 
     const string ProfileKey = "profile";
     readonly ProfileEditor? _profile;
@@ -367,7 +370,6 @@ sealed partial class SettingsWindow : Window
         var layers = new Grid();
         layers.Children.Add(_surface);
         layers.Children.Add(_dialog);
-        Border? lockOverlay = null;
         TextBox? lockPasswordBox = null;
         if (verifyPassword != null)
         {
@@ -380,11 +382,17 @@ sealed partial class SettingsWindow : Window
             {
                 if (verifyPassword(pwBox.Text ?? ""))
                 {
-                    lockOverlay!.IsVisible = false;
+                    _lockOverlay!.IsVisible = false;
                     _surface.IsVisible = true;
                     pwBox.Text = "";
                     pwError.IsVisible = false;
+                    if (_pendingPage is { } pending)
+                    {
+                        _pendingPage = null;
+                        Navigate(pending, recordHistory: false);
+                    }
                     if (Page == SecretPage) _pageHost.Focus();
+                    (_shownView as ChatPage)?.Seen();
                 }
                 else
                 {
@@ -453,7 +461,7 @@ sealed partial class SettingsWindow : Window
             lockGrid.Children.Add(lockClose);
             lockGrid.PointerPressed += (_, e) => { if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && ReferenceEquals(e.Source, lockGrid)) BeginMoveDrag(e); };
 
-            lockOverlay = new Border
+            _lockOverlay = new Border
             {
                 Background = Panel,
                 BorderBrush = Edge,
@@ -464,7 +472,7 @@ sealed partial class SettingsWindow : Window
                 ClipToBounds = true,
                 Child = lockGrid,
             };
-            layers.Children.Add(lockOverlay);
+            layers.Children.Add(_lockOverlay);
             Opened += (_, _) => Dispatcher.UIThread.Post(() => pwBox.Focus(), DispatcherPriority.Background);
         }
         layers.Children.Add(resizeLayer);
@@ -478,7 +486,7 @@ sealed partial class SettingsWindow : Window
                 var c = maxed ? default : surfaceCorners;
                 _surface.Margin = _dialog.Margin = resizeLayer.Margin = m;
                 _surface.CornerRadius = _dialog.CornerRadius = c;
-                if (lockOverlay != null) { lockOverlay.Margin = m; lockOverlay.CornerRadius = c; }
+                if (_lockOverlay != null) { _lockOverlay.Margin = m; _lockOverlay.CornerRadius = c; }
                 resizeLayer.IsVisible = !maxed;
                 roundWindow?.Invoke();
                 RefreshWinterEffects();
@@ -487,17 +495,19 @@ sealed partial class SettingsWindow : Window
         };
 
         InitJellyMotion(platform);
-        Navigate(start != null && _titles.ContainsKey(start) ? start : _social.Count > 0 ? _social[0].Key : groups[0].Key, recordHistory: false);
+        string initialPage = start != null && _titles.ContainsKey(start) ? start : _social.Count > 0 ? _social[0].Key : groups[0].Key;
+        if (IsLocked) _pendingPage = initialPage;
+        else Navigate(initialPage, recordHistory: false);
         RefreshApplyState();
-        AddHandler(KeyDownEvent, (sender, e) => { if (lockOverlay?.IsVisible != true) RevealSecret(sender, e); }, RoutingStrategies.Tunnel);
+        AddHandler(KeyDownEvent, (sender, e) => { if (!IsLocked) RevealSecret(sender, e); }, RoutingStrategies.Tunnel);
         AddHandler(PointerPressedEvent, (_, e) =>
         {
-            if (lockOverlay?.IsVisible == true) return;
+            if (IsLocked) return;
             if (e.GetCurrentPoint(this).Properties.IsXButton1Pressed) { e.Handled = true; GoBack(); }
         }, RoutingStrategies.Tunnel);
         KeyDown += (_, e) =>
         {
-            if (lockOverlay?.IsVisible == true)
+            if (IsLocked)
             {
                 if (e.Key == Key.Escape) { e.Handled = true; Close(); }
                 return;
@@ -514,7 +524,7 @@ sealed partial class SettingsWindow : Window
         };
         Activated += (_, _) =>
         {
-            if (lockOverlay?.IsVisible == true) { lockPasswordBox?.Focus(); return; }
+            if (IsLocked) { lockPasswordBox?.Focus(); return; }
             if (Page == SecretPage && FocusManager?.GetFocusedElement() == null) _pageHost.Focus();
             if (!HasChanges && !_dialog.IsVisible) Refresh();
             (_shownView as ChatPage)?.Seen();
@@ -522,7 +532,7 @@ sealed partial class SettingsWindow : Window
         Deactivated += (_, _) => _typed = "";
         Closing += (_, e) =>
         {
-            if (_allowClose || !HasChanges && !_dialog.IsVisible) return;
+            if (_allowClose || IsLocked || !HasChanges && !_dialog.IsVisible) return;
             e.Cancel = true;
             if (_dialog.IsVisible) return;
             ShowDialog(L10n.T("Unapplied changes"), L10n.T("Your changes have not been applied. Apply them before closing, or discard them?"),
@@ -564,6 +574,7 @@ sealed partial class SettingsWindow : Window
 
     public void GoBack()
     {
+        if (IsLocked) { Close(); return; }
         if (_history.Count > 0) Navigate(_history.Pop(), recordHistory: false);
         else Close();
     }
@@ -572,6 +583,7 @@ sealed partial class SettingsWindow : Window
     public void Navigate(string key, bool recordHistory = true)
     {
         if (!_titles.ContainsKey(key)) return;
+        if (IsLocked) { _pendingPage = key; return; }
         if (recordHistory && Page.Length > 0 && Page != key) _history.Push(Page);
         _typed = "";
         _shownView?.Detach();

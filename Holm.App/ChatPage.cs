@@ -244,10 +244,12 @@ internal sealed class ChatPage : HubView
         _social.Changed -= OnFriendsChanged;
     }
 
+    bool IsReadingActive => TopLevel.GetTopLevel(this) is Window { IsActive: true } window && window is not SettingsWindow { IsLocked: true };
+
     /// <summary>Marks the shown conversation read when the window comes forward.</summary>
     public void Seen()
     {
-        if (CurrentKey is { } key && TopLevel.GetTopLevel(this) is Window { IsActive: true }) _social.Chats.MarkRead(key);
+        if (CurrentKey is { } key && IsReadingActive) _social.Chats.MarkRead(key);
     }
 
     void OnFriendsChanged() => Dispatcher.UIThread.Post(() => { if (Parent != null) RefreshFriends(); });
@@ -362,7 +364,7 @@ internal sealed class ChatPage : HubView
             var offset = _scroll.Offset;
             ShowMessages(scrollToEnd: atEnd);
             if (!atEnd) _scroll.Offset = offset;
-            if (TopLevel.GetTopLevel(this) is Window { IsActive: true }) _social.Chats.MarkRead(key);
+            if (IsReadingActive) _social.Chats.MarkRead(key);
         }
         ShowList();
     }
