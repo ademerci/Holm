@@ -34,9 +34,13 @@ public static class SecurityGuards
         ".ps1", ".psm1", ".psd1", ".ps2", ".ps1xml", ".vbs", ".vbe", ".vb", ".js", ".jse", ".wsf", ".wsh", ".ws", ".wsc",
         ".hta", ".lnk", ".url", ".reg", ".inf", ".cpl", ".msc", ".chm", ".gadget", ".scf",
         ".settingcontent-ms", ".library-ms", ".application", ".jnlp", ".sct", ".shb", ".shs",
+        ".appref-ms", ".psc1", ".job", ".ins", ".isp", ".ocx", ".sys", ".drv", ".ahk", ".au3", ".website",
         // Cross-platform / Unix / macOS / mobile executables, launchers, scripts & packages
-        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".appimage", ".jar",
-        ".py", ".pyw", ".rb", ".pl", ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm",
+        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".fish", ".appimage", ".jar",
+        ".py", ".pyw", ".pyc", ".rb", ".pl", ".pm", ".lua", ".tcl", ".php", ".phtml",
+        ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm", ".run", ".bin", ".snap", ".flatpak", ".webloc",
+        // systemd units: executable service entries a file manager may hand to systemctl
+        ".service", ".socket", ".timer", ".target", ".mount", ".automount", ".swap", ".path",
         // Disk images that auto-mount and bypass MotW or host payloads
         ".iso", ".img", ".vhd", ".vhdx",
     };

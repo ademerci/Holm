@@ -157,6 +157,68 @@ public class FileTransferTests
         Assert.EndsWith(".pdf", safe);
     }
 
+    [Fact]
+    public async Task A_text_offer_cannot_save_a_program_extension()
+    {
+        using var target = new TempFolder();
+        var (evil, receiver) = await Net.ChannelPairAsync();
+        var ct = Net.Timeout();
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Sender = "Mallory", Files = new[] { new { Name = "payload.ps1", Size = 4 } }, Text = true,
+        });
+        var receive = FileTransfer.ReceiveAsync(receiver, _ => Task.FromResult(true), target.Path, null, ct);
+        await evil.SendAsync(new byte[] { 1 }.Concat(json).ToArray(), ct);
+        await evil.ReceiveAsync(ct);
+        await evil.SendAsync(new byte[] { 3, 1, 2, 3, 4 }, ct);
+        await evil.SendAsync(new byte[] { 4 }, ct);
+        await evil.ReceiveAsync(ct);
+
+        string saved = Assert.Single((await receive)!);
+        Assert.Equal("payload.txt", Path.GetFileName(saved));
+        Assert.Equal(new byte[] { 1, 2, 3, 4 }, File.ReadAllBytes(saved));
+    }
+
+    [Theory]
+    [InlineData("notes.txt", "notes.txt")]
+    [InlineData("evil.bat", "evil.txt")]
+    [InlineData("photo.jpg.exe", "photo.jpg.txt")]
+    [InlineData(".bashrc", "Beamed text.txt")]
+    public void A_beamed_text_always_ends_in_txt(string offered, string expected)
+        => Assert.Equal(expected, FileTransfer.TextFileName(offered));
+
+    [Fact]
+    public void Sender_names_lose_text_direction_marks()
+    {
+        byte[] json = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            Sender = "Lena\u202Etxt.exe\u2066", Files = new[] { new { Name = "a.jpg", Size = 1 } },
+        });
+        var offer = FileTransfer.ParseOfferFrame(new byte[] { 1 }.Concat(json).ToArray());
+        Assert.Equal("Lenatxt.exe", offer.Sender);
+        Assert.Equal("Noah", FileTransfer.CleanDisplayName("\u200FNoah\u200E", 40));
+    }
+
+    [Fact]
+    public void Only_an_offer_can_open_a_transfer()
+    {
+        Assert.Throws<InvalidDataException>(() => FileTransfer.ParseOfferFrame(new byte[] { 3, 1, 2 }));
+        Assert.Throws<InvalidDataException>(() => FileTransfer.ParseOfferFrame(new byte[] { 1 }));
+        Assert.Throws<InvalidDataException>(() => FileTransfer.ParseOfferFrame(new byte[] { 1, (byte)'{', (byte)'}' }));
+    }
+
+    [Theory]
+    [InlineData("tool.appref-ms")]
+    [InlineData("setup.run")]
+    [InlineData("payload.bin")]
+    [InlineData("evil.service")]
+    [InlineData("app.snap")]
+    [InlineData("link.webloc")]
+    [InlineData("macro.ahk")]
+    [InlineData("image.iso")]
+    public void Newly_blocked_extensions_are_never_opened(string name)
+        => Assert.True(SecurityGuards.IsDangerousOpenExtension(name));
+
     /// <summary>Progress&lt;T&gt; posts to a thread pool; this reports right away so the test can check the last value.</summary>
     sealed class SyncProgress(Action<double> report) : IProgress<double>
     {
