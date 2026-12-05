@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -124,8 +125,11 @@ public static class SecurityGuards
     public static bool IsSafePublicHttpsUri(string? url, bool allowLoopbackWhenTesting = false)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
+        if (url.Length is < 8 or > 2048 || url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+        // Also reject empty '@', '?' and '#' markers that Uri.UserInfo/Query/Fragment report as empty strings.
+        if (url.Contains('@') || url.Contains('?') || url.Contains('#')
+            || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
             return false;
 
         bool loopbackAllowed = allowLoopbackWhenTesting && IsTestLoopbackAllowed();
@@ -146,7 +150,10 @@ public static class SecurityGuards
         if (!host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".home", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".test", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase))
             return false;
 
         return true;

@@ -385,4 +385,29 @@ public class FileTransferUncancellableReadTests
         await Assert.ThrowsAsync<FileTransfer.SenderCancelledException>(() => receive);
         Assert.Empty(Directory.GetFiles(target.Path));
     }
+
+    [Fact]
+    public async Task Silent_stubborn_peers_still_hit_offer_and_frame_timeouts()
+    {
+        using var target = new TempFolder();
+        var (a, b) = await Net.LoopbackPairAsync();
+        var key = RandomNumberGenerator.GetBytes(32);
+        await using var silentSender = new SecureChannel(a, key, initiator: true);
+        await using var receiver = new SecureChannel(new StubbornStream(b), key, initiator: false);
+
+        await Assert.ThrowsAsync<TimeoutException>(() => FileTransfer.ReceiveAsync(
+            receiver, (_, _) => Task.FromResult(true), target.Path, null, Net.Timeout(5),
+            initialOfferTimeout: TimeSpan.FromMilliseconds(200), frameIdleTimeout: TimeSpan.FromMilliseconds(200)));
+
+        var (c, d) = await Net.LoopbackPairAsync();
+        await using var stalledSender = new SecureChannel(c, key, initiator: true);
+        await using var receiver2 = new SecureChannel(new StubbornStream(d), key, initiator: false);
+        byte[] offerJson = JsonSerializer.SerializeToUtf8Bytes(new { Sender = "Noah", Files = new[] { new { Name = "stall.bin", Size = 100 } } });
+        await stalledSender.SendAsync(new byte[] { 1 }.Concat(offerJson).ToArray(), Net.Timeout(5));
+
+        await Assert.ThrowsAsync<TimeoutException>(() => FileTransfer.ReceiveAsync(
+            receiver2, (_, _) => Task.FromResult(true), target.Path, null, Net.Timeout(5),
+            initialOfferTimeout: TimeSpan.FromSeconds(2), frameIdleTimeout: TimeSpan.FromMilliseconds(200)));
+        Assert.Empty(Directory.GetFiles(target.Path));
+    }
 }

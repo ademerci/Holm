@@ -524,6 +524,7 @@ internal sealed partial class FriendsService
     /// </summary>
     public async Task<bool> AddAsync(Friend friend, bool tellThem)
     {
+        if (!FriendIdentity.IsValidFriend(friend)) throw new ArgumentException("That friend card is not valid.", nameof(friend));
         if (Find(friend.Key) != null) return true;
         var me = EnsureMe();
         _settings.Friends.Add(friend);
@@ -552,6 +553,7 @@ internal sealed partial class FriendsService
     /// </summary>
     public async Task<FriendRequestResult> RequestAddAsync(Friend friend, TimeSpan timeout, CancellationToken ct, string? invite = null)
     {
+        if (!FriendIdentity.IsValidFriend(friend)) throw new ArgumentException("That friend card is not valid.", nameof(friend));
         if (Find(friend.Key) is { } existing)
         {
             UpdateFriendCard(existing, friend);

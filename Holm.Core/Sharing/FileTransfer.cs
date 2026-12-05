@@ -117,24 +117,22 @@ public static class FileTransfer
 
     public static Task<IReadOnlyList<string>?> ReceiveAsync(SecureChannel channel,
                                                             Func<ShareOffer, CancellationToken, Task<bool>> decide,
-                                                            string folder, IProgress<double>? progress, CancellationToken ct)
-        => ReceiveAsync(channel, decide, _ => folder, progress, ct);
+                                                            string folder, IProgress<double>? progress, CancellationToken ct,
+                                                            TimeSpan? initialOfferTimeout = null, TimeSpan? frameIdleTimeout = null)
+        => ReceiveAsync(channel, decide, _ => folder, progress, ct, initialOfferTimeout, frameIdleTimeout);
 
     /// <summary>As above, with the folder chosen once the offer is known (a beamed text needn't land in Downloads).</summary>
     public static async Task<IReadOnlyList<string>?> ReceiveAsync(SecureChannel channel,
                                                                   Func<ShareOffer, CancellationToken, Task<bool>> decide,
-                                                                  Func<ShareOffer, string> folderFor, IProgress<double>? progress, CancellationToken ct)
+                                                                  Func<ShareOffer, string> folderFor, IProgress<double>? progress, CancellationToken ct,
+                                                                  TimeSpan? initialOfferTimeout = null, TimeSpan? frameIdleTimeout = null)
     {
-        byte[] first;
-        using (var offerTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct))
-        {
-            offerTimeout.CancelAfter(OfferTimeout);
-            try { first = await channel.ReceiveAsync(offerTimeout.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("Timed out waiting for the transfer offer.");
-            }
-        }
+        TimeSpan offerWait = initialOfferTimeout ?? OfferTimeout;
+        TimeSpan frameWait = frameIdleTimeout ?? FrameIdleTimeout;
+        if (offerWait <= TimeSpan.Zero || frameWait <= TimeSpan.Zero)
+            throw new ArgumentOutOfRangeException(nameof(initialOfferTimeout), "Transfer timeouts must be positive.");
+
+        byte[] first = await AwaitFrame(channel.ReceiveAsync(ct), offerWait, ct, "Timed out waiting for the transfer offer.").ConfigureAwait(false);
         var offer = ParseOfferFrame(first);
         string folder = folderFor(offer);
 
@@ -169,22 +167,15 @@ public static class FileTransfer
         if (!accept) { Forget(pending); return null; }
 
         // The open read gets the first frame after the answer; the rest are read one by one with an idle timeout.
-        async Task<byte[]> NextAsync()
+        Task<byte[]> NextAsync()
         {
             if (pending != null)
             {
                 var firstRead = pending;
                 pending = null;
-                try { return await firstRead.WaitAsync(FrameIdleTimeout, ct).ConfigureAwait(false); }
-                catch (TimeoutException) { Forget(firstRead); throw; }
+                return AwaitFrame(firstRead, frameWait, ct, "Timed out waiting for transfer data.");
             }
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            idle.CancelAfter(FrameIdleTimeout);
-            try { return await channel.ReceiveAsync(idle.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("Timed out waiting for transfer data.");
-            }
+            return AwaitFrame(channel.ReceiveAsync(ct), frameWait, ct, "Timed out waiting for transfer data.");
         }
 
         Directory.CreateDirectory(folder);
@@ -238,6 +229,22 @@ public static class FileTransfer
 
     /// <summary>A read nobody waits for any more: it ends when the connection closes, and its error is no news.</summary>
     static void Forget(Task<byte[]>? read) => read?.ContinueWith(t => _ = t.Exception, TaskScheduler.Default);
+
+    /// <summary>Bounds one frame wait without relying on a started socket read honouring cancellation.</summary>
+    static async Task<byte[]> AwaitFrame(Task<byte[]> read, TimeSpan timeout, CancellationToken ct, string timeoutMessage)
+    {
+        try { return await read.WaitAsync(timeout, ct).ConfigureAwait(false); }
+        catch (TimeoutException ex)
+        {
+            Forget(read);
+            throw new TimeoutException(timeoutMessage, ex);
+        }
+        catch
+        {
+            Forget(read);
+            throw;
+        }
+    }
 
     /// <summary>The first frame of a transfer, checked: an Offer with a sane file list, or an exception.</summary>
     internal static ShareOffer ParseOfferFrame(byte[] frame)

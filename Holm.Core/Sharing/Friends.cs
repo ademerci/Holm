@@ -182,6 +182,19 @@ public sealed class FriendIdentity : IDisposable
     public static string NormalizeServer(string? server)
         => string.IsNullOrWhiteSpace(server) ? DefaultServer : server.Trim().TrimEnd('/');
 
+    /// <summary>A saved or newly offered card is safe to use before any request is put on the network.</summary>
+    internal static bool IsValidFriend(Friend? friend)
+    {
+        if (friend == null || string.IsNullOrWhiteSpace(friend.Topic) || string.IsNullOrWhiteSpace(friend.Key)) return false;
+        if (!Regex.IsMatch(friend.Topic, "^[A-Za-z0-9_-]{1,64}$")) return false;
+        try
+        {
+            if (!SecurityGuards.IsP256Spki(FromBase64Url(friend.Key))) return false;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException) { return false; }
+        return SecurityGuards.IsSafePublicHttpsUri(NormalizeServer(friend.Server), allowLoopbackWhenTesting: true);
+    }
+
     /// <summary>What you give a friend so they can add you: "WNF1." and base64url(JSON).</summary>
     public string FriendCode => CodePrefix + Base64Url(JsonSerializer.SerializeToUtf8Bytes(Card(), CodeJson));
 
@@ -535,6 +548,9 @@ public static class FriendInbox
         DefaultRequestHeaders = { { "User-Agent", "Holm-Friends/1" } },
     };
 
+    /// <summary>An invite poll answer and one line of our inbox stream are at most this big (HOLM-SEC-011).</summary>
+    internal const int MaxPollBytes = 256 * 1024, MaxLineChars = 64 * 1024;
+
     static string InboxUrl(string? server, string topic)
     {
         string normalized = FriendIdentity.NormalizeServer(server);
@@ -572,7 +588,7 @@ public static class FriendInbox
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             using var request = new HttpRequestMessage(HttpMethod.Post, InboxUrl(server, topic)) { Content = new StringContent(note, Encoding.UTF8, "text/plain") };
             if (!keep) request.Headers.Add("Cache", "no");
-            response = await Http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
         {
@@ -630,9 +646,9 @@ public static class FriendInbox
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             string url = InboxUrl(server, topic) + "/json?poll=1&since=12h";
-            using var response = await Http.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) throw new IOException($"{Host(server)} answered {(int)response.StatusCode}");
-            string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            string body = await BoundedIo.ReadStringAsync(response.Content, MaxPollBytes, timeout.Token).ConfigureAwait(false);
             foreach (string line in body.Split('\n'))
                 if (TryParse(line, out bool isMessage, out _, out _, out string? text) && isMessage && text != null
                     && text.StartsWith(FriendInvite.Prefix, StringComparison.Ordinal))
@@ -662,9 +678,16 @@ public static class FriendInbox
             try
             {
                 string url = InboxUrl(server, topic) + "/json" + (since != null ? "?since=" + since : "");
-                using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                HttpResponseMessage response;
+                using (var headers = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    headers.CancelAfter(TimeSpan.FromSeconds(20)); // a server that accepts but never answers is tried again
+                    response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
+                }
+                using var ownedResponse = response;
                 response.EnsureSuccessStatusCode();
-                using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false));
+                using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false));
+                var reader = new BoundedLineReader(stream, MaxLineChars);
                 log?.Invoke("Friends inbox connected: " + Host(server));
                 delay = TimeSpan.FromSeconds(2);
                 var events = new InboxEvents(received, handled);
