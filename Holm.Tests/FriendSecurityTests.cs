@@ -106,4 +106,21 @@ public sealed class FriendSecurityTests
         }
         finally { FriendIdentity.RelayServer = wasRelay; }
     }
+
+    [Fact]
+    public void Wrong_invite_proofs_are_throttled_per_sender_and_globally()
+    {
+        var limit = new FriendProofAttempts();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        for (int i = 0; i < FriendProofAttempts.PerSender; i++) Assert.True(limit.Allow("sender", now));
+        Assert.False(limit.Allow("sender", now));
+        Assert.True(limit.Allow("other", now));
+        Assert.True(limit.Allow("sender", now + 601));
+
+        var global = new FriendProofAttempts();
+        for (int sender = 0; sender < FriendProofAttempts.PerGlobal / FriendProofAttempts.PerSender; sender++)
+            for (int i = 0; i < FriendProofAttempts.PerSender; i++) Assert.True(global.Allow($"sender-{sender}", now));
+        Assert.False(global.Allow("one-too-many", now));
+        Assert.True(global.Allow("after-a-minute", now + 61));
+    }
 }

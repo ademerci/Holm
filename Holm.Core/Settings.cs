@@ -241,6 +241,8 @@ internal sealed class AppSettings
     public long? FriendsRelaySince { get; set; }
     /// <summary>Ids of the last notes handled, so catching up never handles one twice.</summary>
     public List<string> FriendsSeen { get; set; } = new();
+    /// <summary>Local Unix times parallel to <see cref="FriendsSeen"/>. Missing entries are treated as migrated now.</summary>
+    public List<long> FriendsSeenTimes { get; set; } = new();
     /// <summary>
     /// This PC among the account's devices (Sharing/OwnDevices.cs): made once, never synced, so each PC has
     /// its own and skips its own notes in the shared inbox.
