@@ -350,15 +350,15 @@ public class SecurityRemediationTests
         // Session 1: approved for 1 file of 10 bytes — 11 bytes rejected, 10 bytes accepted, then session retired
         string s1 = "1111222233334444";
         Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeAsk(share.Url, s1, 1, 10))).StatusCode);
-        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeUpload(share.Url, s1, "big.txt", new byte[11]))).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeUpload(share.Url, s1, "ok.txt", new byte[10]))).StatusCode);
+        Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeUpload(share.Url, s1, "a.txt", new byte[11]))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeUpload(share.Url, s1, "a.txt", new byte[10]))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeUpload(share.Url, s1, "extra.txt", new byte[1]))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeAsk(share.Url, s1, 1, 10))).StatusCode); // retired
 
         // Session 2: approved for 2 files totaling 10 bytes — 7 + 4 rejected (exceeds remaining 3), 7 + 3 accepted, 3rd rejected
         string s2 = "5555666677778888";
         Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeAsk(share.Url, s2, 2, 10))).StatusCode);
-        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeUpload(share.Url, s2, "part1.txt", new byte[7]))).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeUpload(share.Url, s2, "a.txt", new byte[7]))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeUpload(share.Url, s2, "too-big.txt", new byte[4]))).StatusCode);
         Assert.Equal(HttpStatusCode.OK, (await http.SendAsync(MakeUpload(share.Url, s2, "part2.txt", new byte[3]))).StatusCode);
         Assert.Equal(HttpStatusCode.Forbidden, (await http.SendAsync(MakeUpload(share.Url, s2, "part3.txt", new byte[0]))).StatusCode);

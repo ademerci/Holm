@@ -594,6 +594,7 @@ internal static class GifSearch
         .FirstOrDefault(a => a.Key == "GiphyKey")?.Value?.Trim() ?? "";
 
     static readonly HttpClient Http = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false)) { Timeout = TimeSpan.FromSeconds(12), DefaultRequestHeaders = { { "User-Agent", "Holm-Chat/1" } } };
+    const int MaxJsonBytes = 4 * 1024 * 1024;
 
     public static string? Key(AppSettings settings)
         => !string.IsNullOrWhiteSpace(settings.GifSearchKey) ? settings.GifSearchKey.Trim() : BuiltInKey.Length > 0 ? BuiltInKey : null;
@@ -606,10 +607,11 @@ internal static class GifSearch
             : $"https://api.giphy.com/v1/gifs/search?api_key={Uri.EscapeDataString(key)}&q={Uri.EscapeDataString(q)}&limit=24&rating=pg-13";
         try
         {
-            using var response = await Http.GetAsync(url, ct);
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
             if ((int)response.StatusCode is 401 or 403) throw new IOException(L10n.T("GIPHY didn't accept the key"));
             if (!response.IsSuccessStatusCode) throw new IOException($"GIPHY answered {(int)response.StatusCode}");
-            return Parse(await response.Content.ReadAsStringAsync(ct));
+            // 24 results are a few dozen KB; a larger answer is refused instead of filling the memory (HOLM-SEC-008).
+            return Parse(await BoundedIo.ReadStringAsync(response.Content, MaxJsonBytes, ct));
         }
         catch (HttpRequestException ex) { throw new IOException(L10n.T("GIPHY can't be reached"), ex); }
         catch (TaskCanceledException ex) when (!ct.IsCancellationRequested) { throw new IOException(L10n.T("GIPHY took too long"), ex); }

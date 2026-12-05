@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Sockets;
@@ -34,9 +35,13 @@ public static class SecurityGuards
         ".ps1", ".psm1", ".psd1", ".ps2", ".ps1xml", ".vbs", ".vbe", ".vb", ".js", ".jse", ".wsf", ".wsh", ".ws", ".wsc",
         ".hta", ".lnk", ".url", ".reg", ".inf", ".cpl", ".msc", ".chm", ".gadget", ".scf",
         ".settingcontent-ms", ".library-ms", ".application", ".jnlp", ".sct", ".shb", ".shs",
+        ".appref-ms", ".psc1", ".job", ".ins", ".isp", ".ocx", ".sys", ".drv", ".ahk", ".au3", ".website",
         // Cross-platform / Unix / macOS / mobile executables, launchers, scripts & packages
-        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".appimage", ".jar",
-        ".py", ".pyw", ".rb", ".pl", ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm",
+        ".desktop", ".sh", ".bash", ".zsh", ".csh", ".ksh", ".fish", ".appimage", ".jar",
+        ".py", ".pyw", ".pyc", ".rb", ".pl", ".pm", ".lua", ".tcl", ".php", ".phtml",
+        ".command", ".app", ".apk", ".dmg", ".pkg", ".deb", ".rpm", ".run", ".bin", ".snap", ".flatpak", ".webloc",
+        // systemd units: executable service entries a file manager may hand to systemctl
+        ".service", ".socket", ".timer", ".target", ".mount", ".automount", ".swap", ".path",
         // Disk images that auto-mount and bypass MotW or host payloads
         ".iso", ".img", ".vhd", ".vhdx",
     };
@@ -120,8 +125,11 @@ public static class SecurityGuards
     public static bool IsSafePublicHttpsUri(string? url, bool allowLoopbackWhenTesting = false)
     {
         if (string.IsNullOrWhiteSpace(url)) return false;
+        if (url.Length is < 8 or > 2048 || url.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
         if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        if (!string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+        // Also reject empty '@', '?' and '#' markers that Uri.UserInfo/Query/Fragment report as empty strings.
+        if (url.Contains('@') || url.Contains('?') || url.Contains('#')
+            || !string.IsNullOrEmpty(uri.UserInfo) || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
             return false;
 
         bool loopbackAllowed = allowLoopbackWhenTesting && IsTestLoopbackAllowed();
@@ -142,7 +150,10 @@ public static class SecurityGuards
         if (!host.Contains('.') || host.EndsWith(".local", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".localhost", StringComparison.OrdinalIgnoreCase)
             || host.EndsWith(".lan", StringComparison.OrdinalIgnoreCase)
-            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase))
+            || host.EndsWith(".internal", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".home", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".test", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".invalid", StringComparison.OrdinalIgnoreCase))
             return false;
 
         return true;

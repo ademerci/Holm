@@ -128,6 +128,50 @@ public class FriendInviteTests
         var junk = FriendNotes.Open(lena, FriendNotes.Seal(noah, lena.AsFriend(), request with { Invite = "not a proof" }), out _);
         Assert.Null(junk!.Invite);
     }
+
+    [Fact]
+    public void New_notes_have_authenticated_nonces_and_old_notes_use_a_canonical_sealed_hash()
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        using var lena = FriendIdentity.Create("Lena", null);
+        var note = new FriendNote(FriendNoteKind.Chat, "Noah", Now, Text: "hi", MessageId: Guid.NewGuid().ToString("N"),
+                                  Nonce: "note-nonce-123456");
+        string first = FriendNotes.Seal(noah, lena.AsFriend(), note);
+        string again = FriendNotes.Seal(noah, lena.AsFriend(), note);
+        var opened = FriendNotes.Open(lena, first, out _)!;
+        var repeated = FriendNotes.Open(lena, again, out _)!;
+
+        Assert.StartsWith("wnf1 ", first);
+        Assert.Equal(note.Nonce, opened.Nonce);
+        Assert.Equal(opened.Nonce, repeated.Nonce);
+        Assert.Equal(FriendNotes.ReplayId(first, opened), FriendNotes.ReplayId(again, repeated));
+
+        string legacy = FriendNotes.SealWithoutNonce(noah, lena.AsFriend(), note);
+        var old = FriendNotes.Open(lena, legacy, out _)!;
+        Assert.Null(old.Nonce);
+        Assert.StartsWith("h:", FriendNotes.ReplayId(legacy, old));
+        Assert.Equal(FriendNotes.ReplayId(legacy, old), FriendNotes.ReplayId(legacy, old));
+
+        string[] outer = legacy.Split(' ');
+        string paddedKey = outer[1] + new string('=', (4 - outer[1].Length % 4) % 4);
+        Assert.Equal(FriendIdentity.FromBase64Url(outer[1]), FriendIdentity.FromBase64Url(paddedKey));
+        string padded = outer[0] + " " + paddedKey + " " + outer[2];
+        Assert.NotEqual(legacy, padded);
+        var paddedNote = FriendNotes.Open(lena, padded, out _)!;
+        Assert.Equal(FriendNotes.ReplayId(legacy, old), FriendNotes.ReplayId(padded, paddedNote));
+        Assert.NotEqual(FriendNotes.ReplayId(first, opened), FriendNotes.ReplayId(legacy, old));
+    }
+
+    [Fact]
+    public void Sender_time_has_a_bounded_future_skew_and_retention_bounded_past()
+    {
+        long now = Now;
+        Assert.True(FriendNotes.IsSentTimePlausible(now, now));
+        Assert.True(FriendNotes.IsSentTimePlausible(now + 300, now));
+        Assert.True(FriendNotes.IsSentTimePlausible(now - 7 * 24 * 60 * 60 - 300, now));
+        Assert.False(FriendNotes.IsSentTimePlausible(now + 301, now));
+        Assert.False(FriendNotes.IsSentTimePlausible(now - 7 * 24 * 60 * 60 - 301, now));
+    }
 }
 
 [Trait("Category", "Online")]

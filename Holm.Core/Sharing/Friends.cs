@@ -185,6 +185,19 @@ public sealed class FriendIdentity : IDisposable
     public static string NormalizeServer(string? server)
         => string.IsNullOrWhiteSpace(server) ? DefaultServer : server.Trim().TrimEnd('/');
 
+    /// <summary>A saved or newly offered card is safe to use before any request is put on the network.</summary>
+    internal static bool IsValidFriend(Friend? friend)
+    {
+        if (friend == null || string.IsNullOrWhiteSpace(friend.Topic) || string.IsNullOrWhiteSpace(friend.Key)) return false;
+        if (!Regex.IsMatch(friend.Topic, "^[A-Za-z0-9_-]{1,64}$")) return false;
+        try
+        {
+            if (!SecurityGuards.IsP256Spki(FromBase64Url(friend.Key))) return false;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException) { return false; }
+        return SecurityGuards.IsSafePublicHttpsUri(NormalizeServer(friend.Server), allowLoopbackWhenTesting: true);
+    }
+
     /// <summary>
     /// Servers belonging to third-party forks (HolyNotch / elifox) that Holm refuses to contact or accept cards from.
     /// </summary>
@@ -401,7 +414,12 @@ public static class FriendNotes
     static string? CleanNonce(string? nonce)
         => nonce is { Length: >= 8 and <= 64 } && nonce.All(c => c is >= '!' and <= '~') ? nonce : null;
 
-    public static string Seal(FriendIdentity me, Friend to, FriendNote note)
+    public static string Seal(FriendIdentity me, Friend to, FriendNote note) => Seal(me, to, note, withNonce: true);
+
+    /// <summary>Compatibility tests and older senders: the same wnf1 payload without the optional authenticated nonce.</summary>
+    internal static string SealWithoutNonce(FriendIdentity me, Friend to, FriendNote note) => Seal(me, to, note, withNonce: false);
+
+    static string Seal(FriendIdentity me, Friend to, FriendNote note, bool withNonce)
     {
         var dto = new NoteDto
         {
@@ -446,10 +464,28 @@ public static class FriendNotes
             D = note.Device,
             N = note.ForDevice,
             H = note.Query == true ? true : null,
-            J = CleanNonce(note.Nonce) ?? NewNoteNonce(),
+            J = withNonce ? CleanNonce(note.Nonce) ?? NewNoteNonce() : null,
             B = ClientMarker,
         };
         return SealDto(me, to, dto);
+    }
+
+    internal const int MaxClockSkewSeconds = 300, MaxPastSeconds = 7 * 24 * 60 * 60;
+    internal const int OldestSentSeconds = MaxPastSeconds + MaxClockSkewSeconds;
+
+    /// <summary>Future clock skew is tight; the past allowance covers the relay's week of retained notes plus skew.</summary>
+    internal static bool IsSentTimePlausible(long sent, long now)
+        => sent >= now - OldestSentSeconds && sent <= now + MaxClockSkewSeconds;
+
+    /// <summary>The persisted replay key: an authenticated nonce when present, otherwise a hash of canonical sealed bytes.</summary>
+    internal static string ReplayId(string text, FriendNote note)
+    {
+        if (note.Nonce is { } nonce) return "n:" + nonce;
+        // Open accepts optional base64 padding. Canonicalize both outer fields so adding '=' cannot evade the old-note fallback.
+        var parts = text[Prefix.Length..].Split(' ');
+        string canonical = Prefix + FriendIdentity.Base64Url(FriendIdentity.FromBase64Url(parts[0])) + " "
+                           + FriendIdentity.Base64Url(FriendIdentity.FromBase64Url(parts[1]));
+        return "h:" + FriendIdentity.Base64Url(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
     }
 
     static int? Trophies(int? count) => count is >= 0 and <= 10_000 ? count : null;
@@ -590,6 +626,9 @@ public static class FriendInbox
         },
     };
 
+    /// <summary>An invite poll answer and one line of our inbox stream are at most this big (HOLM-SEC-011).</summary>
+    internal const int MaxPollBytes = 256 * 1024, MaxLineChars = 64 * 1024;
+
     static string InboxUrl(string? server, string topic)
     {
         string normalized = FriendIdentity.NormalizeServer(server);
@@ -629,7 +668,7 @@ public static class FriendInbox
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             using var request = new HttpRequestMessage(HttpMethod.Post, InboxUrl(server, topic)) { Content = new StringContent(note, Encoding.UTF8, "text/plain") };
             if (!keep) request.Headers.Add("Cache", "no");
-            response = await Http.SendAsync(request, timeout.Token).ConfigureAwait(false);
+            response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
         {
@@ -687,9 +726,9 @@ public static class FriendInbox
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(TimeSpan.FromSeconds(20));
             string url = InboxUrl(server, topic) + "/json?poll=1&since=12h";
-            using var response = await Http.GetAsync(url, timeout.Token).ConfigureAwait(false);
+            using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
             if (!response.IsSuccessStatusCode) throw new IOException($"{Host(server)} answered {(int)response.StatusCode}");
-            string body = await response.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
+            string body = await BoundedIo.ReadStringAsync(response.Content, MaxPollBytes, timeout.Token).ConfigureAwait(false);
             foreach (string line in body.Split('\n'))
                 if (TryParse(line, out bool isMessage, out _, out _, out string? text) && isMessage && text != null
                     && text.StartsWith(FriendInvite.Prefix, StringComparison.Ordinal))
@@ -719,9 +758,16 @@ public static class FriendInbox
             try
             {
                 string url = InboxUrl(server, topic) + "/json" + (since != null ? "?since=" + since : "");
-                using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+                HttpResponseMessage response;
+                using (var headers = CancellationTokenSource.CreateLinkedTokenSource(ct))
+                {
+                    headers.CancelAfter(TimeSpan.FromSeconds(20)); // a server that accepts but never answers is tried again
+                    response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, headers.Token).ConfigureAwait(false);
+                }
+                using var ownedResponse = response;
                 response.EnsureSuccessStatusCode();
-                using var reader = new StreamReader(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false));
+                using var stream = new StreamReader(await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false));
+                var reader = new BoundedLineReader(stream, MaxLineChars);
                 log?.Invoke("Friends inbox connected: " + Host(server));
                 delay = TimeSpan.FromSeconds(2);
                 var events = new InboxEvents(received, handled);

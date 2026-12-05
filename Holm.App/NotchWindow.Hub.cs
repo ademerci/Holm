@@ -147,6 +147,11 @@ public sealed partial class NotchWindow
         if (!_settings.Beam) return (null, L10n.T("Turn on Beam in Settings to add friends"));
         try { return (await _friends.InviteAsync(fresh, CancellationToken.None), null); }
         catch (IOException ex) { return (null, ex.Message); }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException)
+        {
+            Diag.Log("Couldn't make a friend invite: " + ex.Message);
+            return (null, L10n.T("Your friend identity couldn't be used. Try again or add a new long friend code."));
+        }
     }
 
     /// <summary>Adds the friend behind a typed or pasted code: an invite code, or an old long friend code.</summary>

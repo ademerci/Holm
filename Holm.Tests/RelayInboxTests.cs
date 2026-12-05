@@ -243,6 +243,174 @@ public sealed class RelayInboxTests : IDisposable
         }
         finally { sender.Stop(); receiver.Stop(); restarted?.Stop(); }
     }
+
+    static long Now() => DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_mirrored_note_is_replayed_once_even_after_settings_are_reloaded(bool legacy)
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        var settings = new AppSettings { Beam = false, FriendsServer = _ntfy.Url };
+        settings.Friends.Add(noah.AsFriend());
+        var lena = new FriendsService(settings, Ui);
+        var target = lena.EnsureMe().AsFriend();
+        var note = new FriendNote(FriendNoteKind.Chat, noah.Name, Now(), Text: "only once", MessageId: Guid.NewGuid().ToString("N"));
+        string text = legacy ? FriendNotes.SealWithoutNonce(noah, target, note) : FriendNotes.Seal(noah, target, note);
+        int chats = 0;
+        lena.ChatReceived += (_, _, _, _) => chats++;
+        lena.Handle("relay-copy", 0, text);
+        lena.Handle("ntfy-copy", 0, text);
+        Assert.Equal(1, chats);
+        Assert.Contains(settings.FriendsSeen, id => id.StartsWith(legacy ? "h:" : "n:", StringComparison.Ordinal));
+        Assert.Equal(settings.FriendsSeen.Count, settings.FriendsSeenTimes.Count);
+
+        var reloaded = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
+        var again = new FriendsService(reloaded, Ui);
+        again.ChatReceived += (_, _, _, _) => chats++;
+        again.EnsureMe();
+        again.Handle("another-copy", 0, text);
+        Assert.Equal(1, chats);
+    }
+
+    [Theory]
+    [InlineData(301)]
+    [InlineData(-605200)]
+    public void An_authenticated_note_outside_the_sender_time_bounds_is_ignored(int delta)
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        var settings = new AppSettings { Beam = false, FriendsServer = _ntfy.Url };
+        settings.Friends.Add(noah.AsFriend());
+        var lena = new FriendsService(settings, Ui);
+        var target = lena.EnsureMe().AsFriend();
+        int chats = 0;
+        lena.ChatReceived += (_, _, _, _) => chats++;
+        long now = Now();
+        string text = FriendNotes.Seal(noah, target, new FriendNote(FriendNoteKind.Chat, noah.Name, now + delta,
+                                                                    Text: "bad clock", MessageId: Guid.NewGuid().ToString("N")));
+        lena.Handle("bad-clock", 0, text);
+        Assert.Equal(0, chats);
+    }
+
+    [Fact]
+    public void Seen_note_retention_is_deduplicated_and_bounded()
+    {
+        var settings = new AppSettings { Beam = false };
+        settings.FriendsSeen.AddRange(Enumerable.Range(0, FriendsService.SeenLimit + 20).Select(i => $"id-{i}"));
+        settings.FriendsSeen.Add(settings.FriendsSeen[^1]);
+        _ = new FriendsService(settings, Ui);
+        Assert.Equal(FriendsService.SeenLimit, settings.FriendsSeen.Count);
+        Assert.Equal(settings.FriendsSeen.Count, settings.FriendsSeen.Distinct().Count());
+        Assert.Equal(settings.FriendsSeen.Count, settings.FriendsSeenTimes.Count);
+        Assert.All(settings.FriendsSeenTimes, at => Assert.True(at > 0));
+        Assert.DoesNotContain("id-0", settings.FriendsSeen);
+        Assert.DoesNotContain("id-19", settings.FriendsSeen);
+        Assert.Contains("id-20", settings.FriendsSeen);
+        Assert.Contains($"id-{FriendsService.SeenLimit + 19}", settings.FriendsSeen);
+    }
+
+    [Fact]
+    public void Seen_entries_are_pruned_by_time_while_a_recent_replay_stays_blocked()
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        var settings = new AppSettings { Beam = false, FriendsServer = _ntfy.Url };
+        settings.Friends.Add(noah.AsFriend());
+        var first = new FriendsService(settings, Ui);
+        var target = first.EnsureMe().AsFriend();
+        var note = new FriendNote(FriendNoteKind.Chat, noah.Name, Now(), Text: "recent replay", MessageId: Guid.NewGuid().ToString("N"),
+                                  Nonce: "recent-nonce-123456");
+        string text = FriendNotes.Seal(noah, target, note);
+        string replayId = FriendNotes.ReplayId(text, note);
+        long now = Now();
+        settings.FriendsSeen.Add(replayId);
+        settings.FriendsSeenTimes.Add(now - 60);
+        settings.FriendsSeen.Add("old-transport-id");
+        settings.FriendsSeenTimes.Add(now - FriendsService.SeenRetentionSeconds - 1);
+
+        var reloaded = JsonSerializer.Deserialize<AppSettings>(JsonSerializer.Serialize(settings))!;
+        var again = new FriendsService(reloaded, Ui);
+        int chats = 0;
+        again.ChatReceived += (_, _, _, _) => chats++;
+        again.EnsureMe();
+        Assert.DoesNotContain("old-transport-id", reloaded.FriendsSeen);
+        Assert.Contains(replayId, reloaded.FriendsSeen);
+        Assert.Equal(reloaded.FriendsSeen.Count, reloaded.FriendsSeenTimes.Count);
+        Assert.Single(reloaded.FriendsSeenTimes);
+
+        again.Handle("another-transport-id", 0, text);
+        Assert.Equal(0, chats);
+    }
+
+    [Fact]
+    public void Legacy_seen_entries_without_times_are_retained_as_unknown_for_one_window()
+    {
+        var settings = new AppSettings { Beam = false };
+        settings.FriendsSeen.Add("legacy-transport-id");
+        long before = Now();
+        _ = new FriendsService(settings, Ui);
+        long after = Now();
+        Assert.Contains("legacy-transport-id", settings.FriendsSeen);
+        Assert.InRange(Assert.Single(settings.FriendsSeenTimes), before, after);
+    }
+
+    [Fact]
+    public void Adopting_an_identity_keeps_seen_replay_ids()
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        var settings = new AppSettings { Beam = false, FriendsServer = _ntfy.Url };
+        settings.Friends.Add(noah.AsFriend());
+        var lena = new FriendsService(settings, Ui);
+        var target = lena.EnsureMe().AsFriend();
+        var exported = lena.ExportIdentity()!;
+        int chats = 0;
+        lena.ChatReceived += (_, _, _, _) => chats++;
+
+        string text = Chat(noah, target, "once before adopt");
+        lena.Handle("t1", 0, text);
+        Assert.Equal(1, chats);
+
+        lena.AdoptIdentity(exported);
+        lena.Handle("t2", 0, text);
+        Assert.Equal(1, chats);
+    }
+
+    [Fact]
+    public void Live_file_offers_tolerate_sender_clock_skew_and_45_second_patience_while_requests_stay_strict()
+    {
+        using var noah = FriendIdentity.Create("Noah", null);
+        using var stranger = FriendIdentity.Create("Stranger", null);
+        var settings = new AppSettings { Beam = false, FriendsServer = _ntfy.Url };
+        settings.Friends.Add(noah.AsFriend());
+        var lena = new FriendsService(settings, Ui);
+        var target = lena.EnsureMe().AsFriend();
+        int offers = 0, requests = 0;
+        lena.FilesOffered += (_, _) => offers++;
+        lena.FriendRequested += (_, _) => requests++;
+
+        long now = Now();
+        // Sender clock is 10 minutes behind, but note arrived at server just now (serverAge = 0): accepted.
+        string skewedOffer = FriendNotes.Seal(noah, target, new FriendNote(FriendNoteKind.Files, noah.Name, now - 600, Secret: ShareCode.NewSecret()));
+        lena.Handle("offer-skewed", 0, skewedOffer);
+        Assert.Equal(1, offers);
+
+        // Offer arriving 40s old is still accepted under 45s Patience.
+        string patientOffer = FriendNotes.Seal(noah, target, new FriendNote(FriendNoteKind.Files, noah.Name, now - 40, Secret: ShareCode.NewSecret()));
+        lena.Handle("offer-40s", 40, patientOffer);
+        Assert.Equal(2, offers);
+
+        // Stale offer (old by both clocks) is still dropped.
+        string staleOffer = FriendNotes.Seal(noah, target, new FriendNote(FriendNoteKind.Files, noah.Name, now - 120, Secret: ShareCode.NewSecret()));
+        lena.Handle("offer-stale", 120, staleOffer);
+        Assert.Equal(2, offers);
+
+        // FriendRequest with sender timestamp older than PendingFor (2 days) stays rejected even when serverAge = 0.
+        string oldReq = FriendNotes.Seal(stranger, target, new FriendNote(FriendNoteKind.FriendRequest, stranger.Name,
+            now - 2 * 24 * 60 * 60 - 10, Code: stranger.FriendCode, RequestId: Guid.NewGuid().ToString("N")));
+        lena.Handle("old-request", 0, oldReq);
+        Assert.Equal(0, requests);
+        Assert.Empty(lena.Incoming);
+    }
 }
 
 /// <summary>
