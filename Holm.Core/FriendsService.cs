@@ -582,8 +582,9 @@ internal sealed partial class FriendsService
     public Task InviteDeviceAsync(OwnDevice device, byte[] secret, CancellationToken ct)
     {
         var me = EnsureMe();
+        var to = OwnCard(me, device.Name);
         var note = new FriendNote(FriendNoteKind.Files, DeviceName(), Now, Secret: secret, Device: DeviceId, ForDevice: device.Id);
-        return FriendInbox.PostAsync(OwnCard(me, device.Name), FriendNotes.Seal(me, OwnCard(me, device.Name), note), ct);
+        return PostLoggedAsync("device file offer", to, FriendNotes.Seal(me, to, note), ct);
     }
 
     /// <summary>Sending to it just failed: it's gone.</summary>
@@ -815,7 +816,22 @@ internal sealed partial class FriendsService
     {
         var me = EnsureMe();
         var note = new FriendNote(FriendNoteKind.Files, me.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Secret: secret);
-        return FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct);
+        return PostLoggedAsync("file offer", to, FriendNotes.Seal(me, to, note), ct);
+    }
+
+    /// <summary>Posts a note and says in diag.log where it went and whether the inbox took it.</summary>
+    static async Task PostLoggedAsync(string what, Friend to, string sealedNote, CancellationToken ct)
+    {
+        if (Diag.Enabled)
+            Diag.Log($"Friends: sending a {what} to {to.Name} ({to.Topic} on {to.Server ?? "the default server"})");
+        try { await FriendInbox.PostAsync(to, sealedNote, ct).ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            Diag.Log($"Friends: the {what} to {to.Name} failed: {ErrorCodes.Describe(ex)}");
+            throw;
+        }
+        if (Diag.Enabled)
+            Diag.Log($"Friends: {to.Name}'s inbox took the {what}");
     }
 
     /// <summary>Leaves a note asking the friend's notch to watch our stream, meeting on the relay with <paramref name="secret"/>.</summary>
@@ -824,7 +840,7 @@ internal sealed partial class FriendsService
     {
         var me = EnsureMe();
         var note = new FriendNote(FriendNoteKind.Stream, me.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Secret: secret);
-        return FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct);
+        return PostLoggedAsync("stream invitation", to, FriendNotes.Seal(me, to, note), ct);
     }
 
     /// <summary>Waves at a friend. False when it's too soon after the last wave (see <see cref="WaveLimit"/>).</summary>
@@ -1000,13 +1016,16 @@ internal sealed partial class FriendsService
         // server's arrival age is fresh, so a friend whose PC clock is behind still gets through while replays stay
         // blocked above. Requests and invites keep strict sender + arrival checks.
         long liveAge = Math.Min(senderAge, serverAge);
+        var friend = sender == me.PublicKey ? null : Find(sender);
+        if (Diag.Enabled)
+            Diag.Log($"Friends: {note.Kind} from {(sender == me.PublicKey ? "own device " + note.Device : friend?.Name ?? "someone not a friend")}, " +
+                     $"sent {senderAge}s ago, at the server {serverAge}s ago");
 
         if (sender == me.PublicKey)
         {
             HandleOwn(me, note, liveAge);
             return;
         }
-        var friend = Find(sender);
         switch (note.Kind)
         {
             case FriendNoteKind.Files when friend == null:

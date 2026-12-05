@@ -540,7 +540,8 @@ public sealed partial class NotchWindow
             catch (Exception ex) when (ex is IOException or SocketException || (ex is OperationCanceledException && !cts.IsCancellationRequested))
             {
                 Diag.Log($"Nearby availability check for {peer.Name} failed: {ex.Message}");
-                EndTask("", RedBrush, L10n.Format("{0} isn't available", peer.Name), "They're offline or Holm is closed");
+                EndTask("", RedBrush, L10n.Format("{0} isn't available", peer.Name),
+                        L10n.Format("Offline, Holm closed, or the offer didn't reach them · Error {0}", ErrorCodes.PartnerNoShow));
                 return;
             }
             await using (channel)
@@ -621,7 +622,8 @@ public sealed partial class NotchWindow
             else if (device != null)
             {
                 _friends.ForgetDevice(device);
-                EndTask("", RedBrush, L10n.Format("{0} isn't available", friend.Name), "Holm isn't open there right now");
+                EndTask("", RedBrush, L10n.Format("{0} isn't available", friend.Name),
+                        L10n.Format("Holm isn't open there right now · Error {0}", ErrorCodes.PartnerNoShow));
             }
             else if (_settings.SendLater)
             {
@@ -998,31 +1000,32 @@ public sealed partial class NotchWindow
     }
 
     void EndTask(string icon, IBrush circle, string title, string subtitle,
-                 (string Label, Action Act)? primary = null, (string Label, Action Act)? secondary = null)
+                 (string Label, Action Act)? primary = null, (string Label, Action Act)? secondary = null, bool textIcon = false)
     {
         _busy = false;
-        ShowTask(icon, circle, title, subtitle, null, primary, secondary ?? ("OK", HideTask));
+        ShowTask(icon, circle, title, subtitle, null, primary, secondary ?? (L10n.T("OK"), HideTask), textIcon: textIcon);
         _taskHide.Interval = TimeSpan.FromSeconds(5);
         _taskHide.Start();
+    }
+
+    static string DescribeError(Exception ex)
+    {
+        var (code, reason) = ErrorCodes.Of(ex);
+        return L10n.Format("Error {0} · {1}", code, L10n.T(reason));
     }
 
     void Fail(Exception ex, CancellationTokenSource cts, string title)
     {
         if (ex is OperationCanceledException && cts.IsCancellationRequested)
         {
-            EndTask("", RedBrush, "Cancelled", "");
+            EndTask("", RedBrush, L10n.T("Cancelled"), "");
             return;
         }
-        Diag.Log($"{title}: {ex.GetType().Name}: {ex.Message}");
-        string reason = ex switch
-        {
-            SocketException => L10n.T("Couldn't reach them"),
-            AuthenticationTagMismatchException => L10n.T("The data didn't check out – wrong code?"),
-            EndOfStreamException => L10n.T("The connection was closed"),
-            IOException => L10n.T("The connection dropped – try again."),
-            _ => L10n.T("Something went wrong"),
-        };
-        EndTask("", RedBrush, title, reason);
+        Diag.Log($"{title}: {ErrorCodes.Of(ex).Code}: {ex}");
+        EndTask("", RedBrush, title, DescribeError(ex));
+        // Long enough to read (or photograph) the code.
+        _taskHide.Interval = TimeSpan.FromSeconds(10);
+        _taskHide.Start();
     }
 
     // ───────────── menu ─────────────
