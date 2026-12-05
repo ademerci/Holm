@@ -190,32 +190,260 @@ public sealed class FriendMessage
     public string? TheirReaction { get; set; }
     /// <summary>The link to the GIF this message is; <see cref="Text"/> holds it too, for Holm before 1.9.2.</summary>
     public string? Gif { get; set; }
+    /// <summary>In a group chat: the sender's public key (ours on our own messages).</summary>
+    public string? SenderKey { get; set; }
+    /// <summary>In a group chat: the sender's name when the message came.</summary>
+    public string? SenderName { get; set; }
+    /// <summary>In a group chat: each member's reaction, by their public key (ours too).</summary>
+    public Dictionary<string, string>? GroupReactions { get; set; }
+    /// <summary>The text was changed after it was sent.</summary>
+    public bool Edited { get; set; }
 }
 
-/// <summary>The conversations with friends, by their public key, and which have unread messages. UI thread only.</summary>
+/// <summary>
+/// The conversations with friends, by their public key, and with groups (by <see cref="GroupKey"/>), and which have
+/// unread messages. On disk the history is encrypted (AES-256-GCM, <see cref="ChatCrypto"/>) once we have a friend
+/// identity to make the key from. UI thread only.
+/// </summary>
 public sealed class ChatStore
 {
     /// <summary>Older messages are dropped: a notch chat, not an archive.</summary>
     public const int Keep = 300;
+    /// <summary>A group's conversation is kept under this and its id, beside the friends' public keys.</summary>
+    public const string GroupKeyPrefix = "group:";
+    const int KeepLeft = 100;
+
+    public static string GroupKey(string groupId) => GroupKeyPrefix + groupId;
+
+    public static bool IsGroupKey(string key) => key.StartsWith(GroupKeyPrefix, StringComparison.Ordinal);
 
     readonly string? _path;
+    readonly Func<byte[]?>? _storageKey;
+    bool _locked;
     Data _data = new();
 
-    /// <summary>A message was added or changed; the friend's key.</summary>
+    /// <summary>A message or group was added or changed; the friend's key, or the group's (<see cref="GroupKey"/>).</summary>
     public event Action<string>? Changed;
 
     /// <param name="path">Where the history is kept; null keeps it in memory only (snapshots, tests).</param>
-    public ChatStore(string? path)
+    /// <param name="storageKey">
+    /// The 32-byte key to encrypt the file with (<see cref="ChatCrypto.DeriveStorageKey"/>), asked for on every save, so a
+    /// new identity (the Holm account's, say) re-encrypts the history; null while there is none: the file stays plain.
+    /// </param>
+    public ChatStore(string? path, Func<byte[]?>? storageKey = null)
     {
         _path = path;
+        _storageKey = storageKey;
         if (path == null || !File.Exists(path)) return;
         SecurityGuards.SetPrivatePermissions(path);
-        try { _data = JsonSerializer.Deserialize<Data>(File.ReadAllText(path), Json) ?? new Data(); }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        string raw;
+        try { raw = File.ReadAllText(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Diag.Log("Chats unreadable, starting empty: " + ex.Message);
+            return;
+        }
+        bool encrypted = raw.StartsWith(ChatCrypto.StorageHeader, StringComparison.Ordinal);
+        string? json = raw;
+        if (encrypted)
+        {
+            if (StorageKey() is not { } key)
+            {
+                _locked = true;
+                Diag.Log("Chats are encrypted and no friend identity is ready yet; keeping file untouched");
+                return;
+            }
+            json = ChatCrypto.DecryptStorage(key, raw);
+            if (json == null)
+            {
+                BackupCorrupt(path, "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty");
+                return;
+            }
+        }
+        try { _data = JsonSerializer.Deserialize<Data>(json, Json) ?? new Data(); }
+        catch (JsonException ex)
         {
             Diag.Log("Chats unreadable, starting empty: " + ex.Message);
             _data = new Data();
+            return;
         }
+        if (!encrypted && StorageKey() != null) Save(); // the plain history of an older Holm: encrypted from now on
+    }
+
+    /// <summary>The key to encrypt with, if there is one and it's a proper 32-byte key.</summary>
+    byte[]? StorageKey() => _storageKey?.Invoke() is { Length: 32 } key ? key : null;
+
+    /// <summary>Whether the history goes to disk encrypted (we have a friend identity to make its key from).</summary>
+    public bool IsEncryptedAtRest => !_locked && StorageKey() != null;
+
+    /// <summary>Whether an encrypted chats.json on disk is waiting for an identity key before writes may overwrite it.</summary>
+    public bool IsLocked => _locked;
+
+    /// <summary>
+    /// Called once our friend identity becomes available or changes (e.g. account sign-in): unlocks an encrypted file
+    /// that couldn't be opened before, migrates a legacy plaintext file, or re-encrypts history under the new identity.
+    /// </summary>
+    public void RefreshEncryption()
+    {
+        if (_path == null || StorageKey() is not { } key) return;
+        if (_locked)
+        {
+            if (!File.Exists(_path))
+            {
+                _locked = false;
+                if (_data.Chats.Count > 0 || _data.Groups.Count > 0) Save();
+                return;
+            }
+            string raw;
+            try { raw = File.ReadAllText(_path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+            bool encrypted = raw.StartsWith(ChatCrypto.StorageHeader, StringComparison.Ordinal);
+            string? json = encrypted ? ChatCrypto.DecryptStorage(key, raw) : raw;
+            Data? loaded = null;
+            if (json != null)
+            {
+                try { loaded = JsonSerializer.Deserialize<Data>(json, Json) ?? new Data(); }
+                catch (JsonException) { }
+            }
+            if (loaded == null)
+            {
+                BackupCorrupt(_path, "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty");
+                _locked = false;
+                Save();
+                return;
+            }
+            bool hadMemory = MergeMemoryInto(loaded);
+            _data = loaded;
+            _locked = false;
+            if (hadMemory || !encrypted) Save();
+            foreach (string conversation in _data.Chats.Keys.Concat(_data.Groups.Select(g => GroupKey(g.Id))).Distinct().ToList())
+                Changed?.Invoke(conversation);
+            return;
+        }
+        if (File.Exists(_path) || _data.Chats.Count > 0 || _data.Groups.Count > 0) Save();
+    }
+
+    bool MergeMemoryInto(Data target)
+    {
+        bool changed = false;
+        foreach (var (key, messages) in _data.Chats)
+        {
+            if (!target.Chats.TryGetValue(key, out var list)) target.Chats[key] = list = new List<FriendMessage>();
+            foreach (var message in messages)
+            {
+                if (list.Any(m => m.Id == message.Id)) continue;
+                if (list.Count >= Keep) list.RemoveRange(0, list.Count - Keep + 1);
+                int at = list.Count;
+                while (at > 0 && list[at - 1].Sent > message.Sent) at--;
+                list.Insert(at, message);
+                changed = true;
+            }
+        }
+        foreach (var (key, count) in _data.Unread)
+            if (count > 0) { target.Unread[key] = target.Unread.GetValueOrDefault(key) + count; changed = true; }
+        foreach (var group in _data.Groups)
+        {
+            if (target.Groups.All(g => g.Id != group.Id) && !target.LeftGroups.Contains(group.Id))
+            {
+                target.Groups.Add(group);
+                changed = true;
+            }
+        }
+        foreach (string left in _data.LeftGroups)
+        {
+            if (!target.LeftGroups.Contains(left)) { target.LeftGroups.Add(left); changed = true; }
+            if (target.Groups.RemoveAll(g => g.Id == left) > 0) changed = true;
+            target.Chats.Remove(GroupKey(left));
+            target.Unread.Remove(GroupKey(left));
+        }
+        if (target.LeftGroups.Count > KeepLeft) target.LeftGroups.RemoveRange(0, target.LeftGroups.Count - KeepLeft);
+        return changed;
+    }
+
+    // ── group chats ──
+
+    public IReadOnlyList<ChatGroup> Groups => _data.Groups;
+
+    public ChatGroup? GetGroup(string groupId) => _data.Groups.FirstOrDefault(g => g.Id == groupId);
+
+    /// <summary>Whether we left this group: a member list from it doesn't bring us back.</summary>
+    public bool HasLeft(string groupId) => _data.LeftGroups.Contains(groupId);
+
+    /// <summary>Adds the group, or puts this one in place of the one with its id.</summary>
+    public void SaveGroup(ChatGroup group)
+    {
+        int at = _data.Groups.FindIndex(g => g.Id == group.Id);
+        if (at >= 0) _data.Groups[at] = group;
+        else _data.Groups.Add(group);
+        Save();
+        Changed?.Invoke(GroupKey(group.Id));
+    }
+
+    /// <summary>We left the group: it goes with its conversation, and it is remembered as left.</summary>
+    public void LeaveGroup(string groupId)
+    {
+        string key = GroupKey(groupId);
+        _data.Groups.RemoveAll(g => g.Id == groupId);
+        _data.Chats.Remove(key);
+        _data.Unread.Remove(key);
+        if (!_data.LeftGroups.Contains(groupId)) _data.LeftGroups.Add(groupId);
+        if (_data.LeftGroups.Count > KeepLeft) _data.LeftGroups.RemoveRange(0, _data.LeftGroups.Count - KeepLeft);
+        Save();
+        Changed?.Invoke(key);
+    }
+
+    /// <summary>
+    /// Sets a member's reaction to a group message (null takes it away); <paramref name="mine"/> when it's ours. False
+    /// if there is no such message or nothing changed.
+    /// </summary>
+    public bool SetGroupReaction(string groupId, string messageId, string reactorKey, bool mine, string? emoji)
+    {
+        string key = GroupKey(groupId);
+        if (Find(key, messageId) is not { } message) return false;
+        string? clean = ChatReaction.Clean(emoji);
+        bool changed;
+        if (clean == null) changed = message.GroupReactions?.Remove(reactorKey) == true;
+        else
+        {
+            message.GroupReactions ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            changed = !message.GroupReactions.TryGetValue(reactorKey, out var before) || before != clean;
+            message.GroupReactions[reactorKey] = clean;
+        }
+        if (message.GroupReactions is { Count: 0 }) message.GroupReactions = null;
+        if (mine && message.MyReaction != clean) { message.MyReaction = clean; changed = true; }
+        if (!changed) return false;
+        Save();
+        Changed?.Invoke(key);
+        return true;
+    }
+
+    /// <summary>
+    /// A new text for a message that was sent already, marked edited. Only its author may: <paramref name="byMe"/> for
+    /// our own (from this PC or another of ours), else <paramref name="authorKey"/> must be who wrote it (the friend in
+    /// a 1:1 chat, where any of theirs counts; the member in a group). A GIF stays a GIF. False if nothing changed.
+    /// </summary>
+    public bool Edit(string key, string id, string newText, bool byMe, string? authorKey = null)
+    {
+        if (ChatText.Clean(newText) is not { } clean || Find(key, id) is not { } message || message.Gif != null) return false;
+        if (message.Mine != byMe) return false;
+        if (!byMe && IsGroupKey(key) && (string.IsNullOrEmpty(authorKey) || message.SenderKey != authorKey)) return false;
+        if (message.Text == clean) return false;
+        message.Text = clean;
+        message.Edited = true;
+        Save();
+        Changed?.Invoke(key);
+        return true;
+    }
+
+    static void BackupCorrupt(string path, string logMessage)
+    {
+        Diag.Log(logMessage);
+        try
+        {
+            File.Copy(path, path + ".corrupt", overwrite: true);
+            SecurityGuards.SetPrivatePermissions(path + ".corrupt");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public IReadOnlyList<FriendMessage> With(string key) => _data.Chats.TryGetValue(key, out var list) ? list : Array.Empty<FriendMessage>();
@@ -287,13 +515,14 @@ public sealed class ChatStore
 
     void Save()
     {
-        if (_path == null || AppSettings.ReadOnly) return;
+        if (_path == null || AppSettings.ReadOnly || _locked) return;
         try
         {
             string? dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir) && string.Equals(Path.GetFullPath(dir), Path.GetFullPath(Diag.Folder), StringComparison.OrdinalIgnoreCase))
                 SecurityGuards.EnsurePrivateDirectory(dir);
-            SecurityGuards.WritePrivateFile(_path, JsonSerializer.Serialize(_data, Json));
+            string json = JsonSerializer.Serialize(_data, Json);
+            SecurityGuards.WritePrivateFile(_path, StorageKey() is { } key ? ChatCrypto.EncryptStorage(key, json) : json);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -307,5 +536,7 @@ public sealed class ChatStore
     {
         public Dictionary<string, List<FriendMessage>> Chats { get; set; } = new();
         public Dictionary<string, int> Unread { get; set; } = new();
+        public List<ChatGroup> Groups { get; set; } = new();
+        public List<string> LeftGroups { get; set; } = new();
     }
 }

@@ -101,15 +101,10 @@ public sealed class BridgeBlockTests
             JsonSerializer.Serialize(new { K = "device", F = "Phone", T = now, D = "0123456789abcdef", Y = "phone", J = "nonce12345678" }));
         Assert.Null(FriendNotes.Open(receiver, phoneDev, out _));
 
-        // Fork group-chat field (E) is rejected.
-        string groupNote = FriendNotes.SealRawForTests(sender, receiver.AsFriend(),
-            JsonSerializer.Serialize(new { K = "chat", F = "Fork", T = now, M = Convert.ToBase64String("hi"u8.ToArray()), I = msgId, E = "grp1", J = "nonce12345678" }));
-        Assert.Null(FriendNotes.Open(receiver, groupNote, out _));
-
-        // Fork react with C field is rejected.
-        string forkReact = FriendNotes.SealRawForTests(sender, receiver.AsFriend(),
+        // Holm's own reaction echo (C carries the friend's key) must still open.
+        string ownEcho = FriendNotes.SealRawForTests(sender, receiver.AsFriend(),
             JsonSerializer.Serialize(new { K = "react", F = "Fork", T = now, I = msgId, C = "extra", J = "nonce12345678" }));
-        Assert.Null(FriendNotes.Open(receiver, forkReact, out _));
+        Assert.NotNull(FriendNotes.Open(receiver, ownEcho, out _));
     }
 
     [Fact]
