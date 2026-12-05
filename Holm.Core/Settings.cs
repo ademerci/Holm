@@ -122,12 +122,32 @@ internal sealed class AppSettings
     public bool CapsLock { get; set; } = true;
     /// <summary>Every app's notification pops out at the top in the notch, not only messengers'. Off by default.</summary>
     public bool AllNotifications { get; set; }
+    /// <summary>With <see cref="AllNotifications"/>: Microsoft Teams' notifications pop out too. Off mutes Teams in the notch.</summary>
+    public bool TeamsPopups { get; set; } = true;
+    /// <summary>With <see cref="AllNotifications"/>: Spotify notifications pop out too. Off by default (Spotify sends a toast on every track change).</summary>
+    public bool SpotifyPopups { get; set; }
+    /// <summary>Show unread messenger badges (e.g. WhatsApp, Discord) on the closed/minimized notch. On by default.</summary>
+    public bool ClosedNotchMessages { get; set; } = true;
+    /// <summary>Custom width (in DIPs) of the expanded desktop notch (420–820, default 520).</summary>
+    public double ExpandedWidth { get; set; } = DefaultExpandedWidth;
+
+    internal const double DefaultExpandedWidth = 520, MinExpandedWidth = 420, MaxExpandedWidth = 820;
+
+    internal static double ClampExpandedWidth(double width)
+        => double.IsFinite(width) && width > 0 ? Math.Clamp(width, MinExpandedWidth, MaxExpandedWidth) : DefaultExpandedWidth;
     /// <summary>Holm takes the volume and media keys, so Windows' own pop-up stays away and only the notch shows them. Off by default.</summary>
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>
     public bool Dictation { get; set; }
-    /// <summary>Ctrl+H opens and closes the notch from anywhere.</summary>
+    /// <summary>The keyboard shortcut (<see cref="HotKeyCombo"/>) opens and closes the notch from anywhere.</summary>
     public bool HotKey { get; set; } = true;
+    /// <summary>The shortcut, as "Ctrl+Alt+N" (Holm.Platform HotKeyCombo); Ctrl+H unless chosen in Settings › General.</summary>
+    public string HotKeyCombo { get; set; } = "Ctrl+H";
+    /// <summary>
+    /// The notch stays out of sight, its pop-outs too, and the mouse doesn't open it: only the shortcut shows it and
+    /// hides it again. Off by default; this computer only (not synced).
+    /// </summary>
+    public bool HideNotch { get; set; }
     /// <summary>A word when the system drive gets under 10 % or 10 GB free.</summary>
     public bool DiskWarning { get; set; } = true;
     /// <summary>This low spell was told already; cleared once the drive has room again.</summary>
@@ -259,6 +279,10 @@ internal sealed class AppSettings
 
     /// <summary>Optional time-synced lyrics via LRCLIB in the open music player (off by default).</summary>
     public bool Lyrics { get; set; } = false;
+    /// <summary>Optional per-device password lock for opening Holm Settings (off by default, never synced).</summary>
+    public bool SettingsLockEnabled { get; set; }
+    /// <summary>PBKDF2-SHA256 hash of the local Settings password (<see cref="SettingsLock"/>); never synced.</summary>
+    public string? SettingsLockHash { get; set; }
 
     static string FilePath => Path.Combine(Diag.Folder, "settings.json");
     static readonly object SaveGate = new();

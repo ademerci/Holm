@@ -4,21 +4,24 @@ using Holm.Platform;
 
 namespace Holm.Platform.Windows;
 
-/// <summary>Ctrl+H through RegisterHotKey on a message-only window of its own (the WPF app registers it on its window).</summary>
+/// <summary>The combination (Ctrl+H unless chosen otherwise) through RegisterHotKey on a message-only window of its own.</summary>
 public sealed unsafe class WindowsHotKeyPlatform : IHotKeyPlatform
 {
-    const uint WmHotKey = 0x0312, ModControl = 0x0002, ModNoRepeat = 0x4000, VkH = 0x48;
+    const uint WmHotKey = 0x0312, ModNoRepeat = 0x4000;
     const int HotKeyId = 0x484F; // "HO"
     static readonly IntPtr HwndMessage = new(-3);
     static WindowsHotKeyPlatform? _current;
     static ushort _class;
     IntPtr _window;
     bool _registered;
+    HotKeyCombo? _combo;
 
     public event Action? Pressed;
 
-    public bool Start()
+    public bool Start(HotKeyCombo? combo = null)
     {
+        combo ??= HotKeyCombo.Default;
+        if (!combo.IsValid) combo = HotKeyCombo.Default;
         _current = this;
         if (_window == IntPtr.Zero)
         {
@@ -39,7 +42,13 @@ public sealed unsafe class WindowsHotKeyPlatform : IHotKeyPlatform
             _window = CreateWindowExW(0, (IntPtr)_class, IntPtr.Zero, 0, 0, 0, 0, 0, HwndMessage, IntPtr.Zero, instance, IntPtr.Zero);
             if (_window == IntPtr.Zero) return false;
         }
-        if (!_registered) _registered = RegisterHotKey(_window, HotKeyId, ModControl | ModNoRepeat, VkH);
+        if (_registered)
+        {
+            if (combo == _combo) return true;
+            Stop();
+        }
+        _registered = RegisterHotKey(_window, HotKeyId, combo.WindowsModifiers | ModNoRepeat, combo.WindowsVirtualKey);
+        _combo = _registered ? combo : null;
         return _registered;
     }
 
@@ -48,6 +57,7 @@ public sealed unsafe class WindowsHotKeyPlatform : IHotKeyPlatform
         if (!_registered) return;
         UnregisterHotKey(_window, HotKeyId);
         _registered = false;
+        _combo = null;
     }
 
     [UnmanagedCallersOnly]

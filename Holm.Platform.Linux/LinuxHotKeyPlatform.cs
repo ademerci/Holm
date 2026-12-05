@@ -6,56 +6,102 @@ using Holm.Platform;
 namespace Holm.Platform.Linux;
 
 /// <summary>
-/// Ctrl+H as a key grab on the X root window: the X server hands that one combination to Holm alone, on a
+/// The combination (Ctrl+H unless chosen otherwise) as a key grab on the X root window: the X server hands that one combination to Holm alone, on a
 /// connection of its own that a thread waits on. The grab is made once per lock state (Caps Lock, Num Lock), since X
 /// counts them as modifiers. Under Wayland only X windows are covered: a key pressed in a Wayland app isn't seen.
 /// </summary>
 public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
 {
     const string X11 = "libX11.so.6";
-    const uint ControlMask = 1 << 2, LockMask = 1 << 1, Mod2Mask = 1 << 4; // Mod2 is Num Lock on every current keymap
-    const int KeyPress = 2, GrabModeAsync = 1, XK_h = 0x68;
+    const uint LockMask = 1 << 1, Mod2Mask = 1 << 4; // Mod2 is Num Lock on every current keymap
+    const int KeyPress = 2, GrabModeAsync = 1;
 
     static readonly uint[] LockStates = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+    static readonly object ErrorGate = new();
+    static volatile IntPtr _grabbingDisplay;
+    static volatile bool _grabFailed;
 
+    readonly object _gate = new();
     IntPtr _display;
     int _keycode;
+    uint _modifiers;
+    HotKeyCombo? _combo;
     volatile bool _grabbed;
 
     public event Action? Pressed;
 
-    public bool Start()
+    public bool Start(HotKeyCombo? combo = null)
     {
-        try
+        combo ??= HotKeyCombo.Default;
+        if (!combo.IsValid) combo = HotKeyCombo.Default;
+        lock (_gate)
         {
-            if (_display == IntPtr.Zero)
+            try
             {
-                if (XInitThreads() == 0) return false;
-                _display = XOpenDisplay(IntPtr.Zero);
-                if (_display == IntPtr.Zero) return false;
-                _keycode = XKeysymToKeycode(_display, XK_h);
-                XSetErrorHandler(IgnoreErrors); // a grab another app holds is reported asynchronously as an error
-                new Thread(Listen) { IsBackground = true, Name = "Holm hot key" }.Start();
+                if (_display == IntPtr.Zero)
+                {
+                    if (XInitThreads() == 0) return false;
+                    _display = XOpenDisplay(IntPtr.Zero);
+                    if (_display == IntPtr.Zero) return false;
+                    XSetErrorHandler(HandleErrors); // a grab another app holds is reported asynchronously as an error
+                    new Thread(Listen) { IsBackground = true, Name = "Holm hot key" }.Start();
+                }
+                if (_grabbed)
+                {
+                    if (combo == _combo) return true;
+                    UngrabLocked();
+                }
+                int keycode = XKeysymToKeycode(_display, combo.X11Keysym);
+                if (keycode == 0) return false;
+                uint modifiers = combo.X11Modifiers;
+                IntPtr root = XDefaultRootWindow(_display);
+                bool failed;
+                lock (ErrorGate)
+                {
+                    _grabFailed = false;
+                    _grabbingDisplay = _display;
+                    try
+                    {
+                        foreach (uint locks in LockStates)
+                            XGrabKey(_display, keycode, modifiers | locks, root, false, GrabModeAsync, GrabModeAsync);
+                        XSync(_display, false);
+                        failed = _grabFailed;
+                    }
+                    finally
+                    {
+                        _grabbingDisplay = IntPtr.Zero;
+                    }
+                }
+                if (failed)
+                {
+                    foreach (uint locks in LockStates) XUngrabKey(_display, keycode, modifiers | locks, root);
+                    XSync(_display, false);
+                    return false;
+                }
+                _keycode = keycode;
+                _modifiers = modifiers;
+                _combo = combo;
+                _grabbed = true;
+                return true;
             }
-            if (_grabbed) return true;
-            IntPtr root = XDefaultRootWindow(_display);
-            foreach (uint locks in LockStates)
-                XGrabKey(_display, _keycode, ControlMask | locks, root, false, GrabModeAsync, GrabModeAsync);
-            XSync(_display, false);
-            _grabbed = true;
-            return true;
+            catch (DllNotFoundException) { return false; }
+            catch (EntryPointNotFoundException) { return false; }
         }
-        catch (DllNotFoundException) { return false; }
-        catch (EntryPointNotFoundException) { return false; }
     }
 
     public void Stop()
     {
+        lock (_gate) UngrabLocked();
+    }
+
+    void UngrabLocked()
+    {
         if (!_grabbed || _display == IntPtr.Zero) return;
         IntPtr root = XDefaultRootWindow(_display);
-        foreach (uint locks in LockStates) XUngrabKey(_display, _keycode, ControlMask | locks, root);
+        foreach (uint locks in LockStates) XUngrabKey(_display, _keycode, _modifiers | locks, root);
         XFlush(_display);
         _grabbed = false;
+        _combo = null;
     }
 
     void Listen()
@@ -68,7 +114,11 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
         }
     }
 
-    static readonly ErrorHandler IgnoreErrors = (_, _) => 0;
+    static readonly ErrorHandler HandleErrors = (display, _) =>
+    {
+        if (display == _grabbingDisplay) _grabFailed = true;
+        return 0;
+    };
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ErrorHandler(IntPtr display, IntPtr error);
 

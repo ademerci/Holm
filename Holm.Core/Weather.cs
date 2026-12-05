@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
+using System.Linq;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -40,8 +42,10 @@ internal static class Weather
 
     static Weather() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Holm (+https://github.com/ademerci/Holm)");
 
-    public static string GeocodeUrl(string name)
-        => "https://geocoding-api.open-meteo.com/v1/search?count=1&language=en&format=json&name=" + Uri.EscapeDataString(name.Trim());
+    public static string GeocodeUrl(string name) => GeocodeUrl(name, 1);
+
+    public static string GeocodeUrl(string name, int count)
+        => $"https://geocoding-api.open-meteo.com/v1/search?count={Math.Clamp(count, 1, 10)}&language=en&format=json&name=" + Uri.EscapeDataString(name.Trim());
 
     public static string ForecastUrl(double latitude, double longitude)
         => "https://api.open-meteo.com/v1/forecast"
@@ -51,22 +55,37 @@ internal static class Weather
     public static async Task<WeatherPlace?> FindAsync(string name, CancellationToken cancel)
         => ParsePlace(await Http.GetStringAsync(GeocodeUrl(name), cancel));
 
+    public static async Task<IReadOnlyList<WeatherPlace>> SuggestAsync(string name, CancellationToken cancel, int count = 5)
+        => ParsePlaces(await Http.GetStringAsync(GeocodeUrl(name, count), cancel));
+
     public static async Task<WeatherNow?> NowAsync(double latitude, double longitude, CancellationToken cancel)
         => ParseForecast(await Http.GetStringAsync(ForecastUrl(latitude, longitude), cancel), DateTime.UtcNow);
 
     /// <summary>The first match of a geocoding answer, or null when the name matched nothing.</summary>
-    public static WeatherPlace? ParsePlace(string json)
+    public static WeatherPlace? ParsePlace(string json) => ParsePlaces(json).FirstOrDefault();
+
+    /// <summary>All distinct matches of a geocoding answer, in Open-Meteo's relevance order.</summary>
+    public static IReadOnlyList<WeatherPlace> ParsePlaces(string json)
     {
         using var doc = JsonDocument.Parse(json);
         if (!doc.RootElement.TryGetProperty("results", out var results) || results.ValueKind != JsonValueKind.Array || results.GetArrayLength() == 0)
-            return null;
-        var first = results[0];
-        string name = first.GetProperty("name").GetString() ?? "";
-        string label = name;
-        foreach (var part in new[] { "admin1", "country" })
-            if (first.TryGetProperty(part, out var value) && value.GetString() is { Length: > 0 } text && text != name && !label.EndsWith(text, StringComparison.Ordinal))
-                label += ", " + text;
-        return new WeatherPlace(name, label, first.GetProperty("latitude").GetDouble(), first.GetProperty("longitude").GetDouble());
+            return Array.Empty<WeatherPlace>();
+        var list = new List<WeatherPlace>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in results.EnumerateArray())
+        {
+            if (!item.TryGetProperty("name", out var nameEl) || !item.TryGetProperty("latitude", out var latEl) || !item.TryGetProperty("longitude", out var lonEl))
+                continue;
+            string name = nameEl.GetString() ?? "";
+            if (name.Length == 0) continue;
+            string label = name;
+            foreach (var part in new[] { "admin1", "country" })
+                if (item.TryGetProperty(part, out var value) && value.GetString() is { Length: > 0 } text && text != name && !label.EndsWith(text, StringComparison.Ordinal))
+                    label += ", " + text;
+            if (!seen.Add(label)) continue;
+            list.Add(new WeatherPlace(name, label, latEl.GetDouble(), lonEl.GetDouble()));
+        }
+        return list;
     }
 
     /// <summary>The current weather and the next hour's rain from a forecast answer (times in GMT).</summary>

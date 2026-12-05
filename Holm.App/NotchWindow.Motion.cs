@@ -127,6 +127,7 @@ public sealed partial class NotchWindow
         _collapseDelay.Tick += (_, _) =>
         {
             _collapseDelay.Stop();
+            if (Environment.TickCount64 < _suppressPointerExitUntil) return;
             // Dragging a slider, a menu open or typing: try again shortly.
             if (PinnedClockOpen) return;
             if (_menuOpen || KeepOpenForTyping || _volSlider.IsDragging || _mixerDragging) { _collapseDelay.Start(); return; }
@@ -134,7 +135,7 @@ public sealed partial class NotchWindow
         };
         _island.PointerEntered += (_, e) =>
         {
-            if (_positionHeld) return;
+            if (_positionHeld || _settings.HideNotch) return; // hidden notch: only the shortcut opens it
             _collapseDelay.Stop();
             // An enter without the pointer having moved isn't one: see CloseFromInside.
             if (_stayClosed && Point.Distance(e.GetPosition(this), _closedAt) > 3) _stayClosed = false;
@@ -145,7 +146,7 @@ public sealed partial class NotchWindow
         _island.PointerExited += (_, _) =>
         {
             _prismRim?.ClearLight();
-            if (_positionHeld) return;
+            if (_positionHeld || _settings.HideNotch || Environment.TickCount64 < _suppressPointerExitUntil) return; // hidden notch: the mouse doesn't close it either
             _expandDelay.Stop();
             SetHoverBoost(false);
             if (_hovered && !PinnedClockOpen) _collapseDelay.Start();
@@ -176,6 +177,17 @@ public sealed partial class NotchWindow
     /// </summary>
     bool _stayClosed;
     Point _closedAt, _lastPointer;
+    long _suppressPointerExitUntil;
+
+    /// <summary>
+    /// Removing a hovered button from the visual tree causes Avalonia to fire a synthetic PointerExited on the notch.
+    /// Hold the notch open across that rebuild so clicking "Close" or "Remove" on a row never collapses the notch.
+    /// </summary>
+    void HoldOpenAfterUiRebuild(int ms = 250)
+    {
+        _suppressPointerExitUntil = Environment.TickCount64 + ms;
+        _collapseDelay.Stop();
+    }
 
     void CloseFromInside()
     {
@@ -204,6 +216,8 @@ public sealed partial class NotchWindow
         {
             SetClockView(false, animate: false);
             ShowTool(Tool.None); // the next time it opens on home
+            // "Hide the notch": clear leftover pop-outs and start fading before the closing motion is laid out.
+            HideAgainAfterCollapse();
         }
         ApplyState(animate: true);
         ShowPrivacy();
@@ -336,11 +350,36 @@ public sealed partial class NotchWindow
     // ───────────── sizes ─────────────
 
     static readonly (string Name, double Scale)[] Sizes = { ("Small", 0.85), ("Normal", 1), ("Large", 1.15), (L10n.T("Extra large"), 1.3) };
+    static readonly (string Name, double Width)[] ExpandedWidths =
+    {
+        ("Compact (460 px)", 460),
+        ("Normal (520 px)", 520),
+        ("Wide (620 px)", 620),
+        ("Extra wide (720 px)", 720),
+        ("Ultra wide (820 px)", 820),
+    };
 
     /// <summary>Apply a size preference immediately and keep both states centred on the screen.</summary>
     void ApplyScale()
     {
         ApplyState(animate: false);
+    }
+
+    void FillExpandedWidthMenu(MenuItem menu)
+    {
+        menu.Items.Clear();
+        double selected = CurrentExpandedWidth;
+        foreach (var (name, width) in ExpandedWidths)
+        {
+            var item = new MenuItem { Header = L10n.T(name), ToggleType = MenuItemToggleType.Radio, IsChecked = Math.Abs(selected - width) < 5 };
+            item.Click += (_, _) =>
+            {
+                _settings.ExpandedWidth = width;
+                _settings.Save();
+                ApplyScale();
+            };
+            menu.Items.Add(item);
+        }
     }
 
     void FillSizeMenu(MenuItem menu, bool expanded)

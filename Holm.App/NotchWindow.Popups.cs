@@ -81,7 +81,8 @@ public sealed partial class NotchWindow
     void ShowPeek(string? glyph, string text, string value, IBrush? valueBrush, double seconds = 3, IBrush? glyphBrush = null,
                   int? battery = null, bool charging = false)
     {
-        if (_hiddenForFullscreen || _state == NotchState.Expanded) return;
+        // A hidden notch has no pop-outs: one started now would only show up later, over the closing notch.
+        if (_hiddenForFullscreen || HiddenByChoice || _state == NotchState.Expanded) return;
 
         _updateNotification = false;
         _peekIcon.Text = glyph ?? "";
