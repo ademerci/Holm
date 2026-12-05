@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using WinNotch.Sharing;
 
 namespace WinNotch;
 
@@ -29,7 +30,62 @@ internal static class SendLater
 {
     public static readonly TimeSpan GiveUpAfter = TimeSpan.FromDays(7);
     public static readonly TimeSpan NoteEvery = TimeSpan.FromHours(6);
-    public static string Folder => SecurityGuards.GetPrivateTempDirectory("Later");
+    /// <summary>
+    /// Where queued files wait: in Holm's private data folder, so they survive a restart (the runtime folder on Linux,
+    /// <c>$XDG_RUNTIME_DIR</c>, is emptied at log-out).
+    /// </summary>
+    public static string Folder
+    {
+        get
+        {
+            string folder = Path.Combine(Diag.Folder, "Later");
+            SecurityGuards.EnsurePrivateDirectory(Diag.Folder);
+            SecurityGuards.EnsurePrivateDirectory(folder);
+            return folder;
+        }
+    }
+
+    /// <summary>Where versions before this one kept them (a temp folder).</summary>
+    static string LegacyFolder => SecurityGuards.GetPrivateTempDirectory("Later");
+
+    /// <summary>A queue id is a GUID in "N" form; anything else never names a folder to delete or move into.</summary>
+    public static bool IsSafeId(string? id) => id != null && Guid.TryParseExact(id, "N", out _);
+
+    /// <summary>
+    /// Moves queued files that older versions left in the temp folder into <see cref="Folder"/> and points the queue at
+    /// them (a link is not followed, a queue entry without a safe id is left alone). True when the queue changed and
+    /// should be saved.
+    /// </summary>
+    public static bool MigrateLegacyPaths(List<QueuedSend> queue, string? legacyFolder = null)
+    {
+        if (queue.Count == 0) return false;
+        bool changed = false;
+        string legacy = legacyFolder ?? LegacyFolder;
+        string target = Folder;
+        if (Path.GetFullPath(legacy).TrimEnd(Path.DirectorySeparatorChar).Equals(Path.GetFullPath(target).TrimEnd(Path.DirectorySeparatorChar), StringComparison.Ordinal))
+            return false;
+        foreach (QueuedSend send in queue)
+        {
+            if (!IsSafeId(send.Id)) continue;
+            for (int i = 0; i < send.Paths.Count; i++)
+            {
+                string path = send.Paths[i];
+                try
+                {
+                    if (!IsHolmsOwn(path, legacy) || !File.Exists(path) || SecurityGuards.IsLink(path)) continue;
+                    string own = Path.Combine(target, send.Id);
+                    SecurityGuards.EnsurePrivateDirectory(own);
+                    string moved = FileTransfer.UniquePath(own, Path.GetFileName(path));
+                    File.Move(path, moved, overwrite: false);
+                    SecurityGuards.SetPrivatePermissions(moved);
+                    send.Paths[i] = moved;
+                    changed = true;
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException) { }
+            }
+        }
+        return changed;
+    }
 
     public static TimeSpan AskEvery(TimeSpan waited) => waited < TimeSpan.FromHours(2) ? TimeSpan.FromMinutes(15) : TimeSpan.FromHours(1);
 
@@ -68,6 +124,6 @@ internal static class SendLater
     public static bool IsHolmsOwn(string path, string tempFolder)
     {
         string root = Path.GetFullPath(tempFolder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        return Path.GetFullPath(path).StartsWith(root, StringComparison.OrdinalIgnoreCase);
+        return Path.GetFullPath(path).StartsWith(root, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
     }
 }
