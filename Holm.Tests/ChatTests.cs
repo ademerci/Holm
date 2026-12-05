@@ -515,10 +515,10 @@ public class ChatTests
         Assert.NotNull(receivedInvite);
         Assert.True(receivedInviteFromFriend);
 
-        // Future-dated sender clock is clamped to arrival time.
+        // A sender clock a little ahead (within the 5-minute skew notes may have) is clamped to arrival time.
         string msgId = Id();
         svc.HandleNoteForTest("msg-1", 5, FriendNotes.Seal(alice, me.AsFriend(),
-            new FriendNote(FriendNoteKind.GroupChat, "Alice", now + 600, Text: "hi team", MessageId: msgId, GroupId: group.Id)));
+            new FriendNote(FriendNoteKind.GroupChat, "Alice", now + 120, Text: "hi team", MessageId: msgId, GroupId: group.Id)));
         Assert.NotNull(receivedMsg);
         Assert.Equal("hi team", receivedMsg!.Value.Text);
         Assert.True(receivedMsg.Value.Sent <= now);
