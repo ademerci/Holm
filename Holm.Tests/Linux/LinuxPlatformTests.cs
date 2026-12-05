@@ -146,6 +146,9 @@ public class LinuxPlatformTests : IDisposable
     [InlineData("data:image/png,plain")]
     [InlineData("file:///nowhere/at/all.jpg")]
     [InlineData("ftp://example.invalid/cover.jpg")]
+    [InlineData("http://example.invalid/cover.jpg")]
+    [InlineData("https://127.0.0.1/cover.jpg")]
+    [InlineData("https://user:pass@example.invalid/cover.jpg")]
     public async Task A_cover_that_cannot_be_read_is_no_cover(string url)
         => Assert.Null(await LinuxMediaPlatform.LoadCoverAsync(url));
 
