@@ -84,7 +84,7 @@ public sealed partial class NotchWindow
         });
     }
 
-    /// <summary>Any peek or message on its way: gone, so it can't show over the opening or closing notch.</summary>
+    /// <summary>Any peek, message or idle task card on its way: gone, so it can't show over the opening or closing notch.</summary>
     void ClearPopOuts()
     {
         _peekTimer.Stop();
@@ -92,6 +92,14 @@ public sealed partial class NotchWindow
         _peekMessage = false;
         _volumeTimer.Stop();
         _volumePeek = false;
+        if (_taskVisible && !_busy && _streamOffer == null)
+        {
+            _taskHide.Stop();
+            _primaryAction = _secondaryAction = _extraAction = null;
+            StopTaskGif();
+            _taskGif = null;
+            _taskVisible = false;
+        }
     }
 
     void ShowNotchWindow(bool fadeIn = false)

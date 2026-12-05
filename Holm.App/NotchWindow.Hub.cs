@@ -293,7 +293,7 @@ public sealed partial class NotchWindow
         if (!_chats.Add(friend.Key, message, unread: !reading)) return; // a note seen before
         Diag.Log(message.Gif != null ? "Chat GIF from a friend" : "Chat message from a friend");
         if (reading || !_settings.ChatPopups) return;
-        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen)
+        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || HiddenByChoice)
         {
             ShowPeek(null, L10n.Format("Message from {0}", friend.Name), "", null, seconds: 4);
             return;
@@ -570,7 +570,7 @@ public sealed partial class NotchWindow
         if (!_chats.Add(ChatStore.GroupKey(groupId), msg, unread: !reading)) return;
         if (gifUrl != null) RememberGif(gifUrl);
         if (reading || !_settings.ChatPopups) return;
-        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen)
+        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || HiddenByChoice)
         {
             ShowPeek(null, $"{group.Name} · {displayName}", "", null, seconds: 4);
             return;

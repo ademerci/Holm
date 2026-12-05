@@ -178,7 +178,7 @@ public sealed partial class NotchWindow
             if (saved && _shotPath != null) _shotPath = path; // the same picture, saved after all: use the real file
             return;
         }
-        if (!_settings.Screenshots || _busy || _sharing || _taskVisible || _hiddenForFullscreen || _installingUpdate || PhoneShowing) return;
+        if (!_settings.Screenshots || _busy || _sharing || _taskVisible || _hiddenForFullscreen || HiddenByChoice || _installingUpdate || PhoneShowing) return;
         if (Thumbnail(path) is not { } thumbnail) return;
         _lastShotAt = DateTime.UtcNow;
         _shotPath = path;

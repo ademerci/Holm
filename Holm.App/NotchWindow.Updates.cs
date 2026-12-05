@@ -171,7 +171,7 @@ public sealed partial class NotchWindow
     void NotifyAvailableUpdate()
     {
         if (_availableUpdate is not { } release || _notifiedUpdateVersion == release.Version
-            || _hiddenForFullscreen || _hovered || _busy || _sharing || _taskVisible
+            || _hiddenForFullscreen || HiddenByChoice || _hovered || _busy || _sharing || _taskVisible
             || _peekActive || _installingUpdate || _updatesClosing) return;
         _messageLogoHost.Child = UpdateNotificationIcon(28);
         _messageTitle.Text = L10n.Format("Holm {0} is available", release.Version.ToString(3));

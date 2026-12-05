@@ -397,7 +397,7 @@ public sealed partial class NotchWindow
 
     void OnStreamOffered(Friend friend, byte[] secret)
     {
-        if (_busy || _installingUpdate || _hiddenForFullscreen || !_settings.Beam)
+        if (_busy || _installingUpdate || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam)
         {
             Diag.Log("Declining a stream: busy");
             _ = DeclineStreamAsync(secret);

@@ -236,7 +236,7 @@ public sealed partial class NotchWindow
     /// </summary>
     async Task CheckClipboardForTotpAsync()
     {
-        if (!_settings.Totp || _busy || _taskVisible || _hiddenForFullscreen || Clipboard is not { } clipboard) return;
+        if (!_settings.Totp || _busy || _taskVisible || _hiddenForFullscreen || HiddenByChoice || Clipboard is not { } clipboard) return;
         try
         {
             if (await PrivacyOfClipboardAsync(clipboard) != ClipPrivacy.Keep) return; // a password: not ours to read

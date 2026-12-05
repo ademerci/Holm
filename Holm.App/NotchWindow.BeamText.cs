@@ -281,7 +281,7 @@ public sealed partial class NotchWindow
     async void TrySendQueued(Friend friend)
     {
         if (Queued(friend).FirstOrDefault() is not { } send || _laterSending.Contains(send.Id)) return;
-        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || !_settings.Beam)
+        if (_busy || _taskVisible || _sharing || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam)
         {
             _laterSoon.Stop();
             _laterSoon.Start();

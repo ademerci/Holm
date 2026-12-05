@@ -663,7 +663,7 @@ public sealed partial class NotchWindow
     /// <summary>A friend left a note: they want to send something. Their notch waits on the relay.</summary>
     void OnFriendFiles(Friend friend, byte[] secret)
     {
-        if (_busy || _hiddenForFullscreen || !_settings.Beam)
+        if (_busy || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam)
         {
             // Say no straight away, rather than leave them waiting.
             Diag.Log($"Declining {friend.Name}: busy");
@@ -713,7 +713,7 @@ public sealed partial class NotchWindow
         _addBack.RemoveAll(f => f.Key == card.Key);
         _addBack.Add(card);
         _social?.Raise();
-        if (_busy || _taskVisible || _hiddenForFullscreen)
+        if (_busy || _taskVisible || _hiddenForFullscreen || HiddenByChoice)
         {
             ShowPeek("", L10n.Format("{0} added you", card.Name), "", null);
             return;
@@ -727,7 +727,7 @@ public sealed partial class NotchWindow
     void OnFriendRequested(Friend card, string requestId)
     {
         if (_friends.Find(card.Key) != null) return;
-        if (_busy || _taskVisible || _hiddenForFullscreen)
+        if (_busy || _taskVisible || _hiddenForFullscreen || HiddenByChoice)
         {
             ShowPeek("", L10n.Format("{0} wants to be your friend", card.Name), "", null, seconds: 4);
             return;
@@ -823,7 +823,7 @@ public sealed partial class NotchWindow
 
     void ShowNextFriendRequest()
     {
-        if (!_taskVisible && !_busy && _friends.Incoming.FirstOrDefault() is { } request)
+        if (!_taskVisible && !_busy && !_hiddenForFullscreen && !HiddenByChoice && _friends.Incoming.FirstOrDefault() is { } request)
             ShowFriendRequest(request.Card, request.RequestId);
     }
 
@@ -846,7 +846,7 @@ public sealed partial class NotchWindow
             var saved = await FileTransfer.ReceiveAsync(channel,
                 (offer, decisionToken) => Dispatcher.UIThread.InvokeAsync(async () =>
                 {
-                    if (_busy || _hiddenForFullscreen || !_settings.Beam) return false;
+                    if (_busy || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam) return false;
                     taskCts = BeginTask();
                     cancelLink = taskCts.Token.Register(() => { try { receiveCts.Cancel(); } catch (ObjectDisposedException) { } });
                     sender = offer.Sender;
@@ -877,7 +877,7 @@ public sealed partial class NotchWindow
     /// <summary>A copied code: offer to fetch the file, or to add the friend. Our own codes and ones already asked about are skipped.</summary>
     async Task OnClipboardForBeamAsync()
     {
-        if (!_settings.Beam || _busy || _taskVisible || _hiddenForFullscreen || Clipboard is not { } clipboard) return;
+        if (!_settings.Beam || _busy || _taskVisible || _hiddenForFullscreen || HiddenByChoice || Clipboard is not { } clipboard) return;
         try
         {
             if (await PrivacyOfClipboardAsync(clipboard) != ClipPrivacy.Keep) return; // a password: not ours to read
