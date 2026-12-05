@@ -21,18 +21,17 @@ namespace Holm.App;
 /// a QR code. The phone's camera opens a page with the files, served from this computer over the Wi-Fi – no app, no
 /// cable, no cloud. The link ends when you click Done, ten minutes after it opened, or shortly after everything has
 /// reached the phone. Right-click › Receive from phone… works the other way: the page lets an iPhone or Android phone
-/// pick photos and files, which land in Downloads; that link ends with Done or ten minutes after the last file.
+/// pick photos and files, which land in Downloads; that link ends with Done or ten minutes after it opened.
 /// </summary>
 public sealed partial class NotchWindow
 {
     static readonly IBrush PhoneIndigo = Brush("#FF5E5CE6");
     static readonly TimeSpan PhoneLinkLife = TimeSpan.FromMinutes(10);
-    static readonly TimeSpan PhoneMaxLife = TimeSpan.FromMinutes(30);
 
     PhoneShare? _phone;
     readonly List<string> _phoneZips = new();
     readonly DispatcherTimer _phoneExpire = new() { Interval = PhoneLinkLife }, _phoneFinished = new() { Interval = TimeSpan.FromSeconds(15) };
-    DateTime _lastPhoneUi, _phoneStartedUtc;
+    DateTime _lastPhoneUi;
     readonly Grid _phoneView = new() { Margin = new Thickness(16, 14, 16, 14), ColumnDefinitions = new ColumnDefinitions("Auto,*") };
     readonly Border _phoneQrHost = new() { Width = 132, Height = 132, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock _phoneSubtitle = new() { FontSize = 12, Foreground = Dim, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 3, 0, 0) };
@@ -122,7 +121,6 @@ public sealed partial class NotchWindow
     void OnPhoneReceiving(PhoneShare share, string name, long got, long total)
     {
         if (_phone != share) return;
-        RestartPhoneExpiry(); // the link lasts while files keep coming
         var now = DateTime.UtcNow;
         if (now - _lastPhoneUi < TimeSpan.FromMilliseconds(200)) return;
         _lastPhoneUi = now;
@@ -132,7 +130,6 @@ public sealed partial class NotchWindow
     void OnPhoneReceived(PhoneShare share, string path)
     {
         if (_phone != share) return;
-        RestartPhoneExpiry();
         int count = share.ReceivedFiles.Count;
         string name = System.IO.Path.GetFileName(path);
         _phoneStatus.Text = count == 1 ? L10n.Format("Received {0} · in Downloads", name) : L10n.Format("Received {0} ({1} files) · in Downloads", name, count);
@@ -145,7 +142,6 @@ public sealed partial class NotchWindow
     async Task<bool> AskPhoneAsync(PhoneShare share, PhoneRequest request)
     {
         if (_phone != share) return false;
-        RestartPhoneExpiry();
         var answer = _phoneAnswer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         string what = request.Count == 1 ? request.FirstName : L10n.Format("{0} +{1} more", request.FirstName, request.Count - 1);
         _phoneStatus.Text = L10n.Format("{0} wants to send {1} · {2}. Accept only if it's yours.", request.Device, what, PhoneShare.Size(request.Bytes));
@@ -160,19 +156,6 @@ public sealed partial class NotchWindow
         if (_phone == share) _phoneStatus.Text = yes ? L10n.Format("Receiving {0}…", what) : "Declined. Nothing was saved.";
         Diag.Log(yes ? "Phone accepted" : "Phone declined");
         return yes && _phone == share;
-    }
-
-    void RestartPhoneExpiry()
-    {
-        var remaining = PhoneMaxLife - (DateTime.UtcNow - _phoneStartedUtc);
-        if (remaining <= TimeSpan.Zero)
-        {
-            StopPhone(expired: true);
-            return;
-        }
-        _phoneExpire.Stop();
-        _phoneExpire.Interval = remaining < PhoneLinkLife ? remaining : PhoneLinkLife;
-        _phoneExpire.Start();
     }
 
     /// <summary>Starts the link on this computer's Wi-Fi address and shows its QR code; null (with a word why) if it can't.</summary>
@@ -198,7 +181,6 @@ public sealed partial class NotchWindow
             return null;
         }
         _phone = share;
-        _phoneStartedUtc = DateTime.UtcNow;
         _phoneQrHost.Child = QrImage(share.Url, 132);
         _phoneSubtitle.Text = subtitle;
         _phoneStatus.Text = L10n.T("Use the same private Wi-Fi. The link is unencrypted.");
