@@ -123,6 +123,7 @@ public sealed partial class NotchWindow
     {
         foreach (var file in new DirectoryInfo(folder).EnumerateFiles("Screenshot *.png"))
         {
+            if (SecurityGuards.IsLink(file.FullName)) continue;
             if (DateTime.UtcNow - file.LastWriteTimeUtc < TimeSpan.FromDays(2)) continue;
             if (_settings.Shelf.Contains(file.FullName, StringComparer.OrdinalIgnoreCase)) continue;
             try { file.Delete(); } catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }

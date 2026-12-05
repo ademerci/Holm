@@ -25,6 +25,7 @@ import {
   MAX_BODY_BYTES,
 } from "./notes.js";
 import { admin, track } from "./stats.js";
+import { createLimiter, isHolmClient, requestIp, withAdminHeaders } from "./security.js";
 
 const INBOX_KEEP = 300, INVITE_KEEP = 20; // notes kept per inbox: the oldest go first
 const TOPIC_PER_MINUTE = 60; // notes one inbox takes per minute across all senders
@@ -32,12 +33,24 @@ const IP_TOPIC_PER_MINUTE = 20; // notes one address may send to one inbox per m
 const INBOX_IP_KEPT_PER_HOUR = 100; // kept notes one address may send to one inbox per hour (< INBOX_KEEP)
 const INVITE_IP_KEPT_PER_HOUR = 6; // kept cards one address may send to one invite per hour (< INVITE_KEEP)
 const READ_PER_MINUTE = 60; // fallback per-address read/ws cap when READ_LIMIT binding isn't present
+const POSTS_PER_IP = 120; // local edge fallback per-address POST cap when POST_LIMIT isn't bound
+const HTTP_RATE = 300; // edge per-address cap across all routes including / and 404s
+const SOCKET_RATE = 30; // edge per-address WebSocket upgrade cap per minute
+const NEW_TOPICS_PER_IP = 20, MAX_SEEN_TOPICS = 50_000, TOPIC_MEMORY_TTL = 86_400_000;
 const SOCKETS = 8; // one identity can follow its inbox from a few PCs (Holm account)
 const AUTH_TTL = 30 * 24 * 3600; // rolling 30-day TTL for an inbox's registered read-token hash
 const AUTH_REFRESH_THRESHOLD = 15 * 24 * 3600;
 const MAX_TRACKED_IPS = 256;
 
-const readHits = new Map();
+// Edge limits are per isolate; the Durable Object below adds authoritative per-topic write and follower limits.
+const httpLimit = createLimiter(HTTP_RATE, 60);
+const socketLimit = createLimiter(SOCKET_RATE, 60);
+const ipPostLimit = createLimiter(POSTS_PER_IP, 60);
+const ipTopicLimit = createLimiter(IP_TOPIC_PER_MINUTE, 60, 20_000);
+const newTopicLimit = createLimiter(NEW_TOPICS_PER_IP, 3600);
+const readLimit = createLimiter(READ_PER_MINUTE, 60, 2048);
+const seenTopics = new Map();
+let nextTopicSweep = 0;
 
 function json(status, body) {
   return new Response(JSON.stringify(body) + "\n", { status, headers: { "content-type": "application/json" } });
@@ -65,29 +78,24 @@ function hexToBytes(hex) {
   return out;
 }
 
-function allowReadLocal(ip) {
+/** Bound topic churn before it can instantiate more Durable Objects. Returns null, 429 or 503. */
+function claimTopic(topic, ip) {
   const t = Date.now();
-  const cutoff = t - 60_000;
-  const recent = (readHits.get(ip) ?? []).filter((ts) => ts > cutoff);
-  if (recent.length >= READ_PER_MINUTE) {
-    readHits.set(ip, recent);
-    return false;
+  if (t >= nextTopicSweep) {
+    nextTopicSweep = t + 60_000;
+    for (const [name, seen] of seenTopics) if (seen <= t - TOPIC_MEMORY_TTL) seenTopics.delete(name);
   }
-  recent.push(t);
-  readHits.set(ip, recent);
-  if (readHits.size > 2048) {
-    for (const [k, v] of readHits) {
-      if (v.length === 0 || v[v.length - 1] <= cutoff) readHits.delete(k);
-    }
-    if (readHits.size > 2048) readHits.delete(readHits.keys().next().value);
-  }
-  return true;
+  const seen = seenTopics.get(topic);
+  if (seen != null && seen > t - TOPIC_MEMORY_TTL) return null;
+  seenTopics.delete(topic);
+  if (seenTopics.size >= MAX_SEEN_TOPICS) return 503;
+  return newTopicLimit.consume(ip) ? (seenTopics.set(topic, t), null) : 429;
 }
 
 async function allowRead(env, ip) {
   const limiter = env.READ_LIMIT ?? env.POST_LIMIT;
   if (limiter && !(await limiter.limit({ key: `read:${ip}` })).success) return false;
-  return allowReadLocal(ip);
+  return readLimit.consume(ip);
 }
 
 /** What a request was, for the counts (stats.js); null for the plain home page. */
@@ -104,29 +112,50 @@ function kindOf(request, url, response, topic) {
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname === "/admin" || url.pathname.startsWith("/admin/")) return (await admin(request, env, url.pathname)) ?? fail(404, "no such page");
-    const response = await route(request, env, url);
-    const topic = url.pathname.split("/").filter(Boolean)[0];
-    const kind = kindOf(request, url, response, topic);
-    if (kind) await track(env, kind, topic);
-    return response;
+    const adminPath = url.pathname === "/admin" || url.pathname.startsWith("/admin/");
+    const finish = (response) => (adminPath ? withAdminHeaders(response) : response);
+    const ip = requestIp(request);
+    if (!httpLimit.consume(ip)) return finish(fail(429, "too many requests, wait a minute"));
+    try {
+      if (adminPath) return finish((await admin(request, env, url.pathname)) ?? fail(404, "no such page"));
+      if (
+        request.method === "GET" &&
+        url.pathname.endsWith("/ws") &&
+        request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
+        !socketLimit.consume(ip)
+      ) {
+        return fail(429, "too many WebSocket connections, wait a minute");
+      }
+      const response = await route(request, env, url, ip);
+      const topic = url.pathname.split("/").filter(Boolean)[0];
+      const kind = kindOf(request, url, response, topic);
+      if (kind) await track(env, kind, topic);
+      return response;
+    } catch (e) {
+      console.error(`relay request failed (${e?.status ?? "internal"})`);
+      return finish(fail(500, "internal error"));
+    }
   },
 };
 
-async function route(request, env, url) {
+async function route(request, env, url, ip) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length === 0) return new Response("Holm relay: inboxes for Holm's friend notes.\n");
   const topic = parts[0];
   if (!isTopic(topic) || parts.length > 2) return fail(404, "no such inbox");
+  if (!isHolmClient(request, env)) return fail(403, "Holm clients only");
   const action = parts[1] ?? "";
-  const ip = request.headers.get("cf-connecting-ip") ?? "local";
 
   if ((request.method === "POST" || request.method === "PUT") && action === "") {
-    // Abuse: Cloudflare's rate limiter per address (approximate, per location), then the inbox's own limits.
+    // Edge per-address fallback plus Cloudflare's rate limiter, then per-inbox limits in the Durable Object.
+    if (!ipPostLimit.consume(ip)) return fail(429, "too many notes, wait a minute");
     if (env.POST_LIMIT && !(await env.POST_LIMIT.limit({ key: ip })).success) return fail(429, "too many notes, wait a minute");
     const text = await readTextCapped(request, MAX_BODY_BYTES);
     if (text === null) return fail(413, "note too large");
     if (!isNoteFor(topic, text)) return fail(400, "not a Holm note");
+    if (!ipTopicLimit.consume(`${ip}\0${topic}`)) return fail(429, "too many notes from this address to this inbox");
+    const claimed = claimTopic(topic, ip);
+    if (claimed) return fail(claimed, claimed === 429 ? "too many new inboxes, wait an hour" : "too many active inboxes");
     const keep = !/^no$/i.test(request.headers.get("cache") ?? request.headers.get("x-cache") ?? "");
     const clientKey = bytesToHex((await sha256Bytes(ip)).slice(0, 8));
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
@@ -145,6 +174,8 @@ async function route(request, env, url) {
       if (!token) return fail(401, "unauthorized");
       headers["x-holm-read-token"] = token;
     }
+    const claimed = claimTopic(topic, ip);
+    if (claimed) return fail(claimed, claimed === 429 ? "too many new inboxes, wait an hour" : "too many active inboxes");
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
     return stub.fetch(`https://inbox/${topic}/json?since=${encodeURIComponent(url.searchParams.get("since") ?? "")}`, { headers });
   }
@@ -152,6 +183,8 @@ async function route(request, env, url) {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "a WebSocket only");
     if (!(await allowRead(env, ip))) return fail(429, "too many requests, wait a minute");
     if (!isInvite(topic) && !extractReadToken(request).token) return fail(401, "unauthorized");
+    const claimed = claimTopic(topic, ip);
+    if (claimed) return fail(claimed, claimed === 429 ? "too many new inboxes, wait an hour" : "too many active inboxes");
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
     return stub.fetch(request);
   }

@@ -28,6 +28,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ inputs.version }}
+      RID: ${{ matrix.rid }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -40,6 +41,7 @@ jobs:
         env:
           ISLAND: ${{ inputs.island }}
         run: |
+          if ($env:VERSION -cnotmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\z') { throw "Use a version in x.y.z form, without leading zeroes." }
           if ($env:ISLAND -cnotmatch '^\p{L}[\p{L}\p{M}]*\z') { throw "Use a single-word island name." }
           $csproj = [xml](Get-Content Holm.App/Holm.App.csproj)
           $version = @($csproj.Project.PropertyGroup | ForEach-Object { $_.Version } | Where-Object { $_ })[0]
@@ -54,7 +56,7 @@ jobs:
         shell: bash
         run: |
           filter="Category!=Local&Category!=Online&Category!=Manual"
-          if [ "${{ runner.os }}" != "Windows" ]; then filter="$filter&FullyQualifiedName!~UpdateInstallerTests"; fi
+          if [ "$RUNNER_OS" != "Windows" ]; then filter="$filter&FullyQualifiedName!~UpdateInstallerTests"; fi
           dotnet test Holm.Tests -c Release --filter "$filter"
 
       - name: Self-contained bundle
@@ -63,11 +65,11 @@ jobs:
           GIPHY_API_KEY: ${{ secrets.GIPHY_API_KEY }} # built in for GIF search
         run: |
           if ([string]::IsNullOrWhiteSpace($env:GIPHY_API_KEY)) { throw "The GIPHY_API_KEY Actions secret is required for a release." }
-          dotnet publish Holm.App -c Release -r ${{ matrix.rid }} --self-contained -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=none -o out/sc
+          dotnet publish Holm.App -c Release -r $env:RID --self-contained -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=none -o out/sc
           New-Item -ItemType Directory -Force assets | Out-Null
           New-Item -ItemType Directory -Force pkg | Out-Null
           Copy-Item LICENSE pkg/LICENSE
-          if ("${{ matrix.rid }}" -eq "win-x64") {
+          if ($env:RID -eq "win-x64") {
             # Holm 1.12's updater replaces Holm.exe only when the new file's version is exactly the release's (x.y.z.0).
             $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path out/sc/Holm.App.exe).Path)
             $file = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
@@ -107,6 +109,7 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
         run: |
+          [[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] || { echo "::error::Invalid release version"; exit 1; }
           for f in Holm.exe "Holm-$VERSION-win-x64.zip" "Holm-$VERSION-linux-x64.tar.gz"; do
             test -s "assets/$f" || { echo "::error::assets/$f is missing: a release must hold the Windows and the Linux build"; exit 1; }
           done

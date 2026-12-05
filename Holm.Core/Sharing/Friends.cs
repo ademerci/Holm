@@ -119,6 +119,9 @@ public sealed class FriendIdentity : IDisposable
     /// Holm 1.18+ follows its inbox there and on <see cref="DefaultServer"/>, where older friends still write.
     /// </summary>
     public static string RelayServer { get; internal set; } = "https://relay.holmnotch.ch";
+    /// <summary>Positive client marker header sent by Holm to its relay.</summary>
+    public const string ClientHeaderName = "X-Holm-Client";
+    public const string ClientHeaderValue = "holm/2";
     const string CodePrefix = "WNF1.";
     static readonly Regex CodeInText = new(@"WNF1\.[A-Za-z0-9_-]{40,2000}");
 
@@ -182,6 +185,20 @@ public sealed class FriendIdentity : IDisposable
     public static string NormalizeServer(string? server)
         => string.IsNullOrWhiteSpace(server) ? DefaultServer : server.Trim().TrimEnd('/');
 
+    /// <summary>
+    /// Servers belonging to third-party forks (HolyNotch / elifox) that Holm refuses to contact or accept cards from.
+    /// </summary>
+    public static bool IsBlockedServer(string? server)
+    {
+        if (string.IsNullOrWhiteSpace(server)) return false;
+        if (!Uri.TryCreate(server.Trim(), UriKind.Absolute, out var uri)) return false;
+        string host = uri.Host.TrimEnd('.').ToLowerInvariant();
+        if (host.Length == 0) return false;
+        return host.Contains("holynotch", StringComparison.Ordinal)
+            || host == "elifox.ch" || host.EndsWith(".elifox.ch", StringComparison.Ordinal)
+            || host == "62-83-85-236.sslip.io" || host.EndsWith(".62-83-85-236.sslip.io", StringComparison.Ordinal);
+    }
+
     /// <summary>What you give a friend so they can add you: "WNF1." and base64url(JSON).</summary>
     public string FriendCode => CodePrefix + Base64Url(JsonSerializer.SerializeToUtf8Bytes(Card(), CodeJson));
 
@@ -208,7 +225,7 @@ public sealed class FriendIdentity : IDisposable
         if (!Regex.IsMatch(card.T, "^[A-Za-z0-9_-]{1,64}$")) return null;
         if (!SecurityGuards.IsP256Spki(FromBase64Url(card.K))) return null;
         string? server = card.S == null ? null : NormalizeServer(card.S);
-        if (server != null && !SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true)) return null;
+        if (server != null && (!SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true) || IsBlockedServer(server))) return null;
         string name = new string((card.N ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
         if (name.Length == 0) name = "Friend";
         return new Friend { Name = name.Length > 40 ? name[..40] : name, Topic = card.T, Key = card.K, Server = server };
@@ -318,6 +335,13 @@ public static class FriendNotes
 {
     /// <summary>Notes are text messages: this prefix, the sender's public key, and the sealed note.</summary>
     public const string Prefix = "wnf1 ";
+    /// <summary>Positive client marker stamped inside sealed notes sent by genuine Holm clients.</summary>
+    public const string ClientMarker = "holm";
+    /// <summary>
+    /// When true, notes without <see cref="ClientMarker"/> are rejected. Defaults to false so genuine older Holm
+    /// clients in the wild remain compatible while explicit non-Holm markers and bridge signatures are always refused.
+    /// </summary>
+    internal static bool RequireClientMarker { get; set; }
     static readonly byte[] KeyLabel = "WinNotch friends v1"u8.ToArray(); // former name, kept for friends on older versions
     const int NonceSize = 12, TagSize = 16;
     /// <summary>
@@ -359,6 +383,10 @@ public static class FriendNotes
         public bool? H { get; set; }
         /// <summary>Unique per-note replay-protection nonce (HOLM-SEC-006). Optional for backwards compatibility.</summary>
         public string? J { get; set; }
+        /// <summary>Positive Holm client marker ("holm") stamped by genuine Holm clients.</summary>
+        public string? B { get; set; }
+        /// <summary>Fork-only group id field; never emitted by genuine Holm.</summary>
+        public string? E { get; set; }
     }
 
     /// <summary>The key two friends share: SHA-256 over a label and their NIST P-256 ECDH secret.</summary>
@@ -419,6 +447,7 @@ public static class FriendNotes
             N = note.ForDevice,
             H = note.Query == true ? true : null,
             J = CleanNonce(note.Nonce) ?? NewNoteNonce(),
+            B = ClientMarker,
         };
         return SealDto(me, to, dto);
     }
@@ -441,7 +470,19 @@ public static class FriendNotes
 
     /// <summary>Seals a note of any kind, also one this version doesn't know (to test how unknown kinds are met).</summary>
     internal static string SealKind(FriendIdentity me, Friend to, string kind, string from, long sent)
-        => SealDto(me, to, new NoteDto { K = kind, F = from, T = sent, J = NewNoteNonce() });
+        => SealDto(me, to, new NoteDto { K = kind, F = from, T = sent, J = NewNoteNonce(), B = ClientMarker });
+
+    /// <summary>Test helper: seals an arbitrary raw JSON payload as a wnf1 note to exercise legacy and fork inputs.</summary>
+    internal static string SealRawForTests(FriendIdentity me, Friend to, string jsonPayload)
+    {
+        byte[] plain = Encoding.UTF8.GetBytes(jsonPayload);
+        var sealedNote = new byte[NonceSize + TagSize + plain.Length];
+        RandomNumberGenerator.Fill(sealedNote.AsSpan(0, NonceSize));
+        using (var aes = new AesGcm(SharedKey(me.Key, to.Key), TagSize))
+            aes.Encrypt(sealedNote.AsSpan(0, NonceSize), plain, sealedNote.AsSpan(NonceSize + TagSize), sealedNote.AsSpan(NonceSize, TagSize),
+                        Encoding.UTF8.GetBytes(to.Topic));
+        return Prefix + me.PublicKey + " " + FriendIdentity.Base64Url(sealedNote);
+    }
 
     static string SealDto(FriendIdentity me, Friend to, NoteDto dto)
     {
@@ -475,6 +516,16 @@ public static class FriendNotes
                             Encoding.UTF8.GetBytes(me.Topic));
             var dto = JsonSerializer.Deserialize<NoteDto>(plain);
             if (dto == null) return null;
+            // Positive client check: reject explicit non-Holm markers; optionally require the Holm marker strictly.
+            if (dto.B != null && !string.Equals(dto.B, ClientMarker, StringComparison.Ordinal)) return null;
+            if (RequireClientMarker && !string.Equals(dto.B, ClientMarker, StringComparison.Ordinal)) return null;
+            // Reject HolyNotch / HolmBridge signatures that genuine Holm never sends:
+            // HolmBridgeService.AcceptRequestAsync attaches Code (C) to FriendResponse ("response"), and fork notes
+            // carry phone device markers (Y == "phone" on "device"), C on "react", or group id E.
+            if (dto.E != null) return null;
+            if (dto.K == "response" && !string.IsNullOrEmpty(dto.C)) return null;
+            if (dto.K == "device" && string.Equals(dto.Y, "phone", StringComparison.OrdinalIgnoreCase)) return null;
+            if (dto.K == "react" && !string.IsNullOrEmpty(dto.C)) return null;
             string from = new string((dto.F ?? "").Where(c => !char.IsControl(c)).Take(40).ToArray()).Trim();
             FriendNote? note = dto.K switch
             {
@@ -532,12 +583,18 @@ public static class FriendInbox
     static readonly HttpClient Http = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false, allowLoopbackWhenTesting: true))
     {
         Timeout = Timeout.InfiniteTimeSpan, // our inbox is one long request; posting has its own token
-        DefaultRequestHeaders = { { "User-Agent", "Holm-Friends/1" } },
+        DefaultRequestHeaders =
+        {
+            { "User-Agent", "Holm-Friends/1" },
+            { FriendIdentity.ClientHeaderName, FriendIdentity.ClientHeaderValue },
+        },
     };
 
     static string InboxUrl(string? server, string topic)
     {
         string normalized = FriendIdentity.NormalizeServer(server);
+        if (FriendIdentity.IsBlockedServer(normalized))
+            throw new IOException("Refused blocked server URL.");
         if (!SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true))
             throw new IOException("Refused unsafe inbox server URL.");
         return $"{normalized}/{Uri.EscapeDataString(topic)}";
@@ -705,6 +762,7 @@ public static class FriendInbox
                 ws.Options.KeepAliveInterval = TimeSpan.FromSeconds(30);
                 ws.Options.KeepAliveTimeout = TimeSpan.FromSeconds(30); // a ping without a pong ends the connection
                 ws.Options.SetRequestHeader("User-Agent", "Holm-Friends/1");
+                ws.Options.SetRequestHeader(FriendIdentity.ClientHeaderName, FriendIdentity.ClientHeaderValue);
                 if (!string.IsNullOrEmpty(readToken))
                     ws.Options.SetRequestHeader("X-Holm-Read-Token", readToken);
                 string url = Regex.Replace(InboxUrl(FriendIdentity.RelayServer, topic), "^http", "ws") + "/ws" + (since != null ? "?since=" + since : "");

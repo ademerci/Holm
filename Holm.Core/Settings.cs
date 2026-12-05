@@ -410,14 +410,28 @@ internal static class Diag
 
     public static void Error(Exception ex) => Write("error.log", ex.ToString());
 
+    static readonly object WriteGate = new();
+
+    /// <summary>
+    /// One writer at a time (log lines from several threads never interleave). The log is created private, 0600 on
+    /// Unix, before the first line goes in, through the open handle; a link in its place is refused, not followed.
+    /// </summary>
     static void Write(string file, string message)
     {
         try
         {
-            SecurityGuards.EnsurePrivateDirectory(Folder);
-            string logPath = Path.Combine(Folder, file);
-            File.AppendAllText(logPath, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
-            SecurityGuards.SetPrivatePermissions(logPath);
+            lock (WriteGate)
+            {
+                SecurityGuards.EnsurePrivateDirectory(Folder);
+                string logPath = Path.Combine(Folder, file);
+                if (SecurityGuards.IsLink(logPath)) return;
+                var options = new FileStreamOptions { Mode = FileMode.Append, Access = FileAccess.Write, Share = FileShare.ReadWrite | FileShare.Delete };
+                if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using var stream = new FileStream(logPath, options);
+                SecurityGuards.SetPrivatePermissions(stream);
+                byte[] line = new System.Text.UTF8Encoding(false).GetBytes($"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {message}{Environment.NewLine}");
+                stream.Write(line, 0, line.Length);
+            }
         }
         catch { }
     }
