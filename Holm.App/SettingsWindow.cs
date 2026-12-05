@@ -106,7 +106,8 @@ sealed partial class SettingsWindow : Window
 
     public SettingsWindow(INotchWindowPlatform platform, IReadOnlyList<SettingsGroup> groups, string versionLabel, Func<bool> animations,
                           IReadOnlyList<HubPage>? social = null, string? start = null, ProfileEditor? profile = null, Func<Control>? me = null,
-                          IReadOnlyList<HubPage>? extra = null, IReadOnlyList<HubPage>? tools = null, Func<HubView>? belowProfile = null)
+                          IReadOnlyList<HubPage>? extra = null, IReadOnlyList<HubPage>? tools = null, Func<HubView>? belowProfile = null,
+                          Func<string, bool>? verifyPassword = null)
     {
         // Navigate detaches a page when another opens; closing the window must too, or its timers and handlers live on.
         Closed += (_, _) => { _shownView?.Detach(); _shownView = null; };
@@ -366,6 +367,106 @@ sealed partial class SettingsWindow : Window
         var layers = new Grid();
         layers.Children.Add(_surface);
         layers.Children.Add(_dialog);
+        Border? lockOverlay = null;
+        TextBox? lockPasswordBox = null;
+        if (verifyPassword != null)
+        {
+            _surface.IsVisible = false;
+            var pwBox = lockPasswordBox = HubTheme.Field(L10n.T("Password"));
+            pwBox.PasswordChar = '•';
+            pwBox.Width = 280;
+            var pwError = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false };
+            void TryUnlock()
+            {
+                if (verifyPassword(pwBox.Text ?? ""))
+                {
+                    lockOverlay!.IsVisible = false;
+                    _surface.IsVisible = true;
+                    pwBox.Text = "";
+                    pwError.IsVisible = false;
+                    if (Page == SecretPage) _pageHost.Focus();
+                }
+                else
+                {
+                    pwError.Text = L10n.T("Incorrect password.");
+                    pwError.IsVisible = true;
+                    pwBox.SelectAll();
+                    pwBox.Focus();
+                }
+            }
+            pwBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; TryUnlock(); } };
+            var unlockBtn = Action(L10n.T("Unlock"), primary: true);
+            unlockBtn.Padding = new Thickness(24, 7, 24, 7);
+            unlockBtn.Click += (_, _) => TryUnlock();
+            var cancelBtn = Action(L10n.T("Close"));
+            cancelBtn.Click += (_, _) => Close();
+            var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };
+            btnRow.Children.Add(cancelBtn);
+            btnRow.Children.Add(unlockBtn);
+
+            var lockCard = new Border
+            {
+                Background = Card,
+                BorderBrush = Edge,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(HubTheme.Round(16)),
+                Padding = new Thickness(28, 26),
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = new StackPanel
+                {
+                    Spacing = 12,
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                    Children =
+                    {
+                        new Border
+                        {
+                            Width = 48, Height = 48, CornerRadius = new CornerRadius(24),
+                            Background = HubTheme.ActionSurface, BorderBrush = Edge, BorderThickness = new Thickness(1),
+                            HorizontalAlignment = HorizontalAlignment.Center,
+                            Child = Glyph("\uE72E", 20, Look.Accent),
+                        },
+                        new TextBlock { Text = L10n.T("Settings locked"), FontSize = 20, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center },
+                        new TextBlock { Text = L10n.T("Enter your password to open Holm Settings."), FontSize = 13, Foreground = Dim, HorizontalAlignment = HorizontalAlignment.Center },
+                        pwBox,
+                        pwError,
+                        btnRow,
+                    },
+                },
+            };
+
+            var lockClose = new Border
+            {
+                Width = 30, Height = 30, CornerRadius = new CornerRadius(15), Background = Card,
+                HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+                Margin = new Thickness(0, 18, 22, 0), Cursor = new Cursor(StandardCursorType.Hand),
+                Child = Glyph("\uE711", 11),
+            };
+            ToolTip.SetTip(lockClose, L10n.T("Close (Esc)"));
+            lockClose.PointerEntered += (_, _) => lockClose.Background = Edge;
+            lockClose.PointerExited += (_, _) => lockClose.Background = Card;
+            lockClose.PointerPressed += (_, e) => e.Handled = true;
+            lockClose.PointerReleased += (_, _) => Close();
+
+            var lockGrid = new Grid { Background = Brushes.Transparent };
+            lockGrid.Children.Add(lockCard);
+            lockGrid.Children.Add(lockClose);
+            lockGrid.PointerPressed += (_, e) => { if (e.GetCurrentPoint(this).Properties.IsLeftButtonPressed && ReferenceEquals(e.Source, lockGrid)) BeginMoveDrag(e); };
+
+            lockOverlay = new Border
+            {
+                Background = Panel,
+                BorderBrush = Edge,
+                BorderThickness = _surface.BorderThickness,
+                CornerRadius = surfaceCorners,
+                Margin = surfaceMargin,
+                BoxShadow = _surface.BoxShadow,
+                ClipToBounds = true,
+                Child = lockGrid,
+            };
+            layers.Children.Add(lockOverlay);
+            Opened += (_, _) => Dispatcher.UIThread.Post(() => pwBox.Focus(), DispatcherPriority.Background);
+        }
         layers.Children.Add(resizeLayer);
         Content = layers;
         PropertyChanged += (_, change) =>
@@ -373,8 +474,11 @@ sealed partial class SettingsWindow : Window
             if (change.Property == WindowStateProperty)
             {
                 bool maxed = WindowState == WindowState.Maximized;
-                _surface.Margin = _dialog.Margin = resizeLayer.Margin = maxed ? default : surfaceMargin;
-                _surface.CornerRadius = _dialog.CornerRadius = maxed ? default : surfaceCorners;
+                var m = maxed ? default : surfaceMargin;
+                var c = maxed ? default : surfaceCorners;
+                _surface.Margin = _dialog.Margin = resizeLayer.Margin = m;
+                _surface.CornerRadius = _dialog.CornerRadius = c;
+                if (lockOverlay != null) { lockOverlay.Margin = m; lockOverlay.CornerRadius = c; }
                 resizeLayer.IsVisible = !maxed;
                 roundWindow?.Invoke();
                 RefreshWinterEffects();
@@ -385,13 +489,19 @@ sealed partial class SettingsWindow : Window
         InitJellyMotion(platform);
         Navigate(start != null && _titles.ContainsKey(start) ? start : _social.Count > 0 ? _social[0].Key : groups[0].Key, recordHistory: false);
         RefreshApplyState();
-        AddHandler(KeyDownEvent, RevealSecret, RoutingStrategies.Tunnel);
+        AddHandler(KeyDownEvent, (sender, e) => { if (lockOverlay?.IsVisible != true) RevealSecret(sender, e); }, RoutingStrategies.Tunnel);
         AddHandler(PointerPressedEvent, (_, e) =>
         {
+            if (lockOverlay?.IsVisible == true) return;
             if (e.GetCurrentPoint(this).Properties.IsXButton1Pressed) { e.Handled = true; GoBack(); }
         }, RoutingStrategies.Tunnel);
         KeyDown += (_, e) =>
         {
+            if (lockOverlay?.IsVisible == true)
+            {
+                if (e.Key == Key.Escape) { e.Handled = true; Close(); }
+                return;
+            }
             if (e.Key == Key.Left && e.KeyModifiers.HasFlag(KeyModifiers.Alt))
             {
                 e.Handled = true;
@@ -404,6 +514,7 @@ sealed partial class SettingsWindow : Window
         };
         Activated += (_, _) =>
         {
+            if (lockOverlay?.IsVisible == true) { lockPasswordBox?.Focus(); return; }
             if (Page == SecretPage && FocusManager?.GetFocusedElement() == null) _pageHost.Focus();
             if (!HasChanges && !_dialog.IsVisible) Refresh();
             (_shownView as ChatPage)?.Seen();

@@ -2,7 +2,10 @@
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using Avalonia;
 using Avalonia.Controls;
+using Avalonia.Input;
+using Avalonia.Layout;
 using Avalonia.Media;
 using Avalonia.Threading;
 using WinNotch;
@@ -138,6 +141,8 @@ public sealed partial class NotchWindow
         CloseFromInside();
         if (_settingsWindow != null)
         {
+            if (_settingsWindow.WindowState == WindowState.Minimized)
+                _settingsWindow.WindowState = WindowState.Normal;
             _settingsWindow.Navigate(page);
             _settingsWindow.Activate();
             return;
@@ -153,10 +158,14 @@ public sealed partial class NotchWindow
             new[] { new HubPage(StartPage.Key, "\uE8A9", L10n.T("Start page"), L10n.T("Arrange sections and tools."), BuildStartPage),
                 new HubPage("language", "", L10n.T("Language"), L10n.T("The language Holm speaks."), LanguagePage, Top: true),
                 new HubPage("design", "", L10n.T("Design"), L10n.T("Theme and accent colour."), DesignPage),
+                new HubPage("lock", LockGlyph, L10n.T("Settings lock"), L10n.T("Protect Holm Settings with a password"), BuildSettingsLockPage),
                 new HubPage("updates", "\uE896", L10n.T("Updates"), "", UpdatesPage) },
             new[] { new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)),
                 new HubPage("color", EyedropperGlyph, L10n.T("Color picker"), L10n.T("Pick a color from the screen and copy its hex code"), BuildColorPickerPage) },
-            BuildAccountPage);
+            BuildAccountPage,
+            _settings.SettingsLockEnabled && !string.IsNullOrEmpty(_settings.SettingsLockHash)
+                ? pw => SettingsLock.Verify(_settings.SettingsLockHash, pw)
+                : null);
         if ((Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null)) is { } screen)
             _settingsWindow.Height = Math.Min(740, screen.WorkingArea.Height / screen.Scaling - 24);
         _settingsWindow.Closed += (_, _) => { _settingsWindow = null; GifCache.ReleaseDecoded(); UpdateStreamMask(); HandMemoryBackSoon(); };
@@ -270,5 +279,128 @@ public sealed partial class NotchWindow
             };
             menu.Items.Add(item);
         }
+    }
+
+    HubView BuildSettingsLockPage() => new SettingsLockPage(
+        () => _settings.SettingsLockEnabled && !string.IsNullOrEmpty(_settings.SettingsLockHash),
+        pw => SettingsLock.Verify(_settings.SettingsLockHash, pw),
+        newPw =>
+        {
+            _settings.SettingsLockHash = SettingsLock.Hash(newPw);
+            _settings.SettingsLockEnabled = true;
+            _settings.Save();
+        },
+        () =>
+        {
+            _settings.SettingsLockEnabled = false;
+            _settings.SettingsLockHash = null;
+            _settings.Save();
+        });
+
+    sealed class SettingsLockPage : HubView
+    {
+        readonly Func<bool> _isEnabled;
+        readonly Func<string, bool> _verify;
+        readonly Action<string> _setPassword;
+        readonly Action _disable;
+        readonly StackPanel _body = new() { Spacing = 14 };
+
+        public SettingsLockPage(Func<bool> isEnabled, Func<string, bool> verify, Action<string> setPassword, Action disable)
+        {
+            _isEnabled = isEnabled;
+            _verify = verify;
+            _setPassword = setPassword;
+            _disable = disable;
+            Child = HubTheme.Scroller(_body);
+            Refresh();
+        }
+
+        void Refresh(string? notice = null)
+        {
+            _body.Children.Clear();
+            bool enabled = _isEnabled();
+
+            _body.Children.Add(new TextBlock
+            {
+                Text = L10n.T("Require a password each time Holm Settings is opened on this computer (off by default). This locks the Settings window only; it does not encrypt settings.json on disk."),
+                FontSize = 13, Foreground = HubTheme.Dim, TextWrapping = TextWrapping.Wrap,
+            });
+
+            if (!string.IsNullOrEmpty(notice))
+                _body.Children.Add(new TextBlock { Text = notice, FontSize = 13, Foreground = HubTheme.Green, TextWrapping = TextWrapping.Wrap });
+
+            if (!enabled)
+            {
+                var stack = new StackPanel { Spacing = 10 };
+                stack.Children.Add(new TextBlock { Text = L10n.T("Status: Off"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Dim });
+                var pw1 = HubTheme.Field(L10n.T("New password")); pw1.PasswordChar = '•';
+                var pw2 = HubTheme.Field(L10n.T("Confirm password")); pw2.PasswordChar = '•';
+                var err = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, IsVisible = false, TextWrapping = TextWrapping.Wrap };
+                void Enable()
+                {
+                    string a = pw1.Text ?? "", b = pw2.Text ?? "";
+                    if (a.Length < 4) { err.Text = L10n.T("Use at least 4 characters."); err.IsVisible = true; return; }
+                    if (a != b) { err.Text = L10n.T("Passwords do not match."); err.IsVisible = true; return; }
+                    _setPassword(a);
+                    Refresh(L10n.T("Settings lock enabled. It will ask for your password next time you open Settings."));
+                }
+                pw2.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Enable(); } };
+                var enableBtn = HubTheme.Action(L10n.T("Enable password lock"), primary: true);
+                enableBtn.HorizontalAlignment = HorizontalAlignment.Left;
+                enableBtn.Click += (_, _) => Enable();
+                stack.Children.Add(pw1);
+                stack.Children.Add(pw2);
+                stack.Children.Add(err);
+                stack.Children.Add(enableBtn);
+                _body.Children.Add(CardBox(stack));
+            }
+            else
+            {
+                var changeStack = new StackPanel { Spacing = 10 };
+                changeStack.Children.Add(new TextBlock { Text = L10n.T("Status: Locked with password"), FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Green });
+                var curPw = HubTheme.Field(L10n.T("Current password")); curPw.PasswordChar = '•';
+                var newPw1 = HubTheme.Field(L10n.T("New password")); newPw1.PasswordChar = '•';
+                var newPw2 = HubTheme.Field(L10n.T("Confirm new password")); newPw2.PasswordChar = '•';
+                var err = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, IsVisible = false, TextWrapping = TextWrapping.Wrap };
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+                void Change()
+                {
+                    if (!_verify(curPw.Text ?? "")) { err.Text = L10n.T("Current password is incorrect."); err.IsVisible = true; return; }
+                    string a = newPw1.Text ?? "", b = newPw2.Text ?? "";
+                    if (a.Length < 4) { err.Text = L10n.T("Use at least 4 characters."); err.IsVisible = true; return; }
+                    if (a != b) { err.Text = L10n.T("New passwords do not match."); err.IsVisible = true; return; }
+                    _setPassword(a);
+                    Refresh(L10n.T("Password updated."));
+                }
+                newPw2.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; Change(); } };
+                var updateBtn = HubTheme.Action(L10n.T("Change password"), primary: true);
+                updateBtn.Click += (_, _) => Change();
+                var disableBtn = HubTheme.Action(L10n.T("Disable lock"), primary: false);
+                disableBtn.Click += (_, _) =>
+                {
+                    if (!_verify(curPw.Text ?? "")) { err.Text = L10n.T("Enter your current password to disable the lock."); err.IsVisible = true; return; }
+                    _disable();
+                    Refresh(L10n.T("Settings lock disabled."));
+                };
+                btns.Children.Add(updateBtn);
+                btns.Children.Add(disableBtn);
+                changeStack.Children.Add(curPw);
+                changeStack.Children.Add(newPw1);
+                changeStack.Children.Add(newPw2);
+                changeStack.Children.Add(err);
+                changeStack.Children.Add(btns);
+                _body.Children.Add(CardBox(changeStack));
+            }
+        }
+
+        static Border CardBox(Control child) => new()
+        {
+            Background = HubTheme.Card,
+            BorderBrush = HubTheme.Edge,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(HubTheme.Round(12)),
+            Padding = new Thickness(14),
+            Child = child,
+        };
     }
 }

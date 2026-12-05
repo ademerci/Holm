@@ -277,6 +277,11 @@ internal sealed class AppSettings
     /// <summary>The sign-in card on the profile page was closed with its cross: only a small "Sign in" row is left.</summary>
     public bool AccountHidden { get; set; }
 
+    /// <summary>Optional per-device password lock for opening Holm Settings (off by default, never synced).</summary>
+    public bool SettingsLockEnabled { get; set; }
+    /// <summary>PBKDF2-SHA256 hash of the local Settings password (<see cref="SettingsLock"/>); never synced.</summary>
+    public string? SettingsLockHash { get; set; }
+
     static string FilePath => Path.Combine(Diag.Folder, "settings.json");
     static readonly object SaveGate = new();
 
