@@ -510,20 +510,12 @@ public sealed partial class NotchWindow
         return AvatarColor(name);
     }
 
-    const int MaxAvatarSide = 512;
-
     IBrush? PictureOf(string? base64)
     {
         if (base64 == null) return null;
         if (_pictures.TryGetValue(base64, out var cached)) return cached;
-        IBrush? brush = null;
-        try
-        {
-            byte[] bytes = Convert.FromBase64String(base64);
-            if (SafeBitmap.SafeBitmapDecode(bytes, MaxAvatarSide, (long)MaxAvatarSide * MaxAvatarSide) is { } bmp)
-                brush = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
-        }
-        catch (Exception ex) when (ex is FormatException or ArgumentException or OutOfMemoryException) { }
+        var picture = ImageSecurity.Avatar(base64);
+        IBrush? brush = picture == null ? null : new ImageBrush(picture) { Stretch = Stretch.UniformToFill };
         return _pictures[base64] = brush;
     }
 

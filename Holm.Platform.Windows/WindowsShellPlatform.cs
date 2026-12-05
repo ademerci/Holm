@@ -10,8 +10,6 @@ namespace Holm.Platform.Windows;
 /// <summary>Downloads through the known folder, Explorer for opening and showing (as the WPF app's Shell).</summary>
 public sealed class WindowsShellPlatform : IShellPlatform
 {
-    static string ExplorerExe => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-
     public string DownloadsFolder() => Native.DownloadsFolder();
 
     public void Open(string path)
@@ -26,7 +24,7 @@ public sealed class WindowsShellPlatform : IShellPlatform
         try
         {
             AllowSetForegroundWindow(-1);
-            Process.Start(new ProcessStartInfo(ExplorerExe, @"shell:AppsFolder\" + appId) { UseShellExecute = true })?.Dispose();
+            Process.Start(new ProcessStartInfo(ExplorerPath, @"shell:AppsFolder\" + appId) { UseShellExecute = true })?.Dispose();
             return true;
         }
         catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or InvalidOperationException) { return false; }
@@ -36,7 +34,15 @@ public sealed class WindowsShellPlatform : IShellPlatform
     {
         AllowSetForegroundWindow(-1);
         // Explorer wants exactly /select,"path" (quotes around the path only).
-        Process.Start(new ProcessStartInfo(ExplorerExe, $"/select,\"{path}\""))?.Dispose();
+        Process.Start(new ProcessStartInfo(ExplorerPath, $"/select,\"{path}\""))?.Dispose();
+    }
+
+    static string ExplorerPath => ResolveExplorer(Environment.GetFolderPath(Environment.SpecialFolder.Windows));
+
+    internal static string ResolveExplorer(string windowsFolder)
+    {
+        if (string.IsNullOrWhiteSpace(windowsFolder)) throw new InvalidOperationException("The Windows folder is unavailable.");
+        return Path.Combine(windowsFolder, "explorer.exe");
     }
 
     public string SystemDrive() => Path.GetPathRoot(Environment.SystemDirectory) ?? @"C:\";
