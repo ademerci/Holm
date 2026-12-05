@@ -46,6 +46,10 @@ public sealed partial class NotchWindow
         _friends.OwnGroupChatSynced += OnOwnGroupChatSynced;
         _friends.OwnGroupReactionSynced += OnOwnGroupReactionSynced;
         _friends.OwnGroupLeaveSynced += OnOwnGroupLeaveSynced;
+        _friends.ChatEditReceived += (friend, id, text) => _chats.Edit(friend.Key, id, text, byMe: false);
+        _friends.OwnChatEditSynced += (friend, id, text) => _chats.Edit(friend.Key, id, text, byMe: true);
+        _friends.GroupChatEditReceived += OnGroupChatEditReceived;
+        _friends.OwnGroupChatEditSynced += OnOwnGroupChatEditSynced;
         _friends.RemovedUs += friend => _chats.Forget(friend.Key);
 
         _friends.InviteAccepted += card =>
@@ -110,6 +114,7 @@ public sealed partial class NotchWindow
         SendFiles = SendChatFiles,
         SendGif = SendGif,
         React = ReactTo,
+        Edit = EditChat,
         Wave = WaveAt,
         Stream = StreamTo,
         QuickReactions = () => ChatReaction.Quick(_settings.QuickReactions),
@@ -124,6 +129,7 @@ public sealed partial class NotchWindow
         SendGroupGif = SendGroupGif,
         RetryGroup = RetryGroupChat,
         ReactGroup = ReactToGroup,
+        EditGroup = EditGroupChat,
         AddGroupMember = AddGroupMemberAsync,
         LeaveGroup = LeaveGroupAsync,
         Animate = () => _settings.Animations,
@@ -700,5 +706,70 @@ public sealed partial class NotchWindow
                 await Task.Delay(TimeSpan.FromSeconds(5));
             }
         }
+    }
+
+    // ───────────── message edits ─────────────
+
+    void EditChat(Friend friend, FriendMessage message, string newText)
+    {
+        if (ChatText.Clean(newText) is not { } clean) return;
+        if (!_chats.Edit(friend.Key, message.Id, clean, byMe: true)) return;
+        _ = DeliverChatEditAsync(friend, message.Id, clean);
+    }
+
+    async Task DeliverChatEditAsync(Friend friend, string messageId, string newText)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await _friends.SendChatEditAsync(friend, messageId, newText, cts.Token);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException)
+            {
+                Diag.Log("Chat edit not sent: " + ex.Message);
+                await Task.Delay(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    void EditGroupChat(ChatGroup group, FriendMessage message, string newText)
+    {
+        if (ChatText.Clean(newText) is not { } clean) return;
+        if (!_chats.Edit(ChatStore.GroupKey(group.Id), message.Id, clean, byMe: true)) return;
+        _ = DeliverGroupChatEditAsync(group, message.Id, clean);
+    }
+
+    async Task DeliverGroupChatEditAsync(ChatGroup group, string messageId, string newText)
+    {
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            try
+            {
+                var current = _chats.GetGroup(group.Id) ?? group;
+                using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                await _friends.SendGroupChatEditAsync(current, messageId, newText, cts.Token);
+                return;
+            }
+            catch (Exception ex) when (ex is IOException or OperationCanceledException)
+            {
+                Diag.Log("Group chat edit not sent: " + ex.Message);
+                await Task.Delay(TimeSpan.FromSeconds(5));
+            }
+        }
+    }
+
+    void OnGroupChatEditReceived(string groupId, string senderKey, string messageId, string newText)
+    {
+        if (_chats.GetGroup(groupId) is not { } group || !group.Has(senderKey)) return;
+        _chats.Edit(ChatStore.GroupKey(groupId), messageId, newText, byMe: false, authorKey: senderKey);
+    }
+
+    void OnOwnGroupChatEditSynced(string groupId, string messageId, string newText)
+    {
+        if (_chats.GetGroup(groupId) == null) return;
+        _chats.Edit(ChatStore.GroupKey(groupId), messageId, newText, byMe: true);
     }
 }

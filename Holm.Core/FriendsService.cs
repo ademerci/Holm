@@ -729,10 +729,11 @@ internal sealed partial class FriendsService
     public async Task SendChatAsync(Friend to, string id, string text, long sent, CancellationToken ct, string? gif = null)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         var note = new FriendNote(FriendNoteKind.Chat, me.Name, sent, Text: gif ?? text, MessageId: id, Gif: gif);
         await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
         if (to.Key != me.PublicKey)
-            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Chat, DeviceName(), sent, Code: to.Key, Text: gif ?? text, MessageId: id, Gif: gif, Device: DeviceId));
+            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Chat, DeviceName(), sent, Code: to.Key, Text: gif ?? text, MessageId: id, Gif: gif, Device: deviceId));
     }
 
     /// <summary>Reacts to a chat message with an emoji, or takes the reaction away (null).</summary>
@@ -740,11 +741,12 @@ internal sealed partial class FriendsService
     public async Task SendReactionAsync(Friend to, string messageId, string? emoji, CancellationToken ct)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var note = new FriendNote(FriendNoteKind.Reaction, me.Name, sent, Text: emoji, MessageId: messageId);
         await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
         if (to.Key != me.PublicKey)
-            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Reaction, DeviceName(), sent, Code: to.Key, Text: emoji, MessageId: messageId, Device: DeviceId));
+            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.Reaction, DeviceName(), sent, Code: to.Key, Text: emoji, MessageId: messageId, Device: deviceId));
     }
 
     /// <summary>Asks one friend whether their Holm runs (if not asked a minute ago); <see cref="FriendOnline"/> follows if so.</summary>

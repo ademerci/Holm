@@ -546,4 +546,102 @@ public class ChatTests
             new FriendNote(FriendNoteKind.GroupLeave, "Laptop", now, GroupId: group.Id, Device: otherDevice)));
         Assert.Equal(group.Id, ownLeave);
     }
+
+    [Fact]
+    public void Chat_edit_checks_authorship_ignores_gifs_and_persists_edited_flag()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "holm-chat-edit-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            var store = new ChatStore(path);
+            string groupKey = ChatStore.GroupKey(ChatGroup.NewId());
+
+            store.Add("friendA", new FriendMessage { Id = "m1", Mine = true, Text = "helo", Sent = 10, State = ChatState.Sent }, unread: false);
+            store.Add("friendA", new FriendMessage { Id = "m2", Mine = false, Text = "hi there", Sent = 11, State = ChatState.Received }, unread: true);
+            store.Add("friendA", new FriendMessage { Id = "g1", Mine = true, Text = "https://media.giphy.com/media/abc/giphy.gif", Gif = "https://media.giphy.com/media/abc/giphy.gif", Sent = 12, State = ChatState.Sent }, unread: false);
+
+            // Friend cannot edit our message, and we cannot edit the friend's message.
+            Assert.False(store.Edit("friendA", "m1", "spoofed", byMe: false));
+            Assert.False(store.Edit("friendA", "m2", "spoofed", byMe: true));
+            // GIFs cannot be edited; identical text is a no-op.
+            Assert.False(store.Edit("friendA", "g1", "not a gif", byMe: true));
+            Assert.False(store.Edit("friendA", "m1", "helo", byMe: true));
+            Assert.False(store.Find("friendA", "m1")!.Edited);
+
+            // Valid 1:1 edits succeed for each author.
+            Assert.True(store.Edit("friendA", "m1", "hello", byMe: true));
+            Assert.True(store.Edit("friendA", "m2", "hi everyone", byMe: false));
+            Assert.Equal("hello", store.Find("friendA", "m1")!.Text);
+            Assert.True(store.Find("friendA", "m1")!.Edited);
+            Assert.Equal("hi everyone", store.Find("friendA", "m2")!.Text);
+            Assert.True(store.Find("friendA", "m2")!.Edited);
+
+            // Group message edits require exact SenderKey match when not mine.
+            store.Add(groupKey, new FriendMessage { Id = "gm1", Mine = false, Text = "orig", Sent = 20, SenderKey = "aliceKey" }, unread: true);
+            store.Add(groupKey, new FriendMessage { Id = "gm2", Mine = true, Text = "mine", Sent = 21, SenderKey = "meKey" }, unread: false);
+            Assert.False(store.Edit(groupKey, "gm1", "tampered", byMe: false, authorKey: "bobKey"));
+            Assert.False(store.Edit(groupKey, "gm1", "tampered", byMe: false, authorKey: null));
+            Assert.False(store.Edit(groupKey, "gm2", "tampered", byMe: false, authorKey: "aliceKey"));
+            Assert.True(store.Edit(groupKey, "gm1", "fixed", byMe: false, authorKey: "aliceKey"));
+            Assert.True(store.Edit(groupKey, "gm2", "my fix", byMe: true));
+
+            var reloaded = new ChatStore(path);
+            Assert.Equal("hello", reloaded.Find("friendA", "m1")!.Text);
+            Assert.True(reloaded.Find("friendA", "m1")!.Edited);
+            Assert.Equal("fixed", reloaded.Find(groupKey, "gm1")!.Text);
+            Assert.True(reloaded.Find(groupKey, "gm1")!.Edited);
+            Assert.Equal("my fix", reloaded.Find(groupKey, "gm2")!.Text);
+            Assert.True(reloaded.Find(groupKey, "gm2")!.Edited);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public void Chat_edit_and_group_edit_notes_round_trip_and_sync_across_own_PCs()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+        using var alice = FriendIdentity.Create("Alice", null);
+        var settings = new AppSettings { Beam = false };
+        settings.Friends.Add(alice.AsFriend());
+        var svc = new FriendsService(settings, a => { a(); return Task.CompletedTask; });
+        var me = svc.EnsureMe();
+
+        (string Key, string Id, string Text)? friendEdit = null;
+        (string Key, string Id, string Text)? ownEdit = null;
+        (string GroupId, string SenderKey, string Id, string Text)? groupEdit = null;
+        (string GroupId, string Id, string Text)? ownGroupEdit = null;
+
+        svc.ChatEditReceived += (f, id, text) => friendEdit = (f.Key, id, text);
+        svc.OwnChatEditSynced += (f, id, text) => ownEdit = (f.Key, id, text);
+        svc.GroupChatEditReceived += (g, s, id, text) => groupEdit = (g, s, id, text);
+        svc.OwnGroupChatEditSynced += (g, id, text) => ownGroupEdit = (g, id, text);
+
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string msgId = Id(), gMsgId = Id(), groupId = ChatGroup.NewId(), otherDevice = OwnDevice.NewId();
+
+        // Invalid ids or empty text are left unopened.
+        Assert.Null(FriendNotes.Open(me, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.ChatEdit, "Alice", now, Text: "ok", MessageId: "bad")), out _));
+        Assert.Null(FriendNotes.Open(me, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChatEdit, "Alice", now, Text: "  ", MessageId: gMsgId, GroupId: groupId)), out _));
+
+        // 1:1 edit from Alice + own-PC echo.
+        svc.HandleNoteForTest("e1", 0, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.ChatEdit, "Alice", now, Text: "corrected", MessageId: msgId)));
+        Assert.Equal((alice.PublicKey, msgId, "corrected"), friendEdit);
+
+        svc.HandleNoteForTest("e2", 0, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.ChatEdit, "Laptop", now, Code: alice.PublicKey, Text: "my correction", MessageId: msgId, Device: otherDevice)));
+        Assert.Equal((alice.PublicKey, msgId, "my correction"), ownEdit);
+
+        // Group edit from Alice + own-PC echo.
+        svc.HandleNoteForTest("e3", 0, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChatEdit, "Alice", now, Text: "group fix", MessageId: gMsgId, GroupId: groupId)));
+        Assert.Equal((groupId, alice.PublicKey, gMsgId, "group fix"), groupEdit);
+
+        svc.HandleNoteForTest("e4", 0, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChatEdit, "Laptop", now, Text: "my group fix", MessageId: gMsgId, GroupId: groupId, Device: otherDevice)));
+        Assert.Equal((groupId, gMsgId, "my group fix"), ownGroupEdit);
+    }
 }

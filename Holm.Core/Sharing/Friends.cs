@@ -320,6 +320,10 @@ public enum FriendNoteKind
     GroupReaction,
     /// <summary>A member left a group chat.</summary>
     GroupLeave,
+    /// <summary>An edit to a previously sent 1:1 chat message.</summary>
+    ChatEdit,
+    /// <summary>An edit to a previously sent group chat message.</summary>
+    GroupChatEdit,
 }
 
 public static class FriendNotes
@@ -408,6 +412,8 @@ public static class FriendNotes
                 FriendNoteKind.GroupChat => "group-chat",
                 FriendNoteKind.GroupReaction => "group-react",
                 FriendNoteKind.GroupLeave => "group-leave",
+                FriendNoteKind.ChatEdit => "chat-edit",
+                FriendNoteKind.GroupChatEdit => "group-chat-edit",
                 _ => throw new ArgumentOutOfRangeException(nameof(note)),
             },
             F = note.From,
@@ -532,6 +538,10 @@ public static class FriendNotes
                                       MessageId: dto.I, GroupId: dto.E),
                 "group-leave" when ChatGroup.IsId(dto.E)
                     => new FriendNote(FriendNoteKind.GroupLeave, from, dto.T, GroupId: dto.E),
+                "chat-edit" when ChatText.Clean(ChatText.FromNote(dto.M)) is { } editedText && Guid.TryParseExact(dto.I, "N", out _)
+                    => new FriendNote(FriendNoteKind.ChatEdit, from, dto.T, Code: dto.C is { Length: <= 200 } ? dto.C : null, Text: editedText, MessageId: dto.I),
+                "group-chat-edit" when ChatGroup.IsId(dto.E) && Guid.TryParseExact(dto.I, "N", out _) && ChatText.Clean(ChatText.FromNote(dto.M)) is { } editedGroupText
+                    => new FriendNote(FriendNoteKind.GroupChatEdit, from, dto.T, Text: editedGroupText, MessageId: dto.I, GroupId: dto.E),
                 _ => null, // a kind from a newer or retired Holm: left unopened, as older ones leave "wave"
             };
             if (note != null)

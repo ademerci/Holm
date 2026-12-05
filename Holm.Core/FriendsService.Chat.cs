@@ -47,6 +47,18 @@ internal sealed partial class FriendsService
     /// <summary>Another PC of this account left a group chat (UI thread).</summary>
     public event Action<string>? OwnGroupLeaveSynced;
 
+    /// <summary>A friend edited one of their 1:1 chat messages (UI thread).</summary>
+    public event Action<Friend, string, string>? ChatEditReceived;
+
+    /// <summary>Another PC of this account edited one of our 1:1 chat messages (UI thread).</summary>
+    public event Action<Friend, string, string>? OwnChatEditSynced;
+
+    /// <summary>A group member edited one of their group chat messages: groupId, senderKey, messageId, newText (UI thread).</summary>
+    public event Action<string, string, string, string>? GroupChatEditReceived;
+
+    /// <summary>Another PC of this account edited one of our group chat messages: groupId, messageId, newText (UI thread).</summary>
+    public event Action<string, string, string>? OwnGroupChatEditSynced;
+
     /// <summary>Our public key, once a friend identity exists.</summary>
     public string? MyPublicKey => Me?.PublicKey;
 
@@ -67,13 +79,14 @@ internal sealed partial class FriendsService
     public async Task SendGroupInviteAsync(ChatGroup group, CancellationToken ct)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var targets = GroupTargets(group, me);
         foreach (string part in GroupInvite.Parts(group))
         {
             var note = new FriendNote(FriendNoteKind.GroupInvite, me.Name, sent, Text: part, GroupId: group.Id);
             await PostToGroupMembersAsync(me, targets, note, ct).ConfigureAwait(false);
-            var echo = new FriendNote(FriendNoteKind.GroupInvite, DeviceName(), sent, Text: part, GroupId: group.Id, Device: DeviceId);
+            var echo = new FriendNote(FriendNoteKind.GroupInvite, DeviceName(), sent, Text: part, GroupId: group.Id, Device: deviceId);
             _ = EchoOwnAsync(me, echo);
         }
     }
@@ -82,10 +95,11 @@ internal sealed partial class FriendsService
     public async Task SendGroupChatAsync(ChatGroup group, string messageId, string text, long sent, string? gif, CancellationToken ct)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         var note = new FriendNote(FriendNoteKind.GroupChat, me.Name, sent, Text: gif ?? text, MessageId: messageId, Gif: gif, GroupId: group.Id);
         var targets = GroupTargets(group, me);
         await PostToGroupMembersAsync(me, targets, note, ct).ConfigureAwait(false);
-        var echo = new FriendNote(FriendNoteKind.GroupChat, DeviceName(), sent, Text: gif ?? text, MessageId: messageId, Gif: gif, GroupId: group.Id, Device: DeviceId);
+        var echo = new FriendNote(FriendNoteKind.GroupChat, DeviceName(), sent, Text: gif ?? text, MessageId: messageId, Gif: gif, GroupId: group.Id, Device: deviceId);
         _ = EchoOwnAsync(me, echo);
     }
 
@@ -93,11 +107,12 @@ internal sealed partial class FriendsService
     public async Task SendGroupReactionAsync(ChatGroup group, string messageId, string? emoji, CancellationToken ct)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var note = new FriendNote(FriendNoteKind.GroupReaction, me.Name, sent, Text: emoji, MessageId: messageId, GroupId: group.Id);
         var targets = GroupTargets(group, me);
         await PostToGroupMembersAsync(me, targets, note, ct).ConfigureAwait(false);
-        var echo = new FriendNote(FriendNoteKind.GroupReaction, DeviceName(), sent, Text: emoji, MessageId: messageId, GroupId: group.Id, Device: DeviceId);
+        var echo = new FriendNote(FriendNoteKind.GroupReaction, DeviceName(), sent, Text: emoji, MessageId: messageId, GroupId: group.Id, Device: deviceId);
         _ = EchoOwnAsync(me, echo);
     }
 
@@ -105,13 +120,39 @@ internal sealed partial class FriendsService
     public async Task SendGroupLeaveAsync(ChatGroup group, CancellationToken ct)
     {
         var me = EnsureMe();
+        string deviceId = DeviceId;
         long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var note = new FriendNote(FriendNoteKind.GroupLeave, me.Name, sent, GroupId: group.Id);
         var targets = GroupTargets(group, me);
         if (targets.Count > 0)
             try { await PostToGroupMembersAsync(me, targets, note, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is IOException or OperationCanceledException) { Diag.Log("Group leave delivery failed: " + ex.Message); }
-        var echo = new FriendNote(FriendNoteKind.GroupLeave, DeviceName(), sent, GroupId: group.Id, Device: DeviceId);
+        var echo = new FriendNote(FriendNoteKind.GroupLeave, DeviceName(), sent, GroupId: group.Id, Device: deviceId);
+        _ = EchoOwnAsync(me, echo);
+    }
+
+    /// <summary>Sends an edit for a previously sent 1:1 chat message and echoes it to own PCs.</summary>
+    public async Task SendChatEditAsync(Friend to, string messageId, string newText, CancellationToken ct)
+    {
+        var me = EnsureMe();
+        string deviceId = DeviceId;
+        long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var note = new FriendNote(FriendNoteKind.ChatEdit, me.Name, sent, Text: newText, MessageId: messageId);
+        await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
+        if (to.Key != me.PublicKey)
+            _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.ChatEdit, DeviceName(), sent, Code: to.Key, Text: newText, MessageId: messageId, Device: deviceId));
+    }
+
+    /// <summary>Sends an edit for a previously sent group chat message to every member and echoes it to own PCs.</summary>
+    public async Task SendGroupChatEditAsync(ChatGroup group, string messageId, string newText, CancellationToken ct)
+    {
+        var me = EnsureMe();
+        string deviceId = DeviceId;
+        long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        var note = new FriendNote(FriendNoteKind.GroupChatEdit, me.Name, sent, Text: newText, MessageId: messageId, GroupId: group.Id);
+        var targets = GroupTargets(group, me);
+        await PostToGroupMembersAsync(me, targets, note, ct).ConfigureAwait(false);
+        var echo = new FriendNote(FriendNoteKind.GroupChatEdit, DeviceName(), sent, Text: newText, MessageId: messageId, GroupId: group.Id, Device: deviceId);
         _ = EchoOwnAsync(me, echo);
     }
 
@@ -180,6 +221,14 @@ internal sealed partial class FriendsService
                 if (friend != null && age <= FreshSeconds) SawOnline(friend);
                 GroupLeaveReceived?.Invoke(lGrpId, sender, friend?.Name ?? note.From);
                 break;
+            case FriendNoteKind.ChatEdit when friend != null && note.MessageId is { } editId && note.Text is { } editedBody:
+                if (age <= FreshSeconds) SawOnline(friend);
+                ChatEditReceived?.Invoke(friend, editId, editedBody);
+                break;
+            case FriendNoteKind.GroupChatEdit when note.GroupId is { } egId && note.MessageId is { } egMsgId && note.Text is { } egText:
+                if (friend != null && age <= FreshSeconds) SawOnline(friend);
+                GroupChatEditReceived?.Invoke(egId, sender, egMsgId, egText);
+                break;
         }
     }
 
@@ -195,6 +244,10 @@ internal sealed partial class FriendsService
                                               && note.MessageId is { } reactId:
                 OwnReactionSynced?.Invoke(reactFriend, reactId, note.Text);
                 break;
+            case FriendNoteKind.ChatEdit when note.Code is { } editPeerKey && Find(editPeerKey) is { } editFriend
+                                              && note.MessageId is { } editMsgId && note.Text is { } editText:
+                OwnChatEditSynced?.Invoke(editFriend, editMsgId, editText);
+                break;
             case FriendNoteKind.GroupInvite when note.GroupId is { } invGrpId
                                                  && GroupInvite.ParsePart(note.Text) is { } ownPart
                                                  && ownPart.Id == invGrpId:
@@ -206,6 +259,9 @@ internal sealed partial class FriendsService
                 break;
             case FriendNoteKind.GroupReaction when note.GroupId is { } rgId && note.MessageId is { } rgMsgId:
                 OwnGroupReactionSynced?.Invoke(rgId, rgMsgId, note.Text);
+                break;
+            case FriendNoteKind.GroupChatEdit when note.GroupId is { } egId && note.MessageId is { } egMsgId && note.Text is { } egText:
+                OwnGroupChatEditSynced?.Invoke(egId, egMsgId, egText);
                 break;
             case FriendNoteKind.GroupLeave when note.GroupId is { } lgId:
                 OwnGroupLeaveSynced?.Invoke(lgId);

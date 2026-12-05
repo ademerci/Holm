@@ -196,6 +196,8 @@ public sealed class FriendMessage
     public string? SenderName { get; set; }
     /// <summary>In a group chat: each member's reaction, by their public key (ours too).</summary>
     public Dictionary<string, string>? GroupReactions { get; set; }
+    /// <summary>The text was changed after it was sent.</summary>
+    public bool Edited { get; set; }
 }
 
 /// <summary>
@@ -410,6 +412,24 @@ public sealed class ChatStore
         if (message.GroupReactions is { Count: 0 }) message.GroupReactions = null;
         if (mine && message.MyReaction != clean) { message.MyReaction = clean; changed = true; }
         if (!changed) return false;
+        Save();
+        Changed?.Invoke(key);
+        return true;
+    }
+
+    /// <summary>
+    /// A new text for a message that was sent already, marked edited. Only its author may: <paramref name="byMe"/> for
+    /// our own (from this PC or another of ours), else <paramref name="authorKey"/> must be who wrote it (the friend in
+    /// a 1:1 chat, where any of theirs counts; the member in a group). A GIF stays a GIF. False if nothing changed.
+    /// </summary>
+    public bool Edit(string key, string id, string newText, bool byMe, string? authorKey = null)
+    {
+        if (ChatText.Clean(newText) is not { } clean || Find(key, id) is not { } message || message.Gif != null) return false;
+        if (message.Mine != byMe) return false;
+        if (!byMe && IsGroupKey(key) && (string.IsNullOrEmpty(authorKey) || message.SenderKey != authorKey)) return false;
+        if (message.Text == clean) return false;
+        message.Text = clean;
+        message.Edited = true;
         Save();
         Changed?.Invoke(key);
         return true;

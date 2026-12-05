@@ -2,6 +2,7 @@
 using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
+using System.Text;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -47,8 +48,11 @@ internal sealed class ChatPage : HubView
     readonly TextBox _input = null!, _search = null!;
     readonly TextBlock _counter = null!;
     readonly Border _send = null!, _attach = null!;
+    readonly Border _editBar = null!;
+    readonly TextBlock _editPreview = new() { FontSize = 11.5, Foreground = HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis };
     Friend? _friend;
     ChatGroup? _group;
+    FriendMessage? _editing;
     string? _justReacted;
     readonly Dictionary<string, (string Look, Control View)> _bubbles = new();
     int _shown = ShownAtFirst;
@@ -156,6 +160,12 @@ internal sealed class ChatPage : HubView
         _input.AcceptsReturn = false;
         _input.KeyDown += (_, e) =>
         {
+            if (e.Key == Key.Escape && _editing != null)
+            {
+                e.Handled = true;
+                CancelEdit();
+                return;
+            }
             // Enter sends, Shift+Enter starts a new line.
             if (e.Key != Key.Enter) return;
             e.Handled = true;
@@ -186,8 +196,28 @@ internal sealed class ChatPage : HubView
             Background = Composer, BorderBrush = ComposerEdge, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(21),
             MinHeight = 42, Margin = new Thickness(14, 6, 14, 14), Child = box,
         };
-        Grid.SetRow(composer, 2);
-        conversation.Children.Add(composer);
+        var editRow = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*,Auto") };
+        editRow.Children.Add(HubTheme.Glyph("\uEDC6", 12, HubTheme.Accent));
+        var editStack = new StackPanel { Margin = new Thickness(8, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
+        editStack.Children.Add(new TextBlock { Text = L10n.T("Editing message"), FontSize = 11.5, FontWeight = FontWeight.SemiBold, Foreground = HubTheme.Accent });
+        editStack.Children.Add(_editPreview);
+        Grid.SetColumn(editStack, 1);
+        editRow.Children.Add(editStack);
+        var cancelEdit = RoundButton(HubTheme.Glyph("\uE711", 10, HubTheme.Dim), L10n.T("Cancel edit (Esc)"), 24, Brushes.Transparent, HubTheme.Hover);
+        cancelEdit.PointerReleased += (_, e) => { e.Handled = true; CancelEdit(); };
+        Grid.SetColumn(cancelEdit, 2);
+        editRow.Children.Add(cancelEdit);
+        _editBar = new Border
+        {
+            Background = HubTheme.Card, BorderBrush = HubTheme.Line, BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(HubTheme.Round(12)), Padding = new Thickness(12, 6),
+            Margin = new Thickness(14, 4, 14, 0), IsVisible = false, Child = editRow,
+        };
+        var composerHost = new StackPanel();
+        composerHost.Children.Add(_editBar);
+        composerHost.Children.Add(composer);
+        Grid.SetRow(composerHost, 2);
+        conversation.Children.Add(composerHost);
         Grid.SetColumn(conversation, 2);
         layout.Children.Add(conversation);
 
@@ -278,6 +308,7 @@ internal sealed class ChatPage : HubView
         }
         else if (_friend != null || _group != null || Child == null)
         {
+            CancelEdit();
             _friend = null;
             _group = null;
             _header.Child = null;
@@ -340,6 +371,7 @@ internal sealed class ChatPage : HubView
     {
         if (_friend?.Key != friend.Key || _group != null)
         {
+            CancelEdit();
             _bubbles.Clear();
             _shown = ShownAtFirst;
         }
@@ -357,6 +389,7 @@ internal sealed class ChatPage : HubView
     {
         if (_group?.Id != group.Id || _friend != null)
         {
+            CancelEdit();
             _bubbles.Clear();
             _shown = ShownAtFirst;
         }
@@ -370,9 +403,38 @@ internal sealed class ChatPage : HubView
         _input.Focus();
     }
 
+    void BeginEdit(FriendMessage message)
+    {
+        if (!message.Mine || message.Gif != null || message.State != ChatState.Sent) return;
+        _editing = message;
+        _editPreview.Text = message.Text.Replace('\n', ' ');
+        _editBar.IsVisible = true;
+        _input.Text = message.Text;
+        _input.CaretIndex = _input.Text.Length;
+        RefreshComposer();
+        _input.Focus();
+    }
+
+    void CancelEdit()
+    {
+        if (_editing == null) return;
+        _editing = null;
+        _editBar.IsVisible = false;
+        _input.Text = "";
+        RefreshComposer();
+    }
+
     void SendInput()
     {
         if ((_input.Text ?? "").Trim().Length == 0) return;
+        if (_editing is { } editing)
+        {
+            if (ChatText.Clean(_input.Text) is not { } clean) return;
+            if (_group != null) _social.EditGroup(_group, editing, clean);
+            else if (_friend != null) _social.Edit(_friend, editing, clean);
+            CancelEdit();
+            return;
+        }
         if (_group != null)
         {
             _social.SendGroup(_group, _input.Text!);
@@ -389,6 +451,15 @@ internal sealed class ChatPage : HubView
     {
         string text = _input.Text ?? "";
         bool any = text.Trim().Length > 0;
+        if (_editing != null)
+        {
+            bool fits = any && Encoding.UTF8.GetByteCount(text.Trim()) <= ChatText.MaxBytes;
+            _send.Opacity = fits ? 1 : 0.35;
+            _counter.Foreground = fits ? HubTheme.Faint : HubTheme.Red;
+            _counter.Text = any && !fits ? L10n.T("Too long") : "";
+            return;
+        }
+        _counter.Foreground = HubTheme.Faint;
         _send.Opacity = any ? 1 : 0.35;
         int parts = any ? ChatText.Split(text).Count : 0;
         _counter.Text = parts > 1 ? L10n.Format("{0} messages", parts) : "";
@@ -848,7 +919,7 @@ internal sealed class ChatPage : HubView
         string grpReacts = message.GroupReactions is { Count: > 0 } gr
             ? string.Join(",", gr.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => p.Key + "=" + p.Value))
             : "";
-        return string.Join("\u001F", message.State, message.MyReaction, message.TheirReaction, grpReacts, message.Gif, message.Text, message.Sent, message.SenderName, joinsPrevious, joinsNext, lastOfMine);
+        return string.Join("\u001F", message.State, message.MyReaction, message.TheirReaction, grpReacts, message.Gif, message.Text, message.Edited, message.Sent, message.SenderName, joinsPrevious, joinsNext, lastOfMine);
     }
 
     static bool Together(FriendMessage? a, FriendMessage? b)
@@ -1032,19 +1103,34 @@ internal sealed class ChatPage : HubView
             e.Handled = true;
             React(message, message.MyReaction == ChatReaction.DoubleClick ? null : ChatReaction.DoubleClick);
         };
-        // Copy, as from any chat, and React.
+        // Copy, as from any chat, React, and Edit for our own sent text messages.
+        bool canEdit = message.Mine && !gif && message.State == ChatState.Sent;
         var copy = new MenuItem { Header = gif ? L10n.T("Copy GIF link") : L10n.T("Copy") };
         copy.Click += async (_, _) => { if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) try { await clipboard.SetTextAsync(message.Gif ?? message.Text); } catch { } };
         var reactItem = new MenuItem { Header = L10n.T("React…") };
         reactItem.Click += (_, _) => ChatExtras.ShowReactionBar(bubble, _social, message.MyReaction, emoji => React(message, emoji));
-        bubble.ContextMenu = new ContextMenu { Items = { reactItem, copy } };
+        var menu = new ContextMenu();
+        menu.Items.Add(reactItem);
+        if (canEdit)
+        {
+            var editItem = new MenuItem { Header = L10n.T("Edit") };
+            editItem.Click += (_, _) => BeginEdit(message);
+            menu.Items.Add(editItem);
+        }
+        menu.Items.Add(copy);
+        bubble.ContextMenu = menu;
 
-        // The smiley beside the bubble on hover opens the reaction bar.
+        // Hover actions beside the bubble: react (and edit for our own sent text messages).
+        var hoverActions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0), Opacity = 0 };
         var smiley = RoundButton(HubTheme.Glyph("", 13, HubTheme.Dim), L10n.T("React"), 26, HubTheme.Card, HubTheme.CardStrong);
-        smiley.VerticalAlignment = VerticalAlignment.Center;
-        smiley.Margin = new Thickness(6, 0, 6, 0);
-        smiley.Opacity = 0;
         smiley.PointerReleased += (_, e) => { e.Handled = true; ChatExtras.ShowReactionBar(bubble, _social, message.MyReaction, emoji => React(message, emoji)); };
+        hoverActions.Children.Add(smiley);
+        if (canEdit)
+        {
+            var editBtn = RoundButton(HubTheme.Glyph("\uEDC6", 12, HubTheme.Dim), L10n.T("Edit message"), 26, HubTheme.Card, HubTheme.CardStrong);
+            editBtn.PointerReleased += (_, e) => { e.Handled = true; BeginEdit(message); };
+            hoverActions.Children.Add(editBtn);
+        }
 
         var withReactions = new StackPanel();
         withReactions.Children.Add(bubble);
@@ -1067,11 +1153,11 @@ internal sealed class ChatPage : HubView
             DockPanel.SetDock(face, Dock.Left);
             line.Children.Add(face);
         }
-        DockPanel.SetDock(smiley, message.Mine ? Dock.Left : Dock.Right);
-        line.Children.Add(smiley);
+        DockPanel.SetDock(hoverActions, message.Mine ? Dock.Left : Dock.Right);
+        line.Children.Add(hoverActions);
         line.Children.Add(withReactions);
-        line.PointerEntered += (_, _) => smiley.Opacity = 1;
-        line.PointerExited += (_, _) => smiley.Opacity = 0;
+        line.PointerEntered += (_, _) => hoverActions.Opacity = 1;
+        line.PointerExited += (_, _) => hoverActions.Opacity = 0;
 
         var stack = new StackPanel
         {
@@ -1095,12 +1181,17 @@ internal sealed class ChatPage : HubView
             };
             stack.Children.Add(retry);
         }
-        else if (message.State == ChatState.Sending || lastOfMine)
+        else if (message.State == ChatState.Sending || lastOfMine || message.Edited)
         {
+            string status = message.State == ChatState.Sending ? L10n.T("Sending…")
+                          : message.Edited && lastOfMine ? L10n.T("Edited · Sent")
+                          : message.Edited ? L10n.T("Edited")
+                          : L10n.T("Sent");
             stack.Children.Add(new TextBlock
             {
-                Text = message.State == ChatState.Sending ? L10n.T("Sending…") : L10n.T("Sent"), FontSize = 10.5, Foreground = HubTheme.Faint,
-                HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 3, 6, 0),
+                Text = status, FontSize = 10.5, Foreground = HubTheme.Faint,
+                HorizontalAlignment = message.Mine ? HorizontalAlignment.Right : HorizontalAlignment.Left,
+                Margin = message.Mine ? new Thickness(0, 3, 6, 0) : new Thickness(38, 3, 0, 0),
             });
         }
         return stack;
