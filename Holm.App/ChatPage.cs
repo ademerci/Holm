@@ -425,6 +425,9 @@ internal sealed class ChatPage : HubView
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var e2eLock = RoundButton(HubTheme.Glyph("\uE72E", 13, HubTheme.Green), L10n.T("End-to-end encrypted · Click to verify safety number"), 34, Brushes.Transparent, HubTheme.CardStrong);
+        e2eLock.PointerReleased += (_, e) => { e.Handled = true; ShowEncryptionDialog(); };
+        actions.Children.Add(e2eLock);
         var wave = RoundButton(new TextBlock { Text = "\U0001F44B", FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
                                L10n.Format("Wave at {0}", friend.Name), 34, Brushes.Transparent, HubTheme.CardStrong);
         wave.Margin = new Thickness(4, 0, 0, 0);
@@ -502,6 +505,19 @@ internal sealed class ChatPage : HubView
         => a != null && b != null && a.Mine == b.Mine && b.Sent - a.Sent < GroupSeconds
            && a.MyReaction == null && a.TheirReaction == null; // a reaction pill needs room under its bubble
 
+    void ShowEncryptionDialog()
+    {
+        if (TopLevel.GetTopLevel(this) is not SettingsWindow window || _friend is not { } friend) return;
+        string? safety = _social.MyKey() is { } myKey ? ChatCrypto.SafetyNumber(myKey, friend.Key) : null;
+        string body = safety != null
+            ? L10n.Format("Messages with {0} are encrypted with ECDH P-256 + AES-256-GCM in transit and encrypted locally on disk.\n\nCompare this safety number with {0} to verify your connection:\n\n{1}", friend.Name, safety)
+            : L10n.Format("Messages with {0} are encrypted with ECDH P-256 + AES-256-GCM in transit and encrypted locally on disk.", friend.Name);
+        if (safety != null)
+            window.ShowDialog(L10n.T("End-to-end encrypted chat"), body, (L10n.T("Copy"), () => _ = _social.Copy(safety)), (L10n.T("OK"), () => { }));
+        else
+            window.ShowDialog(L10n.T("End-to-end encrypted chat"), body, (L10n.T("OK"), () => { }));
+    }
+
     /// <summary>The top of a conversation: their face, name and a word on how private it is (or a way to start).</summary>
     Control Welcome(Friend friend, bool small = false)
     {
@@ -510,11 +526,14 @@ internal sealed class ChatPage : HubView
         face.HorizontalAlignment = HorizontalAlignment.Center;
         stack.Children.Add(face);
         stack.Children.Add(new TextBlock { Text = friend.Name, FontSize = small ? 15 : 18, FontWeight = FontWeight.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) });
-        stack.Children.Add(new TextBlock
+        var e2eNote = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Spacing = 5, Margin = new Thickness(0, 4, 0, 0) };
+        e2eNote.Children.Add(HubTheme.Glyph("\uE72E", 11, HubTheme.Green));
+        e2eNote.Children.Add(new TextBlock
         {
             Text = L10n.T("Messages are sealed so only the two of you can read them."), FontSize = 11.5, Foreground = HubTheme.Faint,
-            HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0),
+            TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap,
         });
+        stack.Children.Add(e2eNote);
         if (!small)
         {
             var hi = Chip(L10n.T("Say hi 👋"), L10n.Format("Send {0} a wave", friend.Name));

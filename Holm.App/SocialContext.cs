@@ -52,6 +52,8 @@ internal sealed class SocialContext
     public Func<string?> GifKey { get; init; } = () => null;
     /// <summary>Saves a GIPHY key typed into the picker.</summary>
     public Action<string?> SetGifKey { get; init; } = _ => { };
+    /// <summary>Our own public key, for E2E safety number verification.</summary>
+    public Func<string?> MyKey { get; init; } = () => null;
     /// <summary>Whether GIFs move (off with Animations).</summary>
     public Func<bool> Animate { get; init; } = () => true;
     /// <summary>How many achievements a friend has, if their notch said.</summary>

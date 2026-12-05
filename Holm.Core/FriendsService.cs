@@ -300,6 +300,7 @@ internal sealed partial class FriendsService
         _settings.Save();
         _me = me;
         Restart();
+        IdentityChanged?.Invoke();
         return me;
     }
 
@@ -404,6 +405,7 @@ internal sealed partial class FriendsService
         _loaded = true;
         _settings.Save();
         Restart();
+        IdentityChanged?.Invoke();
         Diag.Log("Friends: took the account's identity");
     }
 

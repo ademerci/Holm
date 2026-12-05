@@ -192,30 +192,150 @@ public sealed class FriendMessage
     public string? Gif { get; set; }
 }
 
-/// <summary>The conversations with friends, by their public key, and which have unread messages. UI thread only.</summary>
+/// <summary>
+/// The conversations with friends, by their public key, and which have unread messages. On disk the history is
+/// encrypted (AES-256-GCM, <see cref="ChatCrypto"/>) once we have a friend identity to make the key from. UI thread only.
+/// </summary>
 public sealed class ChatStore
 {
     /// <summary>Older messages are dropped: a notch chat, not an archive.</summary>
     public const int Keep = 300;
 
     readonly string? _path;
+    readonly Func<byte[]?>? _storageKey;
+    bool _locked;
     Data _data = new();
 
     /// <summary>A message was added or changed; the friend's key.</summary>
     public event Action<string>? Changed;
 
     /// <param name="path">Where the history is kept; null keeps it in memory only (snapshots, tests).</param>
-    public ChatStore(string? path)
+    /// <param name="storageKey">
+    /// The 32-byte key to encrypt the file with (<see cref="ChatCrypto.DeriveStorageKey"/>), asked for on every save, so a
+    /// new identity (the Holm account's, say) re-encrypts the history; null while there is none: the file stays plain.
+    /// </param>
+    public ChatStore(string? path, Func<byte[]?>? storageKey = null)
     {
         _path = path;
+        _storageKey = storageKey;
         if (path == null || !File.Exists(path)) return;
         SecurityGuards.SetPrivatePermissions(path);
-        try { _data = JsonSerializer.Deserialize<Data>(File.ReadAllText(path), Json) ?? new Data(); }
-        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+        string raw;
+        try { raw = File.ReadAllText(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Diag.Log("Chats unreadable, starting empty: " + ex.Message);
+            return;
+        }
+        bool encrypted = raw.StartsWith(ChatCrypto.StorageHeader, StringComparison.Ordinal);
+        string? json = raw;
+        if (encrypted)
+        {
+            if (StorageKey() is not { } key)
+            {
+                _locked = true;
+                Diag.Log("Chats are encrypted and no friend identity is ready yet; keeping file untouched");
+                return;
+            }
+            json = ChatCrypto.DecryptStorage(key, raw);
+            if (json == null)
+            {
+                BackupCorrupt(path, "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty");
+                return;
+            }
+        }
+        try { _data = JsonSerializer.Deserialize<Data>(json, Json) ?? new Data(); }
+        catch (JsonException ex)
         {
             Diag.Log("Chats unreadable, starting empty: " + ex.Message);
             _data = new Data();
+            return;
         }
+        if (!encrypted && StorageKey() != null) Save(); // the plain history of an older Holm: encrypted from now on
+    }
+
+    /// <summary>The key to encrypt with, if there is one and it's a proper 32-byte key.</summary>
+    byte[]? StorageKey() => _storageKey?.Invoke() is { Length: 32 } key ? key : null;
+
+    /// <summary>Whether the history goes to disk encrypted (we have a friend identity to make its key from).</summary>
+    public bool IsEncryptedAtRest => !_locked && StorageKey() != null;
+
+    /// <summary>Whether an encrypted chats.json on disk is waiting for an identity key before writes may overwrite it.</summary>
+    public bool IsLocked => _locked;
+
+    /// <summary>
+    /// Called once our friend identity becomes available or changes (e.g. account sign-in): unlocks an encrypted file
+    /// that couldn't be opened before, migrates a legacy plaintext file, or re-encrypts history under the new identity.
+    /// </summary>
+    public void RefreshEncryption()
+    {
+        if (_path == null || StorageKey() is not { } key) return;
+        if (_locked)
+        {
+            if (!File.Exists(_path))
+            {
+                _locked = false;
+                if (_data.Chats.Count > 0) Save();
+                return;
+            }
+            string raw;
+            try { raw = File.ReadAllText(_path); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return; }
+            bool encrypted = raw.StartsWith(ChatCrypto.StorageHeader, StringComparison.Ordinal);
+            string? json = encrypted ? ChatCrypto.DecryptStorage(key, raw) : raw;
+            Data? loaded = null;
+            if (json != null)
+            {
+                try { loaded = JsonSerializer.Deserialize<Data>(json, Json) ?? new Data(); }
+                catch (JsonException) { }
+            }
+            if (loaded == null)
+            {
+                BackupCorrupt(_path, "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty");
+                _locked = false;
+                Save();
+                return;
+            }
+            bool hadMemory = MergeMemoryInto(loaded);
+            _data = loaded;
+            _locked = false;
+            if (hadMemory || !encrypted) Save();
+            foreach (string conversation in _data.Chats.Keys.ToList()) Changed?.Invoke(conversation);
+            return;
+        }
+        if (File.Exists(_path) || _data.Chats.Count > 0) Save();
+    }
+
+    bool MergeMemoryInto(Data target)
+    {
+        bool changed = false;
+        foreach (var (key, messages) in _data.Chats)
+        {
+            if (!target.Chats.TryGetValue(key, out var list)) target.Chats[key] = list = new List<FriendMessage>();
+            foreach (var message in messages)
+            {
+                if (list.Any(m => m.Id == message.Id)) continue;
+                if (list.Count >= Keep) list.RemoveRange(0, list.Count - Keep + 1);
+                int at = list.Count;
+                while (at > 0 && list[at - 1].Sent > message.Sent) at--;
+                list.Insert(at, message);
+                changed = true;
+            }
+        }
+        foreach (var (key, count) in _data.Unread)
+            if (count > 0) { target.Unread[key] = target.Unread.GetValueOrDefault(key) + count; changed = true; }
+        return changed;
+    }
+
+    static void BackupCorrupt(string path, string logMessage)
+    {
+        Diag.Log(logMessage);
+        try
+        {
+            File.Copy(path, path + ".corrupt", overwrite: true);
+            SecurityGuards.SetPrivatePermissions(path + ".corrupt");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
     public IReadOnlyList<FriendMessage> With(string key) => _data.Chats.TryGetValue(key, out var list) ? list : Array.Empty<FriendMessage>();
@@ -287,13 +407,14 @@ public sealed class ChatStore
 
     void Save()
     {
-        if (_path == null || AppSettings.ReadOnly) return;
+        if (_path == null || AppSettings.ReadOnly || _locked) return;
         try
         {
             string? dir = Path.GetDirectoryName(_path);
             if (!string.IsNullOrEmpty(dir) && string.Equals(Path.GetFullPath(dir), Path.GetFullPath(Diag.Folder), StringComparison.OrdinalIgnoreCase))
                 SecurityGuards.EnsurePrivateDirectory(dir);
-            SecurityGuards.WritePrivateFile(_path, JsonSerializer.Serialize(_data, Json));
+            string json = JsonSerializer.Serialize(_data, Json);
+            SecurityGuards.WritePrivateFile(_path, StorageKey() is { } key ? ChatCrypto.EncryptStorage(key, json) : json);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

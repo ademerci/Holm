@@ -30,8 +30,9 @@ public sealed partial class NotchWindow
 
     void InitHub()
     {
-        _chats = new ChatStore(Path.Combine(Diag.Folder, "chats.json"));
+        _chats = new ChatStore(Path.Combine(Diag.Folder, "chats.json"), _friends.ChatStorageKey);
         _chats.Changed += _ => Dispatcher.UIThread.Post(() => _settingsWindow?.RefreshBadges());
+        _friends.IdentityChanged += () => _chats.RefreshEncryption();
         _friends.ChatReceived += OnChatReceived;
         _friends.GifReceived += OnGifReceived;
         _friends.ReactionReceived += OnReactionReceived;
@@ -106,6 +107,7 @@ public sealed partial class NotchWindow
         RecentGifs = () => _settings.RecentGifs,
         GifKey = () => GifSearch.Key(_settings),
         SetGifKey = key => { _settings.GifSearchKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim(); _settings.Save(); },
+        MyKey = () => _friends.MyPublicKey,
         Animate = () => _settings.Animations,
         Copy = TrySetClipboardAsync,
         Open = (page, friend) => { _hubFriend = friend; ShowHub(page); },
