@@ -48,11 +48,11 @@ public sealed class WindowsSecurityTests
     [Fact]
     public async Task Handy_verify_accepts_matching_unsigned_file_and_rejects_mismatch()
     {
-        string path = Path.Combine(Path.GetTempPath(), "holm-verify-test-" + Guid.NewGuid().ToString("N") + ".bin");
+        string path = Path.Combine(Path.GetTempPath(), "holm-verify-test-" + Guid.NewGuid().ToString("N") + ".dll");
         try
         {
-            byte[] payload = [1, 2, 3, 4, 5];
-            await File.WriteAllBytesAsync(path, payload);
+            File.Copy(typeof(WindowsSecurityTests).Assembly.Location, path);
+            byte[] payload = await File.ReadAllBytesAsync(path);
             string good = Convert.ToHexString(SHA256.HashData(payload)).ToLowerInvariant();
             string wrong = new string('0', 64);
 
