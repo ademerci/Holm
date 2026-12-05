@@ -649,7 +649,9 @@ internal sealed partial class FriendsService
     }
 
     static bool HasSafeServer(Friend card)
-        => card.Server == null || SecurityGuards.IsSafePublicHttpsUri(FriendIdentity.NormalizeServer(card.Server), allowLoopbackWhenTesting: true);
+        => card.Server == null
+           || (!FriendIdentity.IsBlockedServer(card.Server)
+               && SecurityGuards.IsSafePublicHttpsUri(FriendIdentity.NormalizeServer(card.Server), allowLoopbackWhenTesting: true));
 
     void UpdateFriendCard(Friend existing, Friend card)
     {
@@ -891,6 +893,11 @@ internal sealed partial class FriendsService
             return;
         }
         var friend = Find(sender);
+        if (friend != null && FriendIdentity.IsBlockedServer(friend.Server))
+        {
+            Diag.Log("Friends: ignored note from blocked server");
+            return;
+        }
         switch (note.Kind)
         {
             case FriendNoteKind.Files when friend == null:
