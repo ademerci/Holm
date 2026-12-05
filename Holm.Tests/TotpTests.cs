@@ -251,7 +251,8 @@ public sealed class TotpTests : IDisposable
     {
         var (path, identity) = Place();
         var store = Open(path, identity);
-        Assert.Null(store.Add(new TotpEntry { Title = "Bad", Secret = "not a secret" }));
+        Assert.Null(store.Add(new TotpEntry { Title = "Bad", Secret = "not a secret! 0189" }));
+        Assert.Null(store.Add(new TotpEntry { Title = "Short", Secret = "ABCDEFG" }));
         Assert.Null(store.Add(new TotpEntry { Title = "Odd", Secret = "JBSWY3DPEHPK3PXP", Digits = 9 }));
 
         var first = store.Add(new TotpEntry { Title = "A", Secret = "JBSWY3DPEHPK3PXP" });
