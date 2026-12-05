@@ -238,6 +238,7 @@ public sealed partial class NotchWindow : Window
         StopPhone();
         StopAiUsage();
         StopAccount();
+        StopLyrics();
         ForgetClipFiles();
         base.OnClosed(e);
     }
@@ -330,6 +331,7 @@ public sealed partial class NotchWindow : Window
                 _expandedView.IsVisible = true;
                 ShowQuietNote();
                 if (_clockPanel.IsVisible) ShowToday();
+                if (_lyricsCard.IsVisible) TickLyrics();
                 SpaceHome();
                 // A page that just changed (rows added, a longer note) is still waiting for layout, and measuring
                 // only the top would hand back its old size: lay out first.
@@ -417,6 +419,7 @@ public sealed partial class NotchWindow : Window
         }
         UpdateBackdrop();
         UpdateEqualizer();
+        UpdateLyricsTimerState();
         ShowSky();
         ShowVerity();
     }

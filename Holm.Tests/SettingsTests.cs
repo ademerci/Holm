@@ -15,6 +15,14 @@ public class SettingsTests
     }
 
     [Fact]
+    public void Synced_lyrics_preference_defaults_off_and_round_trips()
+    {
+        Assert.False(Read("{}").Lyrics);
+        var settings = new AppSettings { Lyrics = true };
+        Assert.True(Read(JsonSerializer.Serialize(settings)).Lyrics);
+    }
+
+    [Fact]
     public void Missing_sizes_default_to_normal()
     {
         var settings = Read("{}");

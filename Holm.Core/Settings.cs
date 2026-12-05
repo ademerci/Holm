@@ -257,6 +257,9 @@ internal sealed class AppSettings
     /// <summary>The sign-in card on the profile page was closed with its cross: only a small "Sign in" row is left.</summary>
     public bool AccountHidden { get; set; }
 
+    /// <summary>Optional time-synced lyrics via LRCLIB in the open music player (off by default).</summary>
+    public bool Lyrics { get; set; } = false;
+
     static string FilePath => Path.Combine(Diag.Folder, "settings.json");
     static readonly object SaveGate = new();
 
