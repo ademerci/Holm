@@ -236,6 +236,7 @@ public sealed partial class NotchWindow
 
     void ClearClips()
     {
+        HoldOpenAfterUiRebuild();
         ForgetClips(_clips.Clear());
         foreach (var thumb in _clipThumbs.Values) thumb.Dispose();
         _clipThumbs.Clear();
@@ -290,6 +291,7 @@ public sealed partial class NotchWindow
             string key = entry.Key;
             remove.Click += () =>
             {
+                HoldOpenAfterUiRebuild();
                 if (_clips.Remove(key) is { } gone) ForgetClips(new List<ClipEntry> { gone });
                 ShowClipRows();
             };

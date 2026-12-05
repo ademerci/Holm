@@ -129,6 +129,7 @@ public sealed partial class NotchWindow
         ToolTip.SetTip(_clearNotificationsBtn, L10n.T("Clear message notifications"));
         _clearNotificationsBtn.Click += () =>
         {
+            HoldOpenAfterUiRebuild();
             _chat.MarkRead();
             _messages = _chat.Messages;
             _peekActive = false;
@@ -343,7 +344,7 @@ public sealed partial class NotchWindow
         host.Children.Add(close);
         host.PointerEntered += (_, _) => { close.Opacity = 1; close.IsHitTestVisible = true; if (badge != null) badge.Opacity = 0; };
         host.PointerExited += (_, _) => { close.Opacity = 0; close.IsHitTestVisible = false; if (badge != null) badge.Opacity = 1; };
-        close.Click += dismiss;
+        close.Click += () => { HoldOpenAfterUiRebuild(); dismiss(); };
         return host;
     }
 
