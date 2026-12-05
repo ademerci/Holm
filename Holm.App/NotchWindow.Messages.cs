@@ -237,9 +237,12 @@ public sealed partial class NotchWindow
     {
         _clearNotificationsBtn.IsVisible = _messages.Count > 0;
         int count = _messages.Sum(m => m.Count) + (HasUpdateNotification ? 1 : 0);
-        string totalText = count > 99 ? "99+" : count.ToString(CultureInfo.InvariantCulture);
-        _badgeText.Text = _mediaBadgeText.Text = totalText;
-        _mediaBadge.IsVisible = count > 0;
+        bool showClosed = _settings.ClosedNotchMessages;
+        int closedCount = (showClosed ? _messages.Sum(m => m.Count) : 0) + (HasUpdateNotification ? 1 : 0);
+        string closedText = closedCount > 99 ? "99+" : closedCount.ToString(CultureInfo.InvariantCulture);
+        _badgeText.Text = _mediaBadgeText.Text = closedText;
+        _mediaBadge.IsVisible = closedCount > 0;
+        _mediaBadgeLogos.IsVisible = closedCount > 0;
         _badgeLogoList.Children.Clear();
         _mediaBadgeLogos.Children.Clear();
         _messageRows.Children.Clear();
@@ -259,7 +262,7 @@ public sealed partial class NotchWindow
             .OrderByDescending(g => g.Latest.Time)
             .ToList();
 
-        if (!Look.Instrument) // the instrument look shows only the count; the open notch says which apps wrote
+        if (!Look.Instrument && showClosed) // the instrument look shows only the count; the open notch says which apps wrote
         {
             PopulateAppLogos(_badgeLogoList, groups.Select(g => g.App), BadgeLogoSize);
             PopulateAppLogos(_mediaBadgeLogos, groups.Select(g => g.App), MediaBadgeLogoSize);

@@ -126,6 +126,8 @@ internal sealed class AppSettings
     public bool TeamsPopups { get; set; } = true;
     /// <summary>With <see cref="AllNotifications"/>: Spotify notifications pop out too. Off by default (Spotify sends a toast on every track change).</summary>
     public bool SpotifyPopups { get; set; }
+    /// <summary>Show unread messenger badges (e.g. WhatsApp, Discord) on the closed/minimized notch. On by default.</summary>
+    public bool ClosedNotchMessages { get; set; } = true;
     /// <summary>Holm takes the volume and media keys, so Windows' own pop-up stays away and only the notch shows them. Off by default.</summary>
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>

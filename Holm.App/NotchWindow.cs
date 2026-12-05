@@ -313,7 +313,7 @@ public sealed partial class NotchWindow : Window
                    : _info?.IsPlaying == true ? NotchState.Media // a running timer shows in place of the equalizer
                    : _timer != null ? NotchState.Timer
                    : HasFocumon ? NotchState.Focumon
-                   : _messages.Count > 0 || HasUpdateNotification ? NotchState.Badge
+                   : (_settings.ClosedNotchMessages && _messages.Count > 0) || HasUpdateNotification ? NotchState.Badge
                    : NotchState.Idle;
 
         // Over a maximized browser the notch is the idle pill, so the tabs under it can be clicked.

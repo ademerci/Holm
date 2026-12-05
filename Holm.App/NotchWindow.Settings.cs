@@ -182,6 +182,8 @@ public sealed partial class NotchWindow
                 s => s.TeamsPopups, on => { _settings.TeamsPopups = on; Save(); }),
             Switch(L10n.T("Spotify notifications"), "\uE8D6", L10n.T("Requires all notifications. Off by default so track changes don't pop out."),
                 s => s.SpotifyPopups, on => { _settings.SpotifyPopups = on; Save(); }),
+            Switch(L10n.T("Messages in closed notch"), "\uE8BD", L10n.T("Show unread messenger badges on the closed notch. Off shows them only when open."),
+                s => s.ClosedNotchMessages, on => { _settings.ClosedNotchMessages = on; Save(); RefreshMessages(); ApplyState(animate: true); }),
         };
         if (_mediaKeys.IsSupported)
             list.Add(Switch(L10n.T("Volume and media only in the notch"), "\uE995", L10n.T("Replaces Windows volume and media pop-ups."),

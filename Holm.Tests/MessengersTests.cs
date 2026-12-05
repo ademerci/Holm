@@ -45,6 +45,7 @@ public class MessengersTests
         var settings = new AppSettings();
         Assert.True(settings.TeamsPopups);
         Assert.False(settings.SpotifyPopups);
+        Assert.True(settings.ClosedNotchMessages);
     }
 
     [Theory]
