@@ -178,6 +178,10 @@ public sealed partial class NotchWindow
             Switch(L10n.T("Caps Lock hint"), "\uE765", null, s => s.CapsLock, SetCapsLock),
             Switch(L10n.T("All notifications in the notch"), "\uE7E7", L10n.T("Use Do Not Disturb to hide duplicate system banners."),
                 s => s.AllNotifications, SetAllNotifications),
+            Switch(L10n.T("Teams notifications"), "\uE74F", L10n.T("Requires all notifications. Off mutes Microsoft Teams in the notch."),
+                s => s.TeamsPopups, on => { _settings.TeamsPopups = on; Save(); }),
+            Switch(L10n.T("Spotify notifications"), "\uE8D6", L10n.T("Requires all notifications. Off by default so track changes don't pop out."),
+                s => s.SpotifyPopups, on => { _settings.SpotifyPopups = on; Save(); }),
         };
         if (_mediaKeys.IsSupported)
             list.Add(Switch(L10n.T("Volume and media only in the notch"), "\uE995", L10n.T("Replaces Windows volume and media pop-ups."),

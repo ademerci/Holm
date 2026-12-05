@@ -122,6 +122,10 @@ internal sealed class AppSettings
     public bool CapsLock { get; set; } = true;
     /// <summary>Every app's notification pops out at the top in the notch, not only messengers'. Off by default.</summary>
     public bool AllNotifications { get; set; }
+    /// <summary>With <see cref="AllNotifications"/>: Microsoft Teams' notifications pop out too. Off mutes Teams in the notch.</summary>
+    public bool TeamsPopups { get; set; } = true;
+    /// <summary>With <see cref="AllNotifications"/>: Spotify notifications pop out too. Off by default (Spotify sends a toast on every track change).</summary>
+    public bool SpotifyPopups { get; set; }
     /// <summary>Holm takes the volume and media keys, so Windows' own pop-up stays away and only the notch shows them. Off by default.</summary>
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>

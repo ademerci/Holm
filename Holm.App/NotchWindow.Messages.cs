@@ -181,6 +181,8 @@ public sealed partial class NotchWindow
     void OnOtherNotification(ChatMessage notification)
     {
         if (!_settings.AllNotifications) return;
+        if (!_settings.TeamsPopups && Messengers.IsTeams(notification.App)) { Diag.Log("Teams is muted: no pop-out"); return; }
+        if (!_settings.SpotifyPopups && Messengers.IsSpotify(notification.App)) { Diag.Log("Spotify is muted: no pop-out"); return; }
         if (Silenced(notification)) { Diag.Log("Quiet hours: no pop-out"); return; }
         ShowMessage(notification);
         ApplyState(animate: true);
