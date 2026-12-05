@@ -243,6 +243,7 @@ public class UnixIdentityPlatform : IIdentityPlatform
     /// Checks the open handle: right type, ours, and (for the key file) no group or other bits. Returns false when the
     /// kernel has no statx (type and owner can't be read then; the mode still is checked).
     /// </summary>
+    [System.Runtime.Versioning.UnsupportedOSPlatform("windows")]
     static bool VerifyHandle(SafeFileHandle handle, bool directory)
     {
         bool known = TryStat(handle, out var stat);
