@@ -190,23 +190,37 @@ public sealed class FriendMessage
     public string? TheirReaction { get; set; }
     /// <summary>The link to the GIF this message is; <see cref="Text"/> holds it too, for Holm before 1.9.2.</summary>
     public string? Gif { get; set; }
+    /// <summary>In a group chat: the sender's public key (ours on our own messages).</summary>
+    public string? SenderKey { get; set; }
+    /// <summary>In a group chat: the sender's name when the message came.</summary>
+    public string? SenderName { get; set; }
+    /// <summary>In a group chat: each member's reaction, by their public key (ours too).</summary>
+    public Dictionary<string, string>? GroupReactions { get; set; }
 }
 
 /// <summary>
-/// The conversations with friends, by their public key, and which have unread messages. On disk the history is
-/// encrypted (AES-256-GCM, <see cref="ChatCrypto"/>) once we have a friend identity to make the key from. UI thread only.
+/// The conversations with friends, by their public key, and with groups (by <see cref="GroupKey"/>), and which have
+/// unread messages. On disk the history is encrypted (AES-256-GCM, <see cref="ChatCrypto"/>) once we have a friend
+/// identity to make the key from. UI thread only.
 /// </summary>
 public sealed class ChatStore
 {
     /// <summary>Older messages are dropped: a notch chat, not an archive.</summary>
     public const int Keep = 300;
+    /// <summary>A group's conversation is kept under this and its id, beside the friends' public keys.</summary>
+    public const string GroupKeyPrefix = "group:";
+    const int KeepLeft = 100;
+
+    public static string GroupKey(string groupId) => GroupKeyPrefix + groupId;
+
+    public static bool IsGroupKey(string key) => key.StartsWith(GroupKeyPrefix, StringComparison.Ordinal);
 
     readonly string? _path;
     readonly Func<byte[]?>? _storageKey;
     bool _locked;
     Data _data = new();
 
-    /// <summary>A message was added or changed; the friend's key.</summary>
+    /// <summary>A message or group was added or changed; the friend's key, or the group's (<see cref="GroupKey"/>).</summary>
     public event Action<string>? Changed;
 
     /// <param name="path">Where the history is kept; null keeps it in memory only (snapshots, tests).</param>
@@ -275,7 +289,7 @@ public sealed class ChatStore
             if (!File.Exists(_path))
             {
                 _locked = false;
-                if (_data.Chats.Count > 0) Save();
+                if (_data.Chats.Count > 0 || _data.Groups.Count > 0) Save();
                 return;
             }
             string raw;
@@ -300,10 +314,11 @@ public sealed class ChatStore
             _data = loaded;
             _locked = false;
             if (hadMemory || !encrypted) Save();
-            foreach (string conversation in _data.Chats.Keys.ToList()) Changed?.Invoke(conversation);
+            foreach (string conversation in _data.Chats.Keys.Concat(_data.Groups.Select(g => GroupKey(g.Id))).Distinct().ToList())
+                Changed?.Invoke(conversation);
             return;
         }
-        if (File.Exists(_path) || _data.Chats.Count > 0) Save();
+        if (File.Exists(_path) || _data.Chats.Count > 0 || _data.Groups.Count > 0) Save();
     }
 
     bool MergeMemoryInto(Data target)
@@ -324,7 +339,80 @@ public sealed class ChatStore
         }
         foreach (var (key, count) in _data.Unread)
             if (count > 0) { target.Unread[key] = target.Unread.GetValueOrDefault(key) + count; changed = true; }
+        foreach (var group in _data.Groups)
+        {
+            if (target.Groups.All(g => g.Id != group.Id) && !target.LeftGroups.Contains(group.Id))
+            {
+                target.Groups.Add(group);
+                changed = true;
+            }
+        }
+        foreach (string left in _data.LeftGroups)
+        {
+            if (!target.LeftGroups.Contains(left)) { target.LeftGroups.Add(left); changed = true; }
+            if (target.Groups.RemoveAll(g => g.Id == left) > 0) changed = true;
+            target.Chats.Remove(GroupKey(left));
+            target.Unread.Remove(GroupKey(left));
+        }
+        if (target.LeftGroups.Count > KeepLeft) target.LeftGroups.RemoveRange(0, target.LeftGroups.Count - KeepLeft);
         return changed;
+    }
+
+    // ── group chats ──
+
+    public IReadOnlyList<ChatGroup> Groups => _data.Groups;
+
+    public ChatGroup? GetGroup(string groupId) => _data.Groups.FirstOrDefault(g => g.Id == groupId);
+
+    /// <summary>Whether we left this group: a member list from it doesn't bring us back.</summary>
+    public bool HasLeft(string groupId) => _data.LeftGroups.Contains(groupId);
+
+    /// <summary>Adds the group, or puts this one in place of the one with its id.</summary>
+    public void SaveGroup(ChatGroup group)
+    {
+        int at = _data.Groups.FindIndex(g => g.Id == group.Id);
+        if (at >= 0) _data.Groups[at] = group;
+        else _data.Groups.Add(group);
+        Save();
+        Changed?.Invoke(GroupKey(group.Id));
+    }
+
+    /// <summary>We left the group: it goes with its conversation, and it is remembered as left.</summary>
+    public void LeaveGroup(string groupId)
+    {
+        string key = GroupKey(groupId);
+        _data.Groups.RemoveAll(g => g.Id == groupId);
+        _data.Chats.Remove(key);
+        _data.Unread.Remove(key);
+        if (!_data.LeftGroups.Contains(groupId)) _data.LeftGroups.Add(groupId);
+        if (_data.LeftGroups.Count > KeepLeft) _data.LeftGroups.RemoveRange(0, _data.LeftGroups.Count - KeepLeft);
+        Save();
+        Changed?.Invoke(key);
+    }
+
+    /// <summary>
+    /// Sets a member's reaction to a group message (null takes it away); <paramref name="mine"/> when it's ours. False
+    /// if there is no such message or nothing changed.
+    /// </summary>
+    public bool SetGroupReaction(string groupId, string messageId, string reactorKey, bool mine, string? emoji)
+    {
+        string key = GroupKey(groupId);
+        if (Find(key, messageId) is not { } message) return false;
+        string? clean = ChatReaction.Clean(emoji);
+        bool changed;
+        if (clean == null) changed = message.GroupReactions?.Remove(reactorKey) == true;
+        else
+        {
+            message.GroupReactions ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            changed = !message.GroupReactions.TryGetValue(reactorKey, out var before) || before != clean;
+            message.GroupReactions[reactorKey] = clean;
+        }
+        if (message.GroupReactions is { Count: 0 }) message.GroupReactions = null;
+        if (mine && message.MyReaction != clean) { message.MyReaction = clean; changed = true; }
+        if (!changed) return false;
+        Save();
+        Changed?.Invoke(key);
+        return true;
     }
 
     static void BackupCorrupt(string path, string logMessage)
@@ -428,5 +516,7 @@ public sealed class ChatStore
     {
         public Dictionary<string, List<FriendMessage>> Chats { get; set; } = new();
         public Dictionary<string, int> Unread { get; set; } = new();
+        public List<ChatGroup> Groups { get; set; } = new();
+        public List<string> LeftGroups { get; set; } = new();
     }
 }

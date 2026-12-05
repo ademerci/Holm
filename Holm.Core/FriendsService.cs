@@ -1037,6 +1037,9 @@ internal sealed partial class FriendsService
                 ProfileReceived?.Invoke(friend);
                 SyncProfiles(); // they may not have ours yet, e.g. added before profiles existed
                 break;
+            default:
+                HandleChatNote(me, sender, friend, note, age);
+                break;
         }
     }
 

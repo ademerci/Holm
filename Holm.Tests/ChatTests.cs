@@ -289,4 +289,261 @@ public class ChatTests
             if (File.Exists(path + ".corrupt")) File.Delete(path + ".corrupt");
         }
     }
+
+    [Fact]
+    public void Group_invite_of_16_members_splits_under_4KB_and_reassembles_out_of_order()
+    {
+        var ids = Enumerable.Range(0, ChatGroup.MaxMembers)
+            .Select(i => FriendIdentity.Create($"Member {i:00} 🎉", FriendIdentity.RelayServer))
+            .ToList();
+        try
+        {
+            var alice = ids[0];
+            var bob = ids[1];
+            var group = new ChatGroup
+            {
+                Id = ChatGroup.NewId(),
+                Name = "Weekend Squad",
+                Color = "#34C759",
+                Version = 1,
+                Members = ids.Select(id => GroupMember.FromFriend(id.AsFriend())).ToList(),
+            };
+
+            var parts = GroupInvite.Parts(group);
+            Assert.True(parts.Count >= 2);
+            Assert.All(parts, p => Assert.True(Encoding.UTF8.GetByteCount(p) <= GroupInvite.MaxPartBytes));
+
+            var sealedNotes = parts
+                .Select(p => FriendNotes.Seal(alice, bob.AsFriend(), new FriendNote(FriendNoteKind.GroupInvite, alice.Name, 100, Text: p, GroupId: group.Id)))
+                .ToList();
+            Assert.All(sealedNotes, n => Assert.True(n.Length < 4096, $"{n.Length} characters"));
+
+            var assembler = new GroupInviteAssembler();
+            var now = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+            ChatGroup? assembled = null;
+            // Deliver in reverse order: must stay null until the final part arrives.
+            for (int i = sealedNotes.Count - 1; i >= 0; i--)
+            {
+                var opened = FriendNotes.Open(bob, sealedNotes[i], out string sender);
+                Assert.NotNull(opened);
+                Assert.Equal(alice.PublicKey, sender);
+                Assert.Equal(FriendNoteKind.GroupInvite, opened!.Kind);
+                var parsed = GroupInvite.ParsePart(opened.Text);
+                Assert.NotNull(parsed);
+                assembled = assembler.Add(sender, parsed!, now);
+                if (i > 0) Assert.Null(assembled);
+            }
+
+            Assert.NotNull(assembled);
+            Assert.Equal(group.Id, assembled!.Id);
+            Assert.Equal("Weekend Squad", assembled.Name);
+            Assert.Equal("#34C759", assembled.Color);
+            Assert.Equal(ChatGroup.MaxMembers, assembled.Members.Count);
+            Assert.Equal(ids.Select(x => x.PublicKey).OrderBy(k => k), assembled.Members.Select(m => m.Key).OrderBy(k => k));
+        }
+        finally { foreach (var id in ids) id.Dispose(); }
+    }
+
+    [Fact]
+    public void Group_rules_enforce_membership_authorization_and_leave_tombstones()
+    {
+        using var alice = FriendIdentity.Create("Alice", null);
+        using var bob = FriendIdentity.Create("Bob", null);
+        using var carol = FriendIdentity.Create("Carol", null);
+        using var dave = FriendIdentity.Create("Dave", null);
+        using var outsider = FriendIdentity.Create("Outsider", null);
+
+        var initial = new ChatGroup
+        {
+            Id = ChatGroup.NewId(),
+            Name = "Crew",
+            Version = 1,
+            Members = new() { GroupMember.FromFriend(alice.AsFriend()), GroupMember.FromFriend(bob.AsFriend()) },
+        };
+
+        // A stranger cannot add us to a brand-new group.
+        Assert.Null(GroupRules.Merge(null, initial, alice.PublicKey, bob.PublicKey, senderIsFriend: false, left: false, now: 10));
+
+        // A friend can invite us.
+        var joined = GroupRules.Merge(null, initial, alice.PublicKey, bob.PublicKey, senderIsFriend: true, left: false, now: 10);
+        Assert.NotNull(joined);
+        Assert.Equal(2, joined!.Members.Count);
+
+        // Even a 1:1 friend who is NOT a member of the existing group cannot overwrite or bump its version.
+        var hijack = new ChatGroup
+        {
+            Id = initial.Id,
+            Name = "Hijacked",
+            Version = 99,
+            Members = new() { GroupMember.FromFriend(outsider.AsFriend()), GroupMember.FromFriend(bob.AsFriend()) },
+        };
+        Assert.Null(GroupRules.Merge(joined, hijack, outsider.PublicKey, bob.PublicKey, senderIsFriend: true, left: false, now: 20));
+
+        // An existing member adds Carol -> merged cleanly.
+        var withCarol = new ChatGroup
+        {
+            Id = initial.Id,
+            Name = "Crew",
+            Version = 2,
+            Members = new() { GroupMember.FromFriend(alice.AsFriend()), GroupMember.FromFriend(bob.AsFriend()), GroupMember.FromFriend(carol.AsFriend()) },
+        };
+        var merged = GroupRules.Merge(joined, withCarol, alice.PublicKey, bob.PublicKey, senderIsFriend: true, left: false, now: 30);
+        Assert.NotNull(merged);
+        Assert.Equal(3, merged!.Members.Count);
+        Assert.True(merged.Has(carol.PublicKey));
+
+        // Carol leaves: a stale invite that still includes Carol must not re-add her, while a new member Dave still merges.
+        Assert.True(GroupRules.Leave(merged, carol.PublicKey));
+        Assert.False(merged.Has(carol.PublicKey));
+        var staleWithDave = new ChatGroup
+        {
+            Id = initial.Id,
+            Name = "Crew",
+            Version = 3,
+            Members = new()
+            {
+                GroupMember.FromFriend(alice.AsFriend()), GroupMember.FromFriend(bob.AsFriend()),
+                GroupMember.FromFriend(carol.AsFriend()), GroupMember.FromFriend(dave.AsFriend()),
+            },
+        };
+        var afterLeave = GroupRules.Merge(merged, staleWithDave, alice.PublicKey, bob.PublicKey, senderIsFriend: true, left: false, now: 40);
+        Assert.NotNull(afterLeave);
+        Assert.False(afterLeave!.Has(carol.PublicKey));
+        Assert.True(afterLeave.Has(dave.PublicKey));
+
+        // Once we leave, later invites do not bring us back.
+        Assert.Null(GroupRules.Merge(null, staleWithDave, alice.PublicKey, bob.PublicKey, senderIsFriend: true, left: true, now: 50));
+    }
+
+    [Fact]
+    public void Group_chat_gif_and_reaction_notes_round_trip_and_validate_gif_hosts()
+    {
+        using var alice = FriendIdentity.Create("Alice", null);
+        using var bob = FriendIdentity.Create("Bob", null);
+        string groupId = ChatGroup.NewId();
+        string msgId = Id();
+
+        // Full max-length group message fits in one 4 KB note.
+        string maxText = new string('x', ChatText.MaxBytes);
+        string sealedMax = FriendNotes.Seal(alice, bob.AsFriend(), new FriendNote(FriendNoteKind.GroupChat, "Alice", 100, Text: maxText, MessageId: msgId, GroupId: groupId));
+        Assert.True(sealedMax.Length < 4096, $"{sealedMax.Length} characters");
+        var openedMax = FriendNotes.Open(bob, sealedMax, out string sender);
+        Assert.NotNull(openedMax);
+        Assert.Equal(alice.PublicKey, sender);
+        Assert.Equal(FriendNoteKind.GroupChat, openedMax!.Kind);
+        Assert.Equal(maxText, openedMax.Text);
+        Assert.Equal(groupId, openedMax.GroupId);
+
+        // Trusted GIF host opens with Gif set; untrusted host drops Gif cleanly.
+        string goodGif = "https://media.giphy.com/media/abc123/giphy.gif";
+        var openedGoodGif = FriendNotes.Open(bob, FriendNotes.Seal(alice, bob.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Alice", 101, Text: goodGif, MessageId: Id(), Gif: goodGif, GroupId: groupId)), out _);
+        Assert.Equal(goodGif, openedGoodGif!.Gif);
+
+        string evilGif = "https://evil.example/tracker.gif";
+        var openedEvilGif = FriendNotes.Open(bob, FriendNotes.Seal(alice, bob.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Alice", 102, Text: evilGif, MessageId: Id(), Gif: evilGif, GroupId: groupId)), out _);
+        Assert.Null(openedEvilGif!.Gif);
+
+        // Group reaction and leave notes round-trip.
+        var react = FriendNotes.Open(bob, FriendNotes.Seal(alice, bob.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupReaction, "Alice", 103, Text: "🔥", MessageId: msgId, GroupId: groupId)), out _);
+        Assert.Equal(FriendNoteKind.GroupReaction, react!.Kind);
+        Assert.Equal("🔥", react.Text);
+
+        var leave = FriendNotes.Open(bob, FriendNotes.Seal(alice, bob.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupLeave, "Alice", 104, GroupId: groupId)), out _);
+        Assert.Equal(FriendNoteKind.GroupLeave, leave!.Kind);
+        Assert.Equal(groupId, leave.GroupId);
+
+        // ChatStore stores per-member group reactions and cleans up on leave.
+        var store = new ChatStore(null);
+        store.SaveGroup(new ChatGroup { Id = groupId, Name = "Team" });
+        store.Add(ChatStore.GroupKey(groupId), new FriendMessage { Id = msgId, Mine = false, Text = "yo", Sent = 100, SenderKey = alice.PublicKey }, unread: true);
+        Assert.True(store.SetGroupReaction(groupId, msgId, alice.PublicKey, mine: false, "🔥"));
+        Assert.True(store.SetGroupReaction(groupId, msgId, bob.PublicKey, mine: true, "❤️"));
+        var stored = store.Find(ChatStore.GroupKey(groupId), msgId)!;
+        Assert.Equal(2, stored.GroupReactions!.Count);
+        Assert.Equal("❤️", stored.MyReaction);
+        Assert.True(store.SetGroupReaction(groupId, msgId, bob.PublicKey, mine: true, null));
+        Assert.Null(stored.MyReaction);
+        Assert.Single(stored.GroupReactions!);
+
+        store.LeaveGroup(groupId);
+        Assert.True(store.HasLeft(groupId));
+        Assert.Null(store.GetGroup(groupId));
+        Assert.Empty(store.With(ChatStore.GroupKey(groupId)));
+    }
+
+    [Fact]
+    public void FriendsService_handles_group_notes_clamps_clock_skew_and_syncs_own_devices()
+    {
+        FriendsService.ProtectKey = (data, _) => data.ToArray();
+        FriendsService.UnprotectKey = (data, _) => data.ToArray();
+        using var alice = FriendIdentity.Create("Alice", null);
+        var settings = new AppSettings { Beam = false };
+        settings.Friends.Add(alice.AsFriend());
+        var svc = new FriendsService(settings, a => { a(); return Task.CompletedTask; });
+        var me = svc.EnsureMe();
+
+        ChatGroup? receivedInvite = null;
+        bool receivedInviteFromFriend = false;
+        (string GroupId, string SenderKey, string Text, long Sent)? receivedMsg = null;
+        (string GroupId, string SenderKey, string MsgId, string? Emoji)? receivedReact = null;
+        (string GroupId, string MemberKey)? receivedLeave = null;
+        (string GroupId, string MsgId, string Text)? ownMsg = null;
+        (string GroupId, string MsgId, string? Emoji)? ownReact = null;
+        string? ownLeave = null;
+
+        svc.GroupInviteReceived += (g, _, isFriend) => { receivedInvite = g; receivedInviteFromFriend = isFriend; };
+        svc.GroupChatReceived += (gId, sKey, _, _, text, sent, _) => receivedMsg = (gId, sKey, text, sent);
+        svc.GroupReactionReceived += (gId, sKey, mId, emoji) => receivedReact = (gId, sKey, mId, emoji);
+        svc.GroupLeaveReceived += (gId, mKey, _) => receivedLeave = (gId, mKey);
+        svc.OwnGroupChatSynced += (gId, mId, text, _, _) => ownMsg = (gId, mId, text);
+        svc.OwnGroupReactionSynced += (gId, mId, emoji) => ownReact = (gId, mId, emoji);
+        svc.OwnGroupLeaveSynced += gId => ownLeave = gId;
+
+        var group = new ChatGroup
+        {
+            Id = ChatGroup.NewId(), Name = "Design", Version = 1,
+            Members = new() { GroupMember.FromFriend(alice.AsFriend()), GroupMember.FromFriend(me.AsFriend()) },
+        };
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        string part = Assert.Single(GroupInvite.Parts(group));
+        svc.HandleNoteForTest("inv-1", 0, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupInvite, "Alice", now, Text: part, GroupId: group.Id)));
+        Assert.NotNull(receivedInvite);
+        Assert.True(receivedInviteFromFriend);
+
+        // Future-dated sender clock is clamped to arrival time.
+        string msgId = Id();
+        svc.HandleNoteForTest("msg-1", 5, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Alice", now + 600, Text: "hi team", MessageId: msgId, GroupId: group.Id)));
+        Assert.NotNull(receivedMsg);
+        Assert.Equal("hi team", receivedMsg!.Value.Text);
+        Assert.True(receivedMsg.Value.Sent <= now);
+
+        svc.HandleNoteForTest("react-1", 0, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupReaction, "Alice", now, Text: "👍", MessageId: msgId, GroupId: group.Id)));
+        Assert.Equal((group.Id, alice.PublicKey, msgId, "👍"), receivedReact);
+
+        svc.HandleNoteForTest("leave-1", 0, FriendNotes.Seal(alice, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupLeave, "Alice", now, GroupId: group.Id)));
+        Assert.Equal((group.Id, alice.PublicKey), receivedLeave);
+
+        // Echoes from another PC of our own account sync group messages, reactions and leaves.
+        string otherDevice = OwnDevice.NewId();
+        string ownMsgId = Id();
+        svc.HandleNoteForTest("own-gmsg", 0, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupChat, "Laptop", now, Text: "from laptop", MessageId: ownMsgId, GroupId: group.Id, Device: otherDevice)));
+        Assert.Equal((group.Id, ownMsgId, "from laptop"), ownMsg);
+
+        svc.HandleNoteForTest("own-greact", 0, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupReaction, "Laptop", now, Text: "❤️", MessageId: ownMsgId, GroupId: group.Id, Device: otherDevice)));
+        Assert.Equal((group.Id, ownMsgId, "❤️"), ownReact);
+
+        svc.HandleNoteForTest("own-gleave", 0, FriendNotes.Seal(me, me.AsFriend(),
+            new FriendNote(FriendNoteKind.GroupLeave, "Laptop", now, GroupId: group.Id, Device: otherDevice)));
+        Assert.Equal(group.Id, ownLeave);
+    }
 }

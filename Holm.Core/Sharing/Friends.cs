@@ -255,7 +255,7 @@ public sealed record FriendNote(FriendNoteKind Kind, string From, long Sent, byt
                                 string? RequestId = null, bool? Accepted = null, FriendProfile? Profile = null,
                                 string? Text = null, string? MessageId = null, FriendActivity? Activity = null, int? Trophies = null,
                                 string? Gif = null, string? Invite = null, string? Device = null, string? ForDevice = null, bool? Query = null,
-                                string? Nonce = null);
+                                string? Nonce = null, string? GroupId = null);
 
 /// <summary>
 /// What a friend is doing, as their notch shows it to friends who ask: listening to music, in a call, playing a game,
@@ -312,6 +312,14 @@ public enum FriendNoteKind
     /// before 2.3 leaves it unopened.
     /// </summary>
     Device,
+    /// <summary>A part of a group chat's member list (<see cref="GroupInvite"/>).</summary>
+    GroupInvite,
+    /// <summary>A message (or GIF) in a group chat.</summary>
+    GroupChat,
+    /// <summary>A reaction to a message in a group chat (an emoji in <c>Text</c>, none to take it away).</summary>
+    GroupReaction,
+    /// <summary>A member left a group chat.</summary>
+    GroupLeave,
 }
 
 public static class FriendNotes
@@ -359,6 +367,8 @@ public static class FriendNotes
         public bool? H { get; set; }
         /// <summary>Unique per-note replay-protection nonce (HOLM-SEC-006). Optional for backwards compatibility.</summary>
         public string? J { get; set; }
+        /// <summary>For group chat notes: the group id.</summary>
+        public string? E { get; set; }
     }
 
     /// <summary>The key two friends share: SHA-256 over a label and their NIST P-256 ECDH secret.</summary>
@@ -394,6 +404,10 @@ public static class FriendNotes
                 FriendNoteKind.Stream => "stream",
                 FriendNoteKind.Reaction => "react",
                 FriendNoteKind.Device => "device",
+                FriendNoteKind.GroupInvite => "group-invite",
+                FriendNoteKind.GroupChat => "group-chat",
+                FriendNoteKind.GroupReaction => "group-react",
+                FriendNoteKind.GroupLeave => "group-leave",
                 _ => throw new ArgumentOutOfRangeException(nameof(note)),
             },
             F = note.From,
@@ -419,6 +433,7 @@ public static class FriendNotes
             N = note.ForDevice,
             H = note.Query == true ? true : null,
             J = CleanNonce(note.Nonce) ?? NewNoteNonce(),
+            E = note.GroupId,
         };
         return SealDto(me, to, dto);
     }
@@ -505,6 +520,18 @@ public static class FriendNotes
                     => new FriendNote(FriendNoteKind.Reaction, from, dto.T, Code: dto.C is { Length: <= 200 } ? dto.C : null,
                                       Text: dto.M == null ? null : ChatReaction.Clean(ChatText.FromNote(dto.M)), MessageId: dto.I),
                 "device" when OwnDevice.IsId(dto.D) => new FriendNote(FriendNoteKind.Device, from, dto.T, Query: dto.H == true ? true : null),
+                "group-invite" when ChatGroup.IsId(dto.E) && DecodeBoundedUtf8(dto.M, GroupInvite.MaxPartBytes) is { Length: > 0 } inviteJson
+                    => new FriendNote(FriendNoteKind.GroupInvite, from, dto.T, Text: inviteJson, GroupId: dto.E),
+                "group-chat" when ChatGroup.IsId(dto.E) && Guid.TryParseExact(dto.I, "N", out _) && ChatText.Clean(ChatText.FromNote(dto.M)) is { } groupMessage
+                    => new FriendNote(FriendNoteKind.GroupChat, from, dto.T, Text: groupMessage, MessageId: dto.I,
+                                      Gif: dto.G == true ? ChatGif.Clean(groupMessage) : null, GroupId: dto.E),
+                "group-react" when ChatGroup.IsId(dto.E) && Guid.TryParseExact(dto.I, "N", out _)
+                                   && (dto.M == null || ChatReaction.Clean(ChatText.FromNote(dto.M)) != null)
+                    => new FriendNote(FriendNoteKind.GroupReaction, from, dto.T,
+                                      Text: dto.M == null ? null : ChatReaction.Clean(ChatText.FromNote(dto.M)),
+                                      MessageId: dto.I, GroupId: dto.E),
+                "group-leave" when ChatGroup.IsId(dto.E)
+                    => new FriendNote(FriendNoteKind.GroupLeave, from, dto.T, GroupId: dto.E),
                 _ => null, // a kind from a newer or retired Holm: left unopened, as older ones leave "wave"
             };
             if (note != null)
@@ -520,6 +547,17 @@ public static class FriendNotes
             return note;
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or JsonException or ArgumentException) { return null; }
+    }
+
+    static string? DecodeBoundedUtf8(string? base64, int maxBytes)
+    {
+        if (base64 == null || base64.Length > (maxBytes + 2) / 3 * 4) return null;
+        try
+        {
+            byte[] bytes = Convert.FromBase64String(base64);
+            return bytes.Length <= maxBytes ? Encoding.UTF8.GetString(bytes) : null;
+        }
+        catch (FormatException) { return null; }
     }
 }
 
