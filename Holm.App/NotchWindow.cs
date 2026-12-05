@@ -226,6 +226,7 @@ public sealed partial class NotchWindow : Window
         _mediaKeys.Stop();
         _weatherClosed = true;
         _locationCancel?.Cancel();
+        _placeSuggest?.Cancel();
         _fade?.Stop();
         _fade = null;
         _hotKey.Stop();
