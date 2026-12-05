@@ -24,9 +24,9 @@ public sealed record OwnDevice(string Id, string Name, DateTime Seen)
 public sealed class OwnDevices
 {
     /// <summary>
-    /// How long a device counts as there after it last spoke. A PC answers whenever another device asks.
+    /// How long a device counts as there after it last spoke. A PC announces on connect, every 4 minutes, and when another device asks.
     /// </summary>
-    public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(10);
+    public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(30);
 
     readonly Dictionary<string, OwnDevice> _seen = new(StringComparer.Ordinal);
 
@@ -34,7 +34,7 @@ public sealed class OwnDevices
     public bool Saw(string id, string name, DateTime now)
     {
         if (!OwnDevice.IsId(id)) return false;
-        string clean = new string(name.Where(c => !char.IsControl(c)).Take(OwnDevice.MaxName).ToArray()).Trim();
+        string clean = FileTransfer.CleanDisplayName(name, OwnDevice.MaxName);
         if (clean.Length == 0) clean = "Holm";
         bool shown = _seen.TryGetValue(id, out var before) && before.Name == clean && now - before.Seen < Fresh;
         // The same device under a new id (for instance after a reinstall): the old one is gone, not a

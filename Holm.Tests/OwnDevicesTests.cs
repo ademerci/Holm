@@ -110,11 +110,26 @@ public class OwnDevicesTests
     public void Names_are_cleaned_and_a_failed_send_forgets_the_device()
     {
         var devices = new OwnDevices();
-        devices.Saw(Pc, "  Office\u0007PC  ", T0);
+        devices.Saw(Pc, "  Office\u0007\u202EPC  ", T0);
         Assert.Equal("OfficePC", devices.Find(Pc)!.Name);
-        devices.Saw(Laptop, "\u0001", T0);
+        devices.Saw(Laptop, "\u0001\u200F", T0);
         Assert.Equal("Holm", devices.Find(Laptop)!.Name);
         devices.Forget(Pc);
         Assert.Null(devices.Find(Pc));
+        Assert.Equal(TimeSpan.FromMinutes(30), OwnDevices.Fresh);
+    }
+
+    [Fact]
+    public void Unique_friend_fallback_matches_only_unambiguous_names()
+    {
+        var lena = new Friend { Name = "Lena", Key = "k1" };
+        var noah1 = new Friend { Name = "Noah", Key = "k2" };
+        var noah2 = new Friend { Name = "noah ", Key = "k3" };
+        var friends = new[] { lena, noah1, noah2 };
+
+        Assert.Same(lena, FriendsService.FindUniqueByName(friends, " lena "));
+        Assert.Null(FriendsService.FindUniqueByName(friends, "Noah")); // ambiguous: two friends share the name
+        Assert.Null(FriendsService.FindUniqueByName(friends, "Unknown"));
+        Assert.Null(FriendsService.FindUniqueByName(friends, "   "));
     }
 }

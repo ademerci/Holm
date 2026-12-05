@@ -358,8 +358,11 @@ public sealed partial class NotchWindow
         _shareTitle.Text = beam ? L10n.T("Send ") + what : what;
         var peers = beam ? _nearby?.Peers ?? Array.Empty<NearbyPeer>() : Array.Empty<NearbyPeer>();
         var friends = beam ? _friends.Friends : Array.Empty<Friend>();
-        // The account's other PCs, wherever they are. Never let an unauthenticated LAN peer hide an authenticated OwnDevice.
+        // The account's other PCs, wherever they are. Never let an unauthenticated LAN peer hide an authenticated OwnDevice;
+        // instead, hide nearby LAN duplicates of our own authenticated account devices (keep friend LAN peers visible).
         var devices = beam ? _friends.OwnDevicesNow : Array.Empty<OwnDevice>();
+        var ownNames = new HashSet<string>(devices.Select(d => d.Name.Trim()), StringComparer.OrdinalIgnoreCase);
+        peers = peers.Where(p => !ownNames.Contains(p.Name.Trim())).ToList();
         int online = friends.Count(_friends.IsOnline);
         _shareHint.Text = _pickFiles != null ? (beam ? L10n.T("Click where it should go.") : L10n.T("Click Shelf to keep it here."))
             : !beam ? L10n.T("Drop it on Shelf to keep it here and drag it out later.")
@@ -540,6 +543,14 @@ public sealed partial class NotchWindow
             catch (Exception ex) when (ex is IOException or SocketException || (ex is OperationCanceledException && !cts.IsCancellationRequested))
             {
                 Diag.Log($"Nearby availability check for {peer.Name} failed: {ex.Message}");
+                // AP/client isolation can block direct LAN TCP even when discovery succeeded: fall back to a uniquely matched authenticated friend.
+                if (FriendsService.FindUniqueByName(_friends.Friends, peer.Name) is { } friendFallback)
+                {
+                    Diag.Log($"Nearby connect to {peer.Name} failed; falling back to authenticated friend relay");
+                    _busy = false;
+                    await SendToFriendAsync(friendFallback, paths, text);
+                    return;
+                }
                 EndTask("", RedBrush, L10n.Format("{0} isn't available", peer.Name),
                         L10n.Format("Offline, Holm closed, or the offer didn't reach them · Error {0}", ErrorCodes.PartnerNoShow));
                 return;
@@ -601,7 +612,23 @@ public sealed partial class NotchWindow
             else await _friends.InviteAsync(friend, secret, cts.Token);
             ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("Checking if {0} is available…", friend.Name), "Waiting for their notch to answer", null, null, ("Cancel", CancelTask), textIcon: true);
             var (host, port) = RelayEndpoint();
+            using var connectedCts = CancellationTokenSource.CreateLinkedTokenSource(cts.Token);
+            if (device != null)
+            {
+                var reInviteToken = connectedCts.Token;
+                // Re-send the device invitation after 10 s if the other PC hasn't reached the relay yet.
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await Task.Delay(TimeSpan.FromSeconds(10), reInviteToken).ConfigureAwait(false);
+                        await _friends.InviteDeviceAsync(device, secret, reInviteToken).ConfigureAwait(false);
+                    }
+                    catch { }
+                });
+            }
             await using var stream = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(secret), FriendsService.SendPatience, cts.Token);
+            connectedCts.Cancel();
             await using var channel = new SecureChannel(stream, ShareCode.Key(secret), initiator: true);
             ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0}'s notch is open", friend.Name), "Waiting for them to accept…", null, null, ("Cancel", CancelTask), textIcon: true);
             bool accepted = await FileTransfer.SendAsync(channel, _friends.MyName, paths,
@@ -621,7 +648,7 @@ public sealed partial class NotchWindow
             }
             else if (device != null)
             {
-                _friends.ForgetDevice(device);
+                _friends.AskForDevices();
                 EndTask("", RedBrush, L10n.Format("{0} isn't available", friend.Name),
                         L10n.Format("Holm isn't open there right now · Error {0}", ErrorCodes.PartnerNoShow));
             }
@@ -663,7 +690,8 @@ public sealed partial class NotchWindow
             await using var stream = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(secret), TimeSpan.FromMinutes(2), cts.Token);
             await using var channel = new SecureChannel(stream, ShareCode.Key(secret), initiator: false);
             // The note proved who it is, so show the name we know them by, not the one their notch sends.
-            await ReceiveIntoDownloadsAsync(channel, cts, knownSender: friend.Name);
+            // Same-account PCs (sealed by our own P-256 identity key) accept automatically without prompting.
+            await ReceiveIntoDownloadsAsync(channel, cts, knownSender: friend.Name, autoAccept: _friends.IsMe(friend));
         }
         catch (OperationCanceledException) when (!cts.IsCancellationRequested)
         {
@@ -901,7 +929,7 @@ public sealed partial class NotchWindow
         catch (Exception ex) { Fail(ex, cts, L10n.T("Couldn't receive")); }
     }
 
-    async Task ReceiveIntoDownloadsAsync(SecureChannel channel, CancellationTokenSource cts, string? knownSender = null)
+    async Task ReceiveIntoDownloadsAsync(SecureChannel channel, CancellationTokenSource cts, string? knownSender = null, bool autoAccept = false)
     {
         string sender = "";
         IReadOnlyList<string>? saved;
@@ -913,6 +941,13 @@ public sealed partial class NotchWindow
                 {
                     if (knownSender != null) offer = offer with { Sender = knownSender };
                     sender = offer.Sender;
+                    if (autoAccept)
+                    {
+                        bool text = offer.IsText && _settings.BeamText;
+                        ShowTask("", ShareBlue, L10n.Format("Receiving from {0}", offer.Sender),
+                                 text ? L10n.T("Copying it") : L10n.T("Saving to Downloads"), 0, null, (L10n.T("Cancel"), CancelTask), beamTransfer: true);
+                        return Task.FromResult(true);
+                    }
                     return AskAsync(offer, decisionToken);
                 }),
                 offer => offer.IsText && _settings.BeamText ? TextInbox : _shell.DownloadsFolder(),

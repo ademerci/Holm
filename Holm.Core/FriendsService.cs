@@ -552,6 +552,21 @@ internal sealed partial class FriendsService
 
     public Friend? Find(string publicKey) => _settings.Friends.FirstOrDefault(f => f.Key == publicKey);
 
+    /// <summary>Returns the unique friend whose trimmed name matches <paramref name="name"/>, or null if none or ambiguous.</summary>
+    internal static Friend? FindUniqueByName(IEnumerable<Friend> friends, string? name)
+    {
+        string target = (name ?? "").Trim();
+        if (target.Length == 0) return null;
+        Friend? match = null;
+        foreach (var friend in friends)
+        {
+            if (!string.Equals(friend.Name.Trim(), target, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null) return null; // ambiguous: never route to the wrong friend
+            match = friend;
+        }
+        return match;
+    }
+
     // ───────────── the account's other devices ─────────────
 
     /// <summary>This device's id among the account's devices, made on first use.</summary>
@@ -593,6 +608,9 @@ internal sealed partial class FriendsService
         _devices.Forget(device.Id);
         OwnDevicesChanged?.Invoke();
     }
+
+    /// <summary>Asks our account's other devices to announce themselves again.</summary>
+    public void AskForDevices() => AnnounceDevice(query: true);
 
     /// <summary>
     /// Says in our inbox that this device runs, for the account's other PCs; with <paramref name="query"/> it asks
@@ -904,10 +922,20 @@ internal sealed partial class FriendsService
         if (_settings.FriendsServer == null)
             _ = Task.Run(() => FriendInbox.FollowRelayAsync(me.Topic, _settings.FriendsRelaySince ?? Now, received,
                 time => _ = _ui(() => { if (_follow == cts) { _settings.FriendsRelaySince = time; _settings.Save(); } }),
-                () => _ = _ui(() => { if (_follow == cts) MoveToRelay(); }),
+                () => _ = _ui(() => { if (_follow == cts) { MoveToRelay(); AnnounceDevice(query: true); } }),
                 Diag.Log, cts.Token, me.RelayReadToken));
         SyncProfiles();
-        AnnounceDevice(query: true);
+        if (_settings.FriendsServer != null) AnnounceDevice(query: true);
+        // Keep own account devices fresh while connected so idle PCs don't silently disappear from Beam.
+        _ = Task.Run(async () =>
+        {
+            while (!cts.Token.IsCancellationRequested)
+            {
+                try { await Task.Delay(TimeSpan.FromMinutes(4), cts.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException) { break; }
+                _ = _ui(() => { if (_follow == cts) AnnounceDevice(query: false); });
+            }
+        });
     }
 
     /// <summary>
