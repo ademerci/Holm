@@ -87,19 +87,22 @@ jobs:
       - name: Publish (Windows)
         if: matrix.os == 'windows-latest'
         shell: bash
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
         run: |
           dotnet publish Holm.App -c Release -r win-x64 --self-contained -p:PublishSingleFile=true -p:PublishReadyToRun=true -p:DebugType=none -o out/win-x64
           version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Holm.App/Holm.App.csproj | head -1)
-          mv out/win-x64/Holm.App.exe "out/win-x64/Holm-$version-test-build.${{ github.run_number }}.exe"
+          mv out/win-x64/Holm.App.exe "out/win-x64/Holm-$version-test-build.$RUN_NUMBER.exe"
 
       - name: Check the file version (Windows)
         if: matrix.os == 'windows-latest'
         shell: pwsh
-        run: |
-          $version = (Select-String -Path Holm.App/Holm.App.csproj -Pattern '<Version>(.*)</Version>').Matches[0].Groups[1].Value
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: | -Path Holm.App/Holm.App.csproj -Pattern '<Version>(.*)</Version>').Matches[0].Groups[1].Value
 
           # Holm 1.12's updater replaces Holm.exe only when the new file's version is exactly the release's (x.y.z.0).
-          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "out/win-x64/Holm-$version-test-build.${{ github.run_number }}.exe").Path)
+          $info = [Diagnostics.FileVersionInfo]::GetVersionInfo((Resolve-Path "out/win-x64/Holm-$version-test-build.$env:RUN_NUMBER.exe").Path)
           $file = '{0}.{1}.{2}.{3}' -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart
           if ($file -ne "$version.0") { throw "The exe's file version is $file, not $version.0: the 1.12 updater would refuse it." }
           if ($info.ProductName -ne "Holm") { throw "The exe's product name is '$($info.ProductName)', not 'Holm': every updater would refuse it." }
@@ -128,7 +131,7 @@ jobs:
 
       - name: Compare
         run: |
-          pip install --quiet --only-binary=:all: pillow==12.1.1
+          pip install --quiet --only-binary=:all: --require-hashes -r tools/selftest/requirements.txt
           python3 tools/selftest/compare.py selftest compare
 
       - name: Upload differences
