@@ -245,6 +245,7 @@ public sealed partial class NotchWindow
         _mediaPanel.Children.Add(head);
         _mediaPanel.Children.Add(_progressRow);
         _mediaPanel.Children.Add(controls);
+        BuildLyrics();
 
         // No music: time and date stay at the top of home.
         var clockHeader = _clockHeader = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
@@ -352,7 +353,7 @@ public sealed partial class NotchWindow
         RefreshBigClockMedia();
         if (_clockViewOpen) RefreshBigClockStyle();
         RefreshMediaWeather();
-        if (info == null) { UpdateClock(); return; }
+        if (info == null) { RefreshLyricsForTrack(); UpdateClock(); return; }
 
         RefreshMediaColors(info);
 
@@ -376,6 +377,7 @@ public sealed partial class NotchWindow
         _nextBtn.IsEnabled = info.CanNext;
         _progressRow.IsVisible = info.Duration > TimeSpan.FromSeconds(1);
         _progress.IsInteractive = info.CanSeek;
+        RefreshLyricsForTrack();
         UpdateLive();
     }
 

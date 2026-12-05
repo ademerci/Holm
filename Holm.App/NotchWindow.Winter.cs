@@ -117,6 +117,7 @@ public sealed partial class NotchWindow
         if (!Look.Current.Wash) _volSlider.Fill = regular;
         _shuffleIcon.Foreground = info.Shuffle == true ? accent : Faint;
         _repeatIcon.Foreground = info.Repeat is 1 or 2 ? accent : Faint;
+        RefreshLyricsSurface(info);
     }
 
     void RefreshTaskRibbon() => _taskProgress.Fill = _beamTransferProgress && _shownWinter.HasFlag(WinterFeature.BeamRibbon)

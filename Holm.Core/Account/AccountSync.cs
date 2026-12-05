@@ -135,7 +135,7 @@ internal static class SettingsSync
     /// </summary>
     public static readonly IReadOnlyList<string> Names = new[]
     {
-        nameof(AppSettings.Animations), nameof(AppSettings.Bounce), nameof(AppSettings.BounceLevel), nameof(AppSettings.ReactiveEqualizer),
+        nameof(AppSettings.Animations), nameof(AppSettings.Bounce), nameof(AppSettings.BounceLevel), nameof(AppSettings.ReactiveEqualizer), nameof(AppSettings.Lyrics),
         nameof(AppSettings.MiniIdle), nameof(AppSettings.Draggable), nameof(AppSettings.HideOverBrowsers), nameof(AppSettings.MediaControls),
         nameof(AppSettings.CheckForUpdatesAutomatically), nameof(AppSettings.Ai), nameof(AppSettings.Messages), nameof(AppSettings.MutedApps),
         nameof(AppSettings.QuietHours), nameof(AppSettings.QuietFrom), nameof(AppSettings.QuietUntil), nameof(AppSettings.QuietVips),

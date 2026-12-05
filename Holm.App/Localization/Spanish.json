@@ -906,5 +906,7 @@
   "Beam transfer ribbon": "Cinta de transferencia de Beam",
   "Turn the Beam transfer progress bar into a festive ribbon.": "Convierte la barra de progreso de Beam en una cinta festiva.",
   "Timer candle": "Vela del temporizador",
-  "Show a small candle on Holm timers and Focumon focus sessions.": "Muestra una pequeña vela en los temporizadores de Holm y las sesiones de concentración de Focumon."
+  "Show a small candle on Holm timers and Focumon focus sessions.": "Muestra una pequeña vela en los temporizadores de Holm y las sesiones de concentración de Focumon.",
+  "Synced lyrics": "Letras sincronizadas",
+  "Shows time-synced lyrics in the open player when available. Sends the current track title and artist to lrclib.net.": "Muestra letras sincronizadas en el reproductor abierto cuando están disponibles. Envía el título y el artista a lrclib.net."
 }

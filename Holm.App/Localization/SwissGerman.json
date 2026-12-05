@@ -906,5 +906,7 @@
   "Beam transfer ribbon": "Feschtlichs Beam-Band",
   "Turn the Beam transfer progress bar into a festive ribbon.": "De Beam-Fortschrittsbalke gseht bim Übertrage us wie es Gschänkband.",
   "Timer candle": "Timer-Cherze",
-  "Show a small candle on Holm timers and Focumon focus sessions.": "Es Cherzli bi Holm-Timer und Focumon-Fokusziite."
+  "Show a small candle on Holm timers and Focumon focus sessions.": "Es Cherzli bi Holm-Timer und Focumon-Fokusziite.",
+  "Synced lyrics": "Synchronisierti Songtext",
+  "Shows time-synced lyrics in the open player when available. Sends the current track title and artist to lrclib.net.": "Zeigt ziitgschtüüreti Songtext im offne Player a, wänn verfüegbar. Schickt Titel und Interpret a lrclib.net."
 }
