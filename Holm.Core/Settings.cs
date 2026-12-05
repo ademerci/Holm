@@ -100,6 +100,8 @@ internal sealed class AppSettings
     public string SearchEngine { get; set; } = "google";
     /// <summary>The last 20 things copied, in the open notch. The list itself is never saved.</summary>
     public bool ClipboardHistory { get; set; } = true;
+    /// <summary>The authenticator in the open notch: 2FA codes, and a offer to add a 2FA key or QR link you copy. The codes themselves stay sealed on this PC.</summary>
+    public bool Totp { get; set; } = true;
     /// <summary>The mixer in the open notch: a slider per app.</summary>
     public bool AppVolume { get; set; } = true;
     /// <summary>A password copied from a password manager leaves the clipboard after 30 seconds, if it is still there.</summary>
