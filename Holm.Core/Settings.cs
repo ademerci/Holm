@@ -128,6 +128,13 @@ internal sealed class AppSettings
     public bool SpotifyPopups { get; set; }
     /// <summary>Show unread messenger badges (e.g. WhatsApp, Discord) on the closed/minimized notch. On by default.</summary>
     public bool ClosedNotchMessages { get; set; } = true;
+    /// <summary>Custom width (in DIPs) of the expanded desktop notch (420–820, default 520).</summary>
+    public double ExpandedWidth { get; set; } = DefaultExpandedWidth;
+
+    internal const double DefaultExpandedWidth = 520, MinExpandedWidth = 420, MaxExpandedWidth = 820;
+
+    internal static double ClampExpandedWidth(double width)
+        => double.IsFinite(width) && width > 0 ? Math.Clamp(width, MinExpandedWidth, MaxExpandedWidth) : DefaultExpandedWidth;
     /// <summary>Holm takes the volume and media keys, so Windows' own pop-up stays away and only the notch shows them. Off by default.</summary>
     public bool NotchOnlyPopups { get; set; }
     /// <summary>Holm shows Handy's dictation in the notch and keeps Handy's own overlay out of sight. Off by default.</summary>

@@ -102,6 +102,7 @@ public sealed partial class NotchWindow
         var weather = new MenuItem { Header = L10n.T("Weather") };
         var collapsedSize = new MenuItem { Header = L10n.T("Collapsed size") };
         var expandedSize = new MenuItem { Header = L10n.T("Expanded size") };
+        var expandedWidth = new MenuItem { Header = L10n.T("Expanded width") };
         var ai = new MenuItem { Header = L10n.T("AI button") };
         var messages = new MenuItem { Header = L10n.T("Messages") };
         var quiet = new MenuItem { Header = L10n.T("Quiet hours") };
@@ -116,6 +117,7 @@ public sealed partial class NotchWindow
         customize.Items.Add(ai);
         customize.Items.Add(collapsedSize);
         customize.Items.Add(expandedSize);
+        customize.Items.Add(expandedWidth);
         customize.Items.Add(bounceLevel);
         var beamText = new MenuItem { Header = L10n.T("Beam text") };
         var receive = new MenuItem { Header = L10n.T("Receive with copied code") };
@@ -160,6 +162,7 @@ public sealed partial class NotchWindow
             mute.IsChecked = _settings.MutePopOuts;
             FillSizeMenu(collapsedSize, expanded: false);
             FillSizeMenu(expandedSize, expanded: true);
+            FillExpandedWidthMenu(expandedWidth);
         };
         // The notch stays as it is while its menu is open; once it has closed, it closes too if the mouse has gone.
         menu.Closed += (_, _) =>
