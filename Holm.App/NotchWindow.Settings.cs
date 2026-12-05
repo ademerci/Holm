@@ -97,6 +97,8 @@ public sealed partial class NotchWindow
                 Switch(L10n.T("Record clipboard history"), "", L10n.T("Stores 20 recent items. Switching off clears them."), s => s.ClipboardHistory, SetClipboardHistory),
                 Switch(L10n.T("Clear copied passwords after 30 s"), "\uE8D7", L10n.T("Private clipboard entries are skipped. Pictures stay in temp storage until cleared or Holm restarts."),
                     s => s.ClearPasswords, SetClearPasswords),
+                Switch(L10n.T("Authenticator (2FA)"), TotpGlyph, L10n.T("2FA codes in the open notch and clipboard offer for copied 2FA keys. Stored encrypted on this computer."),
+                    s => s.Totp, SetTotp),
             }),
             new("beam", "Beam", "\uE724", Color.FromRgb(0x0A, 0x84, 0xFF), L10n.T("Share with friends, nearby devices or your phone."), new[]
             {
@@ -150,7 +152,8 @@ public sealed partial class NotchWindow
                 new HubPage("language", "", L10n.T("Language"), L10n.T("The language Holm speaks."), LanguagePage, Top: true),
                 new HubPage("design", "", L10n.T("Design"), L10n.T("Theme and accent colour."), DesignPage),
                 new HubPage("updates", "\uE896", L10n.T("Updates"), "", UpdatesPage) },
-            new[] { new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)),
+            new[] { new HubPage("totp", TotpGlyph, L10n.T("Authenticator"), L10n.T("Two-factor codes, screen QR scanner and backup import"), BuildTotpSettingsPage),
+                new HubPage("network", "\uE701", "Wi-Fi", L10n.T("Speed test and connection details"), () => new NetworkPage(CurrentLink, TrySetClipboardAsync)),
                 new HubPage("color", EyedropperGlyph, L10n.T("Color picker"), L10n.T("Pick a color from the screen and copy its hex code"), BuildColorPickerPage) },
             BuildAccountPage);
         if ((Screens.Primary ?? (Screens.All.Count > 0 ? Screens.All[0] : null)) is { } screen)

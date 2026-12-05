@@ -79,6 +79,7 @@ public sealed partial class NotchWindow : Window
         InitDevices(platform);
         InitClipboard(platform);
         InitColorPicker(platform);
+        InitTotp(platform);
         InitMixer(platform);
         InitDownloads(platform);
         InitDiskSpace();
