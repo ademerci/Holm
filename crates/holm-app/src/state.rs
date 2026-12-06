@@ -2,12 +2,13 @@
 //! 8 `ActiveTool` variants, gated timer IDs, and M5a <-> M5b hook traits.
 
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use holm_core::layout::{HomeLayout, NotchPlacement};
 use holm_core::settings::AppSettings;
+use holm_core::tools::achievements::AchievementBook;
 use holm_platform::{HitRect, PlatformServices, UiDispatcher};
-use holm_ui::{Look, NodeId, Scene};
+use holm_ui::{Look, NodeId, Scene, TextureStore};
 
 pub const BASE_WIDTH: f64 = 560.0;
 pub const EXPANDED_WIDTH: f64 = 520.0;
@@ -35,6 +36,8 @@ pub mod timers {
     pub const TIMER_UPDATE_2H: u64 = 10;
     pub const TIMER_AI_REFRESH: u64 = 11;
     pub const TIMER_VERITY_CALM: u64 = 12;
+    pub const TIMER_HUB_GIF_40MS: u64 = 13;
+    pub const TIMER_SOCIAL_1S: u64 = 14;
 }
 
 /// The 15 notch states ordered from lowest to highest display priority (`NotchWindow.cs:28, 296-310`).
@@ -436,9 +439,122 @@ pub fn hit_region_rect(
 }
 
 /// Shared runtime context passed to M5a/M5b hooks.
+#[derive(Clone)]
 pub struct AppContext {
     pub platform: PlatformServices,
     pub dispatcher: Arc<dyn UiDispatcher>,
+    pub runtime_handle: Option<tokio::runtime::Handle>,
+    pub gif_cache: Arc<holm_gif::GifCache>,
+    pub achievements: Arc<Mutex<AchievementBook>>,
+    pub settings: AppSettings,
+    pub selftest_mode: bool,
+}
+
+impl AppContext {
+    pub fn new(platform: PlatformServices, dispatcher: Arc<dyn UiDispatcher>) -> Self {
+        Self {
+            platform,
+            dispatcher,
+            runtime_handle: None,
+            gif_cache: Arc::new(holm_gif::GifCache::new()),
+            achievements: Arc::new(Mutex::new(AchievementBook::new(None))),
+            settings: AppSettings::default(),
+            selftest_mode: false,
+        }
+    }
+}
+
+/// Modal dialog request emitted by M5b social/account hooks for `SettingsWindow`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HubDialogRequest {
+    pub kind_tag: String,
+    pub title: String,
+    pub message: String,
+    pub buttons: Vec<(String, usize)>,
+}
+
+/// Snapshot of active PhoneShare state rendered in the notch `Phone` view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PhoneUiSnapshot {
+    pub visible: bool,
+    pub title: String,
+    pub subtitle: String,
+    pub status: String,
+    pub hint: String,
+    pub url: Option<String>,
+    pub asking: bool,
+    pub ask_title: String,
+    pub ask_subtitle: String,
+}
+
+/// Single destination entry in the notch `Share` drop-target view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShareTargetEntry {
+    pub id: String,
+    pub label: String,
+    pub kind: String,
+    pub glyph: Option<String>,
+    pub color_hex: Option<String>,
+    pub online: bool,
+    pub is_friend: bool,
+}
+
+/// Snapshot of active `Share` drop-target state rendered in the notch `Share` view.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ShareUiSnapshot {
+    pub visible: bool,
+    pub title: String,
+    pub hint: String,
+    pub targets: Vec<ShareTargetEntry>,
+}
+
+/// UI-thread commands emitted by M5b social, account, and streaming services.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SocialCommand {
+    ShowPeek {
+        glyph: Option<String>,
+        title: String,
+        subtitle: String,
+        duration_s: f64,
+    },
+    ShowTask {
+        tag: String,
+        title: String,
+        detail: String,
+        extra_label: Option<String>,
+        primary_label: Option<String>,
+        secondary_label: Option<String>,
+        auto_hide_s: Option<f64>,
+    },
+    HideTask,
+    HideTaskIfTag(String),
+    PlayIncomingFileWav,
+    VerityCheer,
+    OpenHubPage(String),
+    ShowHubDialog(HubDialogRequest),
+    RefreshHubBadges,
+    RefreshHubView,
+    SyncSettingsToUi(Box<AppSettings>),
+    SettingsMutated,
+    CopyToClipboard(String),
+    PickFiles {
+        title: String,
+        multiple: bool,
+        tag: String,
+    },
+    OpenStreamViewer {
+        friend_key: String,
+        friend_name: String,
+        initials: Option<String>,
+        color_hex: Option<String>,
+    },
+    OpenStreamBadge,
+    CloseStreamBadge,
+    StreamViewerEnded(String),
+    UpdateStreamMask,
+    PhoneUiUpdated,
+    ShareUiUpdated,
+    RequestNotchApply,
 }
 
 /// M5a <-> M5b hook trait for Beam, PhoneShare, Friends, Chat, and Activity.
@@ -478,6 +594,39 @@ pub trait SharingHooks: Send + Sync {
         false
     }
     fn apply_profile_draft(&mut self, _settings: &mut AppSettings) {}
+    fn merge_owned_settings(&self, _ui_settings: &mut AppSettings) {}
+    fn poll_ui_commands(&mut self) -> Vec<SocialCommand> {
+        Vec::new()
+    }
+    fn tick_gifs(&mut self, _now_ms: u64, _textures: &mut TextureStore) -> bool {
+        false
+    }
+    fn on_settings_saved(&mut self, _settings: &AppSettings) {}
+    fn on_task_action(&mut self, _tag: &str, _action_index: usize) {}
+    fn on_files_picked(&mut self, _tag: &str, _paths: Vec<PathBuf>) {}
+    fn on_clipboard_changed(&mut self, _text: &str) {}
+    fn phone_state(&self) -> Option<PhoneUiSnapshot> {
+        None
+    }
+    fn share_state(&self) -> Option<ShareUiSnapshot> {
+        None
+    }
+    fn answer_phone(&mut self, _accept: bool) {}
+    fn stop_phone_share(&mut self) {}
+    fn beam_text(&mut self, _text: &str) {}
+    fn on_tick(&mut self, _now_ms: u64) {}
+    fn step_hub_scene(
+        &mut self,
+        _scene: &mut Scene,
+        _textures: &mut TextureStore,
+        _now_ms: u64,
+    ) -> bool {
+        false
+    }
+    fn send_to_share_target(&mut self, _target_id: &str) {}
+    fn cancel_share(&mut self) {}
+    fn report_clipboard_result(&mut self, _ok: bool) {}
+    fn set_my_activity(&mut self, _activity: Option<holm_core::sharing::FriendActivity>) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -495,6 +644,12 @@ pub trait AccountHooks: Send + Sync {
     }
     fn sign_out(&mut self) {}
     fn delete_account(&mut self) {}
+    fn choose_identity(&mut self, _use_account: bool) {}
+    fn poll_ui_commands(&mut self) -> Vec<SocialCommand> {
+        Vec::new()
+    }
+    fn on_local_settings_change(&mut self) {}
+    fn on_settings_saved(&mut self, _settings: &AppSettings) {}
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -522,6 +677,17 @@ pub trait StreamHooks: Send + Sync {
         None
     }
     fn on_viewer_closed(&mut self) {}
+    fn poll_ui_commands(&mut self) -> Vec<SocialCommand> {
+        Vec::new()
+    }
+    fn set_capture_mask_rects(&mut self, _rects: Vec<(i32, i32, i32, i32)>) {}
+    fn start_stream_to_friend(&mut self, _friend_key: &str) {}
+    fn respond_stream_offer(&mut self, _friend_key: &str, _accept: bool) {}
+    fn on_tick(&mut self, _now_s: f64) {}
+    fn set_capture_area(&mut self, _x: i32, _y: i32, _w: i32, _h: i32) {}
+    fn configure_capture_exclusion(&mut self, _windows: &[holm_platform::NativeWindow]) -> bool {
+        false
+    }
 }
 
 #[derive(Debug, Default, Clone, Copy)]

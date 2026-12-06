@@ -6,13 +6,14 @@ use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use holm_core::diag::{Diag, FormerName};
 use holm_core::security::SecurityGuards;
 use holm_core::settings::AppSettings;
+use holm_core::tools::achievements::AchievementBook;
 use holm_platform::PlatformServices;
 use holm_ui::RenderBackend;
 use tracing::span::{Attributes, Id, Record};
@@ -432,7 +433,19 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
         );
     }
 
+    let ach_path = (!AppSettings::is_read_only()).then(|| Diag::folder().join("achievements.json"));
+    registry.set_achievements(Arc::new(Mutex::new(AchievementBook::new(ach_path))));
+    let app_ctx = registry.app_context();
+    let social = crate::social::SocialContext::new(&app_ctx);
+    registry.install_social_hooks(
+        Box::new(crate::social::SocialSharingHooks(Arc::clone(&social))),
+        Box::new(crate::social::SocialAccountHooks(Arc::clone(&social))),
+        Box::new(crate::social::SocialStreamHooks(social)),
+        true,
+    );
+
     if let Err(err) = registry.open_notch(ev_loop.session_mut()) {
+        registry.shutdown_services();
         Diag::error(&format!("open_notch failed: {err}"));
         return ExitCode::FAILURE;
     }
@@ -446,6 +459,7 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
         }
     }
 
+    registry.shutdown_services();
     ExitCode::SUCCESS
 }
 

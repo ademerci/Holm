@@ -6,26 +6,31 @@ pub mod overlays;
 pub mod settings;
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
+use std::sync::{Arc, Mutex};
 use std::thread::ThreadId;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
+use holm_core::design::Designs;
 use holm_core::layout::NotchPlacement;
 use holm_core::settings::AppSettings;
 use holm_core::spring::Spring;
 use holm_core::tools::achievements::AchievementBook;
-use holm_platform::{NativeWindow, PlatformServices, ScreenImage, UiDispatcher};
-use holm_ui::{Color32, GifCache, GifPlayer, RenderBackend, SurfaceRole, UiEngine};
+use holm_platform::{ClipPrivacy, NativeWindow, PlatformServices, ScreenImage, UiDispatcher};
+use holm_ui::{
+    Color32, DirtyFlags, GifCache, GifPlayer, Look, RenderBackend, SurfaceRole, UiEngine,
+    VerityCue,
+};
 
 use crate::host::{
     FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboardBridge, HostError, HostEvent,
     HostSession, HostWaker, HostWindowSpec, LoopControl, WakeQueue, compute_wait_timeout,
 };
 use crate::state::{
-    AccountHooks, AppState, BASE_WIDTH, NoAccountHooks, NoSharingHooks, NoStreamHooks,
-    SharingHooks, StreamHooks, needed_window_height,
+    AccountHooks, AppContext, AppState, BASE_WIDTH, HubDialogRequest, NoAccountHooks,
+    NoSharingHooks, NoStreamHooks, SharingHooks, SocialCommand, StreamHooks, needed_window_height,
+    timers,
 };
 use self::notch::shape::NotchShape;
 use self::notch::{NotchCommand, NotchWindow};
@@ -33,7 +38,8 @@ use self::overlays::{
     ColorPickerAction, ColorPickerWindow, StreamBadgeAction, StreamBadgeWindow,
     StreamViewerAction, StreamViewerWindow, compute_badge_position,
 };
-use self::settings::{HubAction, SettingsWindow, normalize_hub_page};
+use self::settings::{DialogKind, HubAction, HubDialogSpec, SettingsWindow, normalize_hub_page};
+use self::settings::social_shell::ProfilePageController;
 use self::settings::switches::SettingKey;
 
 /// UI-thread dispatcher implementing `holm_platform::UiDispatcher` and waking [`HostEventLoop`].
@@ -135,7 +141,8 @@ pub struct WindowRegistry {
     pub color_picker: Option<ColorPickerWindow>,
     pub stream_viewer: Option<StreamViewerWindow>,
     pub stream_badge: Option<StreamBadgeWindow>,
-    pub gif_cache: GifCache,
+    pub gif_cache: Arc<GifCache>,
+    pub achievements: Arc<Mutex<AchievementBook>>,
     pub backend_kind: HostBackendKind,
     pub runtime_handle: Option<tokio::runtime::Handle>,
     pub sharing: Box<dyn SharingHooks>,
@@ -146,6 +153,9 @@ pub struct WindowRegistry {
     pub last_hub_page: Option<String>,
     last_step_s: f64,
     last_badge_pos: Option<(i32, i32)>,
+    last_hub_pos: Option<(i32, i32)>,
+    pending_task_actions: Arc<Mutex<Vec<(String, usize)>>>,
+    deferred_social_commands: Vec<SocialCommand>,
     render_counts: [u64; 5],
     should_quit: bool,
 }
@@ -198,7 +208,8 @@ impl WindowRegistry {
             color_picker: None,
             stream_viewer: None,
             stream_badge: None,
-            gif_cache: GifCache::new(),
+            gif_cache: Arc::new(GifCache::new()),
+            achievements: Arc::new(Mutex::new(AchievementBook::new(None))),
             backend_kind: HostBackendKind::Headless,
             runtime_handle: None,
             sharing: Box::new(NoSharingHooks),
@@ -209,8 +220,59 @@ impl WindowRegistry {
             last_hub_page: None,
             last_step_s: 0.0,
             last_badge_pos: None,
+            last_hub_pos: None,
+            pending_task_actions: Arc::new(Mutex::new(Vec::new())),
+            deferred_social_commands: Vec::new(),
             render_counts: [0; 5],
             should_quit: false,
+        }
+    }
+
+    pub fn set_achievements(&mut self, achievements: Arc<Mutex<AchievementBook>>) {
+        self.achievements = achievements;
+        if let Some(ref mut notch) = self.notch {
+            notch.set_achievements(Arc::clone(&self.achievements));
+        }
+    }
+
+    pub fn app_context(&self) -> AppContext {
+        AppContext {
+            platform: self.platform.clone(),
+            dispatcher: Arc::clone(&self.dispatcher) as Arc<dyn UiDispatcher>,
+            runtime_handle: self.runtime_handle.clone(),
+            gif_cache: Arc::clone(&self.gif_cache),
+            achievements: Arc::clone(&self.achievements),
+            settings: self.state.settings.clone(),
+            selftest_mode: self.selftest_mode,
+        }
+    }
+
+    pub fn install_social_hooks(
+        &mut self,
+        sharing: Box<dyn SharingHooks>,
+        account: Box<dyn AccountHooks>,
+        stream: Box<dyn StreamHooks>,
+        start_hooks: bool,
+    ) {
+        self.sharing = sharing;
+        self.account = account;
+        self.stream = stream;
+        if start_hooks && !self.selftest_mode {
+            let ctx = self.app_context();
+            self.sharing.start(&ctx);
+            self.account.start(&ctx);
+            self.engine
+                .motion
+                .set_timer(timers::TIMER_SOCIAL_1S, 1.0, true, self.last_step_s);
+        }
+    }
+
+    pub fn shutdown_services(&mut self) {
+        self.stream.stop_stream();
+        self.sharing.stop();
+        self.account.stop();
+        if let Some(ref mut notch) = self.notch {
+            notch.stop_services();
         }
     }
 
@@ -232,6 +294,7 @@ impl WindowRegistry {
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::OverlayNotch) {
             return Ok(existing);
         }
+        self.sharing.merge_owned_settings(&mut self.state.settings);
         let shape = self.state.resolve_shape();
         let h = needed_window_height(shape.height, shape.scale) as u32;
         let w = BASE_WIDTH as u32;
@@ -272,9 +335,20 @@ impl WindowRegistry {
             self.last_step_s,
         );
         notch_win.selftest_mode = self.selftest_mode;
+        notch_win.set_achievements(Arc::clone(&self.achievements));
         notch_win.set_runtime_handle(self.runtime_handle.clone());
         notch_win.start_services(&self.platform, self.runtime_handle.as_ref());
         self.notch = Some(notch_win);
+        if let Some(mon) = NotchShape::chosen_screen(session, &self.state.settings)
+            .or_else(|| session.primary_monitor())
+        {
+            self.stream.set_capture_area(
+                mon.bounds_px.x,
+                mon.bounds_px.y,
+                mon.bounds_px.width,
+                mon.bounds_px.height,
+            );
+        }
         self.render_surface_tracked(SurfaceRole::OverlayNotch);
         Ok(native)
     }
@@ -284,6 +358,7 @@ impl WindowRegistry {
         session: &mut dyn HostSession,
         initial_page: Option<&str>,
     ) -> Result<NativeWindow, HostError> {
+        self.sharing.merge_owned_settings(&mut self.state.settings);
         let normalized = initial_page.map(normalize_hub_page);
         if let Some(ref page) = normalized {
             self.last_hub_page = Some(page.clone());
@@ -330,7 +405,9 @@ impl WindowRegistry {
             spec.position = Some((x, y));
         }
 
+        let initial_hub_pos = spec.position;
         let native = session.create_window(spec)?;
+        self.last_hub_pos = initial_hub_pos;
         let scale = session
             .window(SurfaceRole::HubWindow)
             .map(|win| win.scale())
@@ -339,6 +416,10 @@ impl WindowRegistry {
             .attach_surface(SurfaceRole::HubWindow, native, w, h, scale)
             .map_err(|e| HostError::Window(e.to_string()))?;
         self.open_surfaces.insert(SurfaceRole::HubWindow, native);
+
+        self.engine
+            .motion
+            .set_timer_enabled(timers::TIMER_TRIM_MEM, false, self.last_step_s);
 
         let hub = SettingsWindow::build(
             &mut self.engine,
@@ -351,6 +432,9 @@ impl WindowRegistry {
             work_h as f32,
         );
         self.hub = Some(hub);
+        if self.stream.is_streaming() {
+            self.update_stream_exclusion_and_mask(Some(session));
+        }
         self.render_surface_tracked(SurfaceRole::HubWindow);
         Ok(native)
     }
@@ -522,6 +606,15 @@ impl WindowRegistry {
         session: &mut dyn HostSession,
         friend: &str,
     ) -> Result<NativeWindow, HostError> {
+        self.open_stream_viewer_with_color(session, friend, Color32(0xFF0A_84FF))
+    }
+
+    pub fn open_stream_viewer_with_color(
+        &mut self,
+        session: &mut dyn HostSession,
+        friend: &str,
+        face_fill: Color32,
+    ) -> Result<NativeWindow, HostError> {
         let title = format!("{friend}'s screen");
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::StreamViewer) {
             if let Some(win) = session.window_mut(SurfaceRole::StreamViewer) {
@@ -545,7 +638,7 @@ impl WindowRegistry {
         let sv = StreamViewerWindow::build(
             &mut self.engine,
             friend,
-            Color32(0xFF0A_84FF),
+            face_fill,
             self.last_step_s,
         );
         self.stream_viewer = Some(sv);
@@ -638,6 +731,7 @@ impl WindowRegistry {
     pub fn close_surface(&mut self, session: &mut dyn HostSession, role: SurfaceRole) {
         match role {
             SurfaceRole::HubWindow => {
+                self.last_hub_pos = None;
                 if let Some(mut hub) = self.hub.take() {
                     if let Some(ref mut net) = hub.network_page {
                         net.detach();
@@ -649,6 +743,9 @@ impl WindowRegistry {
                 let players = self.sharing.active_gif_players();
                 let refs: Vec<&GifPlayer> = players.iter().collect();
                 GifPlayer::release_decoded(&self.gif_cache, &refs, &mut self.engine.textures);
+                self.engine
+                    .motion
+                    .set_timer_enabled(timers::TIMER_HUB_GIF_40MS, false, self.last_step_s);
                 self.sharing.on_hub_closed();
             }
             SurfaceRole::ColorPickerOverlay => {
@@ -678,8 +775,16 @@ impl WindowRegistry {
 
         if role == SurfaceRole::HubWindow {
             self.engine.trim_memory();
+            self.engine
+                .motion
+                .set_timer(timers::TIMER_TRIM_MEM, 5.0, true, self.last_step_s);
+            if self.stream.is_streaming() {
+                self.update_stream_exclusion_and_mask(Some(session));
+            }
         } else if role == SurfaceRole::ColorPickerOverlay && self.notch.is_some() {
             self.apply_notch_state(Some(session), false, self.last_step_s);
+        } else if role == SurfaceRole::StreamBadge && self.stream.is_streaming() {
+            self.update_stream_exclusion_and_mask(Some(session));
         }
     }
 
@@ -700,6 +805,7 @@ impl WindowRegistry {
         now_s: f64,
     ) {
         if let Some(ref mut notch) = self.notch {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
             notch.apply_state(
                 &mut self.engine,
                 &mut self.state,
@@ -730,7 +836,27 @@ impl WindowRegistry {
         self.last_step_s = now_s;
 
         let fired = self.engine.motion.fire_due_timers(now_s);
+        for timer_id in &fired {
+            match *timer_id {
+                timers::TIMER_TRIM_MEM => {
+                    self.engine
+                        .motion
+                        .set_timer_enabled(timers::TIMER_TRIM_MEM, false, now_s);
+                    if self.hub.is_none() && !self.notch.as_ref().is_some_and(|n| n.hovered) {
+                        self.engine.trim_memory();
+                    }
+                }
+                timers::TIMER_SOCIAL_1S => {
+                    let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+                    self.sharing.on_tick(now_ms);
+                    self.stream.on_tick(now_s);
+                }
+                _ => {}
+            }
+        }
+        self.drain_settings_sync_commands(&mut session, now_s);
         if let Some(ref mut notch) = self.notch {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
             for timer_id in fired {
                 notch.on_timer_fired(
                     timer_id,
@@ -747,6 +873,7 @@ impl WindowRegistry {
 
         let motion_step = self.engine.step_motion(dt_s, now_s);
         let cmds = if let Some(ref mut notch) = self.notch {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
             notch.step_frame(
                 &mut self.engine,
                 &mut self.state,
@@ -766,6 +893,10 @@ impl WindowRegistry {
         }
 
         self.step_secondary_windows(&mut session, now_s);
+        if let Some(ref mut notch) = self.notch {
+            let act = notch.compute_activity(self.stream.is_streaming());
+            self.sharing.set_my_activity(act);
+        }
         if let Some(sess) = session {
             self.reposition_stream_badge(sess);
         }
@@ -805,6 +936,60 @@ impl WindowRegistry {
         session: &mut Option<&mut dyn HostSession>,
         now_s: f64,
     ) {
+        let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+        self.sharing.on_tick(now_ms);
+        self.stream.on_tick(now_s);
+
+        let task_actions: Vec<(String, usize)> = {
+            let mut q = self
+                .pending_task_actions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        for (tag, action_index) in task_actions {
+            self.sharing.on_task_action(&tag, action_index);
+        }
+
+        if self.hub.as_ref().is_some_and(|h| h.visible) {
+            if self.sharing.tick_gifs(now_ms, &mut self.engine.textures)
+                && let Some(scene) = self.engine.scene_mut(SurfaceRole::HubWindow)
+            {
+                let root = scene.root;
+                scene.mark_dirty(root, DirtyFlags::PAINT);
+            }
+            let any_gif_active = self
+                .sharing
+                .active_gif_players()
+                .iter()
+                .any(GifPlayer::is_timer_active);
+            if any_gif_active {
+                let already_enabled = self
+                    .engine
+                    .motion
+                    .timers
+                    .get(&timers::TIMER_HUB_GIF_40MS)
+                    .is_some_and(|t| t.enabled);
+                if !already_enabled {
+                    self.engine
+                        .motion
+                        .set_timer(timers::TIMER_HUB_GIF_40MS, 0.040, true, now_s);
+                }
+            } else {
+                self.engine
+                    .motion
+                    .set_timer_enabled(timers::TIMER_HUB_GIF_40MS, false, now_s);
+            }
+        } else {
+            self.engine
+                .motion
+                .set_timer_enabled(timers::TIMER_HUB_GIF_40MS, false, now_s);
+        }
+
+        // Apply settings-sync commands before #1 ColorPicker & #2 Hub save paths;
+        // navigation/dialog/task/peek/stream commands stay deferred until #5.
+        self.drain_settings_sync_commands(session, now_s);
+
         // 1. ColorPicker actions
         let cp_actions = self
             .color_picker
@@ -826,11 +1011,15 @@ impl WindowRegistry {
                     if for_design_page
                         && let Some(ref mut hub) = self.hub
                     {
+                        self.sharing.merge_owned_settings(&mut self.state.settings);
                         hub.apply_picked_accent_hex(
                             &mut self.engine,
                             &mut self.state.settings,
                             &hex,
                         );
+                        self.sharing.on_settings_saved(&self.state.settings);
+                        self.account.on_local_settings_change();
+                        self.account.on_settings_saved(&self.state.settings);
                         if let Some(sess) = session.as_deref_mut()
                             && let Some(win) = sess.window_mut(SurfaceRole::HubWindow)
                         {
@@ -838,7 +1027,13 @@ impl WindowRegistry {
                         }
                     }
                     if let Some(ref mut notch) = self.notch {
-                        let _ = notch.achievements.add(AchievementBook::COLORS, 1);
+                        {
+                            let mut book = notch
+                                .achievements
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner());
+                            let _ = book.add(AchievementBook::COLORS, 1);
+                        }
                         let title = if copied {
                             format!("\u{EA3B} {hex}")
                         } else {
@@ -865,6 +1060,9 @@ impl WindowRegistry {
         }
 
         // 2. Hub (SettingsWindow) step & actions
+        if self.hub.is_some() {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
+        }
         let hub_actions = if let Some(ref mut hub) = self.hub {
             let clip = session.as_deref().map(|s| s.clipboard());
             let avail = self
@@ -911,6 +1109,22 @@ impl WindowRegistry {
                     }
                 }
                 HubAction::SettingsApplied => {
+                    self.sharing.apply_profile_draft(&mut self.state.settings);
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    self.state.settings.save();
+                    {
+                        let mut book = self
+                            .achievements
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner());
+                        let _ = ProfilePageController::award_profile_picture_achievement(
+                            &self.state.settings,
+                            &mut book,
+                        );
+                    }
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
                     Spring::set_bounce(if self.state.settings.bounce {
                         self.state.settings.bounce_level
                     } else {
@@ -929,9 +1143,32 @@ impl WindowRegistry {
                         );
                     }
                 }
+                HubAction::DesignSettingsSaved => {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    self.state.settings.save();
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
+                    self.state.look = Look::from_settings(&self.state.settings);
+                    if let Some(ref mut notch) = self.notch {
+                        notch.apply_saved_settings(
+                            &mut self.engine,
+                            &mut self.state,
+                            &self.platform,
+                            &mut *self.sharing,
+                            session,
+                            self.dev_top,
+                            now_s,
+                        );
+                    }
+                }
                 HubAction::ResetNotchPosition => {
                     self.state.settings.notch_position = None;
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
                     self.state.settings.save();
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
                     if let Some(ref mut notch) = self.notch {
                         notch.apply_saved_settings(
                             &mut self.engine,
@@ -965,11 +1202,48 @@ impl WindowRegistry {
                         if let Some(path) = files.first()
                             && let Some(ref mut hub) = self.hub
                         {
+                            self.sharing.merge_owned_settings(&mut self.state.settings);
                             hub.import_design_path(&mut self.engine, &mut self.state.settings, path);
+                            self.sharing.on_settings_saved(&self.state.settings);
+                            self.account.on_local_settings_change();
+                            self.account.on_settings_saved(&self.state.settings);
+                        }
+                    }
+                }
+                HubAction::PickProfilePicture => {
+                    if let Some(sess) = session.as_deref_mut() {
+                        let files = sess.open_files(
+                            Some(SurfaceRole::HubWindow),
+                            &FilePickerOptions {
+                                title: "Choose a profile picture".to_string(),
+                                allow_multiple: false,
+                                filters: vec![FileFilterSpec {
+                                    name: "Images".to_string(),
+                                    extensions: vec![
+                                        "jpg".to_string(),
+                                        "jpeg".to_string(),
+                                        "png".to_string(),
+                                        "bmp".to_string(),
+                                        "gif".to_string(),
+                                        "webp".to_string(),
+                                    ],
+                                }],
+                            },
+                        );
+                        if let Some(path) = files.first()
+                            && let Some(ref mut hub) = self.hub
+                        {
+                            hub.set_profile_picture_path(
+                                &mut self.engine,
+                                &self.state.settings,
+                                &self.platform,
+                                path,
+                            );
                         }
                     }
                 }
                 HubAction::RestartApp => {
+                    self.shutdown_services();
                     if let Ok(exe) = std::env::current_exe() {
                         let _ = std::process::Command::new(exe).arg("--restart").spawn();
                     }
@@ -978,7 +1252,13 @@ impl WindowRegistry {
                         sess.quit();
                     }
                 }
-                HubAction::AutoUpdatesToggled(_) => {}
+                HubAction::AutoUpdatesToggled(_) => {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    self.state.settings.save();
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
+                }
                 HubAction::AvailableUpdateChanged(rel) => {
                     if let Some(ref mut notch) = self.notch {
                         notch.notify.available_update = rel;
@@ -986,7 +1266,9 @@ impl WindowRegistry {
                 }
                 HubAction::AccountSignOut => self.account.sign_out(),
                 HubAction::AccountDelete => self.account.delete_account(),
-                HubAction::ChooseIdentity { .. } => self.account.sync_now(),
+                HubAction::ChooseIdentity { use_account } => {
+                    self.account.choose_identity(use_account);
+                }
             }
         }
 
@@ -1051,6 +1333,742 @@ impl WindowRegistry {
                 }
             }
         }
+
+        // 5. Drain SocialCommand queues from SharingHooks, AccountHooks, and StreamHooks
+        self.drain_social_commands(session, now_s);
+    }
+
+    fn drain_settings_sync_commands(
+        &mut self,
+        session: &mut Option<&mut dyn HostSession>,
+        now_s: f64,
+    ) {
+        let mut social_cmds = self.sharing.poll_ui_commands();
+        social_cmds.extend(self.account.poll_ui_commands());
+        social_cmds.extend(self.stream.poll_ui_commands());
+        if social_cmds.is_empty() {
+            return;
+        }
+        let mut sync_cmds = Vec::new();
+        for cmd in social_cmds {
+            match cmd {
+                SocialCommand::SyncSettingsToUi(_) | SocialCommand::SettingsMutated => {
+                    sync_cmds.push(cmd);
+                }
+                other => self.deferred_social_commands.push(other),
+            }
+        }
+        if !sync_cmds.is_empty() {
+            self.execute_social_commands(sync_cmds, session, now_s);
+        }
+    }
+
+    fn drain_social_commands(
+        &mut self,
+        session: &mut Option<&mut dyn HostSession>,
+        now_s: f64,
+    ) {
+        let mut social_cmds = std::mem::take(&mut self.deferred_social_commands);
+        social_cmds.extend(self.sharing.poll_ui_commands());
+        social_cmds.extend(self.account.poll_ui_commands());
+        social_cmds.extend(self.stream.poll_ui_commands());
+        if !social_cmds.is_empty() {
+            self.execute_social_commands(social_cmds, session, now_s);
+        }
+    }
+
+    fn collect_capture_mask_rects(&self, session: Option<&dyn HostSession>) -> Vec<(i32, i32, i32, i32)> {
+        let mut rects = Vec::new();
+        let mon = session.and_then(|sess| {
+            NotchShape::chosen_screen(sess, &self.state.settings)
+                .or_else(|| sess.primary_monitor())
+        });
+        let mon_scale = mon
+            .as_ref()
+            .map(|m| if m.scale > 0.0 { m.scale.max(0.5) } else { 1.0 })
+            .unwrap_or_else(|| {
+                self.notch
+                    .as_ref()
+                    .map(|n| {
+                        if n.shape.render_scale > 0.0 {
+                            n.shape.render_scale.max(0.5)
+                        } else {
+                            1.0
+                        }
+                    })
+                    .unwrap_or(1.0)
+            });
+
+        if let Some(ref notch) = self.notch
+            && self.open_surfaces.contains_key(&SurfaceRole::OverlayNotch)
+        {
+            let (win_left_px, win_top_px) = if let Some(ref m) = mon {
+                let win_w_px = (notch.shape.window_width * mon_scale).round() as i32;
+                let left_px = NotchPlacement::left(
+                    m.bounds_px.x,
+                    m.bounds_px.x + m.bounds_px.width,
+                    win_w_px,
+                    self.state.settings.notch_position,
+                );
+                (left_px, m.bounds_px.y + self.dev_top)
+            } else {
+                (0, self.dev_top)
+            };
+            let pill_w_dip = notch.last_resolved.width.max(1.0) * notch.last_resolved.scale.max(0.1);
+            let pill_h_dip = notch.last_resolved.height.max(1.0) * notch.last_resolved.scale.max(0.1);
+            let offset_x_dip = (notch.shape.window_width - pill_w_dip) * 0.5;
+            let pill_x_px = win_left_px + (offset_x_dip * mon_scale).round() as i32;
+            let pill_w_px = (pill_w_dip * mon_scale).round().max(1.0) as i32;
+            let pill_h_px = (pill_h_dip * mon_scale).round().max(1.0) as i32;
+            rects.push((pill_x_px, win_top_px, pill_w_px, pill_h_px));
+        }
+        if self.open_surfaces.contains_key(&SurfaceRole::StreamBadge)
+            && let Some(sess) = session
+            && let Some((bx, by)) = self.compute_stream_badge_pos(sess)
+        {
+            let (bw_dip, bh_dip) = sess
+                .window(SurfaceRole::StreamBadge)
+                .map(|w| w.logical_size())
+                .unwrap_or((220, 32));
+            let bw_px = (f64::from(bw_dip.max(1)) * mon_scale).round().max(1.0) as i32;
+            let bh_px = (f64::from(bh_dip.max(1)) * mon_scale).round().max(1.0) as i32;
+            rects.push((bx, by, bw_px, bh_px));
+        }
+        if self.open_surfaces.contains_key(&SurfaceRole::HubWindow)
+            && self.hub.as_ref().is_some_and(|h| h.visible)
+            && let Some(sess) = session
+            && let Some((hx, hy)) = self.last_hub_pos
+        {
+            let hub_scale = sess
+                .window(SurfaceRole::HubWindow)
+                .map(|w| w.scale())
+                .filter(|&s| s > 0.0)
+                .unwrap_or(mon_scale);
+            let (hw_dip, hh_dip) = sess
+                .window(SurfaceRole::HubWindow)
+                .map(|w| w.logical_size())
+                .unwrap_or((980, 740));
+            let hw_px = (f64::from(hw_dip.max(1)) * hub_scale).round().max(1.0) as i32;
+            let hh_px = (f64::from(hh_dip.max(1)) * hub_scale).round().max(1.0) as i32;
+            rects.push((hx, hy, hw_px, hh_px));
+        }
+        rects
+    }
+
+    fn update_stream_exclusion_and_mask(&mut self, session: Option<&dyn HostSession>) {
+        let mut windows = Vec::new();
+        for role in [
+            SurfaceRole::OverlayNotch,
+            SurfaceRole::HubWindow,
+            SurfaceRole::StreamBadge,
+        ] {
+            if let Some(&nw) = self.open_surfaces.get(&role) {
+                windows.push(nw);
+            }
+        }
+        let excluded = if self.stream.is_streaming() && !windows.is_empty() {
+            self.stream.configure_capture_exclusion(&windows)
+        } else {
+            false
+        };
+        let rects = if excluded {
+            Vec::new()
+        } else {
+            self.collect_capture_mask_rects(session)
+        };
+        self.stream.set_capture_mask_rects(rects);
+    }
+
+    fn apply_notch_state_mut(
+        &mut self,
+        session: &mut Option<&mut dyn HostSession>,
+        animate: bool,
+        now_s: f64,
+    ) {
+        if let Some(ref mut notch) = self.notch {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
+            notch.apply_state(
+                &mut self.engine,
+                &mut self.state,
+                &self.platform,
+                &mut *self.sharing,
+                session,
+                self.dev_top,
+                animate,
+                now_s,
+            );
+        }
+    }
+
+    fn execute_social_commands(
+        &mut self,
+        cmds: Vec<SocialCommand>,
+        session: &mut Option<&mut dyn HostSession>,
+        now_s: f64,
+    ) {
+        for cmd in cmds {
+            match cmd {
+                SocialCommand::ShowPeek {
+                    glyph,
+                    title,
+                    subtitle,
+                    duration_s,
+                } => {
+                    if let Some(ref mut notch) = self.notch
+                        && !notch.popups_muted
+                        && !self.state.inputs.hidden_for_fullscreen
+                        && self.state.notch_state != crate::state::NotchState::Expanded
+                    {
+                        let full_title = match glyph {
+                            Some(g) if !g.is_empty() => format!("{g} {title}"),
+                            _ => title,
+                        };
+                        notch.notify.show_peek(
+                            &full_title,
+                            &subtitle,
+                            duration_s,
+                            now_s,
+                            &mut self.engine.motion,
+                        );
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+                SocialCommand::ShowTask {
+                    tag,
+                    title,
+                    detail,
+                    extra_label,
+                    primary_label,
+                    secondary_label,
+                    auto_hide_s,
+                } => {
+                    let is_notification_tag = tag.starts_with("chat-msg:")
+                        || tag.starts_with("chat-gif:")
+                        || tag.starts_with("wave:")
+                        || tag.starts_with("add-back:")
+                        || tag.starts_with("friend-req:")
+                        || tag.starts_with("ach:");
+
+                    if tag.starts_with("ach:")
+                        && self
+                            .notch
+                            .as_ref()
+                            .is_some_and(|n| n.hovered || n.expanded_request)
+                    {
+                        if let Some(ref mut notch) = self.notch {
+                            notch.held_achievements.push(SocialCommand::ShowTask {
+                                tag,
+                                title,
+                                detail,
+                                extra_label,
+                                primary_label,
+                                secondary_label,
+                                auto_hide_s,
+                            });
+                        }
+                        continue;
+                    }
+
+                    let muted_or_fs = self.notch.as_ref().is_some_and(|n| n.popups_muted)
+                        || self.state.inputs.hidden_for_fullscreen;
+                    if is_notification_tag && muted_or_fs {
+                        continue;
+                    }
+
+                    let busy = self.notch.as_ref().is_some_and(|n| {
+                        n.notify.is_task_active()
+                            || n.dragging_files
+                            || self.sharing.has_active_share()
+                            || self.state.inputs.hidden_for_fullscreen
+                    });
+                    if is_notification_tag && busy {
+                        if let Some(ref mut notch) = self.notch
+                            && !notch.popups_muted
+                        {
+                            let (glyph, peek_title, peek_sub, dur) =
+                                if let Some(rest) = tag.strip_prefix("ach:") {
+                                    let mut parts = rest.splitn(3, '|');
+                                    let g = parts
+                                        .next()
+                                        .filter(|s| !s.is_empty())
+                                        .map(str::to_string);
+                                    let _head = parts.next();
+                                    let ach_name = parts.next().unwrap_or(&title);
+                                    (g, title.clone(), ach_name.to_string(), 5.0)
+                                } else if tag.starts_with("chat-msg:")
+                                    || tag.starts_with("chat-gif:")
+                                {
+                                    (
+                                        Some("\u{E8BD}".to_string()),
+                                        format!("Message from {title}"),
+                                        String::new(),
+                                        4.0,
+                                    )
+                                } else {
+                                    (
+                                        Some("\u{E8FA}".to_string()),
+                                        title.clone(),
+                                        String::new(),
+                                        4.0,
+                                    )
+                                };
+                            let full_title = match glyph {
+                                Some(g) => format!("{g} {peek_title}"),
+                                None => peek_title,
+                            };
+                            notch.notify.show_peek(
+                                &full_title,
+                                &peek_sub,
+                                dur,
+                                now_s,
+                                &mut self.engine.motion,
+                            );
+                            self.apply_notch_state_mut(session, true, now_s);
+                        }
+                        continue;
+                    }
+
+                    if let Some(ref mut notch) = self.notch {
+                        let progress = if tag.starts_with("pack-")
+                            || tag.starts_with("send-")
+                            || tag.starts_with("recv-")
+                        {
+                            parse_progress_pct(&detail)
+                        } else {
+                            None
+                        };
+
+                        let (gif_player, gif_url) = if let Some(rest) =
+                            tag.strip_prefix("chat-gif:")
+                        {
+                            let mut parts = rest.splitn(3, ':');
+                            let _fk = parts.next();
+                            let _mid = parts.next();
+                            if let Some(url) = parts.next().filter(|u| !u.is_empty()) {
+                                let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+                                let player = GifPlayer::new(
+                                    34.0,
+                                    34.0,
+                                    17.0,
+                                    self.state.look.faint_notch,
+                                    self.state.look.faint_notch,
+                                )
+                                .with_options(self.state.settings.animations, true, false);
+                                let p_clone = player.clone();
+                                let cache = Arc::clone(&self.gif_cache);
+                                let url_owned = url.to_string();
+                                let disp = Arc::clone(&self.dispatcher);
+                                if let Some(ref rt) = self.runtime_handle {
+                                    rt.spawn(async move {
+                                        let _ = p_clone
+                                            .load_from_cache(&cache, &url_owned, 96, 60, now_ms)
+                                            .await;
+                                        disp.post(Box::new(|| {}));
+                                    });
+                                }
+                                (Some(player), Some(url.to_string()))
+                            } else {
+                                (None, None)
+                            }
+                        } else {
+                            (None, None)
+                        };
+
+                        let icon_glyph = if tag.starts_with("ach:") {
+                            Some('\u{E734}')
+                        } else if tag.starts_with("wave:") {
+                            Some('\u{E76E}')
+                        } else if tag.starts_with("add-back:") || tag.starts_with("friend-req:") {
+                            Some('\u{E8FA}')
+                        } else if tag.starts_with("pack-")
+                            || tag.starts_with("send-")
+                            || tag.starts_with("recv-")
+                            || tag.starts_with("beam-")
+                            || tag.starts_with("phone-")
+                        {
+                            Some('\u{E896}')
+                        } else {
+                            Some('\u{E8BD}')
+                        };
+
+                        let pending = Arc::clone(&self.pending_task_actions);
+                        let disp = Arc::clone(&self.dispatcher);
+                        notch.notify.show_task_card(
+                            &tag,
+                            &title,
+                            &detail,
+                            primary_label.as_deref(),
+                            secondary_label.as_deref(),
+                            extra_label.as_deref(),
+                            progress,
+                            gif_player,
+                            gif_url.as_deref(),
+                            icon_glyph,
+                            auto_hide_s,
+                            now_s,
+                            &mut self.engine.motion,
+                            Arc::new(move |t, idx| {
+                                pending
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .push((t, idx));
+                                disp.post(Box::new(|| {}));
+                            }),
+                        );
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+                SocialCommand::HideTask => {
+                    if let Some(ref mut notch) = self.notch {
+                        notch.notify.hide_task_with_motion(now_s, &mut self.engine.motion);
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+                SocialCommand::HideTaskIfTag(tag) => {
+                    if let Some(ref mut notch) = self.notch
+                        && notch.notify.active_task_tag() == Some(tag.as_str())
+                    {
+                        notch.notify.hide_task_with_motion(now_s, &mut self.engine.motion);
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+                SocialCommand::PlayIncomingFileWav => {
+                    self.platform.sound.play_wav(crate::assets::INCOMING_FILE_WAV);
+                }
+                SocialCommand::VerityCheer => {
+                    if let Some(ref mut notch) = self.notch {
+                        notch.verity.react(VerityCue::Cheer, now_s);
+                        let idle_node = notch.verity.idle_face_node;
+                        let compact_node = notch.verity.compact_face_node;
+                        let lane_node = notch.verity.lane_node;
+                        if let Some(scene) = self.engine.scene_mut(SurfaceRole::OverlayNotch) {
+                            scene.mark_dirty(idle_node, DirtyFlags::PAINT);
+                            scene.mark_dirty(compact_node, DirtyFlags::PAINT);
+                            scene.mark_dirty(lane_node, DirtyFlags::PAINT);
+                        }
+                    }
+                }
+                SocialCommand::OpenHubPage(page) => {
+                    let norm = normalize_hub_page(&page);
+                    if let Some(ref mut notch) = self.notch {
+                        notch.expanded_request = false;
+                        notch.hovered = false;
+                    }
+                    self.apply_notch_state_mut(session, true, now_s);
+                    if let Some(sess) = session.as_mut() {
+                        let _ = self.open_settings(&mut **sess, Some(&norm));
+                    } else {
+                        self.last_hub_page = Some(norm);
+                    }
+                }
+                SocialCommand::ShowHubDialog(HubDialogRequest {
+                    kind_tag,
+                    title,
+                    message,
+                    buttons,
+                }) => {
+                    if self.hub.is_none()
+                        && let Some(sess) = session.as_mut()
+                    {
+                        let _ = self.open_settings(&mut **sess, None);
+                    }
+                    if let Some(ref mut hub) = self.hub {
+                        match kind_tag.as_str() {
+                            "SignOut" => hub.show_sign_out_dialog(&mut self.engine),
+                            "DeleteAccount" => hub.show_delete_account_dialog(&mut self.engine),
+                            "WhichFriendCode" => hub.show_which_friend_code_dialog(&mut self.engine),
+                            _ => hub.show_dialog(
+                                &mut self.engine,
+                                HubDialogSpec {
+                                    kind: DialogKind::InfoOnly,
+                                    title,
+                                    message,
+                                    buttons: if buttons.is_empty() {
+                                        vec![("OK".to_string(), 0)]
+                                    } else {
+                                        buttons
+                                    },
+                                },
+                            ),
+                        }
+                    }
+                }
+                SocialCommand::RefreshHubBadges => {
+                    if let Some(ref hub) = self.hub {
+                        hub.refresh_badges(&mut self.engine, &*self.sharing);
+                    }
+                    if self.notch.is_some() {
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+                SocialCommand::RefreshHubView => {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    let avail_update = self
+                        .notch
+                        .as_ref()
+                        .and_then(|n| n.notify.available_update.clone());
+                    if let Some(ref mut hub) = self.hub {
+                        hub.refresh_me_card(&mut self.engine, &self.state.settings);
+                        hub.refresh_badges(&mut self.engine, &*self.sharing);
+                        if !hub.has_unsaved_changes(&self.state.settings, &self.platform)
+                            && hub.dialog_open.is_none()
+                        {
+                            hub.refresh_from_settings(
+                                &mut self.engine,
+                                &self.state.settings,
+                                &self.platform,
+                                now_s,
+                            );
+                        }
+                        hub.refresh_social_page_if_open(
+                            &mut self.engine,
+                            &self.state.settings,
+                            &self.platform,
+                            &mut *self.sharing,
+                            &mut *self.account,
+                            avail_update,
+                            now_s,
+                        );
+                    }
+                }
+                SocialCommand::SyncSettingsToUi(new_settings) => {
+                    let prev_settings = std::mem::replace(&mut self.state.settings, *new_settings);
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    self.state.look = Look::from_settings(&self.state.settings);
+                    Spring::set_bounce(if self.state.settings.bounce {
+                        self.state.settings.bounce_level
+                    } else {
+                        0.0
+                    });
+                    Spring::set_jelly(self.state.settings.jelly);
+                    if let Some(ref mut notch) = self.notch {
+                        notch.apply_saved_settings(
+                            &mut self.engine,
+                            &mut self.state,
+                            &self.platform,
+                            &mut *self.sharing,
+                            session,
+                            self.dev_top,
+                            now_s,
+                        );
+                    }
+                    if let Some(ref mut hub) = self.hub {
+                        hub.refresh_me_card(&mut self.engine, &self.state.settings);
+                        hub.refresh_badges(&mut self.engine, &*self.sharing);
+                        if hub.dialog_open != Some(DialogKind::ResetDefaults) {
+                            if !hub.has_unsaved_changes(&prev_settings, &self.platform) {
+                                hub.refresh_from_settings(
+                                    &mut self.engine,
+                                    &self.state.settings,
+                                    &self.platform,
+                                    now_s,
+                                );
+                            } else {
+                                // Preserve user-edited switch drafts while syncing any
+                                // untouched switches so a subsequent Apply does not
+                                // overwrite incoming SyncSettingsToUi changes.
+                                let autostart = self.platform.autostart.is_enabled();
+                                let keys_to_sync: Vec<_> = hub
+                                    .switches
+                                    .rows
+                                    .iter()
+                                    .filter_map(|row| {
+                                        let old_v = row.key.get(&prev_settings, autostart);
+                                        let new_v = row.key.get(&self.state.settings, autostart);
+                                        if row.toggle.is_on() == old_v && new_v != old_v {
+                                            Some((row.key, new_v, row.toggle_node))
+                                        } else {
+                                            None
+                                        }
+                                    })
+                                    .collect();
+                                for (key, val, toggle_node) in keys_to_sync {
+                                    hub.switches.set_draft(key, val, false, now_s);
+                                    if let Some(scene) =
+                                        self.engine.scene_mut(SurfaceRole::HubWindow)
+                                    {
+                                        scene.mark_dirty(toggle_node, DirtyFlags::PAINT);
+                                    }
+                                }
+                                hub.sync_profile_from_settings(
+                                    &mut self.engine,
+                                    &self.state.settings,
+                                );
+                                hub.refresh_apply_state(
+                                    &mut self.engine,
+                                    &self.state.settings,
+                                    &self.platform,
+                                );
+                            }
+                        }
+                    }
+                }
+                SocialCommand::SettingsMutated => {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    self.state.look = Look::from_settings(&self.state.settings);
+                    Spring::set_bounce(if self.state.settings.bounce {
+                        self.state.settings.bounce_level
+                    } else {
+                        0.0
+                    });
+                    Spring::set_jelly(self.state.settings.jelly);
+                    if let Some(ref mut notch) = self.notch {
+                        notch.apply_saved_settings(
+                            &mut self.engine,
+                            &mut self.state,
+                            &self.platform,
+                            &mut *self.sharing,
+                            session,
+                            self.dev_top,
+                            now_s,
+                        );
+                    }
+                    if let Some(ref mut hub) = self.hub {
+                        hub.refresh_me_card(&mut self.engine, &self.state.settings);
+                        hub.refresh_badges(&mut self.engine, &*self.sharing);
+                        if !hub.has_unsaved_changes(&self.state.settings, &self.platform)
+                            && hub.dialog_open.is_none()
+                        {
+                            hub.refresh_from_settings(
+                                &mut self.engine,
+                                &self.state.settings,
+                                &self.platform,
+                                now_s,
+                            );
+                        }
+                    }
+                }
+                SocialCommand::CopyToClipboard(text) => {
+                    let ok = session
+                        .as_ref()
+                        .is_some_and(|sess| sess.clipboard().set_text(&text));
+                    self.sharing.report_clipboard_result(ok);
+                }
+                SocialCommand::PickFiles {
+                    title,
+                    multiple,
+                    tag,
+                } => {
+                    if let Some(sess) = session.as_mut() {
+                        let parent = if self.open_surfaces.contains_key(&SurfaceRole::HubWindow) {
+                            Some(SurfaceRole::HubWindow)
+                        } else if self.open_surfaces.contains_key(&SurfaceRole::OverlayNotch) {
+                            Some(SurfaceRole::OverlayNotch)
+                        } else {
+                            None
+                        };
+                        let filters = if tag == "profile-picture" {
+                            vec![FileFilterSpec {
+                                name: "Images".to_string(),
+                                extensions: vec![
+                                    "jpg".to_string(),
+                                    "jpeg".to_string(),
+                                    "png".to_string(),
+                                    "bmp".to_string(),
+                                    "gif".to_string(),
+                                    "webp".to_string(),
+                                ],
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        let paths = sess.open_files(
+                            parent,
+                            &FilePickerOptions {
+                                title,
+                                allow_multiple: multiple,
+                                filters,
+                            },
+                        );
+                        if tag == "profile-picture"
+                            && let Some(path) = paths.first()
+                            && let Some(ref mut hub) = self.hub
+                        {
+                            hub.set_profile_picture_path(
+                                &mut self.engine,
+                                &self.state.settings,
+                                &self.platform,
+                                path,
+                            );
+                        } else {
+                            self.sharing.on_files_picked(&tag, paths);
+                        }
+                    }
+                }
+                SocialCommand::OpenStreamViewer {
+                    friend_key: _,
+                    friend_name,
+                    initials: _,
+                    color_hex,
+                } => {
+                    if let Some(sess) = session.as_mut() {
+                        let color = color_hex
+                            .as_deref()
+                            .and_then(Designs::try_color)
+                            .map(Color32)
+                            .unwrap_or(Color32(0xFF0A_84FF));
+                        let _ = self.open_stream_viewer_with_color(&mut **sess, &friend_name, color);
+                    }
+                }
+                SocialCommand::OpenStreamBadge => {
+                    if let Some(sess) = session.as_mut() {
+                        let _ = self.open_stream_badge(&mut **sess);
+                        if self.stream.is_streaming() {
+                            self.update_stream_exclusion_and_mask(Some(&**sess));
+                        }
+                        if !self.selftest_mode {
+                            self.engine.motion.set_timer(
+                                timers::TIMER_SOCIAL_1S,
+                                0.10,
+                                true,
+                                now_s,
+                            );
+                        }
+                    }
+                }
+                SocialCommand::CloseStreamBadge => {
+                    if let Some(sess) = session.as_mut() {
+                        self.close_surface(&mut **sess, SurfaceRole::StreamBadge);
+                        for role in [SurfaceRole::OverlayNotch, SurfaceRole::HubWindow] {
+                            if let Some(&nw) = self.open_surfaces.get(&role) {
+                                let _ = self.platform.screen.hide_from_capture(nw, false);
+                            }
+                        }
+                        self.stream.set_capture_mask_rects(Vec::new());
+                        if !self.selftest_mode
+                            && self
+                                .engine
+                                .motion
+                                .timers
+                                .get(&timers::TIMER_SOCIAL_1S)
+                                .is_some_and(|t| t.enabled)
+                        {
+                            self.engine.motion.set_timer(
+                                timers::TIMER_SOCIAL_1S,
+                                1.0,
+                                true,
+                                now_s,
+                            );
+                        }
+                    }
+                }
+                SocialCommand::StreamViewerEnded(why) => {
+                    if let Some(ref sv) = self.stream_viewer {
+                        sv.ended(&mut self.engine, &why);
+                    }
+                }
+                SocialCommand::UpdateStreamMask => {
+                    self.update_stream_exclusion_and_mask(session.as_ref().map(|s| &**s));
+                }
+                SocialCommand::PhoneUiUpdated
+                | SocialCommand::ShareUiUpdated
+                | SocialCommand::RequestNotchApply => {
+                    if self.notch.is_some() {
+                        self.apply_notch_state_mut(session, true, now_s);
+                    }
+                }
+            }
+        }
     }
 
     fn execute_notch_commands(
@@ -1084,7 +2102,11 @@ impl WindowRegistry {
                     }
                 }
                 NotchCommand::SaveSettings => {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
                     self.state.settings.save();
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
                     if let Some(ref mut hub) = self.hub {
                         hub.refresh_switch(
                             &mut self.engine,
@@ -1113,7 +2135,45 @@ impl WindowRegistry {
                         self.last_hub_page = Some("updates".into());
                     }
                 }
+                NotchCommand::ShowAchievementsHeldBack => {
+                    let held = self
+                        .notch
+                        .as_mut()
+                        .map(NotchWindow::take_held_achievements)
+                        .unwrap_or_default();
+                    let count = held.len();
+                    if count > 0 {
+                        let merged = if count == 1 {
+                            held
+                        } else if let Some(SocialCommand::ShowTask {
+                            tag,
+                            detail,
+                            extra_label,
+                            primary_label,
+                            secondary_label,
+                            auto_hide_s,
+                            ..
+                        }) = held.into_iter().next()
+                        {
+                            vec![SocialCommand::ShowTask {
+                                tag,
+                                title: format!("{count} achievements unlocked"),
+                                detail,
+                                extra_label,
+                                primary_label,
+                                secondary_label,
+                                auto_hide_s,
+                            }]
+                        } else {
+                            Vec::new()
+                        };
+                        if !merged.is_empty() {
+                            self.execute_social_commands(merged, session, self.last_step_s);
+                        }
+                    }
+                }
                 NotchCommand::Quit => {
+                    self.shutdown_services();
                     self.should_quit = true;
                     if let Some(sess) = session.as_deref_mut() {
                         sess.quit();
@@ -1162,7 +2222,9 @@ impl WindowRegistry {
 
         let mut sess_opt = Some(session);
         if handled_by_notch {
+            self.drain_settings_sync_commands(&mut sess_opt, now_s);
             let cmds = if let Some(ref mut notch) = self.notch {
+                self.sharing.merge_owned_settings(&mut self.state.settings);
                 notch.handle_event(
                     &event,
                     &mut self.engine,
@@ -1185,6 +2247,9 @@ impl WindowRegistry {
             }
         }
         let session = sess_opt.expect("HostSession temporarily wrapped");
+        if !handled_by_notch && self.hub.is_some() {
+            self.sharing.merge_owned_settings(&mut self.state.settings);
+        }
 
         match event {
             HostEvent::Resized {
@@ -1223,6 +2288,7 @@ impl WindowRegistry {
                 if role == SurfaceRole::HubWindow
                     && let Some(ref mut hub) = self.hub
                 {
+                    self.last_hub_pos = Some((x, y));
                     let scale = session
                         .window(SurfaceRole::HubWindow)
                         .map(|w| w.scale())
@@ -1235,10 +2301,7 @@ impl WindowRegistry {
             HostEvent::Focused { role, focused } if role != SurfaceRole::OverlayNotch => {
                 match role {
                     SurfaceRole::HubWindow => {
-                        let now_ms = SystemTime::now()
-                            .duration_since(UNIX_EPOCH)
-                            .map(|d| d.as_millis() as u64)
-                            .unwrap_or(0);
+                        let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
                         if let Some(ref mut hub) = self.hub {
                             hub.on_focused(
                                 &mut self.engine,
@@ -1260,7 +2323,60 @@ impl WindowRegistry {
                 }
             }
             HostEvent::MonitorsChanged(_) => {
+                if let Some(mon) = NotchShape::chosen_screen(session, &self.state.settings)
+                    .or_else(|| session.primary_monitor())
+                {
+                    self.stream.set_capture_area(
+                        mon.bounds_px.x,
+                        mon.bounds_px.y,
+                        mon.bounds_px.width,
+                        mon.bounds_px.height,
+                    );
+                }
                 self.reposition_stream_badge(session);
+                if self.stream.is_streaming() {
+                    self.update_stream_exclusion_and_mask(Some(session));
+                }
+            }
+            HostEvent::ClipboardReady => {
+                let privacy = session.clipboard().read_privacy();
+                let text_opt = session.clipboard().read_text();
+                if privacy == ClipPrivacy::Keep {
+                    if let Some(ref mut notch) = self.notch {
+                        notch.notify.clipboard_wipe.disarm();
+                    }
+                    if let Some(ref text) = text_opt {
+                        self.sharing.on_clipboard_changed(text);
+                        if self.state.settings.clipboard_history
+                            && let Some(ref mut notch) = self.notch
+                            && let Some(surf) =
+                                self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
+                        {
+                            let _ = notch.tools.record_clipboard_text(
+                                &mut surf.scene,
+                                &self.state.look,
+                                text,
+                                privacy,
+                                jiff::Timestamp::now(),
+                            );
+                        }
+                    }
+                } else if self.state.settings.clear_passwords
+                    && let Some(ref mut notch) = self.notch
+                {
+                    let seq = self
+                        .platform
+                        .clipboard
+                        .owner_process()
+                        .map_or(1, |s| s.len() as u64);
+                    notch.notify.clipboard_wipe.arm(seq as u32);
+                    self.engine.motion.set_timer(
+                        crate::windows::notch::notify_center::notify_timers::CLIP_WIPE,
+                        30.0,
+                        true,
+                        now_s,
+                    );
+                }
             }
             HostEvent::PointerMove { role, x, y } | HostEvent::PointerEnter { role, x, y }
                 if role != SurfaceRole::OverlayNotch =>
@@ -1338,7 +2454,8 @@ impl WindowRegistry {
                     match role {
                         SurfaceRole::HubWindow => {
                             if let Some(ref mut hub) = self.hub
-                                && (!res.handled || key == holm_ui::KeyCode::Escape)
+                                && (!res.handled
+                                    || (key == holm_ui::KeyCode::Escape && res.escaped))
                             {
                                 hub.on_key_down(
                                     &mut self.engine,
@@ -1381,9 +2498,7 @@ impl WindowRegistry {
             }
             HostEvent::CloseRequested(role) => {
                 if role == SurfaceRole::OverlayNotch {
-                    if let Some(ref mut notch) = self.notch {
-                        notch.stop_services();
-                    }
+                    self.shutdown_services();
                     session.quit();
                     return LoopControl::Exit;
                 }
@@ -1402,9 +2517,7 @@ impl WindowRegistry {
             }
             HostEvent::TimerDue | HostEvent::Wakeup => {}
             HostEvent::Quit => {
-                if let Some(ref mut notch) = self.notch {
-                    notch.stop_services();
-                }
+                self.shutdown_services();
                 return LoopControl::Exit;
             }
             _ => {}
@@ -1416,6 +2529,21 @@ impl WindowRegistry {
             LoopControl::Continue
         }
     }
+}
+
+fn parse_progress_pct(detail: &str) -> Option<f32> {
+    let idx = detail.find('%')?;
+    let prefix = &detail[..idx];
+    let num_str: String = prefix
+        .chars()
+        .rev()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let pct = num_str.parse::<f32>().ok()?;
+    Some((pct / 100.0).clamp(0.0, 1.0))
 }
 
 #[cfg(test)]

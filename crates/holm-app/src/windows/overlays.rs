@@ -8,12 +8,12 @@ use std::sync::{Arc, Mutex};
 
 use holm_core::tools::color_pick::{Area, ColorPick};
 use holm_platform::{ScreenImage, UiDispatcher};
-use holm_ui::display_list::{Brush, Color32, Rect};
-use holm_ui::text::TextStyle;
+use holm_ui::display_list::{Affine2D, Brush, Color32, DisplayCommand, DisplayList, Rect};
+use holm_ui::text::{TextEngine, TextStyle};
 use holm_ui::{
-    BorderStyle, CursorKind, DirtyFlags, HubTheme, ImageNodeData, KeyCode, Look, Modifiers,
-    NodeId, NodeKind, NodeTransform, PointerButton, Scene, SurfaceRole, TextureFilter, TextureId,
-    TextureStore, TextNodeData, UiEngine,
+    BorderStyle, CursorKind, CustomControl, DirtyFlags, HubTheme, ImageNodeData, KeyCode, Look,
+    Modifiers, NodeId, NodeKind, NodeTransform, PointerButton, Scene, SurfaceRole, TextureFilter,
+    TextureId, TextureStore, TextNodeData, UiEngine,
 };
 use image::ImageReader;
 use taffy::prelude::*;
@@ -637,6 +637,7 @@ pub struct StreamViewerWindow {
     pub decoding: Arc<AtomicBool>,
     pub dropped_frames: usize,
     decoded_slot: Arc<Mutex<Option<DecodedStreamFrame>>>,
+    ended: Arc<AtomicBool>,
     bar_node: NodeId,
     state_node: NodeId,
     rate_node: NodeId,
@@ -647,6 +648,61 @@ pub struct StreamViewerWindow {
     last_click_pos: (f64, f64),
     internal_events: Arc<Mutex<Vec<StreamViewerInternal>>>,
     pending_actions: Vec<StreamViewerAction>,
+}
+
+#[derive(Clone)]
+struct HoverPillBg {
+    rest: Option<Brush>,
+    hover: Option<Brush>,
+    hover_opacity: f32,
+    radii: [f32; 4],
+    over: Arc<AtomicBool>,
+}
+
+impl CustomControl for HoverPillBg {
+    fn measure(
+        &self,
+        known: taffy::Size<Option<f32>>,
+        _available: taffy::Size<AvailableSpace>,
+        _text: &mut TextEngine,
+    ) -> taffy::Size<f32> {
+        taffy::Size {
+            width: known.width.unwrap_or(0.0),
+            height: known.height.unwrap_or(0.0),
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList, _text: &mut TextEngine) {
+        let is_over = self.over.load(Ordering::Acquire);
+        let brush = if is_over {
+            self.hover.clone().or_else(|| self.rest.clone())
+        } else {
+            self.rest.clone()
+        };
+        let Some(b) = brush else {
+            return;
+        };
+        let opacity = if is_over && self.hover_opacity < 0.999 {
+            self.hover_opacity
+        } else {
+            1.0
+        };
+        if opacity < 0.999 {
+            list.push(DisplayCommand::PushLayer {
+                opacity,
+                transform: Affine2D::IDENTITY,
+            });
+        }
+        list.push(DisplayCommand::FillRoundedRect {
+            rect: bounds,
+            radii: self.radii,
+            brush: b,
+            shadow: None,
+        });
+        if opacity < 0.999 {
+            list.push(DisplayCommand::PopLayer);
+        }
+    }
 }
 
 impl StreamViewerWindow {
@@ -876,6 +932,14 @@ impl StreamViewerWindow {
                 },
             );
             let add_bar_btn = |sc: &mut Scene, glyph: char, ev_val: StreamViewerInternal| {
+                let over = Arc::new(AtomicBool::new(false));
+                let bg = HoverPillBg {
+                    rest: None,
+                    hover: Some(Brush::Solid(Color32(0x14FF_FFFF))),
+                    hover_opacity: 1.0,
+                    radii: [6.0; 4],
+                    over: Arc::clone(&over),
+                };
                 let btn = sc.add_node(
                     buttons,
                     Style {
@@ -893,12 +957,7 @@ impl StreamViewerWindow {
                         },
                         ..Default::default()
                     },
-                    NodeKind::Container {
-                        bg: None,
-                        border: None,
-                        radii: [6.0; 4],
-                        shadow: None,
-                    },
+                    NodeKind::Custom(Box::new(bg)),
                 );
                 let ic = sc.add_node(
                     btn,
@@ -913,8 +972,16 @@ impl StreamViewerWindow {
                     n.handlers.transparent_to_hit = true;
                 }
                 let q = Arc::clone(&internal_events);
+                let o_enter = Arc::clone(&over);
+                let o_exit = Arc::clone(&over);
                 if let Some(n) = sc.nodes.get_mut(btn) {
                     n.cursor = CursorKind::Pointer;
+                    n.handlers.on_pointer_enter = Some(Arc::new(move |_| {
+                        o_enter.store(true, Ordering::Release);
+                    }));
+                    n.handlers.on_pointer_exit = Some(Arc::new(move |_| {
+                        o_exit.store(false, Ordering::Release);
+                    }));
                     n.handlers.on_pointer_down = Some(Arc::new(|_, ev| {
                         ev.handled = true;
                     }));
@@ -1012,6 +1079,7 @@ impl StreamViewerWindow {
             decoding: Arc::new(AtomicBool::new(false)),
             dropped_frames: 0,
             decoded_slot: Arc::new(Mutex::new(None)),
+            ended: Arc::new(AtomicBool::new(false)),
             bar_node,
             state_node,
             rate_node,
@@ -1032,6 +1100,9 @@ impl StreamViewerWindow {
         rt: Option<&tokio::runtime::Handle>,
         dispatcher: Arc<dyn UiDispatcher>,
     ) -> bool {
+        if self.ended.load(Ordering::Acquire) {
+            return false;
+        }
         if self
             .decoding
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -1042,8 +1113,12 @@ impl StreamViewerWindow {
         }
         let decoding = Arc::clone(&self.decoding);
         let slot = Arc::clone(&self.decoded_slot);
+        let ended = Arc::clone(&self.ended);
         let task = move || {
-            if let Ok(frame) = decode_bounded_jpeg(&jpeg) {
+            if !ended.load(Ordering::Acquire)
+                && let Ok(frame) = decode_bounded_jpeg(&jpeg)
+                && !ended.load(Ordering::Acquire)
+            {
                 *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(frame);
                 dispatcher.post(Box::new(|| {}));
             }
@@ -1084,6 +1159,9 @@ impl StreamViewerWindow {
         engine: &mut UiEngine,
         now_s: f64,
     ) {
+        if self.ended.load(Ordering::Acquire) {
+            return;
+        }
         let tex_id = match self.frame_tex {
             Some(id) => id,
             None => {
@@ -1113,6 +1191,7 @@ impl StreamViewerWindow {
         if let Some(scene) = engine.scene_mut(SurfaceRole::StreamViewer) {
             scene.set_visible(self.state_node, false);
             scene.set_visible(self.picture_node, true);
+            scene.set_transform(self.picture_node, NodeTransform::default());
             if let Some(mut st) = scene.nodes.get(self.picture_node).map(|n| n.style.clone()) {
                 st.size = Size {
                     width: length(fit_w),
@@ -1145,6 +1224,7 @@ impl StreamViewerWindow {
     }
 
     pub fn ended(&self, engine: &mut UiEngine, why: &str) {
+        self.ended.store(true, Ordering::Release);
         if let Some(scene) = engine.scene_mut(SurfaceRole::StreamViewer) {
             scene.set_text(self.state_node, why);
             scene.set_visible(self.state_node, true);
@@ -1371,6 +1451,14 @@ impl StreamBadgeWindow {
                 ))),
             );
 
+            let stop_over = Arc::new(AtomicBool::new(false));
+            let stop_bg = HoverPillBg {
+                rest: Some(theme.selected.clone()),
+                hover: Some(theme.selected),
+                hover_opacity: 0.82,
+                radii: [10.0; 4],
+                over: Arc::clone(&stop_over),
+            };
             let stop_btn = scene.add_node(
                 outer,
                 Style {
@@ -1384,12 +1472,7 @@ impl StreamBadgeWindow {
                     align_items: AlignItems::CENTER,
                     ..Default::default()
                 },
-                NodeKind::Container {
-                    bg: Some(theme.selected),
-                    border: None,
-                    radii: [10.0; 4],
-                    shadow: None,
-                },
+                NodeKind::Custom(Box::new(stop_bg)),
             );
             let stop_txt = scene.add_node(
                 stop_btn,
@@ -1409,8 +1492,16 @@ impl StreamBadgeWindow {
                 n.handlers.transparent_to_hit = true;
             }
             let ev_stop = Arc::clone(&events);
+            let s_enter = Arc::clone(&stop_over);
+            let s_exit = Arc::clone(&stop_over);
             if let Some(n) = scene.nodes.get_mut(stop_btn) {
                 n.cursor = CursorKind::Pointer;
+                n.handlers.on_pointer_enter = Some(Arc::new(move |_| {
+                    s_enter.store(true, Ordering::Release);
+                }));
+                n.handlers.on_pointer_exit = Some(Arc::new(move |_| {
+                    s_exit.store(false, Ordering::Release);
+                }));
                 n.handlers.on_click = Some(Arc::new(move |_, ev| {
                     ev.handled = true;
                     ev_stop

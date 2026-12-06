@@ -27,13 +27,13 @@ use holm_platform::{
 use holm_ui::display_list::Brush;
 use holm_ui::text::{TextStyle, TextTrimming};
 use holm_ui::{
-    Color32, DirtyFlags, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
-    NotchButtonContent, Scene, UpdateBadge,
+    Color32, DirtyFlags, GifPlayer, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
+    NotchButtonContent, Scene, TextureStore, UpdateBadge,
 };
 use jiff::{SignedDuration, Timestamp};
 use taffy::prelude::*;
 
-use crate::windows::notch::ai_wings::{set_text_color, wire_notch_button};
+use crate::windows::notch::ai_wings::{FittedPill, set_text_color, wire_notch_button};
 use crate::windows::notch::home::clear_children;
 
 /// Maximum remembered read toast IDs (`Inbox.ReadCap = 256` in C#).
@@ -58,6 +58,7 @@ pub mod notify_timers {
     pub const COUNTDOWN_TICK: u64 = 103;
     pub const CLIP_WIPE: u64 = 104;
     pub const OUTAGE_GRACE: u64 = 105;
+    pub const TASK_AUTO_HIDE: u64 = 106;
 }
 
 /// Entry in the unified notification inbox (`Holm.App/Inbox.cs`).
@@ -637,6 +638,8 @@ pub enum NotifyAction {
     TimerAddMinute,
     OpenUpdater,
     TriggerOcr(PathBuf),
+    TaskButton(usize),
+    TaskExtraButton,
 }
 
 /// All retained `holm_ui::NodeId`s owned by `NotifyCenterController`.
@@ -674,9 +677,16 @@ pub struct NotifyNodes {
     pub peek_subtitle: NodeId,
 
     pub task_view: NodeId,
+    pub task_thumb_circle: NodeId,
+    pub task_thumb_glyph: NodeId,
+    pub task_gif_node: NodeId,
     pub task_title: NodeId,
     pub task_detail: NodeId,
+    pub task_progress_track: NodeId,
+    pub task_progress_fill: NodeId,
     pub task_extra_btn: NodeId,
+    pub task_secondary_btn: NodeId,
+    pub task_primary_btn: NodeId,
 
     pub timer_view: NodeId,
     pub timer_label: NodeId,
@@ -714,9 +724,18 @@ pub struct PeekState {
 
 #[derive(Debug, Clone)]
 pub struct TaskBannerState {
+    pub tag: String,
     pub title: String,
     pub detail: String,
+    pub primary_label: Option<String>,
+    pub secondary_label: Option<String>,
     pub extra_label: Option<String>,
+    pub progress: Option<f32>,
+    pub gif_url: Option<String>,
+    pub icon_glyph: Option<char>,
+    pub until_s: Option<f64>,
+    pub auto_hide_s: Option<f64>,
+    pub shown_at_s: f64,
     pub active: bool,
 }
 
@@ -778,10 +797,18 @@ pub struct NotifyCenterController {
     pub nodes: Option<NotifyNodes>,
     update_badge_ctrl: Option<UpdateBadge>,
     call_mute_ctrl: Option<NotchButton>,
+    task_primary_ctrl: Option<NotchButton>,
+    task_secondary_ctrl: Option<NotchButton>,
     task_extra_ctrl: Option<NotchButton>,
     timer_toggle_ctrl: Option<NotchButton>,
+    last_timer_toggle_label: Option<&'static str>,
     clear_btn_ctrl: Option<NotchButton>,
     on_task_extra: Option<Arc<dyn Fn() + Send + Sync>>,
+    on_task_action: Option<Arc<dyn Fn(String, usize) + Send + Sync>>,
+    task_gif: Option<GifPlayer>,
+    retired_task_gifs: Vec<GifPlayer>,
+    task_gif_bound: bool,
+    pub notch_hovered: bool,
     last_call_mic_muted: Option<(bool, u32, u32, bool)>,
     last_dynamic_rows_key: Option<DynamicRowsSnapshotKey>,
 }
@@ -845,6 +872,13 @@ fn text_style(look: &Look, size: f32, weight: u16, color: Color32) -> TextStyle 
     }
 }
 
+fn single_line_text_style(look: &Look, size: f32, weight: u16, color: Color32) -> TextStyle {
+    TextStyle {
+        max_lines: Some(1),
+        ..text_style(look, size, weight, color)
+    }
+}
+
 impl NotifyCenterController {
     pub fn new() -> Self {
         Self {
@@ -899,10 +933,18 @@ impl NotifyCenterController {
             nodes: None,
             update_badge_ctrl: None,
             call_mute_ctrl: None,
+            task_primary_ctrl: None,
+            task_secondary_ctrl: None,
             task_extra_ctrl: None,
             timer_toggle_ctrl: None,
+            last_timer_toggle_label: None,
             clear_btn_ctrl: None,
             on_task_extra: None,
+            on_task_action: None,
+            task_gif: None,
+            retired_task_gifs: Vec::new(),
+            task_gif_bound: false,
+            notch_hovered: false,
             last_call_mic_muted: None,
             last_dynamic_rows_key: None,
         }
@@ -1118,6 +1160,11 @@ impl NotifyCenterController {
             Style {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
                 gap: Size {
                     width: length(0.0),
                     height: length(2.0),
@@ -1133,18 +1180,30 @@ impl NotifyCenterController {
         );
         let message_title = scene.add_node(
             msg_col,
-            Style::default(),
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 12.0, 600, look.ink),
+                single_line_text_style(look, 12.0, 600, look.ink),
             ))),
         );
         let message_body = scene.add_node(
             msg_col,
-            Style::default(),
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 11.0, 400, look.dim_notch),
+                single_line_text_style(look, 11.0, 400, look.dim_notch),
             ))),
         );
         let msg_act_btn = NotchButton::pill(look, "Open", None);
@@ -1159,13 +1218,13 @@ impl NotifyCenterController {
             message_view,
             Style {
                 size: Size {
-                    width: length(52.0),
+                    width: auto(),
                     height: length(24.0),
                 },
                 flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(msg_act_btn.clone())),
+            NodeKind::Custom(Box::new(FittedPill(msg_act_btn.clone()))),
         );
         wire_notch_button(scene, message_action, &msg_act_btn);
 
@@ -1411,11 +1470,62 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let task_thumb_circle = scene.add_node(
+            task_view,
+            Style {
+                size: Size {
+                    width: length(34.0),
+                    height: length(34.0),
+                },
+                align_items: AlignItems::CENTER,
+                justify_content: JustifyContent::CENTER,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.faint_notch)),
+                border: None,
+                radii: [17.0; 4],
+                shadow: None,
+            },
+        );
+        let task_thumb_glyph = scene.add_node(
+            task_thumb_circle,
+            Style::default(),
+            NodeKind::Icon {
+                codepoint: '\u{E8BD}',
+                size: 15.0,
+                color: look.ink,
+            },
+        );
+        let task_gif_node = scene.add_node(
+            task_view,
+            Style {
+                size: Size {
+                    width: length(34.0),
+                    height: length(34.0),
+                },
+                display: Display::None,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.faint_notch)),
+                border: None,
+                radii: [17.0; 4],
+                shadow: None,
+            },
+        );
         let task_col = scene.add_node(
             task_view,
             Style {
                 flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
                 gap: Size {
                     width: length(0.0),
                     height: length(2.0),
@@ -1431,36 +1541,133 @@ impl NotifyCenterController {
         );
         let task_title = scene.add_node(
             task_col,
-            Style::default(),
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 12.0, 600, look.ink),
+                single_line_text_style(look, 12.0, 600, look.ink),
             ))),
         );
         let task_detail = scene.add_node(
             task_col,
-            Style::default(),
+            Style {
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 10.5, 400, look.dim_notch),
+                single_line_text_style(look, 10.5, 400, look.dim_notch),
             ))),
         );
+        let task_progress_track = scene.add_node(
+            task_col,
+            Style {
+                size: Size {
+                    width: length(160.0),
+                    height: length(4.0),
+                },
+                display: Display::None,
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(2.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.faint_notch)),
+                border: None,
+                radii: [2.0; 4],
+                shadow: None,
+            },
+        );
+        let task_progress_fill = scene.add_node(
+            task_progress_track,
+            Style {
+                size: Size {
+                    width: length(2.0),
+                    height: length(4.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.accent)),
+                border: None,
+                radii: [2.0; 4],
+                shadow: None,
+            },
+        );
         let task_extra_ctrl = NotchButton::pill(look, "Open", None);
+        {
+            let acts = Arc::clone(&self.pending_actions);
+            task_extra_ctrl.set_on_click(Some(Arc::new(move || {
+                acts.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(NotifyAction::TaskExtraButton);
+            })));
+        }
         let task_extra_btn = scene.add_node(
             task_view,
             Style {
-                size: Size {
-                    width: length(60.0),
-                    height: length(24.0),
-                },
                 display: Display::None,
                 flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(task_extra_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(task_extra_ctrl.clone()))),
         );
         wire_notch_button(scene, task_extra_btn, &task_extra_ctrl);
         self.task_extra_ctrl = Some(task_extra_ctrl);
+
+        let task_secondary_ctrl = NotchButton::pill(look, "OK", None);
+        {
+            let acts = Arc::clone(&self.pending_actions);
+            task_secondary_ctrl.set_on_click(Some(Arc::new(move || {
+                acts.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(NotifyAction::TaskButton(1));
+            })));
+        }
+        let task_secondary_btn = scene.add_node(
+            task_view,
+            Style {
+                display: Display::None,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(FittedPill(task_secondary_ctrl.clone()))),
+        );
+        wire_notch_button(scene, task_secondary_btn, &task_secondary_ctrl);
+        self.task_secondary_ctrl = Some(task_secondary_ctrl);
+
+        let task_primary_ctrl = NotchButton::pill(look, "Accept", Some(Brush::Solid(look.accent)));
+        {
+            let acts = Arc::clone(&self.pending_actions);
+            task_primary_ctrl.set_on_click(Some(Arc::new(move || {
+                acts.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(NotifyAction::TaskButton(0));
+            })));
+        }
+        let task_primary_btn = scene.add_node(
+            task_view,
+            Style {
+                display: Display::None,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(FittedPill(task_primary_ctrl.clone()))),
+        );
+        wire_notch_button(scene, task_primary_btn, &task_primary_ctrl);
+        self.task_primary_ctrl = Some(task_primary_ctrl);
 
         // 9. Compact Timer view
         let timer_view = scene.add_node(
@@ -1595,13 +1802,14 @@ impl NotifyCenterController {
             live_header,
             Style {
                 size: Size {
-                    width: length(64.0),
+                    width: auto(),
                     height: length(20.0),
                 },
+                flex_shrink: 0.0,
                 display: Display::None,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(clear_btn_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(clear_btn_ctrl.clone()))),
         );
         wire_notch_button(scene, clear_btn_node, &clear_btn_ctrl);
         self.clear_btn_ctrl = Some(clear_btn_ctrl);
@@ -1667,15 +1875,17 @@ impl NotifyCenterController {
             timer_btns,
             Style {
                 size: Size {
-                    width: length(52.0),
+                    width: auto(),
                     height: length(22.0),
                 },
+                flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(timer_toggle_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(timer_toggle_ctrl.clone()))),
         );
         wire_notch_button(scene, timer_row_toggle_node, &timer_toggle_ctrl);
         self.timer_toggle_ctrl = Some(timer_toggle_ctrl);
+        self.last_timer_toggle_label = Some("Start");
 
         let timer_reset_ctrl = NotchButton::pill(look, "Reset", None);
         let acts_tr = Arc::clone(&self.pending_actions);
@@ -1689,12 +1899,13 @@ impl NotifyCenterController {
             timer_btns,
             Style {
                 size: Size {
-                    width: length(46.0),
+                    width: auto(),
                     height: length(22.0),
                 },
+                flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(timer_reset_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(timer_reset_ctrl.clone()))),
         );
         wire_notch_button(scene, timer_row_reset_node, &timer_reset_ctrl);
 
@@ -1710,12 +1921,13 @@ impl NotifyCenterController {
             timer_btns,
             Style {
                 size: Size {
-                    width: length(36.0),
+                    width: auto(),
                     height: length(22.0),
                 },
+                flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(timer_plus_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(timer_plus_ctrl.clone()))),
         );
         wire_notch_button(scene, timer_row_plus_node, &timer_plus_ctrl);
 
@@ -1775,9 +1987,16 @@ impl NotifyCenterController {
             peek_title,
             peek_subtitle,
             task_view,
+            task_thumb_circle,
+            task_thumb_glyph,
+            task_gif_node,
             task_title,
             task_detail,
+            task_progress_track,
+            task_progress_fill,
             task_extra_btn,
+            task_secondary_btn,
+            task_primary_btn,
             timer_view,
             timer_label,
             timer_sub,
@@ -1816,13 +2035,24 @@ impl NotifyCenterController {
     }
 
     pub fn show_task(&mut self, title: &str, detail: &str) {
+        self.retire_active_task_gif(0);
         self.task = Some(TaskBannerState {
+            tag: String::new(),
             title: title.to_string(),
             detail: detail.to_string(),
+            primary_label: None,
+            secondary_label: None,
             extra_label: None,
+            progress: None,
+            gif_url: None,
+            icon_glyph: None,
+            until_s: None,
+            auto_hide_s: None,
+            shown_at_s: 0.0,
             active: true,
         });
         self.on_task_extra = None;
+        self.on_task_action = None;
     }
 
     pub fn show_task_extra(
@@ -1832,18 +2062,167 @@ impl NotifyCenterController {
         button_label: &str,
         on_extra: Arc<dyn Fn() + Send + Sync>,
     ) {
+        self.retire_active_task_gif(0);
         self.task = Some(TaskBannerState {
+            tag: String::new(),
             title: title.to_string(),
             detail: detail.to_string(),
+            primary_label: None,
+            secondary_label: None,
             extra_label: Some(button_label.to_string()),
+            progress: None,
+            gif_url: None,
+            icon_glyph: None,
+            until_s: None,
+            auto_hide_s: None,
+            shown_at_s: 0.0,
             active: true,
         });
         self.on_task_extra = Some(on_extra);
+        self.on_task_action = None;
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show_task_card(
+        &mut self,
+        tag: &str,
+        title: &str,
+        detail: &str,
+        primary_label: Option<&str>,
+        secondary_label: Option<&str>,
+        extra_label: Option<&str>,
+        progress: Option<f32>,
+        gif_player: Option<GifPlayer>,
+        gif_url: Option<&str>,
+        icon_glyph: Option<char>,
+        auto_hide_s: Option<f64>,
+        now_s: f64,
+        motion: &mut MotionScheduler,
+        on_action: Arc<dyn Fn(String, usize) + Send + Sync>,
+    ) {
+        let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+        self.retire_active_task_gif(now_ms);
+        let dedup_extra = extra_label
+            .filter(|lbl| !lbl.is_empty())
+            .filter(|lbl| primary_label != Some(*lbl) && secondary_label != Some(*lbl))
+            .map(str::to_string);
+        let clamped_dur = auto_hide_s.map(|d| d.max(0.5));
+        let until_s = clamped_dur.map(|d| now_s + d);
+        if let Some(dur) = clamped_dur {
+            motion.set_timer(notify_timers::TASK_AUTO_HIDE, dur, true, now_s);
+        } else {
+            motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s);
+        }
+        if let Some(ref player) = gif_player {
+            player.set_attached(true, now_ms);
+            player.set_visible(true, now_ms);
+            player.set_window_active(true, now_ms);
+        }
+        self.task_gif = gif_player;
+        self.task_gif_bound = false;
+        self.task = Some(TaskBannerState {
+            tag: tag.to_string(),
+            title: title.to_string(),
+            detail: detail.to_string(),
+            primary_label: primary_label.filter(|s| !s.is_empty()).map(str::to_string),
+            secondary_label: secondary_label
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            extra_label: dedup_extra,
+            progress: progress.map(|p| p.clamp(0.0, 1.0)),
+            gif_url: gif_url.map(str::to_string),
+            icon_glyph,
+            until_s,
+            auto_hide_s: clamped_dur,
+            shown_at_s: now_s,
+            active: true,
+        });
+        self.on_task_extra = None;
+        self.on_task_action = Some(on_action);
+    }
+
+    fn retire_active_task_gif(&mut self, now_ms: u64) {
+        if let Some(old) = self.task_gif.take() {
+            old.set_attached(false, now_ms);
+            old.set_visible(false, now_ms);
+            self.retired_task_gifs.push(old);
+        }
+        self.task_gif_bound = false;
+    }
+
+    pub fn has_task_gif(&self) -> bool {
+        self.task_gif
+            .as_ref()
+            .is_some_and(|p| p.is_timer_active() || p.uploaded_frame_count() == 0)
+            || !self.retired_task_gifs.is_empty()
+    }
+
+    pub fn release_retired_gifs(&mut self, textures: &mut TextureStore) -> bool {
+        let mut released = false;
+        for old in self.retired_task_gifs.drain(..) {
+            old.release_textures(textures);
+            released = true;
+        }
+        released
+    }
+
+    pub fn tick_task_gif(&mut self, now_ms: u64, textures: &mut TextureStore) -> bool {
+        let mut changed = self.release_retired_gifs(textures);
+        if let Some(ref player) = self.task_gif {
+            if player.uploaded_frame_count() == 0
+                && player.upload_current_frame(textures).is_some()
+            {
+                changed = true;
+            }
+            if player.tick(now_ms, textures) {
+                changed = true;
+            }
+        }
+        changed
     }
 
     pub fn hide_task(&mut self) {
+        self.retire_active_task_gif(0);
         self.task = None;
         self.on_task_extra = None;
+        self.on_task_action = None;
+    }
+
+    pub fn hide_task_with_motion(&mut self, now_s: f64, motion: &mut MotionScheduler) {
+        let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+        self.retire_active_task_gif(now_ms);
+        self.task = None;
+        self.on_task_extra = None;
+        self.on_task_action = None;
+        motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s);
+    }
+
+    pub fn handle_task_button_click(&self, idx: usize, now_s: f64) {
+        if let Some(ref task) = self.task
+            && (now_s - task.shown_at_s) < 0.6
+        {
+            return;
+        }
+        self.invoke_task_action(idx);
+    }
+
+    pub fn handle_task_extra_click(&self, now_s: f64) {
+        if let Some(ref task) = self.task
+            && (now_s - task.shown_at_s) < 0.6
+        {
+            return;
+        }
+        self.invoke_task_extra();
+    }
+
+    pub fn invoke_task_action(&self, idx: usize) {
+        if let (Some(task), Some(cb)) = (&self.task, &self.on_task_action) {
+            cb(task.tag.clone(), idx);
+        } else if idx == 0
+            && let Some(cb) = &self.on_task_extra
+        {
+            cb();
+        }
     }
 
     pub fn show_volume(
@@ -2343,6 +2722,23 @@ impl NotifyCenterController {
                 self.confirm_outage(online_now, Timestamp::now(), now_s, motion);
                 true
             }
+            notify_timers::TASK_AUTO_HIDE => {
+                if let Some(ref mut task) = self.task
+                    && let Some(until) = task.until_s
+                    && now_s >= until
+                {
+                    if self.notch_hovered {
+                        let dur = task.auto_hide_s.unwrap_or(8.0).max(0.5);
+                        task.until_s = Some(now_s + dur);
+                        motion.set_timer(notify_timers::TASK_AUTO_HIDE, dur, true, now_s);
+                        return false;
+                    }
+                    self.hide_task_with_motion(now_s, motion);
+                    return true;
+                }
+                motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s);
+                false
+            }
             _ => false,
         }
     }
@@ -2382,6 +2778,10 @@ impl NotifyCenterController {
 
     pub fn is_task_active(&self) -> bool {
         self.task.as_ref().is_some_and(|t| t.active)
+    }
+
+    pub fn active_task_tag(&self) -> Option<&str> {
+        self.task.as_ref().filter(|t| t.active).map(|t| t.tag.as_str())
     }
 
     /// Positions the 7x7 camera and microphone privacy dots on the notch backdrop.
@@ -2610,16 +3010,89 @@ impl NotifyCenterController {
         // Task
         if let Some(task) = &self.task {
             scene.set_text(nodes.task_title, &task.title);
-            scene.set_text(nodes.task_detail, &task.detail);
+            let show_detail = !task.detail.is_empty();
+            scene.set_visible(nodes.task_detail, show_detail);
+            if show_detail {
+                scene.set_text(nodes.task_detail, &task.detail);
+            }
+            if let Some(ref player) = self.task_gif {
+                scene.set_visible(nodes.task_thumb_circle, false);
+                scene.set_visible(nodes.task_gif_node, true);
+                if !self.task_gif_bound {
+                    if let Some(n) = scene.nodes.get_mut(nodes.task_gif_node) {
+                        n.kind = NodeKind::Custom(Box::new(player.clone()));
+                    }
+                    scene.mark_dirty(nodes.task_gif_node, DirtyFlags::PAINT);
+                    self.task_gif_bound = true;
+                }
+            } else {
+                scene.set_visible(nodes.task_gif_node, false);
+                scene.set_visible(nodes.task_thumb_circle, true);
+                if let Some(n) = scene.nodes.get_mut(nodes.task_thumb_glyph)
+                    && let NodeKind::Icon { ref mut codepoint, .. } = n.kind
+                {
+                    let glyph = task.icon_glyph.unwrap_or('\u{E8BD}');
+                    if *codepoint != glyph {
+                        *codepoint = glyph;
+                        scene.mark_dirty(nodes.task_thumb_glyph, DirtyFlags::PAINT);
+                    }
+                }
+            }
+            if let Some(p) = task.progress {
+                scene.set_visible(nodes.task_progress_track, true);
+                scene.set_style(
+                    nodes.task_progress_fill,
+                    Style {
+                        size: Size {
+                            width: length((160.0 * p.clamp(0.0, 1.0)).max(2.0)),
+                            height: length(4.0),
+                        },
+                        ..Default::default()
+                    },
+                );
+            } else {
+                scene.set_visible(nodes.task_progress_track, false);
+            }
+
             if let Some(lbl) = &task.extra_label {
                 scene.set_visible(nodes.task_extra_btn, true);
                 if let Some(ref btn) = self.task_extra_ctrl {
                     btn.set_label(lbl.clone());
-                    scene.mark_dirty(nodes.task_extra_btn, DirtyFlags::PAINT);
+                    scene.mark_dirty(nodes.task_extra_btn, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
                 }
             } else {
                 scene.set_visible(nodes.task_extra_btn, false);
             }
+            if let Some(lbl) = &task.secondary_label {
+                scene.set_visible(nodes.task_secondary_btn, true);
+                if let Some(ref btn) = self.task_secondary_ctrl {
+                    btn.set_label(lbl.clone());
+                    scene.mark_dirty(
+                        nodes.task_secondary_btn,
+                        DirtyFlags::LAYOUT | DirtyFlags::PAINT,
+                    );
+                }
+            } else {
+                scene.set_visible(nodes.task_secondary_btn, false);
+            }
+            if let Some(lbl) = &task.primary_label {
+                scene.set_visible(nodes.task_primary_btn, true);
+                if let Some(ref btn) = self.task_primary_ctrl {
+                    btn.set_label(lbl.clone());
+                    scene.mark_dirty(
+                        nodes.task_primary_btn,
+                        DirtyFlags::LAYOUT | DirtyFlags::PAINT,
+                    );
+                }
+            } else {
+                scene.set_visible(nodes.task_primary_btn, false);
+            }
+        } else {
+            scene.set_visible(nodes.task_gif_node, false);
+            scene.set_visible(nodes.task_progress_track, false);
+            scene.set_visible(nodes.task_extra_btn, false);
+            scene.set_visible(nodes.task_secondary_btn, false);
+            scene.set_visible(nodes.task_primary_btn, false);
         }
 
         // Compact timer + Live timer row
@@ -2646,8 +3119,14 @@ impl NotifyCenterController {
                 Some(cd) if cd.paused() => "Resume",
                 Some(_) => "Pause",
             };
-            btn.set_label(lbl);
-            scene.mark_dirty(nodes.timer_row_toggle_node, DirtyFlags::PAINT);
+            if self.last_timer_toggle_label != Some(lbl) {
+                self.last_timer_toggle_label = Some(lbl);
+                btn.set_label(lbl);
+                scene.mark_dirty(
+                    nodes.timer_row_toggle_node,
+                    DirtyFlags::LAYOUT | DirtyFlags::PAINT,
+                );
+            }
         }
 
         // Live header flags
@@ -2772,11 +3251,16 @@ impl NotifyCenterController {
                 row,
                 Style {
                     flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
                     ..Default::default()
                 },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     label,
-                    text_style(look, 11.0, 500, look.ink),
+                    single_line_text_style(look, 11.0, 500, look.ink),
                 ))),
             );
             let open_btn = NotchButton::pill(look, "Open", None);
@@ -2796,13 +3280,13 @@ impl NotifyCenterController {
                 row,
                 Style {
                     size: Size {
-                        width: length(46.0),
+                        width: auto(),
                         height: length(20.0),
                     },
                     flex_shrink: 0.0,
                     ..Default::default()
                 },
-                NodeKind::Custom(Box::new(open_btn.clone())),
+                NodeKind::Custom(Box::new(FittedPill(open_btn.clone()))),
             );
             wire_notch_button(scene, btn_id, &open_btn);
         }
@@ -2819,6 +3303,10 @@ impl NotifyCenterController {
                         width: percent(1.0),
                         height: auto(),
                     },
+                    gap: Size {
+                        width: length(6.0),
+                        height: length(0.0),
+                    },
                     ..Default::default()
                 },
                 NodeKind::Container {
@@ -2830,10 +3318,18 @@ impl NotifyCenterController {
             );
             let _ = scene.add_node(
                 row,
-                Style::default(),
+                Style {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     format!("\u{E88E} {} ({})", drv.name, drv.root),
-                    text_style(look, 11.0, 500, look.ink),
+                    single_line_text_style(look, 11.0, 500, look.ink),
                 ))),
             );
             let eject_btn = NotchButton::pill(look, "Eject", None);
@@ -2848,13 +3344,13 @@ impl NotifyCenterController {
                 row,
                 Style {
                     size: Size {
-                        width: length(48.0),
+                        width: auto(),
                         height: length(20.0),
                     },
                     flex_shrink: 0.0,
                     ..Default::default()
                 },
-                NodeKind::Custom(Box::new(eject_btn.clone())),
+                NodeKind::Custom(Box::new(FittedPill(eject_btn.clone()))),
             );
             wire_notch_button(scene, btn_id, &eject_btn);
         }
@@ -2864,10 +3360,16 @@ impl NotifyCenterController {
             let icon = if act.camera { "\u{E714}" } else { "\u{E720}" };
             let _ = scene.add_node(
                 nodes.dynamic_rows,
-                Style::default(),
+                Style {
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     format!("{icon} {}", act.name),
-                    text_style(look, 11.0, 400, look.dim_notch),
+                    single_line_text_style(look, 11.0, 400, look.dim_notch),
                 ))),
             );
         }
@@ -2876,10 +3378,16 @@ impl NotifyCenterController {
         if let Some(dl) = self.active_downloads.first() {
             let _ = scene.add_node(
                 nodes.dynamic_rows,
-                Style::default(),
+                Style {
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     format!("Downloading {}…", dl.name),
-                    text_style(look, 11.0, 500, Color32(look.current.accent)),
+                    single_line_text_style(look, 11.0, 500, Color32(look.current.accent)),
                 ))),
             );
         } else if let Some((name, path)) = self.finished_downloads.first().cloned() {
@@ -2887,10 +3395,15 @@ impl NotifyCenterController {
                 nodes.dynamic_rows,
                 Style {
                     flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
                     justify_content: JustifyContent::SPACE_BETWEEN,
                     size: Size {
                         width: percent(1.0),
                         height: auto(),
+                    },
+                    gap: Size {
+                        width: length(6.0),
+                        height: length(0.0),
                     },
                     ..Default::default()
                 },
@@ -2903,10 +3416,18 @@ impl NotifyCenterController {
             );
             let _ = scene.add_node(
                 row,
-                Style::default(),
+                Style {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     format!("Saved {name}"),
-                    text_style(look, 11.0, 400, look.dim_notch),
+                    single_line_text_style(look, 11.0, 400, look.dim_notch),
                 ))),
             );
             let show_btn = NotchButton::pill(look, "Show", None);
@@ -2920,12 +3441,13 @@ impl NotifyCenterController {
                 row,
                 Style {
                     size: Size {
-                        width: length(44.0),
+                        width: auto(),
                         height: length(20.0),
                     },
+                    flex_shrink: 0.0,
                     ..Default::default()
                 },
-                NodeKind::Custom(Box::new(show_btn.clone())),
+                NodeKind::Custom(Box::new(FittedPill(show_btn.clone()))),
             );
             wire_notch_button(scene, btn_id, &show_btn);
         }
@@ -2936,10 +3458,15 @@ impl NotifyCenterController {
                 nodes.dynamic_rows,
                 Style {
                     flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
                     justify_content: JustifyContent::SPACE_BETWEEN,
                     size: Size {
                         width: percent(1.0),
                         height: auto(),
+                    },
+                    gap: Size {
+                        width: length(6.0),
+                        height: length(0.0),
                     },
                     ..Default::default()
                 },
@@ -2952,10 +3479,18 @@ impl NotifyCenterController {
             );
             let _ = scene.add_node(
                 row,
-                Style::default(),
+                Style {
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                     format!("Holm {} available", rel.tag),
-                    text_style(look, 11.0, 600, Color32(look.current.accent)),
+                    single_line_text_style(look, 11.0, 600, Color32(look.current.accent)),
                 ))),
             );
             let upd_btn = NotchButton::pill(look, "Update", None);
@@ -2969,12 +3504,13 @@ impl NotifyCenterController {
                 row,
                 Style {
                     size: Size {
-                        width: length(54.0),
+                        width: auto(),
                         height: length(20.0),
                     },
+                    flex_shrink: 0.0,
                     ..Default::default()
                 },
-                NodeKind::Custom(Box::new(upd_btn.clone())),
+                NodeKind::Custom(Box::new(FittedPill(upd_btn.clone()))),
             );
             wire_notch_button(scene, btn_id, &upd_btn);
         }
@@ -2983,6 +3519,9 @@ impl NotifyCenterController {
     pub fn invoke_task_extra(&self) {
         if let Some(cb) = &self.on_task_extra {
             cb();
+        } else if let (Some(task), Some(cb)) = (&self.task, &self.on_task_action) {
+            let idx = if task.primary_label.is_some() { 2 } else { 0 };
+            cb(task.tag.clone(), idx);
         }
     }
 }

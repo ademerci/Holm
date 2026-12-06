@@ -6,8 +6,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 use holm_app::host::headless::{HeadlessHostDriver, HeadlessSession};
@@ -50,9 +50,18 @@ use holm_ui::{
 };
 use jiff::{SignedDuration, Timestamp};
 
+static INIT_READ_ONLY: Once = Once::new();
+
+fn ensure_read_only_settings() {
+    INIT_READ_ONLY.call_once(|| {
+        AppSettings::set_read_only(true);
+    });
+}
+
 fn make_headless_registry(
     settings: AppSettings,
 ) -> (HostEventLoop, WindowRegistry, Arc<AppUiDispatcher>) {
+    ensure_read_only_settings();
     let driver = HeadlessHostDriver::new();
     let mut ev_loop = HostEventLoop::new(Box::new(driver));
     let dispatcher = Arc::new(AppUiDispatcher::new(
@@ -1305,6 +1314,7 @@ mod m5a3_remediation_regressions {
         settings: AppSettings,
         platform: PlatformServices,
     ) -> (HostEventLoop, WindowRegistry, Arc<AppUiDispatcher>) {
+        super::ensure_read_only_settings();
         let driver = HeadlessHostDriver::new();
         let mut ev_loop = HostEventLoop::new(Box::new(driver));
         let dispatcher = Arc::new(AppUiDispatcher::new(

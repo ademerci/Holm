@@ -2,40 +2,173 @@
 //! `ActivityPage`, `ChatPage`, `AchievementsPage`, `AddFriendPage` (routed through
 //! `SharingHooks::build_hub_social_page`), and real `NetworkPage` (`SpeedTest` + `NetworkInfo`).
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::HashMap;
+use std::io::Cursor;
+use std::net::{IpAddr, Ipv4Addr};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use holm_core::settings::AppSettings;
+use holm_core::sharing::{FriendProfile, LanInterfaceType, SharingSystem};
 use holm_core::system::network_info::{NetworkDetails, NetworkInfo};
+use holm_core::system::outage::Outage;
 use holm_core::system::speed_test::{NetworkLink, SpeedPhase, SpeedProgress, SpeedTest};
-use holm_platform::{PlatformServices, UiDispatcher};
-use holm_ui::display_list::{Brush, Color32};
+use holm_core::system::vpn_names::{NetAdapter, NetworkInterfaceType, VpnNames};
+use holm_core::tools::achievements::AchievementBook;
+use holm_gif::{DecodeOptions, GifDecoder, PixelFormat};
+use holm_platform::{ConnectivityPlatform, PlatformServices, Subscription, UiDispatcher};
+use holm_ui::display_list::{Brush, Color32, Rect};
 use holm_ui::text::TextStyle;
 use holm_ui::{
-    BorderStyle, CursorKind, DirtyFlags, HubTheme, Look, NodeId, NodeKind, Scene, TextInputState,
-    TextNodeData,
+    BorderStyle, CursorKind, DirtyFlags, HubTheme, ImageNodeData, Look, NodeId, NodeKind, Scene,
+    TextureFilter, TextureId, TextureStore, TextInputState, TextNodeData,
 };
+use image::ImageReader;
+use image::codecs::jpeg::JpegEncoder;
+use image::imageops::FilterType;
+use jiff::Timestamp;
 use taffy::prelude::*;
 
 use crate::host::HostClipboard;
+use crate::social::system::PlatformSharingSystem;
 use crate::state::{AccountHooks, SharingHooks};
 use crate::windows::notch::home::clear_children;
 use crate::windows::settings::start_page::{add_caption, make_action_button};
 
 pub const AVATAR_COLORS: &[u32] = &[
-    0xFF0A_84FF,
-    0xFF30_D158,
+    0xFFFF_7A59,
+    0xFF34_C759,
+    0xFF5E_5CE6,
+    0xFFFF_2D55,
+    0xFF32_ADE6,
     0xFFFF_9F0A,
-    0xFFFF_375F,
-    0xFFBF_5AF2,
-    0xFF5A_C8FA,
 ];
+
+const PROFILE_PICTURE_SIZE: u32 = 64;
+const PROFILE_PICTURE_READ_CAP: usize = 16 * 1024 * 1024;
+const PROFILE_PICTURE_ERROR: &str = "Holm can't read this picture. Try a JPEG or PNG.";
+static NEXT_PROFILE_TEX_ID: AtomicU64 = AtomicU64::new(950_000);
+
+fn alloc_profile_texture_id() -> TextureId {
+    TextureId(NEXT_PROFILE_TEX_ID.fetch_add(1, Ordering::Relaxed))
+}
+
+/// Deterministic fallback avatar color matching C# `NotchWindow.AvatarColor` (UTF-16 `* 31` hash).
+pub fn avatar_color(name: &str) -> u32 {
+    let mut hash: i32 = 0;
+    for unit in name.encode_utf16() {
+        hash = hash.wrapping_mul(31).wrapping_add(i32::from(unit));
+    }
+    let idx = ((hash & 0x7FFF_FFFF) as usize) % AVATAR_COLORS.len();
+    AVATAR_COLORS[idx]
+}
+
+pub fn avatar_color_hex(name: &str) -> String {
+    format!("#{:06X}", avatar_color(name) & 0x00FF_FFFF)
+}
+
+/// Decodes PNG/JPEG/WebP or static GIF frame 0, center-crops to a square, resizes to `64x64`,
+/// and JPEG-encodes within [`FriendProfile::MAX_PICTURE_BYTES`] (`1500` bytes).
+pub fn encode_profile_picture(raw: &[u8]) -> Result<Vec<u8>, String> {
+    if raw.is_empty() || raw.len() > PROFILE_PICTURE_READ_CAP {
+        return Err(PROFILE_PICTURE_ERROR.to_string());
+    }
+
+    let img = if let Ok(reader) = ImageReader::new(Cursor::new(raw)).with_guessed_format()
+        && let Ok(decoded) = reader.decode()
+    {
+        decoded
+    } else if GifDecoder::is_gif(raw) {
+        let anim = GifDecoder::decode_with_options(
+            raw,
+            DecodeOptions {
+                max_side: 1024,
+                max_frames: 1,
+                format: PixelFormat::Rgba8Premul,
+                cancel: None,
+            },
+        )
+        .ok_or_else(|| PROFILE_PICTURE_ERROR.to_string())?;
+        let frame = anim
+            .frames
+            .into_iter()
+            .next()
+            .ok_or_else(|| PROFILE_PICTURE_ERROR.to_string())?;
+        let mut rgba = frame.pixels;
+        // Un-premultiply over dark neutral backdrop for clean JPEG RGB output.
+        for px in rgba.as_chunks_mut::<4>().0 {
+            let a = px[3];
+            if a == 0 {
+                px[0] = 0x26;
+                px[1] = 0x26;
+                px[2] = 0x28;
+                px[3] = 255;
+            } else if a < 255 {
+                let af = f32::from(a) / 255.0;
+                px[0] = (f32::from(px[0]) + (1.0 - af) * 38.0).clamp(0.0, 255.0) as u8;
+                px[1] = (f32::from(px[1]) + (1.0 - af) * 38.0).clamp(0.0, 255.0) as u8;
+                px[2] = (f32::from(px[2]) + (1.0 - af) * 40.0).clamp(0.0, 255.0) as u8;
+                px[3] = 255;
+            }
+        }
+        let buf = image::RgbaImage::from_raw(frame.width, frame.height, rgba)
+            .ok_or_else(|| PROFILE_PICTURE_ERROR.to_string())?;
+        image::DynamicImage::ImageRgba8(buf)
+    } else {
+        return Err(PROFILE_PICTURE_ERROR.to_string());
+    };
+
+    let (w, h) = (img.width(), img.height());
+    let side = w.min(h);
+    if side == 0 {
+        return Err(PROFILE_PICTURE_ERROR.to_string());
+    }
+    let cropped = img.crop_imm((w - side) / 2, (h - side) / 2, side, side);
+
+    for &(target_side, qualities) in &[
+        (PROFILE_PICTURE_SIZE, &[85u8, 75, 65, 55, 45, 35, 25, 15][..]),
+        (48, &[65u8, 45, 25, 15][..]),
+        (32, &[55u8, 35, 20, 10][..]),
+    ] {
+        let resized = cropped
+            .resize_exact(target_side, target_side, FilterType::Lanczos3)
+            .to_rgb8();
+        for &q in qualities {
+            let mut out = Vec::new();
+            let mut enc = JpegEncoder::new_with_quality(&mut out, q);
+            if enc.encode_image(&resized).is_ok() && FriendProfile::is_picture(Some(&out)) {
+                return Ok(out);
+            }
+        }
+    }
+
+    Err(PROFILE_PICTURE_ERROR.to_string())
+}
+
+/// Decodes a base64 profile picture (JPEG/PNG) into straight RGBA8888 pixels for [`TextureStore`].
+pub fn decode_profile_picture_rgba(b64: &str) -> Option<(u32, u32, Vec<u8>)> {
+    let raw = STANDARD.decode(b64).ok()?;
+    if !FriendProfile::is_picture(Some(&raw)) {
+        return None;
+    }
+    let img = ImageReader::new(Cursor::new(&raw))
+        .with_guessed_format()
+        .ok()?
+        .decode()
+        .ok()?;
+    let rgba = img.to_rgba8();
+    Some((rgba.width(), rgba.height(), rgba.into_raw()))
+}
 
 #[derive(Debug, Clone)]
 pub enum ProfileEvent {
     NameChanged(String),
     StatusChanged(String),
     PickColor(String),
+    ChoosePicture,
     RemovePicture,
     Submit,
 }
@@ -44,16 +177,24 @@ pub struct ProfilePageController {
     pub root: NodeId,
     pub draft_name: String,
     pub draft_status: String,
-    pub draft_color: String,
+    pub draft_color: Option<String>,
     pub draft_picture: Option<String>,
     pub orig_name: String,
     pub orig_status: String,
-    pub orig_color: String,
+    pub orig_color: Option<String>,
     pub orig_picture: Option<String>,
     avatar_node: NodeId,
+    avatar_image_node: NodeId,
     avatar_text: NodeId,
+    name_input: NodeId,
+    status_input: NodeId,
     swatches_node: NodeId,
     remove_pic_btn: NodeId,
+    problem_node: NodeId,
+    problem_text: Option<String>,
+    choose_picture_requested: bool,
+    avatar_tex_id: Option<TextureId>,
+    uploaded_picture_b64: Option<String>,
     events: Arc<Mutex<Vec<ProfileEvent>>>,
 }
 
@@ -69,11 +210,13 @@ impl ProfilePageController {
         let look = &theme.look;
         let orig_name = settings.profile_name.clone().unwrap_or_default();
         let orig_status = settings.profile_status.clone().unwrap_or_default();
-        let orig_color = settings
-            .profile_color
-            .clone()
-            .unwrap_or_else(|| "#0A84FF".to_string());
-        let orig_picture = settings.profile_picture.clone();
+        let orig_color = FriendProfile::clean_color(settings.profile_color.as_deref());
+        let orig_picture = settings.profile_picture.clone().filter(|b64| {
+            STANDARD
+                .decode(b64)
+                .ok()
+                .is_some_and(|raw| FriendProfile::is_picture(Some(&raw)))
+        });
 
         let root = scene.add_node(
             parent,
@@ -113,7 +256,7 @@ impl ProfilePageController {
                 },
                 gap: Size {
                     width: length(0.0),
-                    height: length(14.0),
+                    height: length(10.0),
                 },
                 ..Default::default()
             },
@@ -129,9 +272,9 @@ impl ProfilePageController {
             card,
             Style {
                 flex_direction: FlexDirection::Row,
-                align_items: AlignItems::CENTER,
+                align_items: AlignItems::FLEX_START,
                 gap: Size {
-                    width: length(14.0),
+                    width: length(16.0),
                     height: length(0.0),
                 },
                 ..Default::default()
@@ -144,18 +287,25 @@ impl ProfilePageController {
             },
         );
 
-        let fill_color = holm_core::design::Designs::try_color(&orig_color).unwrap_or(0xFF0A_84FF);
-        let initials = initials_of(if orig_name.is_empty() {
-            "You"
-        } else {
-            &orig_name
-        });
+        let eff_name = FriendProfile::clean_text(Some(&orig_name), FriendProfile::MAX_NAME)
+            .unwrap_or_else(|| "You".to_string());
+        let fill_color = orig_color
+            .as_deref()
+            .and_then(holm_core::design::Designs::try_color)
+            .unwrap_or_else(|| avatar_color(&eff_name));
+        let initials = initials_of(&eff_name);
         let avatar_node = scene.add_node(
             top_row,
             Style {
                 size: Size {
                     width: length(64.0),
                     height: length(64.0),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(4.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
                 },
                 justify_content: JustifyContent::CENTER,
                 align_items: AlignItems::CENTER,
@@ -169,6 +319,50 @@ impl ProfilePageController {
                 shadow: None,
             },
         );
+        if let Some(n) = scene.nodes.get_mut(avatar_node) {
+            n.clip_to_bounds = true;
+            n.cursor = CursorKind::Pointer;
+            let ev_av = Arc::clone(&events);
+            n.handlers.on_click = Some(Arc::new(move |_, ev| {
+                ev.handled = true;
+                ev_av
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ProfileEvent::ChoosePicture);
+            }));
+        }
+
+        let placeholder_tex = alloc_profile_texture_id();
+        let avatar_image_node = scene.add_node(
+            avatar_node,
+            Style {
+                position: Position::Absolute,
+                inset: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                size: Size {
+                    width: length(64.0),
+                    height: length(64.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Image(ImageNodeData {
+                texture: placeholder_tex,
+                intrinsic_size: [64.0, 64.0],
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                tint: Color32::WHITE,
+                filter: TextureFilter::Linear,
+                radii: [32.0; 4],
+            }),
+        );
+        scene.set_visible(avatar_image_node, orig_picture.is_some());
+        if let Some(n) = scene.nodes.get_mut(avatar_image_node) {
+            n.handlers.transparent_to_hit = true;
+        }
+
         let avatar_text = scene.add_node(
             avatar_node,
             Style::default(),
@@ -176,21 +370,52 @@ impl ProfilePageController {
                 initials,
                 TextStyle {
                     font_family: look.font_key().to_string(),
-                    font_size: 24.0,
+                    font_size: 22.0,
                     weight: 600,
                     color: Look::ink_on_color(Color32(fill_color)),
                     ..TextStyle::default()
                 },
             ))),
         );
+        scene.set_visible(avatar_text, orig_picture.is_none());
+        if let Some(n) = scene.nodes.get_mut(avatar_text) {
+            n.handlers.transparent_to_hit = true;
+        }
 
-        let fields = scene.add_node(
+        let right_col = scene.add_node(
             top_row,
             Style {
-                flex_direction: FlexDirection::Row,
+                flex_direction: FlexDirection::Column,
                 flex_grow: 1.0,
+                flex_shrink: 1.0,
+                min_size: Size {
+                    width: length(0.0),
+                    height: auto(),
+                },
                 gap: Size {
-                    width: length(10.0),
+                    width: length(0.0),
+                    height: length(10.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+
+        let fields = scene.add_node(
+            right_col,
+            Style {
+                flex_direction: FlexDirection::Row,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                gap: Size {
+                    width: length(12.0),
                     height: length(0.0),
                 },
                 ..Default::default()
@@ -241,7 +466,7 @@ impl ProfilePageController {
                     label,
                     TextStyle {
                         font_family: look.font_key().to_string(),
-                        font_size: 12.0,
+                        font_size: 11.0,
                         color: theme.dim,
                         ..TextStyle::default()
                     },
@@ -303,16 +528,17 @@ impl ProfilePageController {
                 n.handlers.on_change = Some(Arc::new(move |_, txt| on_change(txt)));
                 n.handlers.on_submit = Some(Arc::new(move |_, _| on_submit()));
             }
+            inp
         };
 
         let ev_n = Arc::clone(&events);
         let ev_ns = Arc::clone(&events);
-        add_labeled_field(
+        let name_input = add_labeled_field(
             scene,
             "Name",
             &orig_name,
             "Your name",
-            32,
+            FriendProfile::MAX_NAME,
             Arc::new(move |t| {
                 ev_n.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -327,12 +553,12 @@ impl ProfilePageController {
         );
         let ev_s = Arc::clone(&events);
         let ev_ss = Arc::clone(&events);
-        add_labeled_field(
+        let status_input = add_labeled_field(
             scene,
             "Status",
             &orig_status,
             "e.g. 🎧 in focus, back at 3",
-            120,
+            FriendProfile::MAX_STATUS * 2,
             Arc::new(move |t| {
                 ev_s.lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -347,11 +573,15 @@ impl ProfilePageController {
         );
 
         let swatch_row = scene.add_node(
-            card,
+            right_col,
             Style {
                 flex_direction: FlexDirection::Row,
                 align_items: AlignItems::CENTER,
                 justify_content: JustifyContent::SPACE_BETWEEN,
+                gap: Size {
+                    width: length(8.0),
+                    height: length(0.0),
+                },
                 ..Default::default()
             },
             NodeKind::Container {
@@ -379,10 +609,43 @@ impl ProfilePageController {
                 shadow: None,
             },
         );
+        let pic_btns = scene.add_node(
+            swatch_row,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                gap: Size {
+                    width: length(8.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let ev_choose = Arc::clone(&events);
+        make_action_button(
+            scene,
+            pic_btns,
+            theme,
+            "Choose picture…",
+            false,
+            taffy::Rect::zero(),
+            Arc::new(move || {
+                ev_choose
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(ProfileEvent::ChoosePicture);
+            }),
+        );
         let ev_rm = Arc::clone(&events);
         let remove_pic_btn = make_action_button(
             scene,
-            swatch_row,
+            pic_btns,
             theme,
             "Remove picture",
             false,
@@ -395,6 +658,35 @@ impl ProfilePageController {
             }),
         );
         scene.set_visible(remove_pic_btn, orig_picture.is_some());
+
+        let problem_node = scene.add_node(
+            right_col,
+            Style::default(),
+            NodeKind::Text(Box::new(TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: theme.red,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        scene.set_visible(problem_node, false);
+
+        scene.add_node(
+            card,
+            Style::default(),
+            NodeKind::Text(Box::new(TextNodeData::new(
+                "Your friends see your picture, name and status next to Beam. Only they get it, sealed like every friend note.",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: theme.dim,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
 
         // Account section below profile (M5b hook + clean fallback shell)
         let account_host = scene.add_node(
@@ -434,40 +726,302 @@ impl ProfilePageController {
             orig_color,
             orig_picture,
             avatar_node,
+            avatar_image_node,
             avatar_text,
+            name_input,
+            status_input,
             swatches_node,
             remove_pic_btn,
+            problem_node,
+            problem_text: None,
+            choose_picture_requested: false,
+            avatar_tex_id: None,
+            uploaded_picture_b64: None,
             events,
         };
         ctrl.fill_swatches(scene, theme);
         ctrl
     }
 
+    pub fn effective_avatar_color(&self) -> u32 {
+        let name = FriendProfile::clean_text(Some(&self.draft_name), FriendProfile::MAX_NAME)
+            .unwrap_or_else(|| "You".to_string());
+        self.draft_color
+            .as_deref()
+            .and_then(holm_core::design::Designs::try_color)
+            .unwrap_or_else(|| avatar_color(&name))
+    }
+
     pub fn has_changes(&self) -> bool {
-        self.draft_name.trim() != self.orig_name.trim()
-            || self.draft_status.trim() != self.orig_status.trim()
-            || !self.draft_color.eq_ignore_ascii_case(&self.orig_color)
-            || self.draft_picture != self.orig_picture
+        let dn = FriendProfile::clean_text(Some(&self.draft_name), FriendProfile::MAX_NAME);
+        let on = FriendProfile::clean_text(Some(&self.orig_name), FriendProfile::MAX_NAME);
+        let ds = FriendProfile::clean_text(Some(&self.draft_status), FriendProfile::MAX_STATUS);
+        let os = FriendProfile::clean_text(Some(&self.orig_status), FriendProfile::MAX_STATUS);
+        let dc = FriendProfile::clean_color(self.draft_color.as_deref());
+        let oc = FriendProfile::clean_color(self.orig_color.as_deref());
+        dn != on || ds != os || dc != oc || self.draft_picture != self.orig_picture
+    }
+
+    /// Selectively syncs untouched `ProfilePage` draft/orig fields and UI nodes from `settings`,
+    /// while updating `orig_*` baselines for all fields so `Apply` preserves user-edited drafts
+    /// without reverting incoming `SyncSettingsToUi` updates.
+    pub fn sync_from_settings(
+        &mut self,
+        scene: &mut Scene,
+        textures: &mut TextureStore,
+        theme: &HubTheme,
+        settings: &AppSettings,
+    ) {
+        let (pend_name, pend_status, pend_color, pend_pic) = {
+            let g = self.events.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                g.iter().any(|e| matches!(e, ProfileEvent::NameChanged(_))),
+                g.iter().any(|e| matches!(e, ProfileEvent::StatusChanged(_))),
+                g.iter().any(|e| matches!(e, ProfileEvent::PickColor(_))),
+                g.iter().any(|e| matches!(e, ProfileEvent::RemovePicture)),
+            )
+        };
+
+        let new_name = settings.profile_name.clone().unwrap_or_default();
+        let new_status = settings.profile_status.clone().unwrap_or_default();
+        let new_color = FriendProfile::clean_color(settings.profile_color.as_deref());
+        let new_picture = settings.profile_picture.clone().filter(|b64| {
+            STANDARD
+                .decode(b64)
+                .ok()
+                .is_some_and(|raw| FriendProfile::is_picture(Some(&raw)))
+        });
+
+        let mut avatar_dirty = false;
+        let mut swatches_dirty = false;
+        let mut pic_dirty = false;
+
+        if !pend_name && self.draft_name == self.orig_name && self.draft_name != new_name {
+            self.draft_name = new_name.clone();
+            if let Some(n) = scene.nodes.get_mut(self.name_input)
+                && let NodeKind::TextInput(ref mut ti) = n.kind
+                && ti.text != new_name
+            {
+                ti.text = new_name.clone();
+                ti.selection_anchor = None;
+                ti.clamp_indices();
+                ti.cached_layout = None;
+                scene.mark_dirty(self.name_input, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+            avatar_dirty = true;
+        }
+        self.orig_name = new_name;
+
+        if !pend_status && self.draft_status == self.orig_status && self.draft_status != new_status {
+            self.draft_status = new_status.clone();
+            if let Some(n) = scene.nodes.get_mut(self.status_input)
+                && let NodeKind::TextInput(ref mut ti) = n.kind
+                && ti.text != new_status
+            {
+                ti.text = new_status.clone();
+                ti.selection_anchor = None;
+                ti.clamp_indices();
+                ti.cached_layout = None;
+                scene.mark_dirty(self.status_input, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+            }
+        }
+        self.orig_status = new_status;
+
+        if !pend_color
+            && FriendProfile::clean_color(self.draft_color.as_deref())
+                == FriendProfile::clean_color(self.orig_color.as_deref())
+            && self.draft_color != new_color
+        {
+            self.draft_color = new_color.clone();
+            avatar_dirty = true;
+            swatches_dirty = true;
+        }
+        self.orig_color = new_color;
+
+        if !pend_pic && self.draft_picture == self.orig_picture && self.draft_picture != new_picture {
+            self.draft_picture = new_picture.clone();
+            avatar_dirty = true;
+            pic_dirty = true;
+        }
+        self.orig_picture = new_picture;
+
+        if avatar_dirty {
+            self.refresh_avatar(scene);
+        }
+        if swatches_dirty {
+            self.fill_swatches(scene, theme);
+        }
+        if pic_dirty {
+            let _ = self.sync_avatar_texture(scene, textures);
+        }
     }
 
     pub fn apply_to(&mut self, settings: &mut AppSettings) {
-        let name = self.draft_name.trim().to_string();
-        let status = self.draft_status.trim().to_string();
-        settings.profile_name = (!name.is_empty()).then_some(name.clone());
-        settings.profile_status = (!status.is_empty()).then_some(status.clone());
-        settings.profile_color = Some(self.draft_color.clone());
-        settings.profile_picture = self.draft_picture.clone();
-        self.orig_name = name;
-        self.orig_status = status;
-        self.orig_color = self.draft_color.clone();
-        self.orig_picture = self.draft_picture.clone();
+        let dn = FriendProfile::clean_text(Some(&self.draft_name), FriendProfile::MAX_NAME);
+        let on = FriendProfile::clean_text(Some(&self.orig_name), FriendProfile::MAX_NAME);
+        if dn != on {
+            settings.profile_name = dn;
+        }
+        let next_name = settings.profile_name.clone().unwrap_or_default();
+        self.draft_name = next_name.clone();
+        self.orig_name = next_name;
+
+        let ds = FriendProfile::clean_text(Some(&self.draft_status), FriendProfile::MAX_STATUS);
+        let os = FriendProfile::clean_text(Some(&self.orig_status), FriendProfile::MAX_STATUS);
+        if ds != os {
+            settings.profile_status = ds;
+        }
+        let next_status = settings.profile_status.clone().unwrap_or_default();
+        self.draft_status = next_status.clone();
+        self.orig_status = next_status;
+
+        let dc = FriendProfile::clean_color(self.draft_color.as_deref());
+        let oc = FriendProfile::clean_color(self.orig_color.as_deref());
+        if dc != oc {
+            settings.profile_color = dc;
+        }
+        let next_color = FriendProfile::clean_color(settings.profile_color.as_deref());
+        self.draft_color = next_color.clone();
+        self.orig_color = next_color;
+
+        if self.draft_picture != self.orig_picture {
+            settings.profile_picture = self.draft_picture.clone();
+        }
+        let next_pic = settings.profile_picture.clone().filter(|b64| {
+            STANDARD
+                .decode(b64)
+                .ok()
+                .is_some_and(|raw| FriendProfile::is_picture(Some(&raw)))
+        });
+        self.draft_picture = next_pic.clone();
+        self.orig_picture = next_pic;
+    }
+
+    /// Unlocks [`AchievementBook::PROFILE_PICTURE`] when a profile picture is present.
+    pub fn award_profile_picture_achievement(
+        settings: &AppSettings,
+        achievements: &mut AchievementBook,
+    ) -> bool {
+        if settings.profile_picture.is_some() {
+            !achievements
+                .set(AchievementBook::PROFILE_PICTURE, 1)
+                .is_empty()
+        } else {
+            false
+        }
+    }
+
+    pub fn take_choose_picture_requested(&mut self) -> bool {
+        std::mem::take(&mut self.choose_picture_requested)
+    }
+
+    pub fn problem_text(&self) -> Option<&str> {
+        self.problem_text.as_deref()
+    }
+
+    pub fn clear_problem(&mut self, scene: &mut Scene) {
+        self.problem_text = None;
+        scene.set_text(self.problem_node, "");
+        scene.set_visible(self.problem_node, false);
+    }
+
+    fn set_problem(&mut self, scene: &mut Scene, msg: String) {
+        self.problem_text = Some(msg.clone());
+        scene.set_text(self.problem_node, msg);
+        scene.set_visible(self.problem_node, true);
+    }
+
+    pub fn set_picture_from_bytes(
+        &mut self,
+        scene: &mut Scene,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        match encode_profile_picture(bytes) {
+            Ok(encoded) => {
+                self.draft_picture = Some(STANDARD.encode(&encoded));
+                self.clear_problem(scene);
+                self.refresh_avatar(scene);
+                Ok(())
+            }
+            Err(err) => {
+                self.set_problem(scene, err.clone());
+                Err(err)
+            }
+        }
+    }
+
+    pub fn set_picture_from_path(
+        &mut self,
+        scene: &mut Scene,
+        path: &Path,
+    ) -> Result<(), String> {
+        let Ok(meta) = std::fs::metadata(path) else {
+            let err = PROFILE_PICTURE_ERROR.to_string();
+            self.set_problem(scene, err.clone());
+            return Err(err);
+        };
+        if meta.len() > PROFILE_PICTURE_READ_CAP as u64 {
+            let err = PROFILE_PICTURE_ERROR.to_string();
+            self.set_problem(scene, err.clone());
+            return Err(err);
+        }
+        let Ok(raw) = std::fs::read(path) else {
+            let err = PROFILE_PICTURE_ERROR.to_string();
+            self.set_problem(scene, err.clone());
+            return Err(err);
+        };
+        self.set_picture_from_bytes(scene, &raw)
+    }
+
+    /// Uploads or updates the decoded avatar JPEG/PNG in `textures` and binds `avatar_image_node`.
+    pub fn sync_avatar_texture(&mut self, scene: &mut Scene, textures: &mut TextureStore) -> bool {
+        if self.uploaded_picture_b64 == self.draft_picture {
+            return false;
+        }
+        match self.draft_picture.as_deref() {
+            None => {
+                if let Some(old_id) = self.avatar_tex_id.take() {
+                    textures.remove(old_id);
+                }
+                self.uploaded_picture_b64 = None;
+                scene.set_visible(self.avatar_image_node, false);
+                scene.set_visible(self.avatar_text, true);
+                true
+            }
+            Some(b64) => {
+                let Some((w, h, rgba)) = decode_profile_picture_rgba(b64) else {
+                    self.uploaded_picture_b64 = None;
+                    scene.set_visible(self.avatar_image_node, false);
+                    scene.set_visible(self.avatar_text, true);
+                    return false;
+                };
+                let tex_id = *self
+                    .avatar_tex_id
+                    .get_or_insert_with(alloc_profile_texture_id);
+                textures.insert_rgba_straight(tex_id, w, h, &rgba);
+                if let Some(n) = scene.nodes.get_mut(self.avatar_image_node)
+                    && let NodeKind::Image(ref mut img) = n.kind
+                {
+                    img.texture = tex_id;
+                    img.intrinsic_size = [w as f32, h as f32];
+                    scene.mark_dirty(self.avatar_image_node, DirtyFlags::PAINT);
+                }
+                scene.set_visible(self.avatar_image_node, true);
+                scene.set_visible(self.avatar_text, false);
+                self.uploaded_picture_b64 = Some(b64.to_string());
+                true
+            }
+        }
     }
 
     fn fill_swatches(&self, scene: &mut Scene, theme: &HubTheme) {
         clear_children(scene, self.swatches_node);
         for &c in AVATAR_COLORS {
             let hex = format!("#{:06X}", c & 0x00FF_FFFF);
-            let on = self.draft_color.eq_ignore_ascii_case(&hex);
+            let on = self
+                .draft_color
+                .as_deref()
+                .is_some_and(|dc| dc.eq_ignore_ascii_case(&hex));
             let sw = scene.add_node(
                 self.swatches_node,
                 Style {
@@ -505,7 +1059,7 @@ impl ProfilePageController {
     }
 
     fn refresh_avatar(&self, scene: &mut Scene) {
-        let c = holm_core::design::Designs::try_color(&self.draft_color).unwrap_or(0xFF0A_84FF);
+        let c = self.effective_avatar_color();
         if let Some(n) = scene.nodes.get_mut(self.avatar_node)
             && let NodeKind::Container { ref mut bg, .. } = n.kind
         {
@@ -518,7 +1072,17 @@ impl ProfilePageController {
             &self.draft_name
         });
         scene.set_text(self.avatar_text, ini);
-        scene.set_visible(self.remove_pic_btn, self.draft_picture.is_some());
+        if let Some(n) = scene.nodes.get_mut(self.avatar_text)
+            && let NodeKind::Text(ref mut td) = n.kind
+        {
+            td.style.color = Look::ink_on_color(Color32(c));
+            td.cached_layout = None;
+            scene.mark_dirty(self.avatar_text, DirtyFlags::PAINT);
+        }
+        let has_pic = self.draft_picture.is_some();
+        scene.set_visible(self.avatar_image_node, has_pic);
+        scene.set_visible(self.avatar_text, !has_pic);
+        scene.set_visible(self.remove_pic_btn, has_pic);
     }
 
     /// Drains events; returns `(changed, submit_requested)`.
@@ -544,13 +1108,26 @@ impl ProfilePageController {
                     changed = true;
                 }
                 ProfileEvent::PickColor(c) => {
-                    self.draft_color = c;
+                    // Clicking an already-selected swatch toggles back to the name-hash color (`None`).
+                    if self
+                        .draft_color
+                        .as_deref()
+                        .is_some_and(|cur| cur.eq_ignore_ascii_case(&c))
+                    {
+                        self.draft_color = None;
+                    } else {
+                        self.draft_color = FriendProfile::clean_color(Some(&c));
+                    }
                     self.refresh_avatar(scene);
                     self.fill_swatches(scene, theme);
                     changed = true;
                 }
+                ProfileEvent::ChoosePicture => {
+                    self.choose_picture_requested = true;
+                }
                 ProfileEvent::RemovePicture => {
                     self.draft_picture = None;
+                    self.clear_problem(scene);
                     self.refresh_avatar(scene);
                     changed = true;
                 }
@@ -787,6 +1364,15 @@ pub struct NetworkPageController {
     events: Arc<Mutex<Vec<NetworkEvent>>>,
     speed_msgs: Arc<Mutex<Vec<SpeedTestMsg>>>,
     cancel_flag: Option<Arc<AtomicBool>>,
+    connectivity: Arc<dyn ConnectivityPlatform>,
+    conn_sub: Option<Subscription>,
+    conn_changed_flag: Arc<AtomicBool>,
+    conn_dispatcher: Arc<Mutex<Option<Arc<dyn UiDispatcher>>>>,
+    settle_deadline_s: Option<f64>,
+    outage: Outage,
+    last_outage_status: Option<String>,
+    last_vpn_name: Option<String>,
+    detached: bool,
 }
 
 impl NetworkPageController {
@@ -1097,7 +1683,19 @@ impl NetworkPageController {
             ))),
         );
 
-        let ctrl = Self {
+        let conn_changed_flag = Arc::new(AtomicBool::new(false));
+        let conn_dispatcher: Arc<Mutex<Option<Arc<dyn UiDispatcher>>>> =
+            Arc::new(Mutex::new(None));
+        let flag_cb = Arc::clone(&conn_changed_flag);
+        let disp_cb = Arc::clone(&conn_dispatcher);
+        let conn_sub = platform.connectivity.subscribe_changed(Arc::new(move |_| {
+            flag_cb.store(true, Ordering::Release);
+            if let Some(d) = disp_cb.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                d.post(Box::new(|| {}));
+            }
+        }));
+
+        let mut ctrl = Self {
             root,
             running: false,
             last_progress: None,
@@ -1113,23 +1711,116 @@ impl NetworkPageController {
             events,
             speed_msgs: Arc::new(Mutex::new(Vec::new())),
             cancel_flag: None,
+            connectivity: Arc::clone(&platform.connectivity),
+            conn_sub: Some(conn_sub),
+            conn_changed_flag,
+            conn_dispatcher,
+            settle_deadline_s: None,
+            outage: Outage::new(),
+            last_outage_status: None,
+            last_vpn_name: None,
+            detached: false,
         };
-        let link = platform.connectivity.current_link().map(|l| NetworkLink {
+        ctrl.refresh_network_info(scene, theme, Timestamp::now());
+        ctrl
+    }
+
+    pub fn detach(&mut self) {
+        self.detached = true;
+        self.conn_sub.take();
+        self.settle_deadline_s = None;
+        if let Some(ref flag) = self.cancel_flag {
+            flag.store(true, Ordering::Release);
+        }
+        self.running = false;
+    }
+
+    pub fn is_detached(&self) -> bool {
+        self.detached
+    }
+
+    pub fn outage_status(&self) -> Option<&str> {
+        self.last_outage_status.as_deref()
+    }
+
+    pub fn vpn_status(&self) -> Option<&str> {
+        self.last_vpn_name.as_deref()
+    }
+
+    pub fn notify_connectivity_changed(&mut self, now_s: f64) {
+        if self.detached {
+            return;
+        }
+        self.settle_deadline_s = Some(now_s + 1.0);
+    }
+
+    pub fn refresh_network_info(&mut self, scene: &mut Scene, theme: &HubTheme, now: Timestamp) {
+        if self.detached {
+            return;
+        }
+        let link = self.connectivity.current_link().map(|l| NetworkLink {
             is_wifi: l.is_wifi,
             ssid: l.ssid,
             signal_bars: l.signal_bars,
             link_bits_per_second: l.link_bits_per_second,
             adapter_id: l.adapter_id,
         });
-        ctrl.populate_details(scene, theme, link.as_ref(), None);
-        ctrl
+        let online = self.connectivity.online();
+        let (details, adapters) =
+            probe_network_details_and_adapters(link.as_ref().and_then(|l| l.adapter_id.as_deref()));
+        self.refresh_with_snapshot(
+            scene,
+            theme,
+            link.as_ref(),
+            details.as_ref(),
+            &adapters,
+            online,
+            now,
+        );
     }
 
-    pub fn detach(&mut self) {
-        if let Some(ref flag) = self.cancel_flag {
-            flag.store(true, Ordering::Release);
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh_with_snapshot(
+        &mut self,
+        scene: &mut Scene,
+        theme: &HubTheme,
+        link: Option<&NetworkLink>,
+        details: Option<&NetworkDetails>,
+        adapters: &[NetAdapter],
+        online: Option<bool>,
+        now: Timestamp,
+    ) {
+        if self.detached {
+            return;
         }
-        self.running = false;
+        let vpn = VpnNames::find(adapters)
+            .or_else(|| (!cfg!(windows)).then(|| VpnNames::unix_tunnel(adapters)).flatten());
+        self.last_vpn_name = vpn.clone();
+
+        let outage_status = match online {
+            Some(false) => {
+                self.outage.lost(now);
+                let _ = self.outage.still_lost(now);
+                Some("Offline".to_string())
+            }
+            Some(true) => {
+                if let Some(dur) = self.outage.back(now) {
+                    Some(format!("Online (back after {})", Outage::describe(dur)))
+                } else {
+                    Some("Online".to_string())
+                }
+            }
+            None => None,
+        };
+        self.last_outage_status = outage_status.clone();
+
+        let rows = compose_connection_rows(
+            link,
+            details,
+            vpn.as_deref(),
+            outage_status.as_deref(),
+        );
+        self.set_connection_rows(scene, theme, &rows);
     }
 
     pub fn populate_details(
@@ -1354,6 +2045,28 @@ impl NetworkPageController {
     ) -> bool {
         let mut dirty = false;
 
+        if !self.detached {
+            {
+                let mut g = self
+                    .conn_dispatcher
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if g.is_none() {
+                    *g = Some(Arc::clone(&dispatcher));
+                }
+            }
+            if self.conn_changed_flag.swap(false, Ordering::AcqRel) {
+                self.notify_connectivity_changed(now_s);
+            }
+            if let Some(deadline) = self.settle_deadline_s
+                && now_s >= deadline
+            {
+                self.settle_deadline_s = None;
+                self.refresh_network_info(scene, theme, Timestamp::now());
+                dirty = true;
+            }
+        }
+
         // Restore expired "Copied" row labels after 1.5s
         let mut i = 0;
         while i < self.copied_rows.len() {
@@ -1487,6 +2200,225 @@ impl NetworkPageController {
         }
         dirty
     }
+}
+
+pub fn map_lan_kind(kind: LanInterfaceType) -> NetworkInterfaceType {
+    match kind {
+        LanInterfaceType::Unknown => NetworkInterfaceType::Unknown,
+        LanInterfaceType::Ethernet
+        | LanInterfaceType::GigabitEthernet
+        | LanInterfaceType::FastEthernetT
+        | LanInterfaceType::FastEthernetFx
+        | LanInterfaceType::Ethernet3Megabit => NetworkInterfaceType::Ethernet,
+        LanInterfaceType::Wireless80211 => NetworkInterfaceType::Wireless80211,
+        LanInterfaceType::Ppp => NetworkInterfaceType::Ppp,
+        LanInterfaceType::Tunnel => NetworkInterfaceType::Tunnel,
+        LanInterfaceType::Loopback => NetworkInterfaceType::Loopback,
+        LanInterfaceType::Other(v) => NetworkInterfaceType::Other(v),
+    }
+}
+
+pub fn compose_connection_rows(
+    link: Option<&NetworkLink>,
+    details: Option<&NetworkDetails>,
+    vpn_name: Option<&str>,
+    outage_status: Option<&str>,
+) -> Vec<(String, String)> {
+    let mut rows = Vec::new();
+    if let Some(status) = outage_status
+        && !status.trim().is_empty()
+    {
+        rows.push(("Internet".to_string(), status.to_string()));
+    }
+    rows.extend(NetworkInfo::rows(link, details));
+    if let Some(vpn) = vpn_name
+        && !vpn.trim().is_empty()
+    {
+        rows.push(("VPN".to_string(), vpn.to_string()));
+    }
+    rows
+}
+
+pub fn parse_mac_colon_hex(text: &str) -> Option<String> {
+    let bytes: Vec<u8> = text
+        .trim()
+        .split(':')
+        .filter(|part| !part.is_empty())
+        .map(|part| u8::from_str_radix(part, 16))
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    if bytes.len() != 6 {
+        return None;
+    }
+    NetworkInfo::format_mac(&bytes)
+}
+
+pub fn parse_linux_route_gateways(proc_net_route: &str, iface: &str) -> Vec<IpAddr> {
+    let mut out = Vec::new();
+    for (idx, line) in proc_net_route.lines().enumerate() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || (idx == 0 && trimmed.starts_with("Iface")) {
+            continue;
+        }
+        let mut cols = trimmed.split_whitespace();
+        let Some(row_iface) = cols.next() else {
+            continue;
+        };
+        let Some(_dest) = cols.next() else {
+            continue;
+        };
+        let Some(gw_hex) = cols.next() else {
+            continue;
+        };
+        let Some(flags_hex) = cols.next() else {
+            continue;
+        };
+        if row_iface != iface {
+            continue;
+        }
+        let flags = u32::from_str_radix(flags_hex, 16).unwrap_or(0);
+        if (flags & 0x1) == 0 || (flags & 0x2) == 0 {
+            continue;
+        }
+        if let Ok(raw) = u32::from_str_radix(gw_hex, 16)
+            && raw != 0
+        {
+            let ip = IpAddr::V4(Ipv4Addr::from(raw.to_ne_bytes()));
+            if !out.contains(&ip) {
+                out.push(ip);
+            }
+        }
+    }
+    NetworkInfo::filter_gateways(out)
+}
+
+pub fn parse_linux_resolv_conf(resolv_conf: &str) -> (Vec<IpAddr>, Option<String>) {
+    let mut dns = Vec::new();
+    let mut suffix = None;
+    for raw_line in resolv_conf.lines() {
+        let line = raw_line.split(['#', ';']).next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(key) = parts.next() else {
+            continue;
+        };
+        match key {
+            "nameserver" => {
+                if let Some(ip_str) = parts.next() {
+                    let clean = NetworkInfo::show_str(ip_str);
+                    if let Ok(ip) = clean.parse::<IpAddr>()
+                        && !dns.contains(&ip)
+                    {
+                        dns.push(ip);
+                    }
+                }
+            }
+            "search" | "domain" if suffix.is_none() => {
+                if let Some(dom) = parts.next()
+                    && !dom.trim().is_empty()
+                {
+                    suffix = Some(dom.trim().to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    (NetworkInfo::filter_dns(dns), suffix)
+}
+
+/// Probes local adapters (`Vec<NetAdapter>`) and active interface [`NetworkDetails`].
+pub fn probe_network_details_and_adapters(
+    adapter_id: Option<&str>,
+) -> (Option<NetworkDetails>, Vec<NetAdapter>) {
+    let candidates = PlatformSharingSystem::new().lan_candidates();
+    let mut grouped: Vec<(String, String, NetworkInterfaceType, bool, Vec<IpAddr>, bool)> =
+        Vec::new();
+    let mut index_by_name: HashMap<String, usize> = HashMap::new();
+
+    for cand in candidates {
+        if let Some(&idx) = index_by_name.get(&cand.name) {
+            grouped[idx].4.push(cand.address);
+            grouped[idx].5 |= cand.has_gateway;
+            grouped[idx].3 |= cand.up;
+        } else {
+            let idx = grouped.len();
+            index_by_name.insert(cand.name.clone(), idx);
+            grouped.push((
+                cand.name,
+                cand.description,
+                map_lan_kind(cand.kind),
+                cand.up,
+                vec![cand.address],
+                cand.has_gateway,
+            ));
+        }
+    }
+
+    let adapters: Vec<NetAdapter> = grouped
+        .iter()
+        .map(|(name, desc, kind, up, addrs, gw)| {
+            NetAdapter::new(name, desc, *kind, *up)
+                .with_addresses(addrs.clone())
+                .with_carries_internet(*gw)
+        })
+        .collect();
+
+    let picked = adapter_id
+        .and_then(|id| {
+            grouped
+                .iter()
+                .find(|(n, d, _, up, _, _)| *up && (n == id || d == id))
+        })
+        .or_else(|| {
+            grouped.iter().find(|(_, _, kind, up, addrs, gw)| {
+                *up && *kind != NetworkInterfaceType::Loopback
+                    && *gw
+                    && !NetworkInfo::filter_unicast_addresses(addrs.iter().copied()).is_empty()
+            })
+        })
+        .or_else(|| {
+            grouped.iter().find(|(_, _, kind, up, addrs, _)| {
+                *up && *kind != NetworkInterfaceType::Loopback
+                    && !NetworkInfo::filter_unicast_addresses(addrs.iter().copied()).is_empty()
+            })
+        });
+
+    let details = picked.map(|(name, desc, _, _, addrs, _)| {
+        let filtered_addrs = NetworkInfo::filter_unicast_addresses(addrs.iter().copied());
+        #[cfg(target_os = "linux")]
+        let (mac, gateways, dns, dns_suffix) = {
+            let mac = std::fs::read_to_string(format!("/sys/class/net/{name}/address"))
+                .ok()
+                .and_then(|s| parse_mac_colon_hex(&s));
+            let gateways = std::fs::read_to_string("/proc/net/route")
+                .map(|txt| parse_linux_route_gateways(&txt, name))
+                .unwrap_or_default();
+            let (dns, dns_suffix) = std::fs::read_to_string("/etc/resolv.conf")
+                .map(|txt| parse_linux_resolv_conf(&txt))
+                .unwrap_or_default();
+            (mac, gateways, dns, dns_suffix)
+        };
+        #[cfg(not(target_os = "linux"))]
+        let (mac, gateways, dns, dns_suffix) = (None, Vec::new(), Vec::new(), None);
+
+        NetworkDetails {
+            adapter: Some(if desc.is_empty() {
+                name.clone()
+            } else {
+                desc.clone()
+            }),
+            mac,
+            addresses: filtered_addrs,
+            gateways,
+            dns,
+            dhcp: None,
+            dns_suffix,
+        }
+    });
+
+    (details, adapters)
 }
 
 fn add_stat(scene: &mut Scene, parent: NodeId, theme: &HubTheme, label: &str) -> NodeId {

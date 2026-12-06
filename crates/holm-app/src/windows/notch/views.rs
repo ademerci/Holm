@@ -2,23 +2,96 @@
 //! `NotchWindow.Popups.cs`, `NotchWindow.Beam.cs`), building `Phone` (`132x132` QR) and
 //! `Share` drag-drop targets, wiring `BigClockFlags`, and coordinating `NotchMotion::set_view`.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use holm_ui::display_list::{Brush, Rect};
-use holm_ui::text::{TextStyle, TextTrimming};
+use holm_core::design::Designs;
+use holm_ui::display_list::{Brush, DisplayCommand, DisplayList, Rect};
+use holm_ui::text::{TextEngine, TextStyle, TextTrimming};
 use holm_ui::{
-    Color32, DirtyFlags, ImageNodeData, Look, NodeId, NodeKind, NotchButton, Scene,
-    TextureFilter, TextureId, TextureStore, UiEngine,
+    BorderStyle, Color32, CursorKind, CustomControl, DirtyFlags, ImageNodeData, Look, NodeId,
+    NodeKind, NotchButton, Scene, TextureFilter, TextureId, TextureStore, UiEngine,
 };
 use taffy::prelude::*;
 
 use crate::qr::QrCode;
-use crate::state::{NotchState, SharingHooks};
+use crate::state::{NotchState, PhoneUiSnapshot, ShareTargetEntry, ShareUiSnapshot, SharingHooks};
 use crate::windows::notch::ai_wings::wire_notch_button;
-use crate::windows::notch::home::{BigClockFlags, HomeController};
+use crate::windows::notch::home::{BigClockFlags, HomeController, clear_children};
 use crate::windows::notch::media_eq::MediaEqController;
 use crate::windows::notch::motion::NotchMotion;
 use crate::windows::notch::notify_center::NotifyCenterController;
+
+#[derive(Clone)]
+struct ShareChipBg {
+    rest: Color32,
+    hover: Color32,
+    radius: f32,
+    over: Arc<AtomicBool>,
+}
+
+impl CustomControl for ShareChipBg {
+    fn measure(
+        &self,
+        known: taffy::Size<Option<f32>>,
+        _available: taffy::Size<AvailableSpace>,
+        _text: &mut TextEngine,
+    ) -> taffy::Size<f32> {
+        taffy::Size {
+            width: known.width.unwrap_or(0.0),
+            height: known.height.unwrap_or(38.0),
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList, _text: &mut TextEngine) {
+        let color = if self.over.load(Ordering::Acquire) {
+            self.hover
+        } else {
+            self.rest
+        };
+        list.push(DisplayCommand::FillRoundedRect {
+            rect: bounds,
+            radii: [self.radius; 4],
+            brush: Brush::Solid(color),
+            shadow: None,
+        });
+    }
+}
+
+fn avatar_color_for(entry: &ShareTargetEntry, look: &Look) -> Color32 {
+    if let Some(ref hex) = entry.color_hex
+        && let Some(c) = Designs::try_color(hex)
+    {
+        return Color32(c);
+    }
+    const PALETTE: [u32; 6] = [
+        0xFFFF_7A59,
+        0xFF34_C759,
+        0xFF5E_5CE6,
+        0xFFFF_2D55,
+        0xFF32_ADE6,
+        0xFFFF_9F0A,
+    ];
+    if entry.label.is_empty() {
+        return look.accent;
+    }
+    let hash: usize = entry.label.bytes().fold(0usize, |acc, b| acc.wrapping_mul(31).wrapping_add(b as usize));
+    Color32(PALETTE[hash % PALETTE.len()])
+}
+
+fn chip_initials(name: &str) -> String {
+    let mut out = String::new();
+    for word in name.split_whitespace().take(2) {
+        if let Some(ch) = word.chars().next() {
+            out.extend(ch.to_uppercase());
+        }
+    }
+    if out.is_empty() {
+        "?".to_string()
+    } else {
+        out
+    }
+}
 
 /// Actions triggered from Phone / Share / BigClock view controls.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +134,10 @@ pub struct ViewsController {
     pending_actions: Arc<Mutex<Vec<ViewAction>>>,
     qr_texture: Option<TextureId>,
     last_qr_payload: String,
+    phone_url: Option<String>,
+    last_phone_snap: Option<PhoneUiSnapshot>,
+    last_share_snap: Option<ShareUiSnapshot>,
+    picked_targets: Arc<Mutex<Vec<String>>>,
     pub active_state: NotchState,
     pub big_clock_flags: Arc<Mutex<BigClockFlags>>,
 }
@@ -78,6 +155,10 @@ impl ViewsController {
             pending_actions: Arc::new(Mutex::new(Vec::new())),
             qr_texture: None,
             last_qr_payload: String::new(),
+            phone_url: None,
+            last_phone_snap: None,
+            last_share_snap: None,
+            picked_targets: Arc::new(Mutex::new(Vec::new())),
             active_state: NotchState::Idle,
             big_clock_flags: Arc::new(Mutex::new(BigClockFlags::default())),
         }
@@ -390,7 +471,7 @@ impl ViewsController {
                 shadow: None,
             },
         );
-        let phone_done = NotchButton::pill(look, "Done", None);
+        let phone_done = NotchButton::pill(look, "Done", Some(Brush::Solid(look.accent)));
         {
             let act_p = Arc::clone(&self.pending_actions);
             phone_done.set_on_click(Some(Arc::new(move || {
@@ -443,7 +524,7 @@ impl ViewsController {
             },
         );
         scene.set_visible(phone_ask_buttons, false);
-        let phone_accept = NotchButton::pill(look, "Accept", None);
+        let phone_accept = NotchButton::pill(look, "Accept", Some(Brush::Solid(Color32(0xFF30_D158))));
         {
             let act_p = Arc::clone(&self.pending_actions);
             phone_accept.set_on_click(Some(Arc::new(move || {
@@ -477,9 +558,16 @@ impl ViewsController {
         );
         wire_notch_button(scene, phone_decline_btn, &phone_decline);
 
-        // Share drag-drop view (340x210..420)
-        let mut share_style = overlay_style(14.0);
+        // Share drag-drop view (`364px` centered content inside `400px` Share notch)
+        let mut share_style = overlay_style(12.0);
         share_style.inset.bottom = auto();
+        share_style.align_items = AlignItems::FLEX_START;
+        share_style.padding = taffy::Rect {
+            left: length(18.0),
+            right: length(18.0),
+            top: length(12.0),
+            bottom: length(12.0),
+        };
         let share_view = scene.add_node(
             island_content,
             share_style,
@@ -495,25 +583,39 @@ impl ViewsController {
             Style::default(),
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "Drop files to Beam",
-                ts(13.5, 600, look.ink),
+                ts(13.0, 600, look.ink),
             ))),
         );
         let share_hint = scene.add_node(
             share_view,
-            Style::default(),
+            Style {
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "Send to a friend, nearby device, or get a code",
-                ts(11.0, 400, look.dim_notch),
+                TextStyle {
+                    trimming: TextTrimming::None,
+                    ..ts(11.0, 400, look.dim_notch)
+                },
             ))),
         );
         let share_targets = scene.add_node(
             share_view,
             Style {
-                flex_direction: FlexDirection::Column,
-                align_items: AlignItems::CENTER,
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                align_items: AlignItems::FLEX_START,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
+                },
                 gap: Size {
-                    width: length(0.0),
-                    height: length(6.0),
+                    width: length(8.0),
+                    height: length(8.0),
                 },
                 ..Default::default()
             },
@@ -599,26 +701,378 @@ impl ViewsController {
         qr_image: NodeId,
         payload: &str,
     ) {
-        if payload.is_empty() || payload == self.last_qr_payload {
+        if payload.is_empty() {
             return;
         }
-        if let Ok(code) = QrCode::encode_str(payload) {
-            static NEXT_QR_TEX: std::sync::atomic::AtomicU64 =
-                std::sync::atomic::AtomicU64::new(0x5152_0001);
-            let (w, h, rgba) = code.to_rgba(132, 2, [0, 0, 0, 255], [255, 255, 255, 255]);
-            if let Some(old) = self.qr_texture.take() {
-                textures.remove(old);
+        if payload == self.last_qr_payload {
+            self.phone_url = Some(payload.to_string());
+            return;
+        }
+        match QrCode::encode_str(payload) {
+            Ok(code) => {
+                static NEXT_QR_TEX: std::sync::atomic::AtomicU64 =
+                    std::sync::atomic::AtomicU64::new(0x5152_0001);
+                let (w, h, rgba) = code.to_rgba(132, 4, [0, 0, 0, 255], [255, 255, 255, 255]);
+                if let Some(old) = self.qr_texture.take() {
+                    textures.remove(old);
+                }
+                let tex =
+                    TextureId(NEXT_QR_TEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+                textures.insert_rgba_straight(tex, w, h, &rgba);
+                self.qr_texture = Some(tex);
+                self.last_qr_payload = payload.to_string();
+                self.phone_url = Some(payload.to_string());
+                if let Some(n) = scene.nodes.get_mut(qr_image)
+                    && let NodeKind::Image(ref mut img) = n.kind
+                {
+                    img.texture = tex;
+                    scene.mark_dirty(qr_image, DirtyFlags::PAINT);
+                }
             }
-            let tex = TextureId(NEXT_QR_TEX.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-            textures.insert_rgba_straight(tex, w, h, &rgba);
-            self.qr_texture = Some(tex);
-            self.last_qr_payload = payload.to_string();
-            if let Some(n) = scene.nodes.get_mut(qr_image)
-                && let NodeKind::Image(ref mut img) = n.kind
-            {
-                img.texture = tex;
-                scene.mark_dirty(qr_image, DirtyFlags::PAINT);
+            Err(_) => {
+                // Never leave a stale QR image mismatched with `phone_url`.
+                if let Some(old) = self.qr_texture.take() {
+                    textures.remove(old);
+                }
+                self.last_qr_payload.clear();
+                self.phone_url = Some(payload.to_string());
+                if let Some(n) = scene.nodes.get_mut(qr_image)
+                    && let NodeKind::Image(ref mut img) = n.kind
+                {
+                    img.texture = TextureId(0);
+                    scene.mark_dirty(qr_image, DirtyFlags::PAINT);
+                }
             }
+        }
+    }
+
+    pub fn current_phone_url(&self) -> Option<&str> {
+        self.phone_url.as_deref()
+    }
+
+    pub fn take_picked_targets(&self) -> Vec<String> {
+        std::mem::take(
+            &mut *self
+                .picked_targets
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()),
+        )
+    }
+
+    pub fn sync_from_sharing(
+        &mut self,
+        scene: &mut Scene,
+        textures: &mut TextureStore,
+        look: &Look,
+        sharing: &dyn SharingHooks,
+    ) {
+        if let Some(snap) = sharing.phone_state() {
+            self.sync_phone_ui(scene, textures, &snap);
+        }
+        if let Some(snap) = sharing.share_state() {
+            self.sync_share_ui(scene, look, &snap);
+        }
+    }
+
+    pub fn sync_phone_ui(
+        &mut self,
+        scene: &mut Scene,
+        textures: &mut TextureStore,
+        snap: &PhoneUiSnapshot,
+    ) {
+        if self.last_phone_snap.as_ref() == Some(snap) {
+            return;
+        }
+        let Some(extra) = self.extra else {
+            return;
+        };
+        let title = if snap.title.trim().is_empty() {
+            "Scan with your phone's camera"
+        } else {
+            snap.title.as_str()
+        };
+        scene.set_text(extra.phone_title, title);
+        scene.set_text(extra.phone_subtitle, &snap.subtitle);
+        scene.set_visible(extra.phone_subtitle, !snap.subtitle.trim().is_empty());
+
+        let status = if snap.asking && !snap.ask_subtitle.is_empty() {
+            &snap.ask_subtitle
+        } else if !snap.status.is_empty() {
+            &snap.status
+        } else {
+            &snap.hint
+        };
+        scene.set_text(extra.phone_status, status);
+        scene.set_visible(extra.phone_buttons, !snap.asking);
+        scene.set_visible(extra.phone_ask_buttons, snap.asking);
+
+        if let Some(ref url) = snap.url {
+            self.ensure_phone_qr(scene, textures, extra.phone_qr_image, url);
+        } else {
+            self.phone_url = None;
+        }
+        self.last_phone_snap = Some(snap.clone());
+    }
+
+    pub fn sync_share_ui(&mut self, scene: &mut Scene, look: &Look, snap: &ShareUiSnapshot) {
+        if self.last_share_snap.as_ref() == Some(snap) {
+            return;
+        }
+        let Some(extra) = self.extra else {
+            return;
+        };
+
+        if !snap.title.is_empty() {
+            scene.set_text(extra.share_title, &snap.title);
+        }
+        if !snap.hint.is_empty() {
+            scene.set_text(extra.share_hint, &snap.hint);
+        }
+
+        let same_targets = self
+            .last_share_snap
+            .as_ref()
+            .is_some_and(|prev| prev.targets == snap.targets);
+        if !same_targets {
+            // Preserve `extra.share_hook_slot` if it is a child of `share_targets`,
+            // clearing only generated chip nodes.
+            let children: Vec<NodeId> = scene
+                .nodes
+                .get(extra.share_targets)
+                .map(|n| n.children.clone())
+                .unwrap_or_default();
+            for ch in children {
+                if ch != extra.share_hook_slot {
+                    clear_children(scene, ch);
+                    scene.remove_node(ch);
+                }
+            }
+
+            for entry in &snap.targets {
+                self.add_share_chip(scene, extra.share_targets, look, entry);
+            }
+        }
+
+        self.last_share_snap = Some(snap.clone());
+    }
+
+    fn add_share_chip(
+        &self,
+        scene: &mut Scene,
+        parent: NodeId,
+        look: &Look,
+        entry: &ShareTargetEntry,
+    ) {
+        let rest_bg = look.ink_a(0x1A);
+        let hover_bg = look.ink_a(0x2E);
+        let radius = look.pick(4.0, 19.0);
+        let hovered = Arc::new(AtomicBool::new(false));
+        let chip_ctrl = ShareChipBg {
+            rest: rest_bg,
+            hover: hover_bg,
+            radius,
+            over: Arc::clone(&hovered),
+        };
+
+        let chip = scene.add_node(
+            parent,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                padding: taffy::Rect {
+                    left: length(4.0),
+                    top: length(4.0),
+                    right: length(14.0),
+                    bottom: length(4.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(chip_ctrl)),
+        );
+
+        let bg_color = avatar_color_for(entry, look);
+        let fg_color = Look::ink_on_color(bg_color);
+
+        let avatar = scene.add_node(
+            chip,
+            Style {
+                size: Size {
+                    width: length(30.0),
+                    height: length(30.0),
+                },
+                justify_content: JustifyContent::CENTER,
+                align_items: AlignItems::CENTER,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(bg_color)),
+                border: None,
+                radii: [15.0; 4],
+                shadow: None,
+            },
+        );
+        if let Some(n) = scene.nodes.get_mut(avatar) {
+            n.handlers.transparent_to_hit = true;
+        }
+
+        if let Some(glyph_ch) = entry.glyph.as_deref().and_then(|s| s.chars().next()) {
+            let ic = scene.add_node(
+                avatar,
+                Style::default(),
+                NodeKind::Icon {
+                    codepoint: glyph_ch,
+                    size: 14.0,
+                    color: fg_color,
+                },
+            );
+            if let Some(n) = scene.nodes.get_mut(ic) {
+                n.handlers.transparent_to_hit = true;
+            }
+        } else {
+            let txt = scene.add_node(
+                avatar,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    chip_initials(&entry.label),
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 12.0,
+                        weight: 600,
+                        color: fg_color,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            if let Some(n) = scene.nodes.get_mut(txt) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
+
+        if entry.is_friend {
+            let star_badge = scene.add_node(
+                avatar,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: auto(),
+                        top: auto(),
+                        right: length(-2.0),
+                        bottom: length(-2.0),
+                    },
+                    size: Size {
+                        width: length(13.0),
+                        height: length(13.0),
+                    },
+                    justify_content: JustifyContent::CENTER,
+                    align_items: AlignItems::CENTER,
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: Some(Brush::Solid(Color32::WHITE)),
+                    border: None,
+                    radii: [6.5; 4],
+                    shadow: None,
+                },
+            );
+            let star_ic = scene.add_node(
+                star_badge,
+                Style::default(),
+                NodeKind::Icon {
+                    codepoint: '\u{E735}',
+                    size: 8.0,
+                    color: look.accent,
+                },
+            );
+            for nid in [star_badge, star_ic] {
+                if let Some(n) = scene.nodes.get_mut(nid) {
+                    n.handlers.transparent_to_hit = true;
+                }
+            }
+
+            if entry.online {
+                let dot = scene.add_node(
+                    avatar,
+                    Style {
+                        position: Position::Absolute,
+                        inset: taffy::Rect {
+                            left: auto(),
+                            top: length(-2.0),
+                            right: length(-2.0),
+                            bottom: auto(),
+                        },
+                        size: Size {
+                            width: length(11.0),
+                            height: length(11.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Container {
+                        bg: Some(Brush::Solid(Color32(0xFF30_D158))),
+                        border: Some(BorderStyle {
+                            brush: Brush::Solid(Color32::BLACK),
+                            width: 2.0,
+                        }),
+                        radii: [5.5; 4],
+                        shadow: None,
+                    },
+                );
+                if let Some(n) = scene.nodes.get_mut(dot) {
+                    n.handlers.transparent_to_hit = true;
+                }
+            }
+        }
+
+        let lbl = scene.add_node(
+            chip,
+            Style {
+                max_size: Size {
+                    width: length(110.0),
+                    height: auto(),
+                },
+                margin: taffy::Rect {
+                    left: length(8.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                entry.label.clone(),
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 12.0,
+                    weight: 600,
+                    color: look.ink,
+                    trimming: TextTrimming::CharacterEllipsis,
+                    max_lines: Some(1),
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        if let Some(n) = scene.nodes.get_mut(lbl) {
+            n.handlers.transparent_to_hit = true;
+        }
+
+        let target_id = entry.id.clone();
+        let picked = Arc::clone(&self.picked_targets);
+        let h_enter = Arc::clone(&hovered);
+        let h_exit = Arc::clone(&hovered);
+        if let Some(n) = scene.nodes.get_mut(chip) {
+            n.cursor = CursorKind::Pointer;
+            n.handlers.on_pointer_enter = Some(Arc::new(move |_| {
+                h_enter.store(true, Ordering::Release);
+            }));
+            n.handlers.on_pointer_exit = Some(Arc::new(move |_| {
+                h_exit.store(false, Ordering::Release);
+            }));
+            n.handlers.on_click = Some(Arc::new(move |_, ev| {
+                ev.handled = true;
+                picked
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(target_id.clone());
+            }));
         }
     }
 

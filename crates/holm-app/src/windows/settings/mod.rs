@@ -69,6 +69,8 @@ pub enum HubAction {
     ResetNotchPosition,
     OpenColorPickerForDesign,
     PickDesignFile,
+    PickProfilePicture,
+    DesignSettingsSaved,
     RestartApp,
     AutoUpdatesToggled(bool),
     AvailableUpdateChanged(Option<UpdateRelease>),
@@ -1506,7 +1508,6 @@ impl SettingsWindow {
                             &self.theme,
                             sharing,
                         );
-                        sharing.on_hub_page_shown(social_key);
                     }
                 }
             }
@@ -1561,6 +1562,14 @@ impl SettingsWindow {
                 }
             }
         }
+
+        if let (Some(prof), Some(surf)) = (
+            self.profile_page.as_mut(),
+            engine.surfaces.get_mut(&SurfaceRole::HubWindow),
+        ) {
+            let _ = prof.sync_avatar_texture(&mut surf.scene, &mut engine.textures);
+        }
+        sharing.on_hub_page_shown(&target);
 
         self.refresh_apply_state(engine, settings, platform);
         self.refresh_badges(engine, sharing);
@@ -1871,6 +1880,15 @@ impl SettingsWindow {
         }
     }
 
+    pub fn sync_profile_from_settings(&mut self, engine: &mut UiEngine, settings: &AppSettings) {
+        if let (Some(prof), Some(surf)) = (
+            self.profile_page.as_mut(),
+            engine.surfaces.get_mut(&SurfaceRole::HubWindow),
+        ) {
+            prof.sync_from_settings(&mut surf.scene, &mut engine.textures, &self.theme, settings);
+        }
+    }
+
     pub fn refresh_from_settings(
         &mut self,
         engine: &mut UiEngine,
@@ -1880,6 +1898,55 @@ impl SettingsWindow {
     ) {
         self.switches
             .refresh_from_settings(settings, platform.autostart.is_enabled(), now_s);
+        self.sync_profile_from_settings(engine, settings);
+        self.refresh_apply_state(engine, settings, platform);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn refresh_social_page_if_open(
+        &mut self,
+        engine: &mut UiEngine,
+        settings: &AppSettings,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        account: &mut dyn AccountHooks,
+        available_update: Option<UpdateRelease>,
+        now_s: f64,
+    ) {
+        let should_rebuild = match self.current_page.as_str() {
+            "activity" | "achievements" | "add" => true,
+            "profile" => !self.has_unsaved_changes(settings, platform) && self.dialog_open.is_none(),
+            _ => false,
+        };
+        if should_rebuild {
+            let page = self.current_page.clone();
+            self.navigate(
+                engine,
+                &page,
+                settings,
+                platform,
+                sharing,
+                account,
+                available_update,
+                now_s,
+            );
+        }
+    }
+
+    pub fn set_profile_picture_path(
+        &mut self,
+        engine: &mut UiEngine,
+        settings: &AppSettings,
+        platform: &PlatformServices,
+        path: &Path,
+    ) {
+        if let (Some(prof), Some(surf)) = (
+            self.profile_page.as_mut(),
+            engine.surfaces.get_mut(&SurfaceRole::HubWindow),
+        ) {
+            let _ = prof.set_picture_from_path(&mut surf.scene, path);
+            let _ = prof.sync_avatar_texture(&mut surf.scene, &mut engine.textures);
+        }
         self.refresh_apply_state(engine, settings, platform);
     }
 
@@ -2196,7 +2263,10 @@ impl SettingsWindow {
         if let Some(ref mut dp) = self.design_page
             && let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
         {
-            let (_changed, d_actions) = dp.drain_and_apply(scene, &self.theme, settings, clipboard);
+            let (changed, d_actions) = dp.drain_and_apply(scene, &self.theme, settings, clipboard);
+            if changed {
+                self.pending_actions.push(HubAction::DesignSettingsSaved);
+            }
             for act in d_actions {
                 match act {
                     DesignPageAction::OpenColorPickerForDesign => {
@@ -2239,12 +2309,19 @@ impl SettingsWindow {
 
         let mut profile_dirty_refresh = false;
         let mut profile_submit = false;
-        if let Some(ref mut prof) = self.profile_page
-            && let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
-        {
-            let (changed, submit) = prof.drain_events(scene, &self.theme);
+        let mut choose_picture = false;
+        if let (Some(prof), Some(surf)) = (
+            self.profile_page.as_mut(),
+            engine.surfaces.get_mut(&SurfaceRole::HubWindow),
+        ) {
+            let (changed, submit) = prof.drain_events(&mut surf.scene, &self.theme);
+            let _ = prof.sync_avatar_texture(&mut surf.scene, &mut engine.textures);
+            choose_picture = prof.take_choose_picture_requested();
             profile_dirty_refresh = changed;
             profile_submit = submit;
+        }
+        if choose_picture {
+            self.pending_actions.push(HubAction::PickProfilePicture);
         }
         if profile_dirty_refresh {
             self.refresh_apply_state(engine, settings, platform);
@@ -2257,6 +2334,11 @@ impl SettingsWindow {
             && let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
         {
             let _ = net.drain_and_step(scene, &self.theme, clipboard, rt, dispatcher, now_s);
+        }
+
+        let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::HubWindow) {
+            let _ = sharing.step_hub_scene(&mut surf.scene, &mut engine.textures, now_ms);
         }
 
         // Step ToggleSwitch animations & Jelly surface transform

@@ -9,11 +9,11 @@ use holm_core::settings::AppSettings;
 use holm_core::system::ai_usage::{AiTool, AiUsageLimit, AiUsageReader, AiUsageSnapshot};
 use holm_core::system::claude_limits::ClaudeLimits;
 use holm_platform::UiDispatcher;
-use holm_ui::display_list::{Brush, Color32};
+use holm_ui::display_list::{Brush, Color32, DisplayList, Rect};
 use holm_ui::text::{TextStyle, TextTrimming};
 use holm_ui::{
-    AMPLE_COLOR, DirtyFlags, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
-    NotchButtonContent, PointerButton, Scene, TextureFilter, TextureId,
+    AMPLE_COLOR, CustomControl, DirtyFlags, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
+    NotchButtonContent, PointerButton, Scene, TextEngine, TextureFilter, TextureId,
     TextureStore, UiEngine, UsageRing, ai_launcher_png,
 };
 use image::ImageReader;
@@ -1099,6 +1099,43 @@ pub fn wire_notch_button(scene: &mut Scene, node_id: NodeId, btn: &NotchButton) 
                 ev.handled = true;
             }
         }));
+    }
+}
+
+/// Wraps `NotchButton::pill` so `measure` ceils the measured width plus a 2px
+/// layout-rounding buffer, preventing Taffy integer rounding from shrinking
+/// `content_rect.width` below single-line text width.
+#[derive(Clone)]
+pub struct FittedPill(pub NotchButton);
+
+impl CustomControl for FittedPill {
+    fn measure(
+        &self,
+        known: taffy::Size<Option<f32>>,
+        available: taffy::Size<AvailableSpace>,
+        text: &mut TextEngine,
+    ) -> taffy::Size<f32> {
+        let measured = self.0.measure(
+            taffy::Size {
+                width: None,
+                height: known.height,
+            },
+            available,
+            text,
+        );
+        let min_fit_w = measured.width.ceil() + 2.0;
+        taffy::Size {
+            width: known.width.map(|w| w.max(min_fit_w)).unwrap_or(min_fit_w),
+            height: known.height.unwrap_or(measured.height.ceil()),
+        }
+    }
+
+    fn paint(&self, bounds: Rect, list: &mut DisplayList, text: &mut TextEngine) {
+        self.0.paint(bounds, list, text);
+    }
+
+    fn needs_frames(&self) -> bool {
+        self.0.needs_frames()
     }
 }
 

@@ -15,11 +15,11 @@ use holm_core::tools::clipboard::{ClipEntry, ClipboardHistory};
 use holm_core::tools::notepad::Notepad;
 use holm_core::tools::reminders::{ReminderList, ReminderParser};
 use holm_platform::{AppVolumePlatform, ClipPrivacy, PlatformServices, Subscription};
-use holm_ui::display_list::{Brush, Color32, Rect};
+use holm_ui::display_list::{Brush, Color32, DisplayCommand, LineCap, Rect};
 use holm_ui::text::{TextStyle, TextTrimming};
 use holm_ui::{
-    AiMarks, BorderStyle, CustomControl, DirtyFlags, Look, MiniSlider, MotionScheduler, NodeId,
-    NodeKind, NotchButton, NotchButtonContent, PrismGlass, Scene, ScrollData, SurfaceRole,
+    AiMarks, BorderStyle, CustomControl, DirtyFlags, HubTheme, Look, MiniSlider, MotionScheduler,
+    NodeId, NodeKind, NotchButton, NotchButtonContent, PrismGlass, Scene, ScrollData, SurfaceRole,
     TextInputState, TextureId, TextureStore, UiEngine,
 };
 use jiff::Timestamp;
@@ -53,6 +53,156 @@ pub enum ToolAction {
     BeamPickFiles,
     BeamReceivePhone,
     BeamReceiveCode,
+}
+
+#[derive(Clone)]
+struct DashedDropZone {
+    stroke: Color32,
+    width: f32,
+    radius: f32,
+}
+
+impl DashedDropZone {
+    const DASH: f32 = 4.0;
+    const STEP: f32 = 7.0;
+
+    fn draw_dashed_h(
+        &self,
+        list: &mut holm_ui::DisplayList,
+        y: f32,
+        sx: f32,
+        ex: f32,
+    ) {
+        let brush = Brush::Solid(self.stroke);
+        let mut x = sx;
+        while x < ex {
+            let seg_end = (x + Self::DASH).min(ex);
+            list.push(DisplayCommand::DrawLine {
+                p0: [x, y],
+                p1: [seg_end, y],
+                brush: brush.clone(),
+                width: self.width,
+                cap: LineCap::Butt,
+            });
+            x += Self::STEP;
+        }
+    }
+
+    fn draw_dashed_v(
+        &self,
+        list: &mut holm_ui::DisplayList,
+        x: f32,
+        sy: f32,
+        ey: f32,
+    ) {
+        let brush = Brush::Solid(self.stroke);
+        let mut y = sy;
+        while y < ey {
+            let seg_end = (y + Self::DASH).min(ey);
+            list.push(DisplayCommand::DrawLine {
+                p0: [x, y],
+                p1: [x, seg_end],
+                brush: brush.clone(),
+                width: self.width,
+                cap: LineCap::Butt,
+            });
+            y += Self::STEP;
+        }
+    }
+}
+
+impl CustomControl for DashedDropZone {
+    fn measure(
+        &self,
+        known: taffy::Size<Option<f32>>,
+        _available: taffy::Size<AvailableSpace>,
+        _text: &mut holm_ui::TextEngine,
+    ) -> taffy::Size<f32> {
+        taffy::Size {
+            width: known.width.unwrap_or(0.0),
+            height: known.height.unwrap_or(80.0),
+        }
+    }
+
+    fn paint(
+        &self,
+        bounds: Rect,
+        list: &mut holm_ui::DisplayList,
+        _text: &mut holm_ui::TextEngine,
+    ) {
+        if bounds.width <= 2.0 || bounds.height <= 2.0 {
+            return;
+        }
+        let brush = Brush::Solid(self.stroke);
+        let inset = self.width * 0.5;
+        let x0 = bounds.x + inset;
+        let y0 = bounds.y + inset;
+        let x1 = bounds.right() - inset;
+        let y1 = bounds.bottom() - inset;
+        let r = self
+            .radius
+            .min((x1 - x0) * 0.5)
+            .min((y1 - y0) * 0.5)
+            .max(0.0);
+
+        self.draw_dashed_h(list, y0, x0 + r, x1 - r);
+        self.draw_dashed_h(list, y1, x0 + r, x1 - r);
+        self.draw_dashed_v(list, x0, y0 + r, y1 - r);
+        self.draw_dashed_v(list, x1, y0 + r, y1 - r);
+
+        if r > 0.5 {
+            // Corner arcs rendered with short dashed segments
+            for (cx, cy, start_deg) in [
+                (x0 + r, y0 + r, 180.0f32),
+                (x1 - r, y0 + r, 270.0f32),
+                (x1 - r, y1 - r, 0.0f32),
+                (x0 + r, y1 - r, 90.0f32),
+            ] {
+                let a0 = start_deg.to_radians();
+                let a1 = (start_deg + 45.0).to_radians();
+                let a2 = (start_deg + 90.0).to_radians();
+                list.push(DisplayCommand::DrawLine {
+                    p0: [cx + r * a0.cos(), cy + r * a0.sin()],
+                    p1: [cx + r * a1.cos(), cy + r * a1.sin()],
+                    brush: brush.clone(),
+                    width: self.width,
+                    cap: LineCap::Round,
+                });
+                let _ = a2;
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct BeamDropZoneControl {
+    button: NotchButton,
+    dashed: DashedDropZone,
+}
+
+impl CustomControl for BeamDropZoneControl {
+    fn measure(
+        &self,
+        known: taffy::Size<Option<f32>>,
+        available: taffy::Size<AvailableSpace>,
+        text: &mut holm_ui::TextEngine,
+    ) -> taffy::Size<f32> {
+        self.button.measure(known, available, text)
+    }
+
+    fn paint(
+        &self,
+        bounds: Rect,
+        list: &mut holm_ui::DisplayList,
+        text: &mut holm_ui::TextEngine,
+    ) {
+        self.button.paint(bounds, list, text);
+        self.dashed.paint(bounds, list, text);
+    }
+
+    fn needs_frames(&self) -> bool {
+        self.button.needs_frames()
+    }
 }
 
 #[derive(Clone)]
@@ -652,9 +802,8 @@ impl ToolsController {
         // 6. AI page
         let ai_page = make_page(scene);
 
-        // 7. Beam page (`NotchWindow.BeamPage.cs`)
+        // 7. Beam page (`NotchWindow.BeamPage.cs`: 2 columns, no outer "Beam" title)
         let beam_page = make_page(scene);
-        add_page_title(scene, beam_page, look, "Beam");
         let beam_cols = scene.add_node(
             beam_page,
             Style {
@@ -673,7 +822,28 @@ impl ToolsController {
                 shadow: None,
             },
         );
-        // Send column
+
+        // Send column (`Grid("Auto,*")`)
+        let send_col = scene.add_node(
+            beam_cols,
+            Style {
+                display: Display::Grid,
+                grid_template_rows: vec![auto(), fr(1.0)],
+                size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        add_page_title(scene, send_col, look, "Send");
+
         let send_btn = NotchButton::row(look, NotchButtonContent::None);
         {
             let pa = Arc::clone(&pending_actions);
@@ -683,8 +853,9 @@ impl ToolsController {
                     .push(ToolAction::BeamPickFiles);
             })));
         }
+        let drop_radius = look.pick(3.0, 14.0);
         let send_zone = scene.add_node(
-            beam_cols,
+            send_col,
             Style {
                 flex_direction: FlexDirection::Column,
                 justify_content: JustifyContent::CENTER,
@@ -693,52 +864,87 @@ impl ToolsController {
                     width: length(0.0),
                     height: length(80.0),
                 },
+                size: Size {
+                    width: percent(1.0),
+                    height: percent(1.0),
+                },
                 padding: taffy::Rect {
-                    left: length(10.0),
-                    top: length(10.0),
-                    right: length(10.0),
-                    bottom: length(10.0),
+                    left: length(12.0),
+                    top: length(12.0),
+                    right: length(12.0),
+                    bottom: length(12.0),
                 },
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(send_btn.clone())),
+            NodeKind::Custom(Box::new(BeamDropZoneControl {
+                button: send_btn.clone(),
+                dashed: DashedDropZone {
+                    stroke: look.ink_a(0x40),
+                    width: 1.2,
+                    radius: drop_radius,
+                },
+            })),
         );
         wire_notch_button(scene, send_zone, &send_btn);
         if let Some(n) = scene.nodes.get_mut(send_zone) {
-            // Dashed-zone visual container inside send_zone
-            let _ = n;
+            n.clip_to_bounds = true;
         }
-        scene.add_node(
+
+        let send_text_row = scene.add_node(
             send_zone,
             Style {
-                margin: taffy::Rect {
-                    left: length(0.0),
-                    top: length(0.0),
-                    right: length(0.0),
-                    bottom: length(4.0),
+                flex_direction: FlexDirection::Row,
+                flex_wrap: FlexWrap::Wrap,
+                justify_content: JustifyContent::CENTER,
+                align_items: AlignItems::CENTER,
+                size: Size {
+                    width: percent(1.0),
+                    height: auto(),
                 },
                 ..Default::default()
             },
-            NodeKind::Icon {
-                codepoint: '\u{E724}',
-                size: 16.0,
-                color: look.accent,
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
             },
         );
-        scene.add_node(
-            send_zone,
+        if let Some(n) = scene.nodes.get_mut(send_text_row) {
+            n.handlers.transparent_to_hit = true;
+        }
+        let send_prefix = scene.add_node(
+            send_text_row,
             Style::default(),
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                "Send files",
+                "Drag files here, or ",
                 TextStyle {
                     font_family: look.font_key().to_string(),
-                    font_size: 12.0,
-                    weight: 600,
-                    color: look.ink,
+                    font_size: 13.0,
+                    color: look.dim_notch,
                     ..TextStyle::default()
                 },
             ))),
         );
+        let send_link = scene.add_node(
+            send_text_row,
+            Style::default(),
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "click to upload.",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 13.0,
+                    color: look.accent,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        for nid in [send_prefix, send_link] {
+            if let Some(n) = scene.nodes.get_mut(nid) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
+
         let _beam_gap = scene.add_node(
             beam_cols,
             Style::default(),
@@ -749,6 +955,7 @@ impl ToolsController {
                 shadow: None,
             },
         );
+
         let receive_col = scene.add_node(
             beam_cols,
             Style {
@@ -766,11 +973,41 @@ impl ToolsController {
                 shadow: None,
             },
         );
-        for (icon, label, act) in [
-            ('\u{E8EA}', "From your phone", ToolAction::BeamReceivePhone),
-            ('\u{E8D7}', "With a copied code", ToolAction::BeamReceiveCode),
+        add_page_title(scene, receive_col, look, "Receive");
+
+        let hub_theme = if look.aero {
+            Some(HubTheme::from_look(look.clone()))
+        } else {
+            None
+        };
+        for (icon, icon_color, title, subtitle, act) in [
+            (
+                '\u{E8EA}',
+                if look.aero {
+                    look.accent
+                } else {
+                    Color32(0xFF5E_5CE6)
+                },
+                "From your phone",
+                "iPhone or Android, with a QR code",
+                ToolAction::BeamReceivePhone,
+            ),
+            (
+                '\u{E8D7}',
+                if look.aero {
+                    look.accent
+                } else {
+                    look.dim_notch
+                },
+                "With a copied code",
+                "Copy a friend's code, then click",
+                ToolAction::BeamReceiveCode,
+            ),
         ] {
             let b = NotchButton::row(look, NotchButtonContent::None);
+            if let Some(ref th) = hub_theme {
+                b.set_rest(th.action_surface.clone());
+            }
             let pa = Arc::clone(&pending_actions);
             b.set_on_click(Some(Arc::new(move || {
                 pa.lock().unwrap_or_else(|e| e.into_inner()).push(act.clone());
@@ -791,37 +1028,110 @@ impl ToolsController {
                 NodeKind::Custom(Box::new(b.clone())),
             );
             wire_notch_button(scene, row, &b);
-            scene.add_node(
+            if let Some(ref th) = hub_theme {
+                let edge_wrap = scene.add_node(
+                    row,
+                    Style {
+                        position: Position::Absolute,
+                        inset: taffy::Rect {
+                            left: length(0.0),
+                            right: length(0.0),
+                            top: length(0.0),
+                            bottom: length(0.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Container {
+                        bg: None,
+                        border: Some(BorderStyle {
+                            brush: Brush::Solid(th.edge),
+                            width: 1.0,
+                        }),
+                        radii: [look.pick(3.0, 14.0); 4],
+                        shadow: None,
+                    },
+                );
+                if let Some(en) = scene.nodes.get_mut(edge_wrap) {
+                    en.handlers.transparent_to_hit = true;
+                }
+            }
+            let ic = scene.add_node(
                 row,
                 Style {
                     margin: taffy::Rect {
                         left: length(0.0),
                         top: length(0.0),
-                        right: length(8.0),
+                        right: length(10.0),
                         bottom: length(0.0),
                     },
                     ..Default::default()
                 },
                 NodeKind::Icon {
                     codepoint: icon,
-                    size: 13.0,
-                    color: look.dim_notch,
+                    size: 14.0,
+                    color: icon_color,
                 },
             );
-            scene.add_node(
+            if let Some(n) = scene.nodes.get_mut(ic) {
+                n.handlers.transparent_to_hit = true;
+            }
+            let words = scene.add_node(
                 row,
+                Style {
+                    flex_direction: FlexDirection::Column,
+                    flex_grow: 1.0,
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: length(0.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            if let Some(n) = scene.nodes.get_mut(words) {
+                n.handlers.transparent_to_hit = true;
+            }
+            let t_node = scene.add_node(
+                words,
                 Style::default(),
                 NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                    label,
+                    title,
                     TextStyle {
                         font_family: look.font_key().to_string(),
                         font_size: 12.0,
                         weight: 600,
                         color: look.ink,
+                        trimming: TextTrimming::CharacterEllipsis,
+                        max_lines: Some(1),
                         ..TextStyle::default()
                     },
                 ))),
             );
+            let s_node = scene.add_node(
+                words,
+                Style::default(),
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    subtitle,
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 11.0,
+                        color: look.dim_notch,
+                        trimming: TextTrimming::None,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            for nid in [t_node, s_node] {
+                if let Some(n) = scene.nodes.get_mut(nid) {
+                    n.handlers.transparent_to_hit = true;
+                }
+            }
         }
         let beam_custom_host = scene.add_node(
             beam_page,

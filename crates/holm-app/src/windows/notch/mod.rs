@@ -19,10 +19,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 use holm_core::layout::{BigClock, NotchPlacement};
 use holm_core::settings::AppSettings;
+use holm_core::sharing::FriendActivity;
 use holm_core::system::ai_usage::AiTool;
 use holm_core::tools::SleepTimer;
 use holm_core::tools::achievements::AchievementBook;
-use holm_platform::{PlatformServices, Subscription, UiDispatcher};
+use holm_core::tools::countdown::Countdown;
+use holm_platform::{ClipPrivacy, PlatformServices, Subscription, UiDispatcher};
 use holm_ui::{
     KeyCode, MotionStepResult, NotchShapeTarget, PointerButton, SurfaceRole, UiEngine,
 };
@@ -31,7 +33,7 @@ use jiff::{SignedDuration, Timestamp};
 use crate::host::{HostBackendKind, HostEvent, HostSession, ScreenMonitorInfo};
 use crate::state::{
     ActiveTool, AppState, EXPANDED_WIDTH, NotchState, ResolvedNotchShape, SharingHooks,
-    StateInputs, resolve_notch_state, timers,
+    SocialCommand, StateInputs, resolve_notch_state, timers,
 };
 use self::ai_wings::AiWingsController;
 use self::context_menu::{MenuCommand, NotchContextMenu};
@@ -51,6 +53,7 @@ pub enum NotchCommand {
     OpenColorPicker,
     SaveSettings,
     OpenUpdater,
+    ShowAchievementsHeldBack,
     Quit,
 }
 
@@ -70,7 +73,8 @@ pub struct NotchWindow {
     pub notify: NotifyCenterController,
     pub context_menu: NotchContextMenu,
     pub views: ViewsController,
-    pub achievements: AchievementBook,
+    pub achievements: Arc<Mutex<AchievementBook>>,
+    pub held_achievements: Vec<SocialCommand>,
 
     pub monitors: Vec<ScreenMonitorInfo>,
     pub hovered: bool,
@@ -102,6 +106,8 @@ pub struct NotchWindow {
     services_started: bool,
     pub selftest_mode: bool,
     pub screen_width_override: Option<f64>,
+    last_activity_key: Option<(String, String, Option<String>)>,
+    last_activity_since_s: i64,
 }
 
 type OcrResultSlot = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
@@ -195,6 +201,7 @@ impl NotchWindow {
         engine.motion.set_timer(timers::TIMER_MINUTE, 60.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_AI_REFRESH, 120.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_VERITY_CALM, 1.0, true, now_s);
+        engine.motion.set_timer(timers::TIMER_GIF_40MS, 0.040, false, now_s);
 
         let initial = resolve_notch_state(&state.inputs);
 
@@ -228,7 +235,8 @@ impl NotchWindow {
             notify,
             context_menu: NotchContextMenu::new(),
             views,
-            achievements: AchievementBook::new(None),
+            achievements: Arc::new(Mutex::new(AchievementBook::new(None))),
+            held_achievements: Vec::new(),
             monitors,
             hovered: false,
             dragging_files: false,
@@ -255,11 +263,67 @@ impl NotchWindow {
             services_started: false,
             selftest_mode: false,
             screen_width_override: None,
+            last_activity_key: None,
+            last_activity_since_s: 0,
         };
 
         win.refresh_platform_once(&state.settings, platform);
         win.apply_state(engine, state, platform, sharing, &mut session, 0, false, now_s);
         win
+    }
+
+    pub fn set_achievements(&mut self, book: Arc<Mutex<AchievementBook>>) {
+        self.achievements = book;
+    }
+
+    pub fn take_held_achievements(&mut self) -> Vec<SocialCommand> {
+        std::mem::take(&mut self.held_achievements)
+    }
+
+    pub fn compute_activity(&mut self, is_streaming: bool) -> Option<FriendActivity> {
+        let now_utc = Timestamp::now();
+        let next = if is_streaming {
+            Some(("stream".to_string(), "Sharing screen".to_string(), None))
+        } else if let Some(call) = self.notify.active_call() {
+            Some(("call".to_string(), call.name, None))
+        } else if let Some(info) = self
+            .media_eq
+            .info
+            .as_ref()
+            .filter(|m| m.is_playing && !m.title.is_empty())
+        {
+            let detail = (!info.artist.is_empty()).then(|| info.artist.clone());
+            Some(("music".to_string(), info.title.clone(), detail))
+        } else if let Some(ref cd) = self.notify.countdown
+            && !cd.paused()
+            && !cd.is_done(now_utc)
+        {
+            Some((
+                "timer".to_string(),
+                "Timer".to_string(),
+                Some(Countdown::format(cd.remaining(now_utc))),
+            ))
+        } else {
+            None
+        };
+
+        let same_kind_title = match (&self.last_activity_key, &next) {
+            (Some((lk, lt, _)), Some((nk, nt, _))) => lk == nk && lt == nt,
+            _ => false,
+        };
+        if !same_kind_title {
+            self.last_activity_since_s = now_utc.as_second().max(0);
+        }
+        self.last_activity_key = next.clone();
+
+        next.and_then(|(kind, title, detail)| {
+            FriendActivity::from(
+                Some(&kind),
+                Some(&title),
+                detail.as_deref(),
+                self.last_activity_since_s,
+            )
+        })
     }
 
     pub fn take_commands(&mut self) -> Vec<NotchCommand> {
@@ -439,6 +503,8 @@ impl NotchWindow {
             }
         }
 
+        self.notify.notch_hovered = self.hovered || self.expanded_request;
+
         // Gather preliminary inputs to see if Expanded/Share layout measurement is needed
         let mut inputs = self.gather_inputs(state, sharing, now_s);
         let prelim = resolve_notch_state(&inputs);
@@ -532,6 +598,7 @@ impl NotchWindow {
             self.verity.place_verity_lane(scene, media_shown);
 
             // Notify center
+            self.notify.release_retired_gifs(&mut engine.textures);
             self.notify.sync_scene_with_pointer(
                 scene,
                 &state.settings,
@@ -539,6 +606,8 @@ impl NotchWindow {
                 now_s,
                 self.pointer_pressed,
             );
+            self.views
+                .sync_from_sharing(scene, &mut engine.textures, &state.look, sharing);
 
             // Real Taffy subtree measurement for Expanded & Share heights (`NotchWindow.cs:333-340`)
             if prelim.state == NotchState::Expanded {
@@ -575,7 +644,9 @@ impl NotchWindow {
                 }
             }
 
-            let _ = sharing;
+            for target_id in self.views.take_picked_targets() {
+                sharing.send_to_share_target(&target_id);
+            }
         } else {
             inputs.expanded_desired_h = self
                 .desired_expanded_height(state)
@@ -583,6 +654,8 @@ impl NotchWindow {
         }
 
         let resolved = resolve_notch_state(&inputs);
+        self.notify.notch_hovered =
+            self.hovered || self.expanded_request || resolved.state == NotchState::Expanded;
         state.notch_state = resolved.state;
         state.mini = resolved.mini;
         state.inputs = inputs.clone();
@@ -609,10 +682,22 @@ impl NotchWindow {
 
         // Collapse cleanup (`NotchWindow.cs:394` & `NotchWindow.Motion.cs:203-207`)
         if prev_state == NotchState::Expanded && resolved.state != NotchState::Expanded {
+            let notes_pending = engine
+                .motion
+                .timers
+                .get(&timers::TIMER_NOTES_SAVE_800MS)
+                .is_some_and(|t| t.enabled);
             self.tools.end_typing(engine, state);
             let _ = self
                 .tools
                 .save_notes(&mut engine.motion, &mut state.settings, now_s);
+            if notes_pending {
+                self.pending_commands.push(NotchCommand::SaveSettings);
+            }
+            if !self.held_achievements.is_empty() {
+                self.pending_commands
+                    .push(NotchCommand::ShowAchievementsHeldBack);
+            }
             if self.home.clock_view_open && !self.home.clock_pinned {
                 let media_ref = self.media_eq.info.as_deref();
                 if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
@@ -639,6 +724,14 @@ impl NotchWindow {
                     now_s,
                 );
             }
+        } else if !self.held_achievements.is_empty()
+            && resolved.state != NotchState::Expanded
+            && !self.hovered
+            && !self.expanded_request
+            && !self.notify.is_task_active()
+        {
+            self.pending_commands
+                .push(NotchCommand::ShowAchievementsHeldBack);
         }
 
         // AI wings placement + fade
@@ -748,8 +841,9 @@ impl NotchWindow {
             && matches!(state, NotchState::Media | NotchState::Expanded);
         engine.motion.set_timer_enabled(timers::TIMER_EQ_40MS, eq_on, now_s);
 
-        let gif_on = self.verity.lane_node != Default::default()
-            && matches!(state, NotchState::Idle | NotchState::Media | NotchState::Expanded);
+        let gif_on = (self.verity.lane_node != Default::default()
+            && matches!(state, NotchState::Idle | NotchState::Media | NotchState::Expanded))
+            || (state == NotchState::Task && self.notify.has_task_gif());
         engine.motion.set_timer_enabled(timers::TIMER_GIF_40MS, gif_on, now_s);
 
         let spin_on = self.ai_wings.any_spinning();
@@ -813,9 +907,18 @@ impl NotchWindow {
             self.home.step_sky(scene, &self.shape, now_s);
             let _ = self.ai_wings.step_rings(scene, now_s);
             let now_utc = Timestamp::now();
-            let _ = self
+            let verity_petted = self.verity.petted_flag.load(Ordering::Acquire);
+            let verity_ate = self.verity.ate_flag.load(Ordering::Acquire);
+            let (_needs_frames, verity_save) = self
                 .verity
                 .step(scene, &mut engine.motion, &mut state.settings, now_utc, now_s);
+            if verity_petted || verity_ate {
+                let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = book.add(AchievementBook::VERITY, 1);
+            }
+            if verity_save {
+                self.pending_commands.push(NotchCommand::SaveSettings);
+            }
         }
 
         // Step spring shape when moving
@@ -936,14 +1039,30 @@ impl NotchWindow {
             }
             timers::TIMER_GIF_40MS => {
                 let now_utc = Timestamp::now();
+                let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
                 if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                    let _ = self.verity.step(
+                    let verity_petted = self.verity.petted_flag.load(Ordering::Acquire);
+                    let verity_ate = self.verity.ate_flag.load(Ordering::Acquire);
+                    let (_needs_frames, verity_save) = self.verity.step(
                         &mut surf.scene,
                         &mut engine.motion,
                         &mut state.settings,
                         now_utc,
                         now_s,
                     );
+                    if verity_petted || verity_ate {
+                        let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = book.add(AchievementBook::VERITY, 1);
+                    }
+                    if verity_save {
+                        self.pending_commands.push(NotchCommand::SaveSettings);
+                    }
+                    if self.notify.tick_task_gif(now_ms, &mut engine.textures)
+                        && let Some(nodes) = self.notify.nodes
+                    {
+                        surf.scene
+                            .mark_dirty(nodes.task_gif_node, holm_ui::DirtyFlags::PAINT);
+                    }
                 }
             }
             timers::TIMER_LIVE_500MS => {
@@ -1071,6 +1190,7 @@ impl NotchWindow {
         match event {
             HostEvent::PointerEnter { role, x, y } if *role == SurfaceRole::OverlayNotch => {
                 self.hovered = true;
+                self.notify.notch_hovered = true;
                 self.last_pointer = [*x as f32, *y as f32];
                 self.motion.disarm_collapse_300ms(&mut engine.motion, now_s);
                 if state.notch_state != NotchState::Expanded && !self.motion.stay_closed {
@@ -1095,6 +1215,7 @@ impl NotchWindow {
             }
             HostEvent::PointerLeave(role) if *role == SurfaceRole::OverlayNotch => {
                 self.hovered = false;
+                self.notify.notch_hovered = false;
                 self.pointer_pressed = false;
                 self.verity.on_pointer_exit_expanded();
                 self.motion.disarm_expand_140ms(&mut engine.motion, now_s);
@@ -1124,6 +1245,15 @@ impl NotchWindow {
                     && !self.home.choosing_place
                 {
                     self.motion.arm_collapse_300ms(&mut engine.motion, now_s);
+                }
+                if !self.held_achievements.is_empty()
+                    && !self.hovered
+                    && !self.expanded_request
+                    && !self.notify.is_task_active()
+                    && state.notch_state != NotchState::Expanded
+                {
+                    self.pending_commands
+                        .push(NotchCommand::ShowAchievementsHeldBack);
                 }
             }
             HostEvent::PointerMove { role, x, y } if *role == SurfaceRole::OverlayNotch => {
@@ -1529,9 +1659,10 @@ impl NotchWindow {
             dirty = true;
             match cmd {
                 MenuCommand::ToggleTimer => {
+                    let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
                     self.notify.start_or_toggle_timer(
                         &state.settings,
-                        &mut self.achievements,
+                        &mut book,
                         now_s,
                         &mut engine.motion,
                     );
@@ -1572,19 +1703,29 @@ impl NotchWindow {
                     }
                 }
                 MenuCommand::BeamClipboardText => {
-                    self.expanded_request = true;
-                    self.tools.show_tool(
-                        engine,
-                        state,
-                        &mut self.motion,
-                        platform,
-                        sharing,
-                        &self.ai_wings,
-                        session,
-                        ActiveTool::Beam,
-                        now_utc,
-                        now_s,
-                    );
+                    if let Some(sess) = session.as_deref() {
+                        let privacy = sess.clipboard().read_privacy();
+                        if privacy != ClipPrivacy::Keep {
+                            self.notify.show_peek(
+                                "That's private (a password?) – not beamed",
+                                "",
+                                3.5,
+                                now_s,
+                                &mut engine.motion,
+                            );
+                        } else if let Some(text) = sess.clipboard().read_text() {
+                            if !text.trim().is_empty() {
+                                self.expanded_request = false;
+                                self.hovered = false;
+                                self.notify.notch_hovered = false;
+                            }
+                            sharing.beam_text(&text);
+                        } else {
+                            sharing.beam_text("");
+                        }
+                    } else {
+                        sharing.beam_text("");
+                    }
                 }
                 MenuCommand::BeamReceiveCopiedCode => sharing.receive_copied_code(),
                 MenuCommand::BeamReceivePhone => sharing.start_phone_receive(),
@@ -1804,21 +1945,33 @@ impl NotchWindow {
         }
 
         // 4. Views events
+        for target_id in self.views.take_picked_targets() {
+            dirty = true;
+            sharing.send_to_share_target(&target_id);
+        }
         for act in self.views.take_actions() {
             dirty = true;
             match act {
                 ViewAction::StopPhone => sharing.stop_phone(),
                 ViewAction::CopyPhoneLink => {
-                    if let Some(sess) = session.as_deref_mut() {
-                        let _ = sess.clipboard().set_text("https://holm.local/beam");
+                    let url = sharing
+                        .phone_state()
+                        .and_then(|s| s.url)
+                        .or_else(|| self.views.current_phone_url().map(str::to_string));
+                    if let (Some(sess), Some(u)) = (session.as_deref_mut(), url)
+                        && sess.clipboard().set_text(&u)
+                    {
+                        self.notify
+                            .show_peek("Link copied", "", 2.0, now_s, &mut engine.motion);
                     }
                 }
                 ViewAction::PhoneAnswer(accept) => {
-                    if !accept {
-                        sharing.stop_phone();
-                    }
+                    sharing.answer_phone(accept);
                 }
-                ViewAction::CancelShare => self.dragging_files = false,
+                ViewAction::CancelShare => {
+                    self.dragging_files = false;
+                    sharing.cancel_share();
+                }
                 ViewAction::CloseBigClock => {
                     let media_ref = self.media_eq.info.as_deref();
                     if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
@@ -1945,20 +2098,24 @@ impl NotchWindow {
                             now_utc,
                         )
                     {
-                        let _ = self.achievements.add(AchievementBook::REMINDERS, 1);
+                        let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+                        let _ = book.add(AchievementBook::REMINDERS, 1);
+                        drop(book);
                         self.pending_commands.push(NotchCommand::SaveSettings);
                     }
                 }
                 ToolAction::ReminderDelete(id) => {
-                    if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                        self.tools.remove_reminder(
+                    if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
+                        && self.tools.remove_reminder(
                             &mut surf.scene,
                             &mut state.settings,
                             &state.look,
                             &id,
                             now_utc,
                             now_s,
-                        );
+                        )
+                    {
+                        self.pending_commands.push(NotchCommand::SaveSettings);
                     }
                 }
                 ToolAction::OpenChat => {
@@ -2043,6 +2200,7 @@ impl NotchWindow {
                         Some(&mut state.settings.read_toasts),
                     ) {
                         state.settings.save();
+                        self.pending_commands.push(NotchCommand::SaveSettings);
                     }
                 }
                 NotifyAction::ClearAllNotifications => {
@@ -2052,6 +2210,7 @@ impl NotchWindow {
                         Some(&mut state.settings.read_toasts),
                     ) {
                         state.settings.save();
+                        self.pending_commands.push(NotchCommand::SaveSettings);
                     }
                 }
                 NotifyAction::EjectDrive(id) => {
@@ -2064,9 +2223,10 @@ impl NotchWindow {
                     self.notify.mic_muted = next;
                 }
                 NotifyAction::TimerStartPause => {
+                    let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
                     self.notify.start_or_toggle_timer(
                         &state.settings,
-                        &mut self.achievements,
+                        &mut book,
                         now_s,
                         &mut engine.motion,
                     );
@@ -2087,17 +2247,26 @@ impl NotchWindow {
                 NotifyAction::TriggerOcr(path) => {
                     self.trigger_ocr(path, platform, session, now_s, &mut engine.motion);
                 }
+                NotifyAction::TaskButton(idx) => {
+                    self.notify.handle_task_button_click(idx, now_s);
+                }
+                NotifyAction::TaskExtraButton => {
+                    self.notify.handle_task_extra_click(now_s);
+                }
             }
         }
 
         // 8. Verity flags
         if self.verity.petted_flag.swap(false, Ordering::AcqRel) {
             self.verity.pet(&mut engine.motion, now_utc, now_s);
-            let _ = self.achievements.add(AchievementBook::VERITY, 1);
+            let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = book.add(AchievementBook::VERITY, 1);
         }
         if self.verity.ate_flag.swap(false, Ordering::AcqRel) {
             state.settings.verity_fed_at = Some(now_utc.to_string());
-            let _ = self.achievements.add(AchievementBook::VERITY, 1);
+            let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = book.add(AchievementBook::VERITY, 1);
+            drop(book);
             self.pending_commands.push(NotchCommand::SaveSettings);
         }
 

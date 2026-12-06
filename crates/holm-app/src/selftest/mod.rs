@@ -92,6 +92,7 @@ pub fn run_with_result(
 ) -> Result<SelfTestReport, String> {
     AppSettings::set_read_only(true);
     registry.selftest_mode = true;
+    registry.gif_cache.set_offline(true);
     std::fs::create_dir_all(out_dir)
         .map_err(|e| format!("Failed to create {}: {e}", out_dir.display()))?;
 

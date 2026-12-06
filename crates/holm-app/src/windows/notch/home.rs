@@ -27,7 +27,7 @@ use jiff::{SignedDuration, Timestamp};
 use taffy::prelude::*;
 
 use crate::state::{ActiveTool, NotchState};
-use crate::windows::notch::ai_wings::{set_text_color, wire_notch_button};
+use crate::windows::notch::ai_wings::{FittedPill, set_text_color, wire_notch_button};
 use crate::windows::notch::shape::NotchShape;
 
 const TIMER_ORANGE: Color32 = Color32(0xFFFF_9F0A);
@@ -1247,6 +1247,7 @@ impl HomeController {
             Style {
                 flex_direction: FlexDirection::Column,
                 align_items: AlignItems::FLEX_END,
+                flex_shrink: 0.0,
                 ..Default::default()
             },
             NodeKind::Container {
@@ -1372,9 +1373,10 @@ impl HomeController {
             weather_right,
             Style {
                 display: Display::None,
+                flex_shrink: 0.0,
                 ..Default::default()
             },
-            NodeKind::Custom(Box::new(weather_add_ctrl.clone())),
+            NodeKind::Custom(Box::new(FittedPill(weather_add_ctrl.clone()))),
         );
         wire_notch_button(scene, weather_add_btn, &weather_add_ctrl);
 
