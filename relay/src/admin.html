@@ -128,26 +128,27 @@
   .calm { display: flex; gap: 12px; align-items: center; padding: 12px 20px; color: var(--text2); font-size: 13px; }
   .calm i { width: 8px; height: 8px; background: var(--live); }
 
-  /* World map: the page's one dark panel */
-  .map { display: grid; grid-template-columns: 1fr 272px; padding: 0; margin-bottom: 12px; background: #0b1220; border-color: #0b1220; color: #e5e9f0; overflow: hidden; }
-  .map h2 { color: #e5e9f0; }
-  .map h2 small { color: #7d8799; }
+  /* World map: grey land, countries shaded blue by how many Holms connect there, light blue lines between them */
+  .map { display: grid; grid-template-columns: 1fr 272px; padding: 0; margin-bottom: 12px; overflow: hidden; }
   .map .stage { position: relative; padding: 20px; min-width: 0; }
   .map svg { display: block; width: 100%; height: auto; }
-  .map .land { fill: #26324a; }
-  .map .hub { fill: #5aa9ff; cursor: default; }
-  .map .local { fill: none; stroke: #5aa9ff; stroke-opacity: .4; }
-  .map .arc { fill: none; stroke: #5aa9ff; stroke-linecap: round; }
-  .map .run { fill: none; stroke: #e5e9f0; stroke-width: 1.5; stroke-linecap: round; stroke-dasharray: 1 23; animation: run 2.4s linear infinite; }
+  .map .land { fill: #dfe2e7; }
+  .map .end { fill: #fff; stroke: #4aa3f0; stroke-width: 1.5; }
+  .map .local { fill: none; stroke: #6cb8f6; stroke-opacity: .6; }
+  .map .arc { fill: none; stroke: #6cb8f6; stroke-linecap: round; }
+  .map .run { fill: none; stroke: #1a73d9; stroke-width: 2; stroke-linecap: round; stroke-dasharray: 1 23; animation: run 2.4s linear infinite; }
   @keyframes run { to { stroke-dashoffset: -48; } }
   @media (prefers-reduced-motion: reduce) { .map .run { display: none; } }
-  .map .side { padding: 20px; border-left: 1px solid rgba(229, 233, 240, .1); }
+  .map .side { padding: 20px; border-left: 1px solid var(--line); }
   .map .rank { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13px; }
-  .map .rank .v { color: #7d8799; font: 12px var(--mono); }
-  .map .rank .bar { grid-column: 1 / -1; height: 3px; margin-bottom: 8px; background: rgba(229, 233, 240, .08); }
-  .map .rank .bar i { display: block; height: 100%; background: #5aa9ff; }
-  .map .note { margin-top: 16px; color: #7d8799; font-size: 12px; }
-  .map .tip { position: absolute; pointer-events: none; opacity: 0; padding: 6px 10px; background: #000; border: 1px solid rgba(229, 233, 240, .15); color: #e5e9f0; font: 12px/1.5 var(--mono); white-space: nowrap; transition: opacity .15s var(--ease); }
+  .map .rank .v { color: var(--muted); font: 12px var(--mono); }
+  .map .rank .bar { grid-column: 1 / -1; height: 3px; margin-bottom: 8px; background: var(--raised); }
+  .map .rank .bar i { display: block; height: 100%; }
+  .map .scale { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--muted); font: 11px var(--mono); }
+  .map .scale i { flex: 1; height: 6px; display: flex; }
+  .map .scale b { flex: 1; }
+  .map .note { margin-top: 12px; color: var(--muted); font-size: 12px; }
+  .map .tip { position: absolute; pointer-events: none; opacity: 0; padding: 6px 10px; background: #111827; color: #fff; font: 12px/1.5 var(--mono); white-space: nowrap; transition: opacity .15s var(--ease); }
   .map .tip.on { opacity: 1; }
 
   .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
@@ -166,7 +167,7 @@
   .empty2 { color: var(--muted); font-size: 13px; }
   @media (max-width: 860px) {
     .map { grid-template-columns: 1fr; }
-    .map .side { border-left: 0; border-top: 1px solid rgba(229, 233, 240, .1); }
+    .map .side { border-left: 0; border-top: 1px solid var(--line); }
     .grid4 { grid-template-columns: 1fr 1fr; }
     .row { grid-template-columns: 1fr; }
     .kinds { grid-template-columns: 1fr 1fr; }
@@ -219,6 +220,7 @@
       <div class="side">
         <h2>Countries</h2>
         <div class="rank" id="countries"></div>
+        <div class="scale"><span>few</span><i id="scale"></i><span>many</span></div>
         <div class="note">Countries and lines with fewer than 5 connections are summed in Other, so no single person shows</div>
       </div>
     </div>
@@ -435,7 +437,7 @@ function renderMore(s) {
   drawMap();
   $("countries").innerHTML = place.countries.filter((c) => c.country !== "~").slice(0, 9).concat(place.countries.filter((c) => c.country === "~")).map((c) => {
     const top = place.countries[0]?.n || 1;
-    return '<span>' + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / top * 100) + '%"></i></div>';
+    return '<span>' + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / top * 100) + '%;background:' + (c.country === "~" ? "var(--step)" : shade(c.n)) + '"></i></div>';
   }).join("") || '<span class="v">No connections counted yet</span>';
 
   const hr = s.hours ?? { start: 0, note: [], live: [] };
@@ -459,37 +461,45 @@ function renderMore(s) {
   $("qualityhint").textContent = q == null ? "No connections yet" : "connections per inbox per day" + (q > 6 ? ", lines drop often" : q > 3 ? ", a few reconnects" : ", steady");
 }
 
-// World map: land as square dots, a hub per country, curved lines from sender to receiver country.
+// World map: land as square dots, each country shaded by its connections (more = darker blue), light blue lines
+// from sender to receiver country.
 const project = (lon, lat) => [(lon - GEO.lon0) / GEO.step * 4, (GEO.lat0 - lat) / GEO.step * 4];
-let landSvg = "";
+const BLUES = ["#d6e8fc", "#a9d0f8", "#76b3f2", "#4693e6", "#1f6fd1", "#1453a8", "#0c3a7a"];
+let maxCountry = 1;
+const shade = (n) => BLUES[Math.min(BLUES.length - 1, Math.floor(Math.log1p(n) / Math.log1p(maxCountry) * (BLUES.length - 1) + 0.0001))];
 function drawMap() {
-  if (!landSvg) {
-    GEO.grid.forEach((hex, r) => {
-      for (let c = 0; c < GEO.cols; c++) if (parseInt(hex[c >> 2], 16) & (8 >> (c & 3))) landSvg += '<rect class="land" x="' + (c * 4 + 0.8) + '" y="' + (r * 4 + 0.8) + '" width="2.4" height="2.4"/>';
-    });
-  }
+  const shown = place.countries.filter((c) => c.country !== "~");
+  maxCountry = Math.max(1, ...shown.map((c) => c.n));
+  const fill = Object.fromEntries(shown.map((c) => [c.country, shade(c.n)]));
+  let land = "";
+  GEO.grid.forEach((row, r) => {
+    for (let c = 0; c < GEO.cols; c++) {
+      if (row[c] === " ") continue;
+      const code = GEO.codes[row.charCodeAt(c) - 48];
+      const f = fill[code];
+      land += '<rect class="land"' + (f ? ' style="fill:' + f + '" data-c="' + code + '"' : "") + ' x="' + (c * 4 + 0.6) + '" y="' + (r * 4 + 0.6) + '" width="2.8" height="2.8"/>';
+    }
+  });
   const at = (c) => GEO.centres[c] && project(GEO.centres[c][0], GEO.centres[c][1]);
-  const maxN = Math.max(1, ...place.countries.filter((c) => c.country !== "~").map((c) => c.n));
   const maxF = Math.max(1, ...place.flows.map((f) => f.n));
-  let arcs = "", runs = "", hubs = "";
+  let arcs = "", runs = "", ends = new Set();
   place.flows.forEach((f, i) => {
     const a = at(f.from), b = at(f.to);
     if (!a || !b) return;
-    const w = (1 + 3 * Math.sqrt(f.n / maxF)).toFixed(2), o = (0.25 + 0.6 * f.n / maxF).toFixed(2);
-    if (f.from === f.to) { arcs += '<circle class="local" cx="' + a[0] + '" cy="' + a[1] + '" r="' + (8 + 10 * Math.sqrt(f.n / maxF)).toFixed(1) + '" stroke-width="' + w + '"/>'; return; }
-    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    const w = (1 + 2.5 * Math.sqrt(f.n / maxF)).toFixed(2), o = (0.45 + 0.5 * f.n / maxF).toFixed(2);
+    if (f.from === f.to) { arcs += '<circle class="local" cx="' + a[0] + '" cy="' + a[1] + '" r="' + (7 + 8 * Math.sqrt(f.n / maxF)).toFixed(1) + '" stroke-width="' + w + '"/>'; return; }
+    const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
     // Bend each line upward by a fifth of its length, kept inside the map.
     const cx = (a[0] + b[0]) / 2, cy = Math.max(6, Math.min(a[1], b[1]) - len * 0.2);
     const d = "M" + a[0].toFixed(1) + " " + a[1].toFixed(1) + " Q" + cx.toFixed(1) + " " + cy.toFixed(1) + " " + b[0].toFixed(1) + " " + b[1].toFixed(1);
     arcs += '<path class="arc" d="' + d + '" stroke-width="' + w + '" stroke-opacity="' + o + '"/>';
     if (i < 14) runs += '<path class="run" d="' + d + '" style="animation-delay:-' + (i * 0.37).toFixed(2) + 's"/>';
+    ends.add(f.from); ends.add(f.to);
   });
-  for (const c of place.countries) {
-    const p = at(c.country);
-    if (!p) continue;
-    hubs += '<circle class="hub" data-c="' + esc(c.country) + '" cx="' + p[0] + '" cy="' + p[1] + '" r="' + (2.5 + 7 * Math.sqrt(c.n / maxN)).toFixed(1) + '"/>';
-  }
-  $("world").innerHTML = landSvg + arcs + runs + hubs;
+  let dots = "";
+  for (const c of ends) { const p = at(c); dots += '<circle class="end" data-c="' + esc(c) + '" cx="' + p[0] + '" cy="' + p[1] + '" r="3"/>'; }
+  $("world").innerHTML = land + arcs + runs + dots;
+  $("scale").innerHTML = BLUES.map((b) => '<b style="background:' + b + '"></b>').join("");
 }
 
 $("world").addEventListener("pointermove", (e) => {
