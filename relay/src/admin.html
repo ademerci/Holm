@@ -115,13 +115,66 @@
   .error { color: var(--bad); font-size: 13px; margin-top: 12px; min-height: 20px; }
   .demo { margin-left: 12px; color: var(--muted); font: 12px var(--mono); vertical-align: 4px; }
 
+
+  /* Unusual: what to look at first, most unusual on top */
+  .alerts { margin-bottom: 12px; padding: 0; }
+  .alert { display: grid; grid-template-columns: 8px 1fr auto; gap: 12px; align-items: baseline; padding: 12px 20px; }
+  .alert + .alert { border-top: 1px solid var(--line); }
+  .alert i { width: 8px; height: 8px; background: var(--warn); align-self: center; }
+  .alert.high i { background: var(--bad); }
+  .alert b { font-weight: 500; }
+  .alert span { color: var(--text2); font-size: 13px; }
+  .alert em { font: 12px var(--mono); color: var(--muted); font-style: normal; }
+  .calm { display: flex; gap: 12px; align-items: center; padding: 12px 20px; color: var(--text2); font-size: 13px; }
+  .calm i { width: 8px; height: 8px; background: var(--live); }
+
+  /* World map: the page's one dark panel */
+  .map { display: grid; grid-template-columns: 1fr 272px; padding: 0; margin-bottom: 12px; background: #0b1220; border-color: #0b1220; color: #e5e9f0; overflow: hidden; }
+  .map h2 { color: #e5e9f0; }
+  .map h2 small { color: #7d8799; }
+  .map .stage { position: relative; padding: 20px; min-width: 0; }
+  .map svg { display: block; width: 100%; height: auto; }
+  .map .land { fill: #26324a; }
+  .map .hub { fill: #5aa9ff; cursor: default; }
+  .map .local { fill: none; stroke: #5aa9ff; stroke-opacity: .4; }
+  .map .arc { fill: none; stroke: #5aa9ff; stroke-linecap: round; }
+  .map .run { fill: none; stroke: #e5e9f0; stroke-width: 1.5; stroke-linecap: round; stroke-dasharray: 1 23; animation: run 2.4s linear infinite; }
+  @keyframes run { to { stroke-dashoffset: -48; } }
+  @media (prefers-reduced-motion: reduce) { .map .run { display: none; } }
+  .map .side { padding: 20px; border-left: 1px solid rgba(229, 233, 240, .1); }
+  .map .rank { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13px; }
+  .map .rank .v { color: #7d8799; font: 12px var(--mono); }
+  .map .rank .bar { grid-column: 1 / -1; height: 3px; margin-bottom: 8px; background: rgba(229, 233, 240, .08); }
+  .map .rank .bar i { display: block; height: 100%; background: #5aa9ff; }
+  .map .note { margin-top: 16px; color: #7d8799; font-size: 12px; }
+  .map .tip { position: absolute; pointer-events: none; opacity: 0; padding: 6px 10px; background: #000; border: 1px solid rgba(229, 233, 240, .15); color: #e5e9f0; font: 12px/1.5 var(--mono); white-space: nowrap; transition: opacity .15s var(--ease); }
+  .map .tip.on { opacity: 1; }
+
+  .grid4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 12px; }
+  .bars { display: flex; align-items: flex-end; gap: 3px; height: 120px; }
+  .bars i { flex: 1; min-height: 1px; background: var(--step); }
+  .bars i.now { background: var(--lamp); }
+  .axis2 { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); font: 11px var(--mono); }
+  .list { display: flex; flex-direction: column; gap: 12px; }
+  .li .top { display: flex; justify-content: space-between; gap: 8px; font-size: 13px; }
+  .li .top .num { color: var(--text2); }
+  .li .bar { height: 3px; margin-top: 6px; background: var(--raised); }
+  .li .bar i { display: block; height: 100%; background: var(--step); }
+  .li.lead .bar i { background: var(--lamp); }
+  .li.bad .bar i { background: var(--bad); }
+  .figure { margin-top: 4px; font: 500 32px/1.2 var(--mono); }
+  .empty2 { color: var(--muted); font-size: 13px; }
   @media (max-width: 860px) {
+    .map { grid-template-columns: 1fr; }
+    .map .side { border-left: 0; border-top: 1px solid rgba(229, 233, 240, .1); }
+    .grid4 { grid-template-columns: 1fr 1fr; }
     .row { grid-template-columns: 1fr; }
     .kinds { grid-template-columns: 1fr 1fr; }
   }
   @media (max-width: 520px) {
     main { padding: 0 16px 48px; }
     .stats { grid-template-columns: 1fr; }
+    .grid4 { grid-template-columns: 1fr; }
     .stats .card + .card { border-left: 0; border-top: 1px solid var(--line); }
     .stat .big { font-size: 28px; }
     .chart { height: 220px; }
@@ -149,10 +202,25 @@
       <div class="meta"><span id="updated"></span><i aria-hidden="true"><b id="tick"></b></i></div>
     </header>
 
+    <div class="card alerts" id="alerts"></div>
+
     <div class="stats">
       <div class="card stat"><div class="label">Active today</div><div class="big num" id="day"></div><div class="hint">inboxes connected in the last 24 h</div></div>
       <div class="card stat"><div class="label">Active this week</div><div class="big num" id="week"></div><div class="hint">last 7 days</div></div>
       <div class="card stat"><div class="label">Active this month</div><div class="big num" id="month"></div><div class="hint">last 30 days</div></div>
+    </div>
+
+    <div class="card map">
+      <div class="stage">
+        <h2>Where Holm is used <small>connections and notes between countries, last 7 days</small></h2>
+        <svg id="world" viewBox="0 0 720 280" role="img" aria-label="World map of Holm connections"></svg>
+        <div class="tip" id="maptip"></div>
+      </div>
+      <div class="side">
+        <h2>Countries</h2>
+        <div class="rank" id="countries"></div>
+        <div class="note">Countries and lines with fewer than 5 connections are summed in Other, so no single person shows</div>
+      </div>
     </div>
 
     <div class="row">
@@ -171,12 +239,32 @@
       </div>
     </div>
 
+    <div class="row">
+      <div class="card">
+        <h2>Notes by hour <small>last 24 h</small></h2>
+        <div class="bars" id="hourbars"></div>
+        <div class="axis2" id="houraxis"></div>
+      </div>
+      <div class="card">
+        <h2>New inboxes per day <small>first seen, 14 days</small></h2>
+        <div class="bars" id="newbars"></div>
+        <div class="axis2" id="newaxis"></div>
+      </div>
+    </div>
+
+    <div class="grid4">
+      <div class="card"><h2>Invite codes <small>14 days</small></h2><div class="list" id="funnel"></div></div>
+      <div class="card"><h2>Holm versions <small>7 days</small></h2><div class="list" id="versions"></div></div>
+      <div class="card"><h2>Refused, by reason <small>24 h</small></h2><div class="list" id="reasons"></div></div>
+      <div class="card"><h2>Connection quality <small>24 h</small></h2><div class="figure" id="quality"></div><div class="stat"><div class="hint" id="qualityhint"></div></div></div>
+    </div>
+
     <div class="card">
       <h2>Last 24 hours</h2>
       <div class="kinds" id="kinds"></div>
     </div>
 
-    <div class="foot"><span>Online counts open connections, one account on two PCs counts once. Quotas are estimates, the Cloudflare dashboard has the exact ones</span><a href="#" id="logout">Log out</a></div>
+    <div class="foot"><span>Online counts open connections, one account on two PCs counts once. Free plan numbers marked exact come from Cloudflare, the rest are estimates from the counts</span><a href="#" id="logout">Log out</a></div>
   </section>
 </main>
 <script nonce="__NONCE__">
@@ -188,20 +276,31 @@ let key = "", left = EVERY, days = [];
 try { localStorage.removeItem("holm-admin-key"); } catch {} // the key lives only in this tab: every visit asks for it
 
 const KINDS = [["note", "Kept notes"], ["live", "Online checks"], ["open", "Connections"], ["invite", "Invite codes"], ["poll", "Code lookups"], ["refused", "Refused"]];
-const QUOTA = [["workerRequests", "Worker requests"], ["objectRequests", "Durable Object requests"], ["rowsWritten", "Rows written"]];
+const QUOTA = [["workerRequests", "Worker requests"], ["objectRequests", "Durable Object requests"], ["rowsWritten", "Rows written"], ["storage", "Storage"]];
+const GEO = __GEO__;
+let place = { countries: [], flows: [] };
 
 function fake() {
   const today = Math.floor(Date.now() / 86400000) * 86400;
   const d = Array.from({ length: 14 }, (_, i) => {
     const g = 1 + i * 0.3 + (i % 7 >= 5 ? -0.4 : 0);
-    return { day: today - (13 - i) * 86400, note: Math.round(260 * g + (i * 37) % 90), invite: Math.round(6 * g), live: Math.round(820 * g + (i * 53) % 210) };
+    return { day: today - (13 - i) * 86400, note: Math.round(260 * g + (i * 37) % 90), invite: Math.round(6 * g), poll: Math.round(9 * g), live: Math.round(820 * g + (i * 53) % 210) };
   });
   const t = d[13];
   return {
     online: 42, active: { day: 61, week: 148, month: 233 },
     last24h: { note: t.note, live: t.live, invite: t.invite, poll: 19, open: 412, refused: 7 },
-    quota: { workerRequests: { used: 6300, free: 100000 }, objectRequests: { used: 6290, free: 100000 }, rowsWritten: { used: 2100, free: 100000 } },
+    quota: { workerRequests: { used: 6300, free: 100000, exact: true }, objectRequests: { used: 6290, free: 100000, exact: true }, rowsWritten: { used: 2100, free: 100000 }, storage: { used: 48e6, free: 5 * 1024 ** 3, exact: true } },
+    errors: 3,
     days: d,
+    hours: { start: Math.floor(Date.now() / 3600000) * 3600 - 23 * 3600, note: Array.from({ length: 24 }, (_, i) => Math.round(30 + 40 * Math.sin((i - 6) / 24 * 6.28) ** 2 + (i * 7) % 13)), live: Array.from({ length: 24 }, (_, i) => Math.round(90 + 120 * Math.sin((i - 6) / 24 * 6.28) ** 2)) },
+    newInboxes: { start: today - 13 * 86400, perDay: [3, 5, 4, 8, 6, 9, 7, 12, 10, 9, 14, 11, 16, 19] },
+    reasons: [{ reason: "Rate limit", n: 41 }, { reason: "Not a Holm client", n: 18 }, { reason: "Missing or wrong read token", n: 5 }],
+    quality: { opensPerInbox: 2.4 },
+    versions: [{ version: "2.9.1", n: 520 }, { version: "2.9.0", n: 310 }, { version: "2", n: 120 }, { version: "1.x", n: 40 }],
+    countries: [["CH", 640], ["DE", 410], ["US", 280], ["AT", 150], ["GB", 120], ["FR", 95], ["NL", 60], ["JP", 30], ["BR", 22], ["IN", 18], ["~", 14]].map(([country, n]) => ({ country, n })),
+    flows: [["CH", "CH", 300], ["CH", "DE", 220], ["DE", "CH", 190], ["DE", "DE", 120], ["CH", "AT", 90], ["CH", "US", 60], ["US", "GB", 40], ["FR", "CH", 35], ["NL", "DE", 25], ["GB", "FR", 20], ["JP", "US", 12], ["IN", "GB", 9], ["BR", "US", 8]].map(([from, to, n]) => ({ from, to, n })),
+    spikes: [{ level: "watch", title: "Refused requests spiked in the last hour", detail: "64 against a usual 9 per hour (7.1×)", score: 7.1 }],
   };
 }
 
@@ -289,20 +388,123 @@ function render(s) {
   drawChart();
 
   $("quota").innerHTML = QUOTA.map(([k, name]) => {
-    const q = s.quota[k], pct = Math.min(100, q.used / q.free * 100);
+    const q = s.quota[k];
+    if (!q) return "";
+    const pct = Math.min(100, q.used / q.free * 100);
     const state = pct > 90 ? " over" : pct > 70 ? " warn" : "";
     return '<div class="q' + state + '"><div class="top"><span>' + name + '</span><span class="pct">' + (pct < 10 ? pct.toFixed(1) : Math.round(pct)) + '%</span></div>' +
       '<div class="meter"><i style="transform:scaleX(' + (pct / 100) + ')"></i><b style="left:70%"></b><b style="left:90%"></b></div>' +
-      '<div class="of">' + fmt(q.used) + " of " + fmt(q.free) + "</div></div>";
+      '<div class="of">' + (k === "storage" ? mb(q.used) + " of " + mb(q.free) : fmt(q.used) + " of " + fmt(q.free)) + (q.exact ? " · exact" : " · estimate") + "</div></div>";
   }).join("");
   const now = new Date(), reset = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1));
-  $("reset").textContent = "Resets in " + Math.floor((reset - now) / 3600000) + " h " + Math.floor((reset - now) / 60000) % 60 + " min, at 00:00 UTC";
+  $("reset").textContent = "Resets in " + Math.floor((reset - now) / 3600000) + " h " + Math.floor((reset - now) / 60000) % 60 + " min, at 00:00 UTC" +
+    (s.errors != null ? " · " + fmt(s.errors) + " Worker errors today" : "");
+
+  renderMore(s);
 
   const most = Math.max(1, ...KINDS.map(([k]) => s.last24h[k] || 0));
   $("kinds").innerHTML = KINDS.map(([k, name]) =>
     '<div class="kind' + (k === "note" ? " lead" : k === "refused" ? " bad" : "") + '"><div class="top"><span class="label">' + name + '</span><span class="n num">' + fmt(s.last24h[k]) + '</span></div>' +
     '<div class="bar"><i style="transform:scaleX(' + ((s.last24h[k] || 0) / most) + ')"></i></div></div>').join("");
 }
+
+
+const mb = (b) => b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : (b / 1024 ** 2).toFixed(1) + " MB";
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+const countryName = (c) => (c === "~" ? "Other" : GEO.centres[c]?.[2] ?? c);
+const versionName = (v) => (v === "1.x" ? "Older, no version sent" : v === "2" ? "2.x, before 2.10" : v);
+
+function listHtml(rows, lead, bad) {
+  const top = Math.max(1, ...rows.map((r) => r.n));
+  return rows.length ? rows.map((r, i) => '<div class="li' + (i === 0 && lead ? " lead" : "") + (bad ? " bad" : "") + '"><div class="top"><span>' + esc(r.name) + '</span><span class="num">' + fmt(r.n) + '</span></div><div class="bar"><i style="width:' + (r.n / top * 100) + '%"></i></div></div>').join("")
+    : '<div class="empty2">Nothing yet</div>';
+}
+
+function barsHtml(values, nowLast, label) {
+  const top = Math.max(1, ...values);
+  return values.map((v, i) => '<i' + (nowLast && i === values.length - 1 ? ' class="now"' : "") + ' style="height:' + (v / top * 100) + '%" title="' + esc(label(i) + ": " + fmt(v)) + '"></i>').join("");
+}
+
+function renderMore(s) {
+  // Unusual, most unusual first
+  $("alerts").innerHTML = s.spikes?.length
+    ? s.spikes.map((a) => '<div class="alert' + (a.level === "alert" ? " high" : "") + '"><i></i><div><b>' + esc(a.title) + '</b><br><span>' + esc(a.detail) + '</span></div><em>' + (a.level === "alert" ? "check now" : "watch") + "</em></div>").join("")
+    : '<div class="calm"><i></i>Nothing unusual in the last hours</div>';
+
+  place = { countries: s.countries ?? [], flows: s.flows ?? [] };
+  drawMap();
+  $("countries").innerHTML = place.countries.filter((c) => c.country !== "~").slice(0, 9).concat(place.countries.filter((c) => c.country === "~")).map((c) => {
+    const top = place.countries[0]?.n || 1;
+    return '<span>' + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / top * 100) + '%"></i></div>';
+  }).join("") || '<span class="v">No connections counted yet</span>';
+
+  const hr = s.hours ?? { start: 0, note: [], live: [] };
+  const perHour = (hr.note ?? []).map((v, i) => v + (hr.live?.[i] ?? 0));
+  const hourLabel = (i) => new Date((hr.start + i * 3600) * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  $("hourbars").innerHTML = barsHtml(perHour, true, hourLabel);
+  $("houraxis").innerHTML = perHour.length ? "<span>" + hourLabel(0) + "</span><span>" + hourLabel(12) + "</span><span>now</span>" : "";
+
+  const ni = s.newInboxes ?? { start: 0, perDay: [] };
+  const dayLabel = (i) => new Date((ni.start + i * 86400) * 1000).toLocaleDateString("en", { day: "numeric", month: "short", timeZone: "UTC" });
+  $("newbars").innerHTML = barsHtml(ni.perDay, true, dayLabel);
+  $("newaxis").innerHTML = ni.perDay.length ? "<span>" + dayLabel(0) + "</span><span>today " + fmt(ni.perDay.at(-1)) + "</span>" : "";
+
+  const codes = s.days.reduce((t, d) => t + (d.invite || 0), 0), lookups = s.days.reduce((t, d) => t + (d.poll || 0), 0);
+  $("funnel").innerHTML = listHtml([{ name: "Codes made", n: codes }, { name: "Codes looked up", n: lookups }], true) +
+    '<div class="hint">' + (codes ? (lookups / codes).toFixed(1) + " lookups per code" : "No codes yet") + "</div>";
+  $("versions").innerHTML = listHtml((s.versions ?? []).slice(0, 6).map((v) => ({ name: versionName(v.version), n: v.n })), true);
+  $("reasons").innerHTML = listHtml((s.reasons ?? []).slice(0, 6).map((r) => ({ name: r.reason, n: r.n })), false, true);
+  const q = s.quality?.opensPerInbox;
+  $("quality").textContent = q == null ? "–" : q.toFixed(1);
+  $("qualityhint").textContent = q == null ? "No connections yet" : "connections per inbox per day" + (q > 6 ? ", lines drop often" : q > 3 ? ", a few reconnects" : ", steady");
+}
+
+// World map: land as square dots, a hub per country, curved lines from sender to receiver country.
+const project = (lon, lat) => [(lon - GEO.lon0) / GEO.step * 4, (GEO.lat0 - lat) / GEO.step * 4];
+let landSvg = "";
+function drawMap() {
+  if (!landSvg) {
+    GEO.grid.forEach((hex, r) => {
+      for (let c = 0; c < GEO.cols; c++) if (parseInt(hex[c >> 2], 16) & (8 >> (c & 3))) landSvg += '<rect class="land" x="' + (c * 4 + 0.8) + '" y="' + (r * 4 + 0.8) + '" width="2.4" height="2.4"/>';
+    });
+  }
+  const at = (c) => GEO.centres[c] && project(GEO.centres[c][0], GEO.centres[c][1]);
+  const maxN = Math.max(1, ...place.countries.filter((c) => c.country !== "~").map((c) => c.n));
+  const maxF = Math.max(1, ...place.flows.map((f) => f.n));
+  let arcs = "", runs = "", hubs = "";
+  place.flows.forEach((f, i) => {
+    const a = at(f.from), b = at(f.to);
+    if (!a || !b) return;
+    const w = (1 + 3 * Math.sqrt(f.n / maxF)).toFixed(2), o = (0.25 + 0.6 * f.n / maxF).toFixed(2);
+    if (f.from === f.to) { arcs += '<circle class="local" cx="' + a[0] + '" cy="' + a[1] + '" r="' + (8 + 10 * Math.sqrt(f.n / maxF)).toFixed(1) + '" stroke-width="' + w + '"/>'; return; }
+    const dx = b[0] - a[0], dy = b[1] - a[1], len = Math.hypot(dx, dy);
+    // Bend each line upward by a fifth of its length, kept inside the map.
+    const cx = (a[0] + b[0]) / 2, cy = Math.max(6, Math.min(a[1], b[1]) - len * 0.2);
+    const d = "M" + a[0].toFixed(1) + " " + a[1].toFixed(1) + " Q" + cx.toFixed(1) + " " + cy.toFixed(1) + " " + b[0].toFixed(1) + " " + b[1].toFixed(1);
+    arcs += '<path class="arc" d="' + d + '" stroke-width="' + w + '" stroke-opacity="' + o + '"/>';
+    if (i < 14) runs += '<path class="run" d="' + d + '" style="animation-delay:-' + (i * 0.37).toFixed(2) + 's"/>';
+  });
+  for (const c of place.countries) {
+    const p = at(c.country);
+    if (!p) continue;
+    hubs += '<circle class="hub" data-c="' + esc(c.country) + '" cx="' + p[0] + '" cy="' + p[1] + '" r="' + (2.5 + 7 * Math.sqrt(c.n / maxN)).toFixed(1) + '"/>';
+  }
+  $("world").innerHTML = landSvg + arcs + runs + hubs;
+}
+
+$("world").addEventListener("pointermove", (e) => {
+  const tip = $("maptip"), c = e.target.dataset?.c;
+  if (!c) { tip.classList.remove("on"); return; }
+  const n = place.countries.find((x) => x.country === c)?.n ?? 0;
+  const out = place.flows.filter((f) => f.from === c && f.to !== c).reduce((t, f) => t + f.n, 0);
+  const inn = place.flows.filter((f) => f.to === c && f.from !== c).reduce((t, f) => t + f.n, 0);
+  tip.innerHTML = "<b>" + esc(countryName(c)) + "</b><br>" + fmt(n) + " connections<br>" + fmt(out) + " notes out · " + fmt(inn) + " in";
+  const box = $("world").parentElement.getBoundingClientRect();
+  tip.style.left = Math.min(e.clientX - box.left + 12, box.width - 200) + "px";
+  tip.style.top = (e.clientY - box.top + 12) + "px";
+  tip.classList.add("on");
+});
+$("world").addEventListener("pointerleave", () => $("maptip").classList.remove("on"));
 
 $("form").addEventListener("submit", (e) => {
   e.preventDefault();

@@ -98,6 +98,12 @@ async function allowRead(env, ip) {
   return readLimit.consume(ip);
 }
 
+/** The sender's country as Cloudflare sees it, two letters; XX when unknown (Tor, local tests). Never stored with an inbox. */
+const countryOf = (request) => (/^[A-Z]{2}$/.test(request.cf?.country ?? "") && request.cf.country !== "T1" ? request.cf.country : "XX");
+
+/** The Holm version in X-Holm-Client ("holm/2.9.1"); "2" for 2.x clients that sent only the major, "1.x" for none. */
+const versionOf = (request) => /^holm\/(\d{1,3}(?:\.\d{1,3}){0,2})$/.exec(request.headers.get("x-holm-client")?.trim() ?? "")?.[1] ?? "1.x";
+
 /** What a request was, for the counts (stats.js); null for the plain home page. */
 function kindOf(request, url, response, topic) {
   if (!topic) return null;
@@ -129,7 +135,9 @@ export default {
       const response = await route(request, env, url, ip);
       const topic = url.pathname.split("/").filter(Boolean)[0];
       const kind = kindOf(request, url, response, topic);
-      if (kind) await track(env, kind, topic);
+      if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "");
+      // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
+      if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
       return response;
     } catch (e) {
       console.error(`relay request failed (${e?.status ?? "internal"})`);
@@ -162,7 +170,7 @@ async function route(request, env, url, ip) {
     return stub.fetch(`https://inbox/${topic}`, {
       method: "POST",
       body: text,
-      headers: { "x-keep": keep ? "1" : "0", "x-client-key": clientKey },
+      headers: { "x-keep": keep ? "1" : "0", "x-client-key": clientKey, "x-country": countryOf(request) },
     });
   }
   if (request.method === "GET" && action === "json") {
@@ -186,7 +194,9 @@ async function route(request, env, url, ip) {
     const claimed = claimTopic(topic, ip);
     if (claimed) return fail(claimed, claimed === 429 ? "too many new inboxes, wait an hour" : "too many active inboxes");
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
-    return stub.fetch(request);
+    const headers = new Headers(request.headers);
+    headers.set("x-country", countryOf(request));
+    return stub.fetch(new Request(request, { headers }));
   }
   return fail(405, "not here");
 }
@@ -291,7 +301,8 @@ export class Inbox extends DurableObject {
     const url = new URL(request.url);
     const [topic, action] = url.pathname.split("/").filter(Boolean);
     if (request.method === "POST") {
-      return this.post(topic, await request.text(), request.headers.get("x-keep") === "1", request.headers.get("x-client-key") ?? "unknown");
+      return this.post(topic, await request.text(), request.headers.get("x-keep") === "1", request.headers.get("x-client-key") ?? "unknown",
+                       request.headers.get("x-country") ?? "XX");
     }
     if (!(await this.authorizeRead(topic, request))) return fail(401, "unauthorized");
     const since = parseSince(url.searchParams.get("since"));
@@ -299,10 +310,10 @@ export class Inbox extends DurableObject {
       return new Response(this.kept(since).map((n) => JSON.stringify({ ...n, event: "message", topic }) + "\n").join(""),
                           { headers: { "content-type": "application/x-ndjson" } });
     }
-    return this.follow(topic, since);
+    return this.follow(topic, since, request.headers.get("x-country") ?? "XX");
   }
 
-  async post(topic, text, keep, clientKey) {
+  async post(topic, text, keep, clientKey, from = "XX") {
     const t = now();
     this.posts = this.posts.filter((p) => p > t - 60);
     if (this.posts.length >= TOPIC_PER_MINUTE) return fail(429, "this inbox takes no more notes this minute");
@@ -327,9 +338,12 @@ export class Inbox extends DurableObject {
 
     const note = { id: randomId(), time: t, event: "message", topic, message: text };
     const line = JSON.stringify(note);
+    const to = new Set();
     for (const ws of this.ctx.getWebSockets()) {
-      try { ws.send(line); } catch { /* closing */ }
+      try { ws.send(line); to.add(ws.deserializeAttachment()?.country ?? "XX"); } catch { /* closing */ }
     }
+    // The world map's lines: country to country, once per country the note reached; no inbox, no address.
+    if (!isInvite(topic)) for (const country of to) await track(this.env, "flow", "", from, country);
     if (keep) {
       this.ensureNotesTable();
       const ttl = isInvite(topic) ? INVITE_TTL : INBOX_TTL;
@@ -348,12 +362,12 @@ export class Inbox extends DurableObject {
     return this.sql.exec("SELECT id, time, message FROM notes WHERE time >= ? AND expires > ? ORDER BY seq", since, now()).toArray();
   }
 
-  follow(topic, since) {
+  follow(topic, since, country = "XX") {
     const open = this.ctx.getWebSockets();
     if (open.length >= SOCKETS) return fail(429, "too many followers");
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server); // hibernatable: no cost while nothing happens
-    server.serializeAttachment({ topic });
+    server.serializeAttachment({ topic, country });
     server.send(JSON.stringify({ id: randomId(), time: now(), event: "open", topic }));
     for (const n of this.kept(since)) server.send(JSON.stringify({ ...n, event: "message", topic }));
     return new Response(null, { status: 101, webSocket: client });
