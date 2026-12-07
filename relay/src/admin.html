@@ -145,7 +145,8 @@
   .map .rank .bar { grid-column: 1 / -1; height: 3px; margin-bottom: 8px; background: var(--raised); }
   .map .rank .bar i { display: block; height: 100%; }
   .map .scale { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--muted); font: 11px var(--mono); }
-  .map .scale i { flex: 1; height: 6px; display: flex; }
+  .map .scale i { flex: 1; min-width: 0; height: 6px; display: flex; }
+  .map .scale span { flex: none; }
   .map .scale b { flex: 1; }
   .map .note { margin-top: 12px; color: var(--muted); font-size: 12px; }
   .map .tip { position: absolute; pointer-events: none; opacity: 0; padding: 6px 10px; background: #111827; color: #fff; font: 12px/1.5 var(--mono); white-space: nowrap; transition: opacity .15s var(--ease); }

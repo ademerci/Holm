@@ -463,7 +463,7 @@ public sealed class RelayWorkerTests : IDisposable
         {
             if (FriendNotes.Open(lena, text, out _) is { } n) got.Enqueue(n);
             return Task.CompletedTask;
-        }, t => last = t, () => connected = true, null, stop.Token);
+        }, t => last = t, () => connected = true, null, stop.Token, lena.RelayReadToken);
 
         for (int i = 0; i < 100 && got.IsEmpty; i++) await Task.Delay(100);
         Assert.True(connected);
@@ -492,7 +492,7 @@ public sealed class RelayWorkerTests : IDisposable
         {
             if (FriendNotes.Open(lena, text, out _) is { } n) got.Enqueue(n);
             return Task.CompletedTask;
-        }, _ => { }, () => Interlocked.Increment(ref connects), null, quiet.Token);
+        }, _ => { }, () => Interlocked.Increment(ref connects), null, quiet.Token, lena.RelayReadToken);
         await Task.Delay(TimeSpan.FromSeconds(75));
         await FriendInbox.PostAsync(toLena, Note(FriendNoteKind.Chat, "after a quiet minute"), Net.Timeout());
         for (int i = 0; i < 50 && got.IsEmpty; i++) await Task.Delay(100);
