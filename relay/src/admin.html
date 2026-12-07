@@ -143,6 +143,9 @@
   .map .rank { display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; font-size: 13px; }
   .map .rank .v { color: var(--muted); font: 12px var(--mono); }
   .map .rank .bar { grid-column: 1 / -1; height: 3px; margin-bottom: 8px; background: var(--raised); }
+  .map .rank .sub { grid-column: 1 / -1; color: var(--muted); font: 11px var(--mono); }
+  .map .rank .sub.odd { color: var(--warn); }
+  .map .rank-head { display: flex; justify-content: space-between; color: var(--muted); font: 11px var(--mono); margin: -8px 0 8px; }
   .map .rank .bar i { display: block; height: 100%; }
   .map .scale { display: flex; align-items: center; gap: 8px; margin-top: 16px; color: var(--muted); font: 11px var(--mono); }
   .map .scale i { flex: 1; min-width: 0; height: 6px; display: flex; }
@@ -220,6 +223,7 @@
       </div>
       <div class="side">
         <h2>Countries</h2>
+        <div class="rank-head"><span>country</span><span>connections, 7 d</span></div>
         <div class="rank" id="countries"></div>
         <div class="scale"><span>few</span><i id="scale"></i><span>many</span></div>
         <div class="note">Countries and lines with fewer than 5 connections are summed in Other, so no single person shows</div>
@@ -301,9 +305,11 @@ function fake() {
     reasons: [{ reason: "Rate limit", n: 41 }, { reason: "Not a Holm client", n: 18 }, { reason: "Missing or wrong read token", n: 5 }],
     quality: { opensPerInbox: 2.4 },
     versions: [{ version: "2.9.1", n: 520 }, { version: "2.9.0", n: 310 }, { version: "2", n: 120 }, { version: "1.x", n: 40 }],
-    countries: [["CH", 640], ["DE", 410], ["US", 280], ["AT", 150], ["GB", 120], ["FR", 95], ["NL", 60], ["JP", 30], ["BR", 22], ["IN", 18], ["~", 14]].map(([country, n]) => ({ country, n })),
+    countries: [["CH", 640, 41, 96, 820], ["DE", 410, 27, 60, 510], ["US", 280, 18, 40, 190], ["RU", 120, 2, 58, 0, 44, "Not a Holm client"], ["AT", 150, 10, 22, 160], ["GB", 120, 8, 17, 90], ["FR", 95, 6, 12, 70], ["NL", 60, 5, 9, 40], ["JP", 30, 3, 5, 20], ["~", 14]]
+      .map(([country, n, holms, connsToday, notesOut, refused = 0, topReason = null]) => (country === "~" ? { country, n } : { country, n, holms, connsToday, notesOut, refused, topReason })),
     flows: [["CH", "CH", 300], ["CH", "DE", 220], ["DE", "CH", 190], ["DE", "DE", 120], ["CH", "AT", 90], ["CH", "US", 60], ["US", "GB", 40], ["FR", "CH", 35], ["NL", "DE", 25], ["GB", "FR", 20], ["JP", "US", 12], ["IN", "GB", 9], ["BR", "US", 8]].map(([from, to, n]) => ({ from, to, n })),
-    spikes: [{ level: "watch", title: "Refused requests spiked in the last hour", detail: "64 against a usual 9 per hour (7.1×)", score: 7.1 }],
+    spikes: [{ level: "alert", title: "Many refused requests from Russia", detail: "44 of 164 in 7 days, mostly Not a Holm client", score: 2.7 },
+             { level: "watch", title: "Many reconnects from Russia", detail: "58 connections from 2 Holms today (29 each, usual is under 5)", score: 9.7 }].sort((a, b) => b.score - a.score),
   };
 }
 
@@ -438,7 +444,12 @@ function renderMore(s) {
   drawMap();
   $("countries").innerHTML = place.countries.filter((c) => c.country !== "~").slice(0, 9).concat(place.countries.filter((c) => c.country === "~")).map((c) => {
     const top = place.countries[0]?.n || 1;
-    return '<span>' + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / top * 100) + '%;background:' + (c.country === "~" ? "var(--step)" : shade(c.n)) + '"></i></div>';
+    const per = c.holms ? c.connsToday / c.holms : null;
+    const odd = (per != null && c.connsToday >= 20 && per >= 10) || (c.refused >= 20 && c.refused / Math.max(c.n + c.refused, 1) >= 0.3);
+    const sub = c.country === "~" ? "" : '<span class="sub' + (odd ? " odd" : "") + '">' +
+      (c.holms != null ? fmt(c.holms) + " Holm" + (c.holms === 1 ? "" : "s") + " today · " + (per != null ? per.toFixed(1) + " conn. each" : fmt(c.connsToday) + " conn. today") + " · " : "") +
+      fmt(c.notesOut ?? 0) + " notes out" + (c.refused ? " · " + fmt(c.refused) + " refused" : "") + "</span>";
+    return '<span>' + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span>' + sub + '<div class="bar"><i style="width:' + (c.n / top * 100) + '%;background:' + (c.country === "~" ? "var(--step)" : shade(c.n)) + '"></i></div>';
   }).join("") || '<span class="v">No connections counted yet</span>';
 
   const hr = s.hours ?? { start: 0, note: [], live: [] };
@@ -509,7 +520,10 @@ $("world").addEventListener("pointermove", (e) => {
   const n = place.countries.find((x) => x.country === c)?.n ?? 0;
   const out = place.flows.filter((f) => f.from === c && f.to !== c).reduce((t, f) => t + f.n, 0);
   const inn = place.flows.filter((f) => f.to === c && f.from !== c).reduce((t, f) => t + f.n, 0);
-  tip.innerHTML = "<b>" + esc(countryName(c)) + "</b><br>" + fmt(n) + " connections<br>" + fmt(out) + " notes out · " + fmt(inn) + " in";
+  const row = place.countries.find((x) => x.country === c);
+  tip.innerHTML = "<b>" + esc(countryName(c)) + "</b><br>" + fmt(n) + " connections in 7 days" +
+    (row?.holms != null ? "<br>" + fmt(row.holms) + " Holms today, " + fmt(row.connsToday) + " connections" : "") +
+    "<br>" + fmt(out) + " notes out · " + fmt(inn) + " in" + (row?.refused ? "<br>" + fmt(row.refused) + " refused, mostly " + esc(row.topReason) : "");
   const box = $("world").parentElement.getBoundingClientRect();
   tip.style.left = Math.min(e.clientX - box.left + 12, box.width - 200) + "px";
   tip.style.top = (e.clientY - box.top + 12) + "px";

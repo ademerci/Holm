@@ -93,3 +93,36 @@ export function findSpikes({ hourly = {}, refused = 0, requests = 0, reasons = {
   }
   return found.sort((a, b) => b.score - a.score);
 }
+
+/**
+ * Countries that look odd, as findings like findSpikes'. Each row: { country, name, holms (today), conns (today),
+ * refused (7 days), requests (7 days), topReason }. Only countries already shown (above the floor) come in here.
+ * - Many connections per Holm: one Holm reconnecting in a loop, or something posing as many.
+ * - Many refused requests: clients that aren't Holm, or that the limits keep stopping.
+ */
+export function suspiciousCountries(rows) {
+  const found = [];
+  for (const r of rows) {
+    if (r.holms >= 1 && r.conns >= 20) {
+      const per = r.conns / r.holms;
+      if (per >= 10) {
+        found.push({
+          level: per >= 30 ? "alert" : "watch",
+          title: `Many reconnects from ${r.name}`,
+          detail: `${r.conns.toLocaleString("en")} connections from ${r.holms.toLocaleString("en")} Holm${r.holms === 1 ? "" : "s"} today (${Math.round(per)} each, usual is under 5)`,
+          score: per / 3,
+        });
+      }
+    }
+    if (r.refused >= 20 && r.refused / Math.max(r.requests, 1) >= 0.3) {
+      const share = r.refused / Math.max(r.requests, 1);
+      found.push({
+        level: share >= 0.6 ? "alert" : "watch",
+        title: `Many refused requests from ${r.name}`,
+        detail: `${r.refused.toLocaleString("en")} of ${r.requests.toLocaleString("en")} in 7 days` + (r.topReason ? `, mostly ${r.topReason}` : ""),
+        score: share * 10,
+      });
+    }
+  }
+  return found;
+}

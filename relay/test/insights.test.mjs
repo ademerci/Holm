@@ -34,3 +34,15 @@ test("findings come most unusual first", () => {
   assert.ok(out[0].score >= out[1].score && out[1].score >= out[2].score);
   assert.match(out.map((f) => f.title).join("|"), /refused/);
 });
+
+test("a country with many reconnects per Holm or many refusals is flagged", async () => {
+  const { suspiciousCountries } = await import("../src/insights.js");
+  const calm = { country: "CH", name: "Switzerland", holms: 20, conns: 50, refused: 2, requests: 300, topReason: null };
+  const loop = { country: "RU", name: "Russia", holms: 2, conns: 62, refused: 0, requests: 62, topReason: null };
+  const bots = { country: "XY", name: "Somewhere", holms: 1, conns: 3, refused: 80, requests: 90, topReason: "Not a Holm client" };
+  assert.deepEqual(suspiciousCountries([calm]), []);
+  const out = suspiciousCountries([calm, loop, bots]);
+  assert.equal(out.length, 2);
+  assert.match(out.find((f) => f.title.includes("Russia")).detail, /31 each/);
+  assert.equal(out.find((f) => f.title.includes("Somewhere")).level, "alert");
+});

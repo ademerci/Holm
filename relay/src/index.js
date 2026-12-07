@@ -136,6 +136,8 @@ export default {
       const topic = url.pathname.split("/").filter(Boolean)[0];
       const kind = kindOf(request, url, response, topic);
       if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "");
+      // Refusals per country (no inbox), so bots in one place show up.
+      if (kind === "refused") await track(env, "deny", "", countryOf(request), String(response.status));
       // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
       if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
       return response;
@@ -196,6 +198,7 @@ async function route(request, env, url, ip) {
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
     const headers = new Headers(request.headers);
     headers.set("x-country", countryOf(request));
+    headers.set("x-holm-version", versionOf(request));
     return stub.fetch(new Request(request, { headers }));
   }
   return fail(405, "not here");
@@ -310,7 +313,7 @@ export class Inbox extends DurableObject {
       return new Response(this.kept(since).map((n) => JSON.stringify({ ...n, event: "message", topic }) + "\n").join(""),
                           { headers: { "content-type": "application/x-ndjson" } });
     }
-    return this.follow(topic, since, request.headers.get("x-country") ?? "XX");
+    return this.follow(topic, since, request.headers.get("x-country") ?? "XX", request.headers.get("x-holm-version") ?? "1.x");
   }
 
   async post(topic, text, keep, clientKey, from = "XX") {
@@ -362,7 +365,13 @@ export class Inbox extends DurableObject {
     return this.sql.exec("SELECT id, time, message FROM notes WHERE time >= ? AND expires > ? ORDER BY seq", since, now()).toArray();
   }
 
-  follow(topic, since, country = "XX") {
+  async follow(topic, since, country = "XX", version = "1.x") {
+    // Holms per country: this inbox counts once per UTC day, with no inbox in the count.
+    const day = new Date().toISOString().slice(0, 10);
+    if ((await this.ctx.storage.get("seen-day")) !== day) {
+      await this.ctx.storage.put("seen-day", day);
+      await track(this.env, "seen", "", country, version);
+    }
     const open = this.ctx.getWebSockets();
     if (open.length >= SOCKETS) return fail(429, "too many followers");
     const [client, server] = Object.values(new WebSocketPair());

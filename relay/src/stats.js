@@ -7,7 +7,7 @@
 
 import PAGE from "./admin.html"; // wrangler bundles .html as text
 import { ADMIN_HEADERS, createLimiter, requestIp, sameAdminKey } from "./security.js";
-import { countriesAboveFloor, findSpikes, flowsAboveFloor } from "./insights.js";
+import { countriesAboveFloor, findSpikes, flowsAboveFloor, suspiciousCountries } from "./insights.js";
 import { GEO } from "./geo.js";
 
 const DATASET = "holm_relay";
@@ -90,7 +90,8 @@ async function exactUsage(env) {
 /** The numbers the admin page shows. Places come only above the privacy floor (insights.js); no inbox ever leaves. */
 export async function stats(env) {
   const t = `FROM ${DATASET} WHERE timestamp > NOW() - INTERVAL`;
-  const [connections, active1, active7, active30, today, days, hours, firsts, reasonRows, countryRows, versionRows, flowRows, top, exact] = await Promise.all([
+  const dayStart = Math.floor(Date.now() / 86_400_000) * 86400;
+  const [connections, active1, active7, active30, today, days, hours, firsts, reasonRows, countryRows, versionRows, flowRows, top, exact, seenRows, connTodayRows, denyRows] = await Promise.all([
     // Online now: inboxes with more opened than closed WebSockets this week (a lost close makes it a little high).
     query(env, `SELECT blob2 AS inbox, sumIf(_sample_interval, blob1 = 'open') - sumIf(_sample_interval, blob1 = 'close') AS open ${t} '7' DAY AND blob1 IN ('open', 'close') GROUP BY inbox`),
     query(env, `SELECT count(DISTINCT blob2) AS n ${t} '1' DAY AND blob1 = 'open'`),
@@ -108,6 +109,10 @@ export async function stats(env) {
     // The busiest inbox's count and how many inboxes got notes: only the two numbers leave, never the hash.
     query(env, `SELECT blob2 AS inbox, SUM(_sample_interval) AS n ${t} '1' DAY AND blob1 IN ('note', 'live') AND blob2 != '' GROUP BY inbox ORDER BY n DESC LIMIT 1`),
     exactUsage(env),
+    // Holms per country and version today: each inbox counted once a UTC day, the inbox itself never stored.
+    query(env, `SELECT blob3 AS country, blob4 AS version, SUM(_sample_interval) AS n ${t} '2' DAY AND toUInt32(timestamp) >= ${dayStart} AND blob1 = 'seen' GROUP BY country, version`),
+    query(env, `SELECT blob3 AS country, SUM(_sample_interval) AS n ${t} '2' DAY AND toUInt32(timestamp) >= ${dayStart} AND blob1 = 'client' GROUP BY country`),
+    query(env, `SELECT blob3 AS country, blob4 AS status, SUM(_sample_interval) AS n ${t} '7' DAY AND blob1 = 'deny' GROUP BY country, status`),
   ]);
   const last24h = Object.fromEntries(today.map((r) => [r.kind, n(r.n)]));
   const count = (...kinds) => kinds.reduce((sum, k) => sum + (last24h[k] ?? 0), 0);
@@ -140,7 +145,28 @@ export async function stats(env) {
   }
   const countries = countriesAboveFloor(countryRows.map((r) => ({ country: String(r.country), n: n(r.n) })));
   const flows = flowsAboveFloor(flowRows.map((r) => ({ from: String(r.src), to: String(r.dst), n: n(r.n) })), countries);
-  const versions = versionRows.map((r) => ({ version: String(r.version).slice(0, 12), n: n(r.n) })).sort((a, b) => b.n - a.n);
+  // Per shown country: Holms and connections today, notes sent and refusals over 7 days.
+  const holmsBy = {}, versionsBy = {}, connsBy = {}, denyBy = {};
+  for (const r of seenRows) {
+    holmsBy[r.country] = (holmsBy[r.country] ?? 0) + n(r.n);
+    versionsBy[r.version] = (versionsBy[r.version] ?? 0) + n(r.n);
+  }
+  for (const r of connTodayRows) connsBy[r.country] = n(r.n);
+  for (const r of denyRows) (denyBy[r.country] ??= {})[REASONS[r.status] ?? `Status ${String(r.status).slice(0, 3)}`] = n(r.n);
+  for (const c of countries) {
+    if (c.country === "~") continue;
+    const deny = denyBy[c.country] ?? {};
+    c.holms = holmsBy[c.country] ?? 0;
+    c.connsToday = connsBy[c.country] ?? 0;
+    c.notesOut = flowRows.filter((r) => r.src === c.country).reduce((sum, r) => sum + n(r.n), 0);
+    c.refused = Object.values(deny).reduce((a, b) => a + b, 0);
+    c.topReason = Object.entries(deny).sort((a, b) => b[1] - a[1])[0]?.[0] ?? null;
+  }
+  // Versions by Holms today once those counts exist, else by connections over 7 days.
+  const byHolms = Object.keys(versionsBy).length > 0;
+  const versions = (byHolms ? Object.entries(versionsBy).map(([version, v]) => ({ version, n: v }))
+                            : versionRows.map((r) => ({ version: String(r.version), n: n(r.n) })))
+    .map((v) => ({ version: v.version.slice(0, 12), n: v.n })).sort((a, b) => b.n - a.n);
   const active = { day: n(active1[0]?.n), week: n(active7[0]?.n), month: n(active30[0]?.n) };
   const notes = count("note", "live");
   const inboxesWithNotes = connections.length; // inboxes seen this week: a fair base for the average
@@ -149,7 +175,10 @@ export async function stats(env) {
     refused: count("refused"), requests: workerRequests, reasons,
     topInbox: n(top[0]?.n), inboxes: inboxesWithNotes, notes,
     newToday: newPerDay[13], newBefore: newPerDay.slice(0, 13),
-  });
+  }).concat(suspiciousCountries(countries.filter((c) => c.country !== "~").map((c) => ({
+    country: c.country, name: GEO.centres[c.country]?.[2] ?? c.country, holms: c.holms, conns: c.connsToday,
+    refused: c.refused, requests: c.n + c.refused, topReason: c.topReason,
+  })))).sort((a, b) => b.score - a.score);
 
   return {
     online: connections.filter((r) => n(r.open) > 0).length,
@@ -167,7 +196,7 @@ export async function stats(env) {
     newInboxes: { start: dayNow - 13 * 86400, perDay: newPerDay },
     reasons: Object.entries(reasons).map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n),
     quality: { opensPerInbox: active.day ? +(count("open") / active.day).toFixed(1) : null },
-    countries, flows, versions, spikes,
+    countries, flows, versions, versionsBy: byHolms ? "holms" : "connections", spikes,
   };
 }
 
