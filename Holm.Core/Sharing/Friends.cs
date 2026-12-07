@@ -121,7 +121,8 @@ public sealed class FriendIdentity : IDisposable
     public static string RelayServer { get; internal set; } = "https://relay.holmnotch.ch";
     /// <summary>Positive client marker header sent by Holm to its relay.</summary>
     public const string ClientHeaderName = "X-Holm-Client";
-    public const string ClientHeaderValue = "holm/2";
+    /// <summary>"holm/2.9.1": the relay's admin page counts connections per Holm version (never per inbox).</summary>
+    public static readonly string ClientHeaderValue = "holm/" + (System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version is { Major: > 0 } v ? v.ToString(3) : "2");
     const string CodePrefix = "WNF1.";
     static readonly Regex CodeInText = new(@"WNF1\.[A-Za-z0-9_-]{40,2000}");
 
