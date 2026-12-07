@@ -16,7 +16,7 @@
 <p align="center">
   <a href="https://github.com/ademerci/Holm/releases/latest"><img src="https://img.shields.io/github/v/release/ademerci/Holm?label=Version&amp;color=0969da" alt="Latest stable Holm version"></a>
   <a href="#install"><img src="https://img.shields.io/badge/Platform-Windows_%2B_Linux-256F70" alt="Platforms: Windows and Linux"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-327247" alt="MIT License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-327247" alt="GPL-3.0 License"></a>
 </p>
 
 <p align="center">
@@ -87,4 +87,4 @@ See [AGENTS.md](AGENTS.md) for the architecture, tests, and packaging workflow, 
 
 ## License
 
-Holm is open source under the [MIT License](LICENSE). The AI usage rings and Claude limit reading are ported from [Codenotch](https://github.com/vinzdg/codenotch) by Vinz (MIT License).
+Holm is open source under the [GNU General Public License v3.0](LICENSE): you may use, change and share it, and anyone who passes on a changed version must share its source under the same licence. Holm up to 2.9.0 was released under the MIT License (Copyright (c) 2026 ademerci); those releases stay under it. The AI usage rings and Claude limit reading are ported from [Codenotch](https://github.com/vinzdg/codenotch) by Vinz (MIT License).
