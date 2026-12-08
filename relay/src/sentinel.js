@@ -1,0 +1,525 @@
+// TTC (Track, Trap, Catch): the Sentinel and the checkpoints. The rules are in ttc-rules.js.
+//
+// Checkpoints run in every copy of the Worker, on the way in and out of each request (index.js). They know a client
+// only as a keyed hash (TTC_KEY) of its address and whether it says it is Holm: no address is ever stored.
+// The Sentinel is one Durable Object for the whole relay. It keeps the clients with points, the traps, a graph of what
+// flagged clients touched (inboxes as 12 hex characters of their SHA-256, paths) and the ledger, a hash chain of every
+// event, so a changed or removed row shows. It writes only for flagged clients, within a daily budget, so a flood of
+// scanners can never use up the Free plan's rows and take the relay down for real users.
+// Trapped clients reach every copy of the Worker as a Bloom filter (128 KB); a "maybe" is checked with the Sentinel.
+
+import { DurableObject } from "cloudflare:workers";
+import {
+  BLOOM_BITS, DAY, GENESIS, SIGNALS, TRAP_SCORE,
+  blockText, bloomAdd, bloomHas, clean, decay, escalate, isTag, pointsFor, sha256Hex, signalLabel, uaClass, verifyChain,
+} from "./ttc-rules.js";
+import { requestIp } from "./security.js";
+
+export const SENTINEL_NAME = "ttc";
+const FULL_EVENTS_PER_DAY = 2_000; // events with points, graph and ledger (about 6 rows each)
+const HARD_EVENTS_PER_DAY = 3_000; // beyond that, traps only (2 rows each); beyond both, traps live in memory only
+const MAX_TRAPPED = 50_000;
+const CLIENT_DAYS = 30, LEDGER_DAYS = 90;
+const TRUST_DAYS = 30;
+const FILTER_EVERY = 60_000, EXACT_FOR = 5 * 60_000;
+const SEND_EVERY = 10_000, TRAPPED_REPORT_EVERY = 5 * 60_000, TRUST_EVERY = 10 * 60_000;
+const MAX_EVENTS = 20, MAX_ISOLATE_KEYS = 10_000;
+
+const now = () => Math.floor(Date.now() / 1000);
+const sentinel = (env) => env.SENTINEL?.get(env.SENTINEL.idFromName(SENTINEL_NAME));
+
+// ───────────── Checkpoints (every Worker copy) ─────────────
+
+const keys = new Map(); // secret -> CryptoKey
+async function hmacHex(env, text) {
+  const secret = env.TTC_KEY || env.ADMIN_KEY || "holm-ttc-dev";
+  let key = keys.get(secret);
+  if (!key) {
+    key = await crypto.subtle.importKey("raw", new TextEncoder().encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    keys.clear();
+    keys.set(secret, key);
+  }
+  const mac = await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(mac), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const familyOf = (ua) => (/^Holm-Friends\//.test(ua) ? "holm" : "other");
+const tagOf = async (env, family, ip) => (await hmacHex(env, `client|${family}|${ip}`)).slice(0, 24);
+
+/**
+ * Who is asking, as TTC knows them: tag (stable, 24 hex), day (changes every day, 12 hex: counts clients per day
+ * without following them), and for flagged clients only: country, network (AS number and name), user agent.
+ */
+export async function clientOf(request, env) {
+  const ip = requestIp(request);
+  const ua = request.headers.get("user-agent")?.trim() ?? "";
+  const family = familyOf(ua);
+  const tag = await tagOf(env, family, ip);
+  const day = (await hmacHex(env, `day|${Math.floor(Date.now() / 86_400_000)}|${tag}`)).slice(0, 12);
+  const cf = request.cf ?? {};
+  return {
+    ip, family, tag, day,
+    country: /^[A-Z][A-Z0-9]$/.test(cf.country ?? "") ? cf.country : "XX",
+    asn: Number.isSafeInteger(cf.asn) ? cf.asn : 0,
+    org: clean(cf.asOrganization ?? "", 60),
+    ua: clean(ua, 120),
+    uaClass: uaClass(ua),
+  };
+}
+
+let decoyCache = null;
+/** The decoy inbox robots.txt names: a valid inbox name that no Holm will ever have (it comes from TTC_KEY). */
+export async function decoyInbox(env) {
+  if (decoyCache) return decoyCache;
+  const hex = await hmacHex(env, "decoy inbox");
+  const letters = "abcdefghijklmnopqrstuvwxyz234567";
+  decoyCache = "wnf-" + Array.from({ length: 26 }, (_, i) => letters[parseInt(hex.slice(i * 2, i * 2 + 2), 16) & 31]).join("");
+  return decoyCache;
+}
+
+const iso = { bits: null, epoch: "", version: 0, fetchedAt: 0, loading: null, exact: new Map(), sent: new Map(), pending: new Map() };
+
+function remember(map, key, value) {
+  if (map.size >= MAX_ISOLATE_KEYS && !map.has(key)) map.clear(); // bounded: forgetting only costs one more check
+  map.set(key, value);
+}
+
+function decodeBits(b64) {
+  const s = atob(b64);
+  const bits = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) bits[i] = s.charCodeAt(i);
+  return bits;
+}
+
+/** The trapped clients' filter, refreshed at most once a minute; a Sentinel that doesn't answer keeps the old one. */
+function refresh(env) {
+  if (iso.loading) return iso.loading;
+  const stub = sentinel(env);
+  if (!stub) return Promise.resolve();
+  iso.loading = (async () => {
+    try {
+      const response = await withTimeout(stub.fetch(`https://sentinel/filter?epoch=${iso.epoch}&version=${iso.version}`), 2_000);
+      const body = await response.json();
+      if (body.epoch !== iso.epoch) iso.exact.clear();
+      if (body.full != null) iso.bits = decodeBits(body.full);
+      else if (iso.bits) for (const tag of body.adds ?? []) if (isTag(tag)) bloomAdd(iso.bits, tag);
+      iso.epoch = body.epoch;
+      iso.version = body.version;
+    } catch { /* fail open: the relay keeps working, traps catch up a minute later */ }
+    finally {
+      iso.fetchedAt = Date.now();
+      iso.loading = null;
+    }
+  })();
+  return iso.loading;
+}
+
+function withTimeout(promise, ms) {
+  let timer;
+  return Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("timeout")), ms); })])
+    .finally(() => clearTimeout(timer));
+}
+
+/** Whether this client is trapped. Fails open: when in doubt the request goes through as before. */
+export async function isTrapped(env, ctx, client) {
+  const known = iso.exact.get(client.tag);
+  if (known && Date.now() - known.at < EXACT_FOR) return known.trapped;
+  if (!iso.bits && !iso.fetchedAt) await refresh(env); // a fresh copy of the Worker: wait once (2 s at most)
+  else if (Date.now() - iso.fetchedAt > FILTER_EVERY) ctx?.waitUntil?.(refresh(env));
+  if (!bloomHas(iso.bits, client.tag)) return false;
+  try {
+    const response = await withTimeout(sentinel(env).fetch(`https://sentinel/check?tag=${client.tag}`), 2_000);
+    const { trapped } = await response.json();
+    remember(iso.exact, client.tag, { trapped: !!trapped, at: Date.now() });
+    return !!trapped;
+  } catch { return false; }
+}
+
+function markTrapped(tag) {
+  remember(iso.exact, tag, { trapped: true, at: Date.now() });
+  if (iso.bits) bloomAdd(iso.bits, tag);
+}
+
+/**
+ * Hands a signal to the Sentinel in the background. Soft signals from one client are sent together at most every 10 s
+ * per Worker copy; a hard one goes at once; a trapped client's visits once every 5 minutes.
+ * event: { signal, method, path, status, inbox (12 hex), detail }
+ */
+export function report(env, ctx, client, event) {
+  const stub = sentinel(env);
+  if (!stub || !SIGNALS[event.signal]) return;
+  const hard = SIGNALS[event.signal].hard;
+  const known = iso.exact.get(client.tag);
+  if (hard && known?.trapped && event.signal !== "manual") return; // already in: nothing new to learn
+  const list = iso.pending.get(client.tag) ?? [];
+  if (list.length < MAX_EVENTS) list.push({ ...event, time: now() });
+  remember(iso.pending, client.tag, list);
+  const last = iso.sent.get(client.tag) ?? 0;
+  const every = Number(env.TTC_SEND_EVERY); // seconds; only the tests set it
+  const wait = event.signal === "trapped" ? TRAPPED_REPORT_EVERY : Number.isFinite(every) ? every * 1000 : SEND_EVERY;
+  if (!hard && Date.now() - last < wait) return;
+  iso.pending.delete(client.tag);
+  remember(iso.sent, client.tag, Date.now());
+  const { ip, ...who } = client; // the address never leaves this request
+  const send = stub.fetch("https://sentinel/report", { method: "POST", body: JSON.stringify({ ...who, events: list }) })
+    .then((r) => r.json())
+    .then((body) => { if (body.trapped) markTrapped(client.tag); })
+    .catch(() => { /* counting never breaks a request */ });
+  if (ctx?.waitUntil) ctx.waitUntil(send);
+  if (hard) markTrapped(client.tag); // this copy shuts the door at once, before the Sentinel has answered
+}
+
+/** The admin signed in from here: both of this address's clients are trusted for 30 days and let out of any trap. */
+export async function trust(env, ctx, client) {
+  const stub = sentinel(env);
+  if (!stub) return;
+  if (Date.now() - (iso.sent.get("trust:" + client.tag) ?? 0) < TRUST_EVERY) return;
+  remember(iso.sent, "trust:" + client.tag, Date.now());
+  const sibling = await tagOf(env, client.family === "holm" ? "other" : "holm", client.ip);
+  for (const tag of [client.tag, sibling]) remember(iso.exact, tag, { trapped: false, at: Date.now() });
+  const send = stub.fetch("https://sentinel/trust", { method: "POST", body: JSON.stringify({ tags: [client.tag, sibling] }) }).catch(() => {});
+  if (ctx?.waitUntil) ctx.waitUntil(send);
+}
+
+/** The admin trapped or let out a client: this copy knows at once, the others within a minute (their next filter). */
+export function adminChanged(tag, trapped) {
+  if (trapped) markTrapped(tag);
+  else {
+    remember(iso.exact, tag, { trapped: false, at: Date.now() });
+    iso.fetchedAt = 0; // a release starts a new filter: fetch it with the next request
+  }
+}
+
+/** The Sentinel's answer for the admin page (ttc-admin.js). */
+export const ask = (env, path, init) => sentinel(env).fetch(`https://sentinel${path}`, init);
+
+/** For an Inbox that sees a follower send data: reports it straight to the Sentinel. */
+export async function reportFromInbox(env, tag, inbox) {
+  if (!isTag(tag) || !env.SENTINEL) return;
+  try {
+    await sentinel(env).fetch("https://sentinel/report", {
+      method: "POST", body: JSON.stringify({ tag, family: "holm", events: [{ signal: "chatter", inbox, time: now() }] }),
+    });
+  } catch { /* never breaks an inbox */ }
+}
+
+// ───────────── The Sentinel (one Durable Object) ─────────────
+
+const SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS clients (tag TEXT PRIMARY KEY, family TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL,
+     score REAL NOT NULL DEFAULT 0, scored_at INTEGER NOT NULL, trapped_at INTEGER, trap_reason TEXT, released_at INTEGER,
+     trusted_until INTEGER, country TEXT, asn INTEGER, org TEXT, ua TEXT, ua_class TEXT, events INTEGER NOT NULL DEFAULT 0)`,
+  "CREATE INDEX IF NOT EXISTS clients_trapped ON clients (trapped_at) WHERE trapped_at IS NOT NULL",
+  `CREATE TABLE IF NOT EXISTS hits (tag TEXT NOT NULL, signal TEXT NOT NULL, subject TEXT NOT NULL, day INTEGER NOT NULL,
+     points REAL NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (tag, signal, subject, day))`,
+  `CREATE TABLE IF NOT EXISTS edges (src TEXT NOT NULL, dst TEXT NOT NULL, kind TEXT NOT NULL, n INTEGER NOT NULL,
+     first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY (src, dst, kind))`,
+  `CREATE TABLE IF NOT EXISTS ledger (seq INTEGER PRIMARY KEY, time INTEGER NOT NULL, day INTEGER NOT NULL, tag TEXT NOT NULL,
+     signal TEXT NOT NULL, points REAL NOT NULL, score REAL NOT NULL, verdict TEXT NOT NULL, detail TEXT NOT NULL,
+     prev TEXT NOT NULL, hash TEXT NOT NULL)`,
+  "CREATE INDEX IF NOT EXISTS ledger_day ON ledger (day)",
+  "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+];
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+function toBase64(bytes) {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+export class Sentinel extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.queue = Promise.resolve();
+    ctx.blockConcurrencyWhile(async () => {
+      for (const statement of SCHEMA) this.sql.exec(statement);
+      this.rebuild();
+      const head = this.sql.exec("SELECT seq, hash FROM ledger ORDER BY seq DESC LIMIT 1").toArray()[0];
+      this.head = head ? { seq: head.seq, hash: head.hash } : { seq: 0, hash: this.meta("anchor") ?? GENESIS };
+      this.volatile = new Set(); // trapped while the day's budget was used up: held in memory until a restart
+      this.budgetDay = -1;
+      if ((await ctx.storage.getAlarm()) == null) await ctx.storage.setAlarm(Date.now() + 3_600_000);
+    });
+  }
+
+  meta(key) { return this.sql.exec("SELECT value FROM meta WHERE key = ?", key).toArray()[0]?.value ?? null; }
+  setMeta(key, value) { this.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, String(value)); }
+
+  /** A new filter of every trapped client; copies of the Worker that knew the old one fetch it whole. */
+  rebuild() {
+    this.bits = new Uint8Array(BLOOM_BITS / 8);
+    for (const { tag } of this.sql.exec("SELECT tag FROM clients WHERE trapped_at IS NOT NULL")) bloomAdd(this.bits, tag);
+    for (const tag of this.volatile ?? []) bloomAdd(this.bits, tag);
+    this.epoch = crypto.randomUUID().slice(0, 8);
+    this.version = 0;
+    this.adds = []; // { v, tag }, the newest 5,000
+  }
+
+  added(tag) {
+    bloomAdd(this.bits, tag);
+    this.adds.push({ v: ++this.version, tag });
+    if (this.adds.length > 5_000) this.adds.shift();
+  }
+
+  /** One change at a time: the ledger's chain never forks, whatever arrives at once. */
+  serial(fn) {
+    const run = this.queue.then(fn, fn);
+    this.queue = run.catch(() => {});
+    return run;
+  }
+
+  /** "full", "hard" (traps only) or "none" (memory only) for today's next event. */
+  budget(day) {
+    if (this.budgetDay !== day) {
+      this.budgetDay = day;
+      this.used = this.sql.exec("SELECT COUNT(*) AS n FROM ledger WHERE day = ?", day).one().n;
+    }
+    return this.used < FULL_EVENTS_PER_DAY ? "full" : this.used < FULL_EVENTS_PER_DAY + HARD_EVENTS_PER_DAY ? "hard" : "none";
+  }
+
+  async append(t, tag, signal, points, score, verdict, detail) {
+    const row = { seq: this.head.seq + 1, time: t, tag, signal, points: Math.round(points * 100) / 100, score: Math.round(score * 100) / 100, verdict, detail: clean(detail, 200) };
+    const hash = await sha256Hex(blockText(row, this.head.hash));
+    this.sql.exec("INSERT INTO ledger (seq, time, day, tag, signal, points, score, verdict, detail, prev, hash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                  row.seq, t, Math.floor(t / DAY), tag, signal, row.points, row.score, verdict, row.detail, this.head.hash, hash);
+    this.head = { seq: row.seq, hash };
+    this.used++;
+  }
+
+  async fetch(request) {
+    const url = new URL(request.url);
+    const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
+    switch (url.pathname) {
+      case "/filter": return this.filter(url.searchParams.get("epoch"), Number(url.searchParams.get("version")));
+      case "/check": return json({ trapped: this.trapped(url.searchParams.get("tag")) });
+      case "/report": return json(await this.serial(() => this.report(body)));
+      case "/trust": return json(await this.serial(() => this.trust(body.tags)));
+      case "/release": return json(await this.serial(() => this.release(body.tag, "release")));
+      case "/trap": return json(await this.serial(() => this.trapByHand(body.tag)));
+      case "/data": return json(this.data());
+      case "/ledger": return json(this.ledger(Number(url.searchParams.get("before")) || null, 200));
+      case "/verify": return json(await this.verify());
+      default: return json({ error: "no such route" }, 404);
+    }
+  }
+
+  filter(epoch, version) {
+    if (epoch === this.epoch && Number.isSafeInteger(version)) {
+      if (version === this.version) return json({ epoch, version });
+      if (!this.adds.length || this.adds[0].v <= version + 1) {
+        return json({ epoch, version: this.version, adds: this.adds.filter((a) => a.v > version).map((a) => a.tag) });
+      }
+    }
+    return json({ epoch: this.epoch, version: this.version, full: toBase64(this.bits) });
+  }
+
+  trapped(tag) {
+    if (!isTag(tag)) return false;
+    if (this.volatile.has(tag)) return true;
+    const row = this.sql.exec("SELECT trapped_at, trusted_until FROM clients WHERE tag = ?", tag).toArray()[0];
+    return !!row && row.trapped_at != null && !(row.trusted_until > now());
+  }
+
+  async report(input) {
+    const tag = input.tag;
+    if (!isTag(tag) || !Array.isArray(input.events)) return { trapped: false };
+    const t = now(), day = Math.floor(t / DAY);
+    const row = this.sql.exec("SELECT * FROM clients WHERE tag = ?", tag).toArray()[0];
+    if (row?.trusted_until > t) return { trapped: false, trusted: true };
+    let score = decay(row?.score ?? 0, row?.scored_at ?? t, t);
+    let trapped = row?.trapped_at != null || this.volatile.has(tag);
+    let reason = row?.trap_reason ?? null, trappedAt = row?.trapped_at ?? null, events = row?.events ?? 0;
+    let mode = this.budget(day);
+    let wrote = false, processed = false;
+
+    for (const ev of input.events.slice(0, MAX_EVENTS)) {
+      let signal = ev.signal;
+      const rule = SIGNALS[signal];
+      if (!rule) continue;
+      mode = this.budget(day);
+      const inbox = /^[0-9a-f]{12}$/.test(ev.inbox ?? "") ? ev.inbox : "";
+      const path = inbox ? "" : clean(ev.path ?? "", 80);
+      const subject = inbox || path;
+      let add = 0, quiet = false;
+      if (rule.hard) add = rule.points;
+      else if (mode === "full") {
+        if (signal === "unauth" || signal === "probe") {
+          const others = this.sql.exec("SELECT COUNT(DISTINCT subject) AS n FROM hits WHERE tag = ? AND signal IN ('unauth', 'probe') AND day = ? AND subject != ?", tag, day, subject).one().n;
+          signal = escalate(signal, others);
+        }
+        const today = this.sql.exec("SELECT COALESCE(SUM(points), 0) AS points, COALESCE(MAX(subject = ?), 0) AS seen FROM hits WHERE tag = ? AND signal = ? AND day = ?", subject, tag, signal, day).one();
+        add = pointsFor(signal, { points: today.points, seen: !!today.seen });
+        quiet = signal === "trapped" && !!today.seen; // a trapped client's visits: one ledger row a day, not one each
+        this.sql.exec(`INSERT INTO hits (tag, signal, subject, day, points, n) VALUES (?, ?, ?, ?, ?, 1)
+                       ON CONFLICT (tag, signal, subject, day) DO UPDATE SET points = points + excluded.points, n = n + 1`, tag, signal, subject, day, add);
+      } else continue; // over budget: soft signals aren't kept today
+      processed = true;
+      events++;
+      score += add;
+      let verdict = trapped ? "trapped" : add > 0 ? "flag" : "seen";
+      if (!trapped && (rule.hard || score >= TRAP_SCORE)) {
+        trapped = true;
+        verdict = "trap";
+        reason = rule.hard ? signal : `score:${signal}`;
+        trappedAt = t;
+        if (mode === "none") this.volatile.add(tag);
+        this.added(tag);
+      }
+      if (mode === "full" && subject) {
+        this.sql.exec(`INSERT INTO edges (src, dst, kind, n, first, last) VALUES (?, ?, ?, 1, ?, ?)
+                       ON CONFLICT (src, dst, kind) DO UPDATE SET n = n + 1, last = excluded.last`, tag, (inbox ? "i:" : "p:") + subject, signal, t, t);
+      }
+      if (!quiet && (mode === "full" || (mode === "hard" && (verdict === "trap" || rule.hard)))) {
+        const where = inbox ? `inbox ${inbox}` : path || "-";
+        await this.append(t, tag, signal, add, score, verdict, `${clean(ev.method ?? "", 8)} ${where} ${ev.status ?? ""} ${input.country ?? ""} AS${input.asn ?? 0} ${input.uaClass ?? ""}`.trim());
+        wrote = true;
+      }
+    }
+
+    if (processed && (mode !== "none" || wrote)) {
+      this.sql.exec(`INSERT INTO clients (tag, family, first, last, score, scored_at, trapped_at, trap_reason, country, asn, org, ua, ua_class, events)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                     ON CONFLICT (tag) DO UPDATE SET last = excluded.last, score = excluded.score, scored_at = excluded.scored_at,
+                       trapped_at = excluded.trapped_at, trap_reason = excluded.trap_reason, country = excluded.country, asn = excluded.asn,
+                       org = excluded.org, ua = excluded.ua, ua_class = excluded.ua_class, events = excluded.events`,
+                    tag, input.family === "holm" ? "holm" : "other", row?.first ?? t, t, score, t, trappedAt, reason,
+                    clean(input.country ?? "XX", 2), Number(input.asn) || 0, clean(input.org ?? "", 60), clean(input.ua ?? "", 120), clean(input.uaClass ?? "", 12), events);
+    }
+    return { trapped };
+  }
+
+  async trust(tags) {
+    const t = now();
+    for (const tag of (Array.isArray(tags) ? tags : []).filter(isTag).slice(0, 2)) {
+      const row = this.sql.exec("SELECT trapped_at, trusted_until FROM clients WHERE tag = ?", tag).toArray()[0];
+      if (row?.trapped_at != null || this.volatile.has(tag)) await this.release(tag, "trust");
+      if (row && row.trusted_until > t + (TRUST_DAYS / 2) * DAY) continue; // still trusted for long: no write
+      this.sql.exec(`INSERT INTO clients (tag, first, last, scored_at, trusted_until) VALUES (?, ?, ?, ?, ?)
+                     ON CONFLICT (tag) DO UPDATE SET trusted_until = excluded.trusted_until, last = excluded.last`, tag, t, t, t, t + TRUST_DAYS * DAY);
+    }
+    return { ok: true };
+  }
+
+  async release(tag, why) {
+    if (!isTag(tag)) return { ok: false, error: "not a client" };
+    const t = now();
+    const row = this.sql.exec("SELECT trapped_at, score FROM clients WHERE tag = ?", tag).toArray()[0];
+    const was = row?.trapped_at != null || this.volatile.has(tag);
+    this.volatile.delete(tag);
+    if (row) this.sql.exec("UPDATE clients SET trapped_at = NULL, trap_reason = NULL, score = 0, scored_at = ?, released_at = ? WHERE tag = ?", t, t, tag);
+    this.budget(Math.floor(t / DAY));
+    await this.append(t, tag, why, 0, 0, "release", why === "trust" ? "the admin signed in from this address" : "let out by the admin");
+    if (was) this.rebuild();
+    return { ok: true, released: was };
+  }
+
+  async trapByHand(tag) {
+    if (!isTag(tag)) return { ok: false, error: "not a client" };
+    return { ok: true, ...(await this.report({ tag, family: "other", events: [{ signal: "manual", method: "", path: "by the admin" }] })) };
+  }
+
+  data() {
+    const t = now(), since = t - DAY;
+    const all = this.sql.exec("SELECT * FROM clients ORDER BY last DESC LIMIT 2000").toArray();
+    const view = (c) => ({
+      tag: c.tag, family: c.family, first: c.first, last: c.last, score: Math.round(decay(c.score, c.scored_at, t) * 10) / 10,
+      trappedAt: c.trapped_at, reason: c.trap_reason, trusted: c.trusted_until > t, country: c.country, asn: c.asn, org: c.org,
+      ua: c.ua, uaClass: c.ua_class, events: c.events,
+    });
+    const clients = all.map(view);
+    const trapped = clients.filter((c) => c.trappedAt != null).slice(0, 400);
+    const watch = clients.filter((c) => c.trappedAt == null && !c.trusted && c.score >= 1).sort((a, b) => b.score - a.score).slice(0, 150);
+    const count = (sql, ...args) => this.sql.exec(sql, ...args).one().n;
+
+    // The graph: the most interesting clients, what they touched, and the networks they came from.
+    const picked = [...trapped.slice(0, 90), ...watch.slice(0, 60)];
+    const ids = new Set(picked.map((c) => c.tag));
+    const nodes = picked.map((c) => ({ id: c.tag, type: c.trappedAt != null ? "trapped" : "flagged", label: c.tag.slice(0, 8), country: c.country, score: c.score, reason: c.reason, org: c.org, asn: c.asn }));
+    const links = [];
+    const seen = new Set();
+    for (const c of picked) {
+      if (!c.asn) continue;
+      const id = "n:" + c.asn;
+      if (!seen.has(id)) { seen.add(id); nodes.push({ id, type: "network", label: `AS${c.asn}`, org: c.org }); }
+      links.push({ source: c.tag, target: id, kind: "network", n: 1 });
+    }
+    if (ids.size) {
+      // Filtered here, not with a long IN (...): a Durable Object's query takes 100 parameters at most.
+      let kept = 0;
+      for (const e of this.sql.exec("SELECT src, dst, kind, n FROM edges ORDER BY last DESC LIMIT 5000")) {
+        if (!ids.has(e.src) || kept++ >= 800) continue;
+        if (!seen.has(e.dst)) {
+          seen.add(e.dst);
+          nodes.push({ id: e.dst, type: e.dst.startsWith("i:") ? "inbox" : "path", label: e.dst.slice(2, 30) });
+        }
+        links.push({ source: e.src, target: e.dst, kind: e.kind, n: e.n });
+      }
+    }
+
+    const tally = (key) => Object.entries(trapped.reduce((m, c) => ((m[c[key] || "?"] = (m[c[key] || "?"] ?? 0) + 1), m), {}))
+      .map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n).slice(0, 12);
+    const networks = Object.values(trapped.reduce((m, c) => {
+      const k = c.asn || 0;
+      (m[k] ??= { asn: k, org: c.org, n: 0 }).n++;
+      return m;
+    }, {})).sort((a, b) => b.n - a.n).slice(0, 12);
+
+    return {
+      now: t, trapScore: TRAP_SCORE,
+      budget: { used: (this.budget(Math.floor(t / DAY)), this.used), full: FULL_EVENTS_PER_DAY, hard: HARD_EVENTS_PER_DAY },
+      totals: {
+        trapped: count("SELECT COUNT(*) AS n FROM clients WHERE trapped_at IS NOT NULL") + this.volatile.size,
+        watched: watch.length,
+        trusted: clients.filter((c) => c.trusted).length,
+        events24h: count("SELECT COUNT(*) AS n FROM ledger WHERE time > ?", since),
+        traps24h: count("SELECT COUNT(*) AS n FROM ledger WHERE time > ? AND verdict = 'trap'", since),
+        memoryOnly: this.volatile.size,
+      },
+      signals: this.sql.exec("SELECT signal, COUNT(*) AS n FROM ledger WHERE time > ? GROUP BY signal ORDER BY n DESC", since).toArray()
+        .map((r) => ({ signal: r.signal, label: signalLabel(r.signal), n: r.n })),
+      trapped, watch, countries: tally("country"), networks, reasons: tally("reason"),
+      graph: { nodes, links },
+      ledger: this.ledger(null, 60).rows,
+      chain: { head: this.head, anchor: this.meta("anchor") ?? GENESIS },
+      labels: Object.fromEntries(Object.entries(SIGNALS).map(([k, v]) => [k, v.label])),
+    };
+  }
+
+  ledger(before, limit) {
+    const rows = before
+      ? this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, limit).toArray()
+      : this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger ORDER BY seq DESC LIMIT ?", limit).toArray();
+    return { rows };
+  }
+
+  async verify() {
+    const rows = this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger ORDER BY seq").toArray();
+    const result = await verifyChain(rows, this.meta("anchor") ?? GENESIS);
+    if (result.ok && rows.length && rows.at(-1).hash !== this.head.hash) return { ok: false, checked: rows.length, brokenAt: rows.at(-1).seq };
+    return { ...result, head: this.head.hash };
+  }
+
+  /** Every 6 hours: old points, graph and ledger rows go; the ledger keeps its chain checkable from an anchor. */
+  async alarm() {
+    await this.serial(async () => {
+      const t = now(), day = Math.floor(t / DAY);
+      this.sql.exec("DELETE FROM hits WHERE day < ?", day - 1);
+      this.sql.exec(`DELETE FROM edges WHERE last < ? OR (last < ? AND src NOT IN (SELECT tag FROM clients WHERE trapped_at IS NOT NULL))`, t - LEDGER_DAYS * DAY, t - CLIENT_DAYS * DAY);
+      this.sql.exec("DELETE FROM clients WHERE trapped_at IS NULL AND last < ? AND (trusted_until IS NULL OR trusted_until < ?)", t - CLIENT_DAYS * DAY, t);
+      const cut = this.sql.exec("SELECT seq, hash FROM ledger WHERE time < ? ORDER BY seq DESC LIMIT 1", t - LEDGER_DAYS * DAY).toArray()[0];
+      if (cut) {
+        this.sql.exec("DELETE FROM ledger WHERE seq <= ?", cut.seq);
+        this.setMeta("anchor", cut.hash);
+      }
+      const over = this.sql.exec("SELECT COUNT(*) AS n FROM clients WHERE trapped_at IS NOT NULL").one().n - MAX_TRAPPED;
+      if (over > 0) {
+        this.sql.exec("DELETE FROM clients WHERE tag IN (SELECT tag FROM clients WHERE trapped_at IS NOT NULL ORDER BY last LIMIT ?)", over);
+        this.rebuild();
+      }
+    });
+    await this.ctx.storage.setAlarm(Date.now() + 6 * 3_600_000);
+  }
+}

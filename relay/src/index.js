@@ -9,6 +9,9 @@
 // The notes are sealed by Holm end to end (Friends.cs, FriendInvite.cs); this server only sees ciphertext and the inbox
 // name. It takes nothing but Holm notes, keeps an inbox's last notes for a week (an invite card for 12 hours) and sleeps
 // between notes: a waiting WebSocket costs nothing while its Durable Object hibernates.
+//
+// TTC (Track, Trap, Catch; ttc-rules.js, sentinel.js, ttc-admin.js) stands at the door of every request: it tracks
+// each one, flags what no Holm does, traps clients that go too far without telling them, and shows them on /admin/ttc.
 
 import { DurableObject } from "cloudflare:workers";
 import {
@@ -23,9 +26,15 @@ import {
   INBOX_TTL,
   INVITE_TTL,
   MAX_BODY_BYTES,
+  MAX_NOTE,
 } from "./notes.js";
-import { admin, track } from "./stats.js";
-import { createLimiter, isHolmClient, requestIp, withAdminHeaders } from "./security.js";
+import { admin, inboxHash, track } from "./stats.js";
+import { createLimiter, hasForkMarker, isHolmClient, requestIp, withAdminHeaders } from "./security.js";
+import { clientOf, decoyInbox, isTrapped, report, reportFromInbox, trust } from "./sentinel.js";
+import { ttcAdmin } from "./ttc-admin.js";
+import { isBait, robotsTxt, signalFor } from "./ttc-rules.js";
+
+export { Sentinel } from "./sentinel.js";
 
 const INBOX_KEEP = 300, INVITE_KEEP = 20; // notes kept per inbox: the oldest go first
 const TOPIC_PER_MINUTE = 60; // notes one inbox takes per minute across all senders
@@ -116,26 +125,62 @@ function kindOf(request, url, response, topic) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
-    const adminPath = url.pathname === "/admin" || url.pathname.startsWith("/admin/");
+    const path = url.pathname;
+    const adminPath = path === "/admin" || path.startsWith("/admin/");
     const finish = (response) => (adminPath ? withAdminHeaders(response) : response);
     const ip = requestIp(request);
-    if (!httpLimit.consume(ip)) return finish(fail(429, "too many requests, wait a minute"));
     try {
-      if (adminPath) return finish((await admin(request, env, url.pathname)) ?? fail(404, "no such page"));
-      if (
-        request.method === "GET" &&
-        url.pathname.endsWith("/ws") &&
-        request.headers.get("upgrade")?.toLowerCase() === "websocket" &&
-        !socketLimit.consume(ip)
-      ) {
-        return fail(429, "too many WebSocket connections, wait a minute");
+      // TTC checkpoint on the way in: who is asking (a keyed hash, never the address) and what they ask for.
+      const client = await clientOf(request, env);
+      const probe = {};
+      if (!httpLimit.consume(ip)) {
+        report(env, ctx, client, { signal: "flood", method: request.method, path: "-", status: 429 });
+        return finish(fail(429, "too many requests, wait a minute"));
       }
-      const response = await route(request, env, url, ip);
-      const topic = url.pathname.split("/").filter(Boolean)[0];
+      if (adminPath) {
+        // The admin pages answer everyone the same, trapped or not: the right key always gets in.
+        const ttc = path === "/admin/ttc" || path.startsWith("/admin/ttc/");
+        const response = (await (ttc ? ttcAdmin(request, env, path, probe) : admin(request, env, path, probe))) ?? fail(404, "no such page");
+        if (probe.adminOk) await trust(env, ctx, client);
+        else if (probe.adminTried && response.status === 401) report(env, ctx, client, { signal: "adminkey", method: request.method, path, status: 401 });
+        else if (response.status === 404) report(env, ctx, client, { signal: "stray", method: request.method, path, status: 404 });
+        return finish(response);
+      }
+      if (path === "/robots.txt") return new Response(robotsTxt(await decoyInbox(env)), { headers: { "content-type": "text/plain" } });
+
+      const topic = path.split("/").filter(Boolean)[0];
+      const inbox = topic && isTopic(topic) ? await inboxHash(topic) : "";
+      const event = (signal, status) => ({ signal, method: request.method, status, inbox, path: inbox ? "" : path });
+
+      // Traps: what no Holm ever does traps at once; the request is answered as it would have been before.
+      const hard = topic === (await decoyInbox(env)) ? "decoy" : isBait(path) ? "bait" : hasForkMarker(request) ? "fork" : null;
+      if (hard) {
+        const response = hard === "decoy" ? await shadow(request, url) : await route(request, env, url, ip, probe, client);
+        report(env, ctx, client, event(hard, response.status));
+        await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trap", signal: hard });
+        return response;
+      }
+      if (await isTrapped(env, ctx, client)) {
+        const response = await shadow(request, url);
+        report(env, ctx, client, event("trapped", response.status));
+        await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trapped" });
+        return response;
+      }
+
+      let response;
+      if (request.method === "GET" && path.endsWith("/ws") && request.headers.get("upgrade")?.toLowerCase() === "websocket" && !socketLimit.consume(ip)) {
+        response = fail(429, "too many WebSocket connections, wait a minute");
+      } else {
+        response = await route(request, env, url, ip, probe, client);
+      }
+
+      // TTC checkpoint on the way out: what the answer says about the request.
+      const signal = signalFor({ method: request.method, path, status: response.status, topic: inbox ? topic : "", reason: probe.reason });
+      if (signal) report(env, ctx, client, event(signal, response.status));
       const kind = kindOf(request, url, response, topic);
-      if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "");
+      if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "", "", { client: client.day, verdict: signal ? "flag" : "", signal: signal ?? "" });
       // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
       if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
       return response;
@@ -146,7 +191,42 @@ export default {
   },
 };
 
-async function route(request, env, url, ip) {
+/**
+ * What a trapped client gets: the very answers it got before, but nothing reaches an inbox and nothing comes out of
+ * one. A note is "taken" (200 with a note id), a poll finds nothing, a WebSocket opens and stays quiet. Requests that
+ * were refused before are refused the same way, so there is no difference to notice.
+ */
+async function shadow(request, url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length === 0) return new Response("Holm relay: inboxes for Holm's friend notes.\n");
+  const topic = parts[0];
+  if (!isTopic(topic) || parts.length > 2) return fail(404, "no such inbox");
+  if (!isHolmClient(request)) return fail(403, "Holm clients only");
+  const action = parts[1] ?? "";
+  if ((request.method === "POST" || request.method === "PUT") && action === "") {
+    const text = await readTextCapped(request, MAX_BODY_BYTES);
+    if (text === null) return fail(413, "note too large");
+    if (!isNoteFor(topic, text)) return fail(400, "not a Holm note");
+    return json(200, { id: randomId(), time: now(), event: "message", topic, message: text });
+  }
+  if (request.method === "GET" && action === "json") {
+    if (!["1", "true", "yes"].includes(url.searchParams.get("poll") ?? "")) return fail(400, "only polling: use /ws to follow");
+    if (!isInvite(topic) && !extractReadToken(request).token) return fail(401, "unauthorized");
+    return new Response("", { headers: { "content-type": "application/x-ndjson" } });
+  }
+  if (request.method === "GET" && action === "ws") {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "a WebSocket only");
+    if (!isInvite(topic) && !extractReadToken(request).token) return fail(401, "unauthorized");
+    const [client, server] = Object.values(new WebSocketPair());
+    server.accept();
+    server.send(JSON.stringify({ id: randomId(), time: now(), event: "open", topic }));
+    server.addEventListener("close", (e) => { try { server.close(e.code === 1005 ? 1000 : e.code, "bye"); } catch { /* closed */ } });
+    return new Response(null, { status: 101, webSocket: client });
+  }
+  return fail(405, "not here");
+}
+
+async function route(request, env, url, ip, probe = {}, client = null) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length === 0) return new Response("Holm relay: inboxes for Holm's friend notes.\n");
   const topic = parts[0];
@@ -160,7 +240,11 @@ async function route(request, env, url, ip) {
     if (env.POST_LIMIT && !(await env.POST_LIMIT.limit({ key: ip })).success) return fail(429, "too many notes, wait a minute");
     const text = await readTextCapped(request, MAX_BODY_BYTES);
     if (text === null) return fail(413, "note too large");
-    if (!isNoteFor(topic, text)) return fail(400, "not a Holm note");
+    if (!isNoteFor(topic, text)) {
+      // A note that is only too long is a Holm with a long message (it then sends to ntfy); anything else is forged.
+      probe.reason = text.length > MAX_NOTE && /^(wnf1|hinv1) /.test(text) ? "long" : "forged";
+      return fail(400, "not a Holm note");
+    }
     if (!ipTopicLimit.consume(`${ip}\0${topic}`)) return fail(429, "too many notes from this address to this inbox");
     const claimed = claimTopic(topic, ip);
     if (claimed) return fail(claimed, claimed === 429 ? "too many new inboxes, wait an hour" : "too many active inboxes");
@@ -196,6 +280,7 @@ async function route(request, env, url, ip) {
     const stub = env.INBOX.get(env.INBOX.idFromName(topic));
     const headers = new Headers(request.headers);
     headers.set("x-country", countryOf(request));
+    headers.set("x-ttc-tag", client?.tag ?? "");
     return stub.fetch(new Request(request, { headers }));
   }
   return fail(405, "not here");
@@ -310,7 +395,7 @@ export class Inbox extends DurableObject {
       return new Response(this.kept(since).map((n) => JSON.stringify({ ...n, event: "message", topic }) + "\n").join(""),
                           { headers: { "content-type": "application/x-ndjson" } });
     }
-    return this.follow(topic, since, request.headers.get("x-country") ?? "XX");
+    return this.follow(topic, since, request.headers.get("x-country") ?? "XX", request.headers.get("x-ttc-tag") ?? "");
   }
 
   async post(topic, text, keep, clientKey, from = "XX") {
@@ -362,18 +447,24 @@ export class Inbox extends DurableObject {
     return this.sql.exec("SELECT id, time, message FROM notes WHERE time >= ? AND expires > ? ORDER BY seq", since, now()).toArray();
   }
 
-  follow(topic, since, country = "XX") {
+  follow(topic, since, country = "XX", tag = "") {
     const open = this.ctx.getWebSockets();
     if (open.length >= SOCKETS) return fail(429, "too many followers");
     const [client, server] = Object.values(new WebSocketPair());
     this.ctx.acceptWebSocket(server); // hibernatable: no cost while nothing happens
-    server.serializeAttachment({ topic, country });
+    server.serializeAttachment({ topic, country, tag });
     server.send(JSON.stringify({ id: randomId(), time: now(), event: "open", topic }));
     for (const n of this.kept(since)) server.send(JSON.stringify({ ...n, event: "message", topic }));
     return new Response(null, { status: 101, webSocket: client });
   }
 
-  webSocketMessage() { /* followers only listen; keepalives are protocol pings, answered without waking us */ }
+  /** Followers only listen (keepalives are protocol pings, answered without waking us): data from one is a TTC signal. */
+  async webSocketMessage(ws) {
+    const attachment = ws.deserializeAttachment() ?? {};
+    if (attachment.chatted || !attachment.tag) return;
+    ws.serializeAttachment({ ...attachment, chatted: true }); // once per connection
+    await reportFromInbox(this.env, attachment.tag, await inboxHash(attachment.topic));
+  }
 
   async webSocketClose(ws, code) {
     try { ws.close(code === 1005 ? 1000 : code, "bye"); } catch { /* already closed */ }

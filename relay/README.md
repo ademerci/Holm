@@ -27,12 +27,50 @@ Two secrets, set once in your own terminal (`relay/`), each asks for the value:
 - `npx wrangler secret put CF_API_TOKEN`: an API token (dash.cloudflare.com › My Profile › API Tokens › Create
   Custom Token) with *Account › Account Analytics › Read* for this account, so the Worker can read the counts.
 
+## TTC: Track, Trap, Catch
+
+The relay defends itself without any change to the Holm app (`src/ttc-rules.js`, `src/sentinel.js`, `src/ttc-admin.js`).
+
+- **Track.** Every request passes a checkpoint on its way in and out. Each one is counted in Analytics Engine with a
+  client tag that changes every day, a verdict and a signal. What no genuine Holm ever does is a *signal* with points:
+  a wrong read token on a second inbox, a non-Holm client on an inbox, a malformed note, unknown paths, rate limits,
+  wrong admin keys, data sent on a listen-only WebSocket. Points fade by half every day.
+- **Trap.** Scanner bait (`/.env`, `/wp-login.php`, `/.git/…`, path traversal …), the decoys in `/robots.txt` (two
+  paths and a decoy inbox no Holm will ever have) and fork clients (HolyNotch, bridges) trap a client at once;
+  100 points trap it too. A trapped client gets the same answers as before: a note is "taken" (200), a poll is empty,
+  a WebSocket opens and stays quiet, and requests that were refused before are refused the same way. Nothing it sends
+  arrives anywhere, nothing it reads is real, and it is never told. It stays trapped until the admin lets it out.
+- **Catch.** `https://relay.holmnotch.ch/admin/ttc` (same admin key as `/admin`) shows the trapped and watched
+  clients, their country and network, a graph of what they touched (inboxes as hashes, paths, networks), the signals
+  and the ledger: a hash chain of every event, which the page can check from its anchor to its head. Each client can be
+  trapped or let out by hand.
+
+Safety, so the traps never hit real users and the relay never goes down for them:
+- A client is a keyed hash of its address *and* whether it says it is Holm. A scanner and a real Holm behind the same
+  VPN or mobile address are two clients: the scanner's trap never touches the Holm.
+- Soft signals have daily caps below 100. A Holm older than 2.4 reading its own inbox without a token, or a chat note
+  that is too long, can never add up to a trap.
+- Signing in to `/admin` or `/admin/ttc` trusts that address for 30 days and lets it out of any trap, so testing a
+  trap from your own PC never locks you out.
+- The Sentinel (one Durable Object) writes only for flagged clients, within a daily budget (2,000 full events, then
+  3,000 traps only, then traps in memory only). A flood of scanners can't use up the Free plan's rows.
+- Every check fails open: if the Sentinel doesn't answer, requests go through as before.
+- Trapped clients reach every Worker copy within a minute as a 128 KB Bloom filter; a "maybe" is checked exactly.
+
+What is kept: no address, ever. For flagged clients only: the tag, country, network (AS number and name), user agent,
+points, and the inbox hashes and paths they touched. Watched clients and graph lines go after 30 days, ledger rows after
+90 days (the chain stays checkable from an anchor), traps when let out (at most 50,000 kept).
+
+One more secret, once, in your own terminal (`relay/`): `npx wrangler secret put TTC_KEY` (a long random value). It
+keys the client tags and the decoy inbox. Without it the admin key stands in. Changing it later gives every client a
+new tag, which lets everyone out of their traps.
+
 ## Test locally
 
 ```
 cd relay
 npm install
-npm test              # starts wrangler dev and checks the protocol
+npm test              # starts wrangler dev and checks the protocol and TTC
 npm run dev           # then, in another terminal, Holm's client against it:
 $env:HOLM_RELAY_URL = "http://127.0.0.1:8787"; dotnet test Holm.Tests -c Release --filter "FullyQualifiedName~RelayWorkerTests"
 ```

@@ -27,18 +27,20 @@ export async function inboxHash(topic) {
 
 /**
  * Counts one request. Kinds: note (kept), live (presence, not kept), invite (a card), poll (an invite lookup),
- * open and close (an inbox's WebSocket), refused (anything turned away; a = its status). Two kinds carry no inbox:
+ * open and close (an inbox's WebSocket), refused (anything turned away; a = its status), trapped (TTC: a trapped
+ * client, or the request that trapped it; a = its status). Two kinds carry no inbox:
  * client (a = country, b = Holm version, one per connection) and flow (a = from country, b = to country, per note).
  */
-export async function track(env, kind, topic, a = "", b = "") {
+export async function track(env, kind, topic, a = "", b = "", ttc = {}) {
   if (!env.STATS) return;
   try {
     const inbox = topic && topic.startsWith("wnf-") ? await inboxHash(topic) : "";
-    env.STATS.writeDataPoint({ blobs: [kind, inbox, a, b], indexes: [kind] });
+    // TTC (sentinel.js): blob5 the client's tag for today only, blob6 the verdict, blob7 the signal.
+    env.STATS.writeDataPoint({ blobs: [kind, inbox, a, b, ttc.client ?? "", ttc.verdict ?? "", ttc.signal ?? ""], indexes: [kind] });
   } catch { /* counting never breaks a note */ }
 }
 
-async function query(env, sql) {
+export async function query(env, sql) {
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${env.ACCOUNT_ID}/analytics_engine/sql`, {
     method: "POST",
     headers: { authorization: `Bearer ${env.CF_API_TOKEN}` },
@@ -111,7 +113,7 @@ export async function stats(env) {
   ]);
   const last24h = Object.fromEntries(today.map((r) => [r.kind, n(r.n)]));
   const count = (...kinds) => kinds.reduce((sum, k) => sum + (last24h[k] ?? 0), 0);
-  const workerRequests = count("note", "live", "invite", "poll", "open", "refused");
+  const workerRequests = count("note", "live", "invite", "poll", "open", "refused", "trapped");
   const objectRequests = count("note", "live", "invite", "poll", "open");
   const rowsWritten = 2 * count("note", "invite");
   const perDay = {};
@@ -171,44 +173,60 @@ export async function stats(env) {
   };
 }
 
-/** /admin and /admin/stats, or null for anything else. */
-export async function admin(request, env, path) {
-  if (path === "/admin" || path === "/admin/") {
-    const nonce = randomNonce();
-    const html = PAGE.replace("__NONCE__", nonce).replace("__GEO__", () => JSON.stringify(GEO));
-    return new Response(html, {
-      headers: {
-        ...ADMIN_HEADERS,
-        "content-type": "text/html; charset=utf-8",
-        "content-security-policy":
-          `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
-      },
-    });
-  }
-  if (path !== "/admin/stats") return null;
-  const json = (status, body, extra = {}) => new Response(JSON.stringify(body), {
-    status,
-    headers: {
-      ...ADMIN_HEADERS,
-      "content-type": "application/json",
-      "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
-      ...extra,
-    },
-  });
+export const adminJson = (status, body, extra = {}) => new Response(JSON.stringify(body), {
+  status,
+  headers: {
+    ...ADMIN_HEADERS,
+    "content-type": "application/json",
+    "content-security-policy": "default-src 'none'; frame-ancestors 'none'",
+    ...extra,
+  },
+});
+
+/**
+ * The door to every admin route: rate limits, then the admin key. Null when the key is right, else the answer to
+ * give. probe.adminTried and probe.adminOk tell TTC what happened (a wrong key is a signal, the right one trusts).
+ */
+export async function authorize(request, env, probe = {}) {
   const ip = requestIp(request);
   if (env.ADMIN_LIMIT && !(await env.ADMIN_LIMIT.limit({ key: ip })).success) {
-    return json(429, { error: "too many requests" });
+    return adminJson(429, { error: "too many requests" });
   }
   if (!adminFailures.check(ip)) {
-    return json(429, { error: "too many attempts, wait ten minutes" }, { "retry-after": "600" });
+    return adminJson(429, { error: "too many attempts, wait ten minutes" }, { "retry-after": "600" });
   }
-  if (!env.ADMIN_KEY) return json(503, { error: "admin not configured" });
+  if (!env.ADMIN_KEY) return adminJson(503, { error: "admin not configured" });
   const auth = request.headers.get("authorization") ?? "";
   const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  probe.adminTried = true;
   if (!(await sameAdminKey(key, env.ADMIN_KEY))) {
     adminFailures.hit(ip);
-    return json(401, { error: "wrong key" });
+    return adminJson(401, { error: "wrong key" });
   }
+  probe.adminOk = true;
+  return null;
+}
+
+/** An admin page with its own script nonce. */
+export function adminPage(html) {
+  const nonce = randomNonce();
+  return new Response(html.replace(/__NONCE__/g, nonce), {
+    headers: {
+      ...ADMIN_HEADERS,
+      "content-type": "text/html; charset=utf-8",
+      "content-security-policy":
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+    },
+  });
+}
+
+/** /admin and /admin/stats, or null for anything else. */
+export async function admin(request, env, path, probe = {}) {
+  if (path === "/admin" || path === "/admin/") return adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)));
+  if (path !== "/admin/stats") return null;
+  const denied = await authorize(request, env, probe);
+  if (denied) return denied;
+  const json = adminJson;
   if (!env.CF_API_TOKEN || !env.ACCOUNT_ID) return json(503, { error: "analytics not configured" });
   try { return json(200, await stats(env)); }
   catch (e) {

@@ -267,7 +267,7 @@
       <div class="kinds" id="kinds"></div>
     </div>
 
-    <div class="foot"><span>Online counts open connections, one account on two PCs counts once. Free plan numbers marked exact come from Cloudflare, the rest are estimates from the counts</span><a href="#" id="logout">Log out</a></div>
+    <div class="foot"><span>Online counts open connections, one account on two PCs counts once. Free plan numbers marked exact come from Cloudflare, the rest are estimates from the counts</span><span><a href="/admin/ttc">TTC: trapped clients</a> · <a href="#" id="logout">Log out</a></span></div>
   </section>
 </main>
 <script nonce="__NONCE__">
@@ -278,7 +278,7 @@ const EVERY = 60;
 let key = "", left = EVERY, days = [];
 try { localStorage.removeItem("holm-admin-key"); } catch {} // the key lives only in this tab: every visit asks for it
 
-const KINDS = [["note", "Kept notes"], ["live", "Online checks"], ["open", "Connections"], ["invite", "Invite codes"], ["poll", "Code lookups"], ["refused", "Refused"]];
+const KINDS = [["note", "Kept notes"], ["live", "Online checks"], ["open", "Connections"], ["invite", "Invite codes"], ["poll", "Code lookups"], ["refused", "Refused"], ["trapped", "Trapped (TTC)"]];
 const QUOTA = [["workerRequests", "Worker requests"], ["objectRequests", "Durable Object requests"], ["rowsWritten", "Rows written"], ["storage", "Storage"]];
 const GEO = __GEO__;
 let place = { countries: [], flows: [] };

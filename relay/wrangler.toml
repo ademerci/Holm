@@ -11,10 +11,19 @@ routes = [{ pattern = "relay.holmnotch.ch", custom_domain = true }]
 name = "INBOX"
 class_name = "Inbox"
 
+# TTC (Track, Trap, Catch): one Sentinel for the whole relay keeps flagged clients, traps and the ledger (src/sentinel.js).
+[[durable_objects.bindings]]
+name = "SENTINEL"
+class_name = "Sentinel"
+
 # Free plan: Durable Objects must keep their data in SQLite.
 [[migrations]]
 tag = "v1"
 new_sqlite_classes = ["Inbox"]
+
+[[migrations]]
+tag = "v2"
+new_sqlite_classes = ["Sentinel"]
 
 # 120 notes a minute per address (approximate, per Cloudflare location); each inbox also takes 60 a minute at most.
 [[ratelimits]]
