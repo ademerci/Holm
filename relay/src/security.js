@@ -38,13 +38,19 @@ export const requestIp = (request) => {
 export function isHolmClient(request, env = {}) {
   const ua = request.headers.get("user-agent")?.trim() ?? "";
   if (!HOLM_USER_AGENT.test(ua)) return false;
-  for (const name of ["user-agent", "x-holm-client", "origin", "referer", "sec-websocket-protocol"]) {
-    const value = request.headers.get(name);
-    if (value && FORK_MARKER.test(value)) return false;
-  }
+  if (hasForkMarker(request)) return false;
   const client = request.headers.get("x-holm-client")?.trim() ?? "";
   if (client) return HOLM_CLIENT_HEADER.test(client);
   return env?.REQUIRE_CLIENT_HEADER !== "1";
+}
+
+/** Whether a request names HolyNotch, elifox or a bridge in its client headers (TTC traps it). */
+export function hasForkMarker(request) {
+  for (const name of ["user-agent", "x-holm-client", "origin", "referer", "sec-websocket-protocol"]) {
+    const value = request.headers.get(name);
+    if (value && FORK_MARKER.test(value)) return true;
+  }
+  return false;
 }
 
 /** Constant-time key comparison via fixed-length SHA-256 digests (no length leak). */

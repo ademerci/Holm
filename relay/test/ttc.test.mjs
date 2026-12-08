@@ -1,0 +1,281 @@
+// TTC (Track, Trap, Catch): the rules in Node, then the whole thing against a local wrangler dev, the way a scanner,
+// a prober, a real Holm and the admin meet it. `npm test` in relay/.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { createHmac } from "node:crypto";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import {
+  BLOOM_BITS, GENESIS, SIGNALS, TRAP_SCORE, blockText, bloomAdd, bloomHas, decay, escalate, isBait, pointsFor, robotsTxt,
+  sha256Hex, signalFor, uaClass, verifyChain,
+} from "../src/ttc-rules.js";
+
+// ───────────── Rules ─────────────
+
+test("bait is what scanners try and Holm never asks for", () => {
+  for (const p of ["/.env", "/.git/config", "/wp-login.php", "/wp-admin/", "/phpmyadmin/", "/cgi-bin/luci", "/actuator/health",
+                   "/backup/", "/internal/keys", "/x/../../etc/passwd", "/%2e%2e/etc", "/config.json", "/index.php", "/db.sql", "/.aws/credentials"]) {
+    assert.ok(isBait(p), p);
+  }
+  for (const p of ["/", "/favicon.ico", "/robots.txt", "/.well-known/security.txt", "/admin", "/admin/stats", "/admin/ttc",
+                   "/wnf-abcdefghijklmnopqrstuvwxyz", "/wnf-abcdefghijklmnopqrstuvwxyz/ws", "/holm-inv-abcdefghijklmnopqrst/json"]) {
+    assert.ok(!isBait(p), p);
+  }
+});
+
+test("robots.txt names the decoys", () => {
+  const txt = robotsTxt("wnf-decoy");
+  assert.match(txt, /Disallow: \/wnf-decoy\//);
+  assert.match(txt, /Disallow: \/backup\//);
+  assert.ok(isBait("/backup/") && isBait("/internal/"));
+});
+
+test("statuses become signals, harmless misses don't", () => {
+  const s = (o) => signalFor({ method: "GET", path: "/x", topic: "", ...o });
+  assert.equal(s({ status: 200 }), null);
+  assert.equal(s({ status: 404 }), "stray");
+  assert.equal(s({ status: 404, path: "/favicon.ico" }), null);
+  assert.equal(s({ status: 401, topic: "wnf-a" }), "unauth");
+  assert.equal(s({ status: 403, topic: "wnf-a" }), "foreign");
+  assert.equal(s({ status: 400, topic: "wnf-a", method: "POST" }), "forged");
+  assert.equal(s({ status: 400, topic: "wnf-a", method: "POST", reason: "long" }), "long");
+  assert.equal(s({ status: 400, topic: "wnf-a", method: "GET" }), "method");
+  assert.equal(s({ status: 413, topic: "wnf-a" }), "oversize");
+  assert.equal(s({ status: 429, topic: "wnf-a" }), "flood");
+});
+
+test("points: hard traps at once, caps and distinct subjects keep real Holms out", () => {
+  assert.equal(pointsFor("bait"), TRAP_SCORE);
+  assert.equal(pointsFor("unauth", { seen: true }), 0, "an old Holm reading its own inbox without a token counts once a day");
+  assert.equal(pointsFor("unauth", { points: 8 }), 1, "capped");
+  assert.equal(pointsFor("flood", { points: 40 }), 0);
+  assert.equal(pointsFor("probe"), 30);
+  assert.equal(escalate("unauth", 0), "unauth");
+  assert.equal(escalate("unauth", 1), "probe", "a token tried on a second inbox");
+  for (const [name, rule] of Object.entries(SIGNALS)) if (!rule.hard && rule.cap != null) assert.ok(rule.cap < TRAP_SCORE, `${name} alone never traps`);
+});
+
+test("points fade by half a day", () => {
+  assert.equal(decay(80, 0, 86_400), 40);
+  assert.equal(decay(80, 100, 100), 80);
+});
+
+test("user agents become classes", () => {
+  assert.equal(uaClass("Holm-Friends/1"), "holm");
+  assert.equal(uaClass("curl/8.5.0"), "cli");
+  assert.equal(uaClass("python-requests/2.31"), "python");
+  assert.equal(uaClass("Mozilla/5.0 (Windows NT 10.0) Chrome/120"), "browser");
+  assert.equal(uaClass("HolyNotch/2.5"), "fork");
+  assert.equal(uaClass(""), "none");
+});
+
+test("the Bloom filter never misses a trapped client and rarely names an innocent one", () => {
+  const bits = new Uint8Array(BLOOM_BITS / 8);
+  const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
+  const trapped = Array.from({ length: 20_000 }, hex);
+  for (const t of trapped) bloomAdd(bits, t);
+  assert.ok(trapped.every((t) => bloomHas(bits, t)));
+  let wrong = 0;
+  for (let i = 0; i < 20_000; i++) if (bloomHas(bits, hex())) wrong++;
+  assert.ok(wrong < 20, `${wrong} of 20,000 innocent clients would need one more check`);
+});
+
+test("the ledger's chain shows a changed or missing row", async () => {
+  const rows = [];
+  let prev = GENESIS;
+  for (let seq = 1; seq <= 5; seq++) {
+    const row = { seq, time: 1_700_000_000 + seq, tag: "a".repeat(24), signal: "bait", points: 100, score: 100, verdict: "trap", detail: `GET /.env ${seq}` };
+    const hash = await sha256Hex(blockText(row, prev));
+    rows.push({ ...row, prev, hash });
+    prev = hash;
+  }
+  assert.deepEqual(await verifyChain(rows), { ok: true, checked: 5, brokenAt: null });
+  assert.equal((await verifyChain([...rows.slice(0, 2), ...rows.slice(3)])).brokenAt, 4, "a removed row");
+  const changed = rows.map((r) => ({ ...r }));
+  changed[2].detail = "nothing to see";
+  assert.equal((await verifyChain(changed)).brokenAt, 3, "a changed row");
+  assert.equal((await verifyChain(rows.slice(2), rows[1].hash)).ok, true, "checkable from an anchor after old rows went");
+});
+
+// ───────────── The relay, locally ─────────────
+
+const PORT = 8798;
+const BASE = `http://127.0.0.1:${PORT}`;
+const KEY = "ttc-admin-key";
+const HOLM = { "user-agent": "Holm-Friends/1", "x-holm-client": "holm/2" };
+const letters = "abcdefghijklmnopqrstuvwxyz234567";
+const inbox = () => "wnf-" + Array.from(crypto.getRandomValues(new Uint8Array(26)), (b) => letters[b & 31]).join("");
+const note = (body = "B".repeat(60)) => `wnf1 ${"A".repeat(91)} ${body}`;
+const TOKEN = "t".repeat(43);
+const net = () => `10.${77}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
+/** The tag TTC gives an address and family: as sentinel.js makes it, with the admin key standing in for TTC_KEY. */
+const tagOf = (family, ip) => createHmac("sha256", KEY).update(`client|${family}|${ip}`).digest("hex").slice(0, 24);
+let dev;
+
+const post = (t, text, ip, headers = HOLM) => fetch(`${BASE}/${t}`, { method: "POST", body: text, headers: { ...headers, "cf-connecting-ip": ip } });
+const poll = async (t, ip, token = TOKEN) => (await (await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM, "x-holm-read-token": token, "cf-connecting-ip": ip } })).text())
+  .split("\n").filter(Boolean).map((l) => JSON.parse(l));
+// The admin pages take 10 requests a minute per address: each admin request here comes from an address of its own.
+const data = async (ip = net()) => {
+  const r = await fetch(`${BASE}/admin/ttc/data`, { headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": ip } });
+  assert.equal(r.status, 200);
+  return r.json();
+};
+const settle = () => new Promise((r) => setTimeout(r, 300)); // reports go in the background (waitUntil)
+const isTrapped = (d, tag) => d.trapped.some((c) => c.tag === tag);
+
+before(async () => {
+  const state = mkdtempSync(join(tmpdir(), "holm-ttc-"));
+  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0`,
+              { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
+  await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("wrangler dev didn't start")), 60_000);
+    const look = (d) => { if (/Ready on/.test(String(d))) { clearTimeout(timer); resolve(); } };
+    dev.stdout.on("data", look);
+    dev.stderr.on("data", look);
+  });
+});
+
+after(() => {
+  if (process.platform === "win32") spawn("taskkill", ["/pid", String(dev.pid), "/t", "/f"]);
+  else process.kill(-dev.pid, "SIGTERM");
+});
+
+test("a scanner walks into bait unnoticed, and a real Holm behind the same address is untouched", async () => {
+  const ip = net();
+  const scanner = { "user-agent": "curl/8.5.0" };
+  const bait = await fetch(`${BASE}/.env`, { headers: { ...scanner, "cf-connecting-ip": ip } });
+  assert.equal(bait.status, 404, "the same answer as before: no sign of a trap");
+  assert.equal((await bait.json()).error, "no such inbox");
+  await settle();
+  const d = await data();
+  assert.ok(isTrapped(d, tagOf("other", ip)));
+  assert.equal(d.trapped.find((c) => c.tag === tagOf("other", ip)).reason, "bait");
+
+  const t = inbox();
+  assert.equal((await post(t, note("H".repeat(40)), ip)).status, 200);
+  assert.equal((await poll(t, net())).length, 1, "the Holm user's note arrived");
+  assert.ok(!isTrapped(await data(), tagOf("holm", ip)));
+});
+
+test("a trapped client is answered as before, but nothing it sends arrives and nothing it reads is real", async () => {
+  const ip = net();
+  assert.equal((await fetch(`${BASE}/wp-login.php`, { headers: { ...HOLM, "cf-connecting-ip": ip } })).status, 404);
+  await settle();
+
+  const t = inbox();
+  assert.equal((await post(t, note("K".repeat(40)), net())).status, 200, "someone else's real note");
+  const sent = await post(t, note("X".repeat(40)), ip);
+  assert.equal(sent.status, 200, "looks taken");
+  const body = await sent.json();
+  assert.equal(body.event, "message");
+  assert.match(body.id, /^[A-Za-z0-9]{12}$/);
+  const real = await poll(t, net());
+  assert.deepEqual(real.map((n) => n.message), [note("K".repeat(40))], "the trapped note never arrived");
+  assert.deepEqual(await poll(t, ip), [], "the trapped client reads nothing");
+  assert.equal((await post(t, "hello", ip)).status, 400, "refused the same way as before");
+  assert.equal((await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": ip } })).status, 401, "no token, refused as before");
+
+  // Its WebSocket opens and stays quiet: no kept notes, no new ones.
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${t}/ws?since=0`, { headers: { ...HOLM, "x-holm-read-token": TOKEN, "cf-connecting-ip": ip } });
+  const events = [];
+  ws.addEventListener("message", (e) => events.push(JSON.parse(e.data)));
+  await new Promise((r) => ws.addEventListener("open", r));
+  await post(t, note("L".repeat(40)), net());
+  await new Promise((r) => setTimeout(r, 600));
+  ws.close();
+  assert.deepEqual(events.map((e) => e.event), ["open"]);
+});
+
+test("the decoy inbox from robots.txt traps whoever uses it", async () => {
+  const ip = net();
+  const robots = await (await fetch(`${BASE}/robots.txt`)).text();
+  const decoy = /Disallow: \/(wnf-[a-z2-7]{26})\//.exec(robots)?.[1];
+  assert.ok(decoy, robots);
+  assert.equal((await post(decoy, note(), ip)).status, 200, "the decoy seems to work");
+  await settle();
+  assert.ok(isTrapped(await data(), tagOf("holm", ip)));
+});
+
+test("fork clients are trapped and still refused as before", async () => {
+  const ip = net();
+  const fork = { "user-agent": "Holm-Friends/1", "x-holm-client": "holynotch/1" };
+  assert.equal((await post(inbox(), note(), ip, fork)).status, 403);
+  await settle();
+  const d = await data();
+  assert.equal(d.trapped.find((c) => c.tag === tagOf("holm", ip))?.reason, "fork");
+});
+
+test("trying read tokens on other inboxes adds up to a trap; an old Holm reading its own never does", async () => {
+  const prober = net();
+  for (let i = 0; i < 5; i++) {
+    const r = await fetch(`${BASE}/${inbox()}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": prober } });
+    assert.equal(r.status, 401);
+    await settle();
+  }
+  const d = await data();
+  const caught = d.trapped.find((c) => c.tag === tagOf("holm", prober));
+  assert.equal(caught?.reason, "score:probe");
+
+  const old = net(), own = inbox();
+  for (let i = 0; i < 30; i++) {
+    await fetch(`${BASE}/${own}/json?poll=1&since=all`, { headers: { "user-agent": "Holm-Friends/1", "cf-connecting-ip": old } });
+  }
+  await settle();
+  const after = await data();
+  assert.ok(!isTrapped(after, tagOf("holm", old)));
+  assert.ok((after.watch.find((c) => c.tag === tagOf("holm", old))?.score ?? 0) <= 9);
+});
+
+test("the admin signing in is trusted and let out, even after testing a trap from the same address", async () => {
+  const ip = net();
+  const browser = { "user-agent": "Mozilla/5.0 Chrome/120", "cf-connecting-ip": ip };
+  await fetch(`${BASE}/.git/config`, { headers: browser });
+  await settle();
+  assert.ok(isTrapped(await data(), tagOf("other", ip)));
+  await fetch(`${BASE}/admin/ttc/data`, { headers: { ...browser, authorization: `Bearer ${KEY}` } });
+  await settle();
+  const d = await data();
+  assert.ok(!isTrapped(d, tagOf("other", ip)));
+  assert.ok(d.ledger.some((r) => r.tag === tagOf("other", ip) && r.verdict === "release"));
+  await fetch(`${BASE}/.env`, { headers: browser });
+  await settle();
+  assert.ok(!isTrapped(await data(), tagOf("other", ip)), "trusted for 30 days");
+});
+
+test("the admin can trap and let out by hand, and the ledger's chain holds", async () => {
+  const ip = net(), tag = tagOf("holm", ip), t = inbox();
+  const act = (what) => fetch(`${BASE}/admin/ttc/${what}`, { method: "POST", body: JSON.stringify({ tag }), headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } });
+  assert.equal((await act("trap")).status, 200);
+  assert.ok(isTrapped(await data(), tag));
+  assert.equal((await post(t, note("M".repeat(40)), ip)).status, 200);
+  assert.deepEqual(await poll(t, net()), [], "trapped by hand: nothing arrives");
+  assert.equal((await act("release")).status, 200);
+  assert.ok(!isTrapped(await data(), tag));
+
+  const verify = await (await fetch(`${BASE}/admin/ttc/verify`, { headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } })).json();
+  assert.equal(verify.ok, true, JSON.stringify(verify));
+  assert.ok(verify.checked >= 8);
+  assert.equal((await fetch(`${BASE}/admin/ttc/release`, { method: "POST", body: "{}", headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } })).status, 400);
+});
+
+test("the TTC page is locked down like the relay page, and its data needs the key", async () => {
+  const page = await fetch(`${BASE}/admin/ttc`);
+  assert.equal(page.status, 200);
+  assert.equal(page.headers.get("x-frame-options"), "DENY");
+  const csp = page.headers.get("content-security-policy") ?? "";
+  const nonce = /script-src 'nonce-([A-Za-z0-9_-]+)'/.exec(csp)?.[1];
+  assert.ok(nonce);
+  assert.ok((await page.text()).includes(`<script nonce="${nonce}">`));
+  const ip = net();
+  assert.equal((await fetch(`${BASE}/admin/ttc/data`, { headers: { "cf-connecting-ip": ip } })).status, 401);
+  assert.equal((await fetch(`${BASE}/admin/ttc/data`, { headers: { authorization: "Bearer wrong", "cf-connecting-ip": ip } })).status, 401);
+  assert.equal((await fetch(`${BASE}/admin/ttc/trap`, { headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } })).status, 405);
+  const d = await data();
+  assert.ok(d.graph.nodes.some((n) => n.type === "trapped"));
+  assert.ok(d.graph.links.length > 0);
+  assert.ok(!JSON.stringify(d).includes(ip), "no address in the admin data");
+});

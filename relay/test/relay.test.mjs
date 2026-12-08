@@ -5,6 +5,9 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import http from "node:http";
 import { fileURLToPath } from "node:url";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { isNoteFor, parseSince, readTextCapped, inboxFor, MAX_BODY_BYTES } from "../src/notes.js";
 
 const PORT = 8799;
@@ -26,7 +29,9 @@ const poll = async (t, since = "all", headers = {}) => (await (await fetch(`${BA
   .split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 before(async () => {
-  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --var ADMIN_KEY:test-admin-key`,
+  // A fresh state folder each run: the fixed test tokens would otherwise find notes from the run before.
+  const state = mkdtempSync(join(tmpdir(), "holm-relay-"));
+  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:test-admin-key`,
               { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("wrangler dev didn't start")), 60_000);
