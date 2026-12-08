@@ -37,13 +37,24 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   wrong admin keys, data sent on a listen-only WebSocket. Points fade by half every day.
 - **Trap.** Scanner bait (`/.env`, `/wp-login.php`, `/.git/…`, path traversal …), the decoys in `/robots.txt` (two
   paths and a decoy inbox no Holm will ever have) and fork clients (HolyNotch, bridges) trap a client at once;
-  100 points trap it too. A trapped client gets the same answers as before: a note is "taken" (200), a poll is empty,
-  a WebSocket opens and stays quiet, and requests that were refused before are refused the same way. Nothing it sends
-  arrives anywhere, nothing it reads is real, and it is never told. It stays trapped until the admin lets it out.
+  100 points trap it too. A trapped client gets answers that look like the real relay: a note is "taken" (200), and
+  requests that were refused before are refused the same way. Nothing it sends arrives anywhere, nothing it reads is
+  real, and it is never told. Two things waste its time without giving the trap away:
+  - **Honeypot.** When it reads an inbox (with a token, so it passed the token check), it gets a handful of notes
+    that look exactly like real Holm notes (`wnf1 …`) but are random bytes with no key behind them: they never
+    decrypt to anything, carry no real data and do no harm. The same inbox shows the same notes every time, so it
+    looks like a steady inbox and the attacker spends its time on noise.
+  - **Tarpit.** Every answer to a trapped client waits a few seconds first (`TTC_TARPIT_MS`, 2 to 6 s by default; a
+    WebSocket handshake stays quick, because a slow handshake is the one thing a client notices). Long enough to cut
+    its throughput, short enough to pass for a slow, loaded server, so the script keeps running instead of being
+    rewritten.
+
+  It stays trapped until the admin lets it out.
 - **Catch.** *Holm Watch*, the operations console at `https://relay.holmnotch.ch/admin` (also `/admin/ttc`, same
   admin key), has five views:
   - **Watch**: a live world map (every request comes in as a light from its country to the relay, by verdict: clean,
-    flagged, trap, trapped visit), a live event feed, a threat level and live counts with sparklines.
+    flagged, trap, trapped visit), a live event feed, a threat level and live counts with sparklines. The map zooms
+    (mouse wheel or the `+`/`-` buttons) and pans (drag); a double click resets it.
   - **Packets**: every request as one row while the console is open (time, verdict, method, kind, status, country,
     network, client, app, target), with filter, pause, kinds, top talkers and status codes. At most 40 rows per
     Worker copy every 5 s, never stored. A clean request shows a tag that changes daily and never its inbox.
@@ -67,6 +78,10 @@ More traps:
   is not Holm is trapped on its first flagged step. A real Holm on that network is another client and is not touched.
 - **Siege.** When 4 or more different clients try to read the same inbox on one day without its token, each gets 30
   points for it and the console shows an alert for that inbox.
+- **Fingerprint.** When 3 or more clients of one profile (same network and same client kind) are trapped in a day,
+  that profile is a known script. Its next address is trapped on its first probe (read token tried on a second
+  inbox) or siege step, before it reaches 100 points. A genuine Holm only reads its own inbox, so it never probes or
+  sieges and is never caught this way, even on the same network.
 - More bait paths (GraphQL, Swagger, login pages, API guesses, metrics, dumps); `sitemap.xml`, `ads.txt`,
   `humans.txt` and `security.txt` are harmless and give no points.
 

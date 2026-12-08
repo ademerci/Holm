@@ -129,7 +129,7 @@ const isTrapped = (d, tag) => d.trapped.some((c) => c.tag === tag);
 
 before(async () => {
   const state = mkdtempSync(join(tmpdir(), "holm-ttc-"));
-  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0`,
+  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0 --var TTC_TARPIT_MS:0`,
               { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("wrangler dev didn't start")), 60_000);
@@ -161,7 +161,7 @@ test("a scanner walks into bait unnoticed, and a real Holm behind the same addre
   assert.ok(!isTrapped(await data(), tagOf("holm", ip)));
 });
 
-test("a trapped client is answered as before, but nothing it sends arrives and nothing it reads is real", async () => {
+test("a trapped client is answered as before, but nothing it sends arrives and it reads only honeypot notes", async () => {
   const ip = net();
   assert.equal((await fetch(`${BASE}/wp-login.php`, { headers: { ...HOLM, "cf-connecting-ip": ip } })).status, 404);
   await settle();
@@ -174,12 +174,18 @@ test("a trapped client is answered as before, but nothing it sends arrives and n
   assert.equal(body.event, "message");
   assert.match(body.id, /^[A-Za-z0-9]{12}$/);
   const real = await poll(t, net());
-  assert.deepEqual(real.map((n) => n.message), [note("K".repeat(40))], "the trapped note never arrived");
-  assert.deepEqual(await poll(t, ip), [], "the trapped client reads nothing");
-  assert.equal((await post(t, "hello", ip)).status, 400, "refused the same way as before");
+  assert.deepEqual(real.map((n) => n.message), [note("K".repeat(40))], "the trapped note never arrived for a real reader");
+
+  // Honeypot: the trapped reader (it sends a token) gets fabricated notes that look real but are not the real note.
+  const honey = await poll(t, ip);
+  assert.ok(honey.length >= 1, "the trapped client is fed honeypot notes");
+  assert.ok(honey.every((n) => /^wnf1 [A-Za-z0-9_-]+ [A-Za-z0-9_-]+$/.test(n.message)), "they look like real Holm notes");
+  assert.ok(!honey.some((n) => n.message === note("K".repeat(40))), "no real note leaks into the honeypot");
+  assert.deepEqual((await poll(t, ip)).map((n) => n.message), honey.map((n) => n.message), "the honeypot inbox is steady between polls");
+  assert.equal((await post(t, "hello", ip)).status, 400, "a malformed note is refused the same way as before");
   assert.equal((await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": ip } })).status, 401, "no token, refused as before");
 
-  // Its WebSocket opens and stays quiet: no kept notes, no new ones.
+  // Its WebSocket opens, is fed the same honeypot notes, and never gets the real new note.
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${t}/ws?since=0`, { headers: { ...HOLM, "x-holm-read-token": TOKEN, "cf-connecting-ip": ip } });
   const events = [];
   ws.addEventListener("message", (e) => events.push(JSON.parse(e.data)));
@@ -187,7 +193,9 @@ test("a trapped client is answered as before, but nothing it sends arrives and n
   await post(t, note("L".repeat(40)), net());
   await new Promise((r) => setTimeout(r, 600));
   ws.close();
-  assert.deepEqual(events.map((e) => e.event), ["open"]);
+  assert.equal(events[0].event, "open");
+  assert.ok(events.slice(1).every((e) => e.event === "message" && /^wnf1 /.test(e.message)), "only honeypot messages, oldest first");
+  assert.ok(!events.some((e) => e.message === note("L".repeat(40))), "the real new note never reaches the trapped socket");
 });
 
 test("the decoy inbox from robots.txt traps whoever uses it", async () => {
@@ -218,7 +226,9 @@ test("trying read tokens on other inboxes adds up to a trap; an old Holm reading
   }
   const d = await data();
   const caught = d.trapped.find((c) => c.tag === tagOf("holm", prober));
-  assert.equal(caught?.reason, "score:probe");
+  // Trapped for probing: by points on a fresh network ("score:probe"), or at once if the network is already a known
+  // script ("fingerprint"). On the shared test network earlier tests make it known, so either reason is correct.
+  assert.ok(caught && ["score:probe", "fingerprint"].includes(caught.reason), caught?.reason);
 
   const old = net(), own = inbox();
   for (let i = 0; i < 30; i++) {
@@ -340,4 +350,29 @@ test("a script that wears Holm's name is flagged; a swarm network traps its othe
   const holm = net(), t2 = inbox();
   assert.equal((await post(t2, note("S".repeat(40)), holm)).status, 200);
   assert.equal((await poll(t2, net())).length, 1, "the Holm user's note arrived");
+});
+
+test("a known script is caught on its first probe from a new address; a real Holm on the same network is safe", async () => {
+  // Three Holm-looking clients from the same network, trapped: a known script.
+  const marks = [];
+  for (let i = 0; i < 3; i++) { const ip = net(); marks.push(ip); await fetch(`${BASE}/.env`, { headers: { ...HOLM, "cf-connecting-ip": ip } }); }
+  await settle();
+  let d = await data();
+  assert.ok(marks.every((ip) => isTrapped(d, tagOf("holm", ip))), "the three are trapped");
+
+  // A brand-new address reads a first inbox without a token (unauth), then a second (probe). 3 + 33 points is far
+  // from 100, but the profile is known, so the probe step traps it at once.
+  const fresh = net();
+  await fetch(`${BASE}/${inbox()}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": fresh } });
+  await settle();
+  await fetch(`${BASE}/${inbox()}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": fresh } });
+  await settle();
+  const caught = (await data()).trapped.find((c) => c.tag === tagOf("holm", fresh));
+  assert.ok(caught, "the new address is trapped on its probe");
+  assert.equal(caught.reason, "fingerprint");
+
+  // A genuine Holm reads only its own inbox, so it never probes a second one and is never fingerprinted.
+  const good = net(), own = inbox();
+  for (let i = 0; i < 2; i++) { await fetch(`${BASE}/${own}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": good } }); await settle(); }
+  assert.ok(!isTrapped(await data(), tagOf("holm", good)), "one inbox, no token: unauth only, never fingerprinted");
 });

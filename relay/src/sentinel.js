@@ -10,7 +10,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  BLOOM_BITS, DAY, GENESIS, SIEGE_SIZE, SIGNALS, SWARM_SIZE, TRAP_SCORE,
+  BLOOM_BITS, DAY, FINGERPRINT_SIZE, GENESIS, SIEGE_SIZE, SIGNALS, SWARM_SIZE, TRAP_SCORE,
   blockText, bloomAdd, bloomHas, clean, decay, escalate, isTag, pointsFor, sha256Hex, signalLabel, uaClass, verifyChain,
 } from "./ttc-rules.js";
 import { requestIp } from "./security.js";
@@ -277,6 +277,7 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS ledger_day ON ledger (day)",
   "CREATE INDEX IF NOT EXISTS hits_subject ON hits (subject, day)",
   "CREATE INDEX IF NOT EXISTS clients_asn ON clients (asn) WHERE trapped_at IS NOT NULL",
+  "CREATE INDEX IF NOT EXISTS clients_profile ON clients (asn, ua_class) WHERE trapped_at IS NOT NULL",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
@@ -493,11 +494,17 @@ export class Sentinel extends DurableObject {
       // Swarm: a client that isn't Holm, from a network with several trapped clients today, is trapped on its first
       // flagged step. A real Holm on the same network is another client and is never touched by this.
       const swarm = !trapped && !rule.hard && add > 0 && input.family !== "holm" && this.hot(Number(input.asn) || 0, t);
+      // Fingerprint: a new address that probes a second inbox or joins a siege, from a profile with several trapped
+      // clients already. Only on "probe" and "siege", which a genuine Holm (own inbox only) never produces, so a real
+      // Holm on the same network is safe even when it shares the profile.
+      const fp = !trapped && !rule.hard && (signal === "probe" || signal === "siege") &&
+        this.knownScript(Number(input.asn) || 0, clean(input.uaClass ?? "", 12), t);
+      if (fp) this.tell(`fp:${input.asn}:${input.uaClass}:${day}`, "fingerprint", `Known script from AS${input.asn}`, `A new address matched a script already trapped from this network. It was trapped on its first probe.`);
       if (swarm) this.tell(`swarm:${input.asn}:${day}`, "swarm", `Swarm from AS${input.asn}`, `${clean(input.org ?? "", 60) || "This network"} has ${SWARM_SIZE} or more trapped clients today. Its other clients that aren't Holm are now trapped on their first flagged step.`);
-      if (!trapped && (rule.hard || swarm || score >= TRAP_SCORE)) {
+      if (!trapped && (rule.hard || swarm || fp || score >= TRAP_SCORE)) {
         trapped = true;
         verdict = "trap";
-        reason = rule.hard ? signal : swarm ? "swarm" : `score:${signal}`;
+        reason = rule.hard ? signal : swarm ? "swarm" : fp ? "fingerprint" : `score:${signal}`;
         trappedAt = t;
         if (mode === "none") this.volatile.add(tag);
         this.added(tag);
@@ -535,6 +542,16 @@ export class Sentinel extends DurableObject {
   hot(asn, t) {
     if (!asn) return false;
     return this.sql.exec("SELECT COUNT(*) AS n FROM clients WHERE asn = ? AND trapped_at > ?", asn, t - DAY).one().n >= SWARM_SIZE;
+  }
+
+  /**
+   * Whether a profile (one network, one client kind) already has FINGERPRINT_SIZE or more clients trapped in the
+   * last day: the mark of a script that keeps coming back from new addresses. The script's next address is caught on
+   * its first probe or siege step, before it reaches 100 points.
+   */
+  knownScript(asn, uaClass, t) {
+    if (!asn || !uaClass) return false;
+    return this.sql.exec("SELECT COUNT(*) AS n FROM clients WHERE asn = ? AND ua_class = ? AND trapped_at > ?", asn, uaClass, t - DAY).one().n >= FINGERPRINT_SIZE;
   }
 
   /** An alert for the operators on the live line, once per subject and day. Never stored, never sent to a client. */

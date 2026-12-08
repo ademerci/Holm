@@ -29,8 +29,8 @@
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--sea); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
 body { min-height: 100dvh; background:
-  radial-gradient(1200px 600px at 70% -10%, rgba(76, 154, 255, .08), transparent 60%),
-  radial-gradient(900px 500px at 0% 110%, rgba(167, 121, 242, .06), transparent 60%), var(--sea); background-attachment: fixed; }
+  repeating-linear-gradient(0deg, rgba(173, 198, 230, .015) 0 1px, transparent 1px 64px),
+  repeating-linear-gradient(90deg, rgba(173, 198, 230, .015) 0 1px, transparent 1px 64px), var(--sea); background-attachment: fixed; }
 [hidden] { display: none !important; }
 button, input { font: inherit; color: inherit; }
 button { cursor: pointer; }
@@ -339,7 +339,18 @@ body { background: var(--sea); }
 .sea .head h2, .world h2 { margin: 0 0 10px; padding: 0; border: 0; background: none; }
 .sea .foot { left: 14px; right: 14px; bottom: 10px; font: 11px var(--mono); }
 .sea { padding: 0; }
-.seabox { border-radius: 2px; background: #0B0E12; }
+.seabox { border-radius: 2px; background:
+  repeating-linear-gradient(0deg, rgba(173,198,230,.028) 0 1px, transparent 1px 46px),
+  repeating-linear-gradient(90deg, rgba(173,198,230,.028) 0 1px, transparent 1px 46px), #0B0E12;
+  cursor: grab; touch-action: none; }
+.seabox.grabbing { cursor: grabbing; }
+.seabox .fx { cursor: inherit; }
+.zoom { position: absolute; z-index: 5; right: 12px; bottom: 36px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.zoom .zbtn { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 1px solid var(--hair2);
+  background: rgba(10,14,18,.92); color: var(--text2); font: 600 15px var(--mono); border-radius: 2px; transition: color .15s ease, border-color .15s ease; }
+.zoom .zbtn:last-child { width: auto; min-width: 44px; height: 22px; font: 600 10px var(--mono); letter-spacing: .04em; margin-top: 2px; }
+@media (hover: hover) and (pointer: fine) { .zoom .zbtn:hover:not(:disabled) { color: var(--text); border-color: var(--beam); } }
+.zoom .zbtn:disabled { opacity: .4; }
 .beam { background: conic-gradient(from 0deg, rgba(230, 236, 242, 0) 0deg, rgba(230, 236, 242, 0) 336deg, rgba(230, 236, 242, .045) 354deg, rgba(230, 236, 242, .16) 359.6deg, rgba(230, 236, 242, 0) 360deg); animation-duration: 8s; }
 .feed { padding: 0; }
 .feed h2 { margin: 0 0 10px; padding: 8px 14px; }
@@ -493,6 +504,11 @@ td.num, td .num { font-family: var(--mono); }
           <div class="beam" id="beam" aria-hidden="true"></div>
           <canvas class="fx" id="fx" role="img" aria-label="Live world map: each request comes in as a light from its country to the relay"></canvas>
           <div class="tip" id="seatip"></div>
+          <div class="zoom" aria-hidden="false">
+            <button id="zIn" class="zbtn" title="Zoom in" aria-label="Zoom in">+</button>
+            <button id="zOut" class="zbtn" title="Zoom out" aria-label="Zoom out" disabled>&minus;</button>
+            <button id="zReset" class="zbtn" title="Reset view" aria-label="Reset view"><span id="zoomPct">100%</span></button>
+          </div>
         </div>
         <div class="head">
           <h2>Live traffic <small id="seaNote">from every country to the relay</small></h2>
@@ -847,7 +863,9 @@ function event(ev) {
 
 // ───────────── Watch: map ─────────────
 
-const M = { w: 0, h: 0, cell: 4, ox: 0, oy: 0, dpr: 1, parts: [], rings: [], running: false, relay: [0, 0] };
+const M = { w: 0, h: 0, cell: 4, ox: 0, oy: 0, dpr: 1, parts: [], rings: [], running: false, relay: [0, 0],
+  cb: 4, oxb: 0, oyb: 0, z: 1, tx: 0, ty: 0, drag: null };
+const ZMAX = 7;
 const proj = (lon, lat) => [M.ox + ((lon - GEO.lon0) / GEO.step + 0.5) * M.cell, M.oy + ((GEO.lat0 - lat) / GEO.step + 0.5) * M.cell];
 const centre = (code) => (GEO.centres[code] ? proj(GEO.centres[code][0], GEO.centres[code][1]) : null);
 
@@ -859,15 +877,48 @@ function layoutMap() {
   M.dpr = Math.min(2, devicePixelRatio || 1);
   M.w = w; M.h = h;
   // The grid spans lat 84 to -56: fit its width, crop the empty far south if the box is short.
-  M.cell = Math.min(w / GEO.cols, (h - 40) / GEO.rows);
-  M.ox = (w - M.cell * GEO.cols) / 2;
-  M.oy = Math.max(30, (h - M.cell * GEO.rows) / 2 + 12);
+  M.cb = Math.min(w / GEO.cols, (h - 40) / GEO.rows);
+  M.oxb = (w - M.cb * GEO.cols) / 2;
+  M.oyb = Math.max(30, (h - M.cb * GEO.rows) / 2 + 12);
   for (const id of ["base", "fx"]) { const c = $(id); c.width = Math.round(w * M.dpr); c.height = Math.round(h * M.dpr); }
-  M.relay = centre("CH") || [w / 2, h / 2];
+  applyView();
+}
+
+// Pan range: keep the scaled grid covering the viewport, with a little slack so edges can be inspected.
+function clampView() {
+  M.z = Math.max(1, Math.min(ZMAX, M.z));
+  const gw = M.cb * GEO.cols * M.z, gh = M.cb * GEO.rows * M.z, slack = 40;
+  const minTx = M.w - (M.oxb * M.z + gw) - slack, maxTx = -M.oxb * M.z + slack;
+  const minTy = M.h - (M.oyb * M.z + gh) - slack, maxTy = -M.oyb * M.z + slack;
+  M.tx = M.z <= 1 ? 0 : Math.max(minTx, Math.min(maxTx, M.tx));
+  M.ty = M.z <= 1 ? 0 : Math.max(minTy, Math.min(maxTy, M.ty));
+}
+
+// Fold zoom and pan into the effective cell and offsets, so proj() and every draw path stay unchanged.
+function applyView() {
+  clampView();
+  M.cell = M.cb * M.z;
+  M.ox = M.oxb * M.z + M.tx;
+  M.oy = M.oyb * M.z + M.ty;
+  M.relay = centre("CH") || [M.w / 2, M.h / 2];
   const beam = $("beam");
-  beam.style.left = M.relay[0] + "px"; beam.style.top = M.relay[1] + "px";
+  if (beam) { beam.style.left = M.relay[0] + "px"; beam.style.top = M.relay[1] + "px"; }
+  const z = $("zoomPct"); if (z) z.textContent = Math.round(M.z * 100) + "%";
+  const out = $("zOut"); if (out) out.disabled = M.z <= 1;
+  const inb = $("zIn"); if (inb) inb.disabled = M.z >= ZMAX;
   drawBase();
 }
+
+// Zoom around a screen point (sx, sy): the world under it stays put.
+function zoomAt(sx, sy, factor) {
+  const z2 = Math.max(1, Math.min(ZMAX, M.z * factor));
+  if (z2 === M.z) return;
+  M.tx = sx - (z2 / M.z) * (sx - M.tx);
+  M.ty = sy - (z2 / M.z) * (sy - M.ty);
+  M.z = z2;
+  applyView();
+}
+function resetView() { M.z = 1; M.tx = 0; M.ty = 0; applyView(); }
 
 function drawBase() {
   const c = $("base").getContext("2d");
@@ -966,6 +1017,7 @@ function frame(now) {
 }
 
 $("fx").addEventListener("pointermove", (e) => {
+  if (M.drag) return; // panning: no hover tooltip
   const r = $("seabox").getBoundingClientRect(), x = e.clientX - r.left, y = e.clientY - r.top;
   const col = Math.floor((x - M.ox) / M.cell), row = Math.floor((y - M.oy) / M.cell);
   const ch = GEO.grid[row]?.[col], tip = $("seatip");
@@ -979,7 +1031,33 @@ $("fx").addEventListener("pointermove", (e) => {
   tip.style.left = Math.min(r.width - 190, x + 14) + "px"; tip.style.top = Math.min(r.height - 130, y + 14) + "px";
   tip.classList.add("on");
 });
-$("fx").addEventListener("pointerleave", () => $("seatip").classList.remove("on"));
+$("fx").addEventListener("pointerleave", () => { if (!M.drag) $("seatip").classList.remove("on"); });
+
+// ── Zoom and pan ──
+$("seabox").addEventListener("wheel", (e) => {
+  e.preventDefault();
+  const r = $("seabox").getBoundingClientRect();
+  zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.18 : 1 / 1.18);
+}, { passive: false });
+$("fx").addEventListener("pointerdown", (e) => {
+  if (e.button !== 0) return;
+  M.drag = { x: e.clientX, y: e.clientY, tx: M.tx, ty: M.ty, moved: false };
+  $("fx").setPointerCapture(e.pointerId);
+  $("seatip").classList.remove("on");
+});
+$("fx").addEventListener("pointermove", (e) => {
+  if (!M.drag) return;
+  const dx = e.clientX - M.drag.x, dy = e.clientY - M.drag.y;
+  if (Math.abs(dx) + Math.abs(dy) > 3) { M.drag.moved = true; $("seabox").classList.add("grabbing"); }
+  if (M.z > 1) { M.tx = M.drag.tx + dx; M.ty = M.drag.ty + dy; applyView(); }
+});
+const endDrag = (e) => { if (M.drag) { try { $("fx").releasePointerCapture(e.pointerId); } catch {} M.drag = null; $("seabox").classList.remove("grabbing"); } };
+$("fx").addEventListener("pointerup", endDrag);
+$("fx").addEventListener("pointercancel", endDrag);
+$("fx").addEventListener("dblclick", resetView);
+$("zIn")?.addEventListener("click", () => zoomAt(M.w / 2, M.h / 2, 1.5));
+$("zOut")?.addEventListener("click", () => zoomAt(M.w / 2, M.h / 2, 1 / 1.5));
+$("zReset")?.addEventListener("click", resetView);
 
 // ───────────── Watch: numbers, feed ─────────────
 
@@ -1185,7 +1263,7 @@ function openClient(tag, keep) {
       '<dt>Events</dt><dd class="num">' + fmt(c.events) + "</dd></dl>"
       : '<p class="muted">This client is not in the lists any more. It may have been let out or its points faded.</p>') +
     '<div class="act">' + (trapped ? '<button class="btn ok" id="dAct" data-act="release">Let out</button>' : '<button class="btn danger" id="dAct" data-act="trap">Trap</button>') + "</div>" +
-    '<p class="muted" style="font-size:12px;margin:10px 0 0">' + (trapped ? "It gets real answers again within a few minutes." : "It gets answers that look real from now on, without being told.") + "</p>" +
+    '<p class="muted" style="font-size:12px;margin:10px 0 0">' + (trapped ? "While trapped it is fed decoy notes it can never read and every answer is slowed, so its script keeps working for nothing. Let out, it gets real answers again within a few minutes." : "It gets answers that look real from now on, without being told.") + "</p>" +
     (rows.length || live.length ? '<h3 style="font-size:14px;margin:26px 0 0">What it did</h3><ul class="timeline">' +
       (live.length ? live : rows).map((r) => "<li>" + mk(r.verdict) + "<div>" + esc(label(r.signal) || r.label) + (r.points ? ' <span class="muted">+' + r.points + "</span>" : "") + "<small>" + clock(r.time ?? r.t) + " · " + esc(r.detail ?? r.where ?? "") + "</small></div></li>").join("") + "</ul>" : "");
   $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false"); $("scrim").classList.add("on");
