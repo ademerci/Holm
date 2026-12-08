@@ -40,6 +40,9 @@ export const SIGNALS = Object.freeze({
   adminkey: { points: 12, label: "Wrong admin key" },
   chatter: { points: 20, label: "Sent data on a listen-only socket", cap: 60 },
   trapped: { points: 0, label: "Trapped client came back" },
+  // A reason only, never an incoming signal: a new address that matches a known trapped script (points 0 so a
+  // forged "fingerprint" event does nothing).
+  fingerprint: { points: 0, label: "Known script, new address" },
 });
 
 export const signalLabel = (name) => SIGNALS[name]?.label ?? name;
@@ -65,6 +68,13 @@ export const hasBrowserMarks = (headers) => BROWSER_MARKS.some((name) => headers
 
 /** How many trapped clients in one day make a network "hot", and how many clients on one inbox make a siege. */
 export const SWARM_SIZE = 5, SIEGE_SIZE = 4;
+
+/**
+ * How many trapped clients of one profile (same network and same client kind) make that profile a "known script".
+ * After this many, a new address that probes a second inbox or joins a siege is trapped on its first flagged step.
+ * A genuine Holm only ever reads its own inbox, so it never probes or sieges and is never caught this way.
+ */
+export const FINGERPRINT_SIZE = 3;
 
 /** Whether this path is bait: a scanner's guess, a decoy from robots.txt or a path traversal. */
 export function isBait(path) {

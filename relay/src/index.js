@@ -81,6 +81,35 @@ function bytesToHex(bytes) {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+const B64URL = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Honeypot notes for a trapped client. A trapped client that polls or follows an inbox gets a handful of notes that
+ * look exactly like real Holm notes (`wnf1 <nonce> <ciphertext>`) but are random bytes with no key behind them: they
+ * never decrypt to anything, carry no real data and do no harm. They are the same every time for one inbox and day,
+ * so the inbox looks like a steady inbox with a few messages, and the attacker spends its time on noise.
+ */
+async function honeyNotes(topic, since, t = now()) {
+  const day = Math.floor(t / 86400);
+  const seed = await sha256Bytes(`honey\0${topic}\0${day}`);
+  const count = 2 + (seed[0] % 4); // 2..5 notes
+  const b64 = async (label, min, span) => {
+    const bytes = await sha256Bytes(`honey\0${topic}\0${day}\0${label}`);
+    const len = min + (bytes[0] % span);
+    let s = "";
+    for (let i = 0; i < len; i++) s += B64URL[bytes[(i + 1) % bytes.length] % 64];
+    return s;
+  };
+  const notes = [];
+  for (let i = 0; i < count; i++) {
+    const time = t - (count - i) * (900 + (seed[i + 1] % 1200)); // spread over the last few hours, oldest first
+    const message = `wnf1 ${await b64(`n${i}`, 60, 120)} ${await b64(`c${i}`, 48, 80)}`;
+    if (since == null || time >= since) notes.push({ id: randomId(), time, message });
+  }
+  return notes;
+}
+
 function hexToBytes(hex) {
   const out = new Uint8Array(hex.length / 2);
   for (let i = 0; i < out.length; i++) out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
@@ -158,14 +187,19 @@ export default {
       // Traps: what no Holm ever does traps at once; the request is answered as it would have been before.
       const hard = topic === (await decoyInbox(env)) ? "decoy" : isBait(path) ? "bait" : hasForkMarker(request) ? "fork" : null;
       if (hard) {
-        const response = hard === "decoy" ? await shadow(request, url) : await route(request, env, url, ip, probe, client);
+        const response = hard === "decoy" ? await shadow(request, url, true) : await route(request, env, url, ip, probe, client);
         report(env, ctx, client, event(hard, response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trap", signal: hard });
         tap(env, ctx, client, "trap", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: hard });
         return response;
       }
       if (await isTrapped(env, ctx, client)) {
-        const response = await shadow(request, url);
+        // Tarpit: a trapped client waits a few seconds before every answer. Long enough to cut its throughput, short
+        // enough to pass for a slow, loaded server, so the script keeps running instead of being rewritten. A
+        // WebSocket upgrade is left quick, because a slow handshake is the one thing a client notices at once.
+        const tarpit = /^\d{1,5}$/.test(env.TTC_TARPIT_MS ?? "") ? Number(env.TTC_TARPIT_MS) : 2000 + Math.floor(Math.random() * 4000);
+        if (tarpit > 0 && request.headers.get("upgrade")?.toLowerCase() !== "websocket") await sleep(tarpit);
+        const response = await shadow(request, url, true);
         report(env, ctx, client, event("trapped", response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trapped" });
         tap(env, ctx, client, "trapped", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: "trapped" });
@@ -202,7 +236,7 @@ export default {
  * one. A note is "taken" (200 with a note id), a poll finds nothing, a WebSocket opens and stays quiet. Requests that
  * were refused before are refused the same way, so there is no difference to notice.
  */
-async function shadow(request, url) {
+async function shadow(request, url, honey = false) {
   const parts = url.pathname.split("/").filter(Boolean);
   if (parts.length === 0) return new Response("Holm relay: inboxes for Holm's friend notes.\n");
   const topic = parts[0];
@@ -218,14 +252,19 @@ async function shadow(request, url) {
   if (request.method === "GET" && action === "json") {
     if (!["1", "true", "yes"].includes(url.searchParams.get("poll") ?? "")) return fail(400, "only polling: use /ws to follow");
     if (!isInvite(topic) && !extractReadToken(request).token) return fail(401, "unauthorized");
-    return new Response("", { headers: { "content-type": "application/x-ndjson" } });
+    // Honeypot: a trapped reader that got this far (it sent a token) gets fabricated notes instead of an empty inbox.
+    const notes = honey ? await honeyNotes(topic, parseSince(url.searchParams.get("since"))) : [];
+    const body = notes.map((n) => JSON.stringify({ ...n, event: "message", topic }) + "\n").join("");
+    return new Response(body, { headers: { "content-type": "application/x-ndjson" } });
   }
   if (request.method === "GET" && action === "ws") {
     if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail(426, "a WebSocket only");
     if (!isInvite(topic) && !extractReadToken(request).token) return fail(401, "unauthorized");
+    const notes = honey ? await honeyNotes(topic, parseSince(url.searchParams.get("since"))) : [];
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     server.send(JSON.stringify({ id: randomId(), time: now(), event: "open", topic }));
+    for (const n of notes) server.send(JSON.stringify({ ...n, event: "message", topic }));
     server.addEventListener("close", (e) => { try { server.close(e.code === 1005 ? 1000 : e.code, "bye"); } catch { /* closed */ } });
     return new Response(null, { status: 101, webSocket: client });
   }
