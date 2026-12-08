@@ -32,7 +32,7 @@ import { admin, inboxHash, track } from "./stats.js";
 import { createLimiter, hasForkMarker, isHolmClient, requestIp, withAdminHeaders } from "./security.js";
 import { clientOf, decoyInbox, isTrapped, report, reportFromInbox, tap, trust } from "./sentinel.js";
 import { ttcAdmin } from "./ttc-admin.js";
-import { isBait, robotsTxt, signalFor } from "./ttc-rules.js";
+import { hasBrowserMarks, isBait, robotsTxt, signalFor } from "./ttc-rules.js";
 
 export { Sentinel } from "./sentinel.js";
 
@@ -161,14 +161,14 @@ export default {
         const response = hard === "decoy" ? await shadow(request, url) : await route(request, env, url, ip, probe, client);
         report(env, ctx, client, event(hard, response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trap", signal: hard });
-        tap(env, ctx, client, "trap");
+        tap(env, ctx, client, "trap", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: hard });
         return response;
       }
       if (await isTrapped(env, ctx, client)) {
         const response = await shadow(request, url);
         report(env, ctx, client, event("trapped", response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trapped" });
-        tap(env, ctx, client, "trapped");
+        tap(env, ctx, client, "trapped", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: "trapped" });
         return response;
       }
 
@@ -180,13 +180,15 @@ export default {
       }
 
       // TTC checkpoint on the way out: what the answer says about the request.
-      const signal = signalFor({ method: request.method, path, status: response.status, topic: inbox ? topic : "", reason: probe.reason });
+      // A client that says it is Holm on an inbox but sends what only a browser sends is wearing Holm's name.
+      const signal = signalFor({ method: request.method, path, status: response.status, topic: inbox ? topic : "", reason: probe.reason })
+        ?? (inbox && client.family === "holm" && hasBrowserMarks(request.headers) ? "spoof" : null);
       if (signal) report(env, ctx, client, event(signal, response.status));
       const kind = kindOf(request, url, response, topic);
       if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "", "", { client: client.day, verdict: signal ? "flag" : "", signal: signal ?? "" });
       // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
       if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
-      tap(env, ctx, client, signal ? "flag" : "clean");
+      tap(env, ctx, client, signal ? "flag" : "clean", { m: request.method, k: kind ?? "", s: response.status, p: signal ? (inbox ? `inbox ${inbox}` : path) : "", sig: signal ?? "" });
       return response;
     } catch (e) {
       console.error(`relay request failed (${e?.status ?? "internal"})`);

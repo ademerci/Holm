@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   BLOOM_BITS, GENESIS, SIGNALS, TRAP_SCORE, blockText, bloomAdd, bloomHas, decay, escalate, isBait, pointsFor, robotsTxt,
-  sha256Hex, signalFor, uaClass, verifyChain,
+  hasBrowserMarks, sha256Hex, signalFor, uaClass, verifyChain,
 } from "../src/ttc-rules.js";
 
 // ───────────── Rules ─────────────
@@ -307,4 +307,37 @@ test("the console's live line needs the key, then shows traps and counts as they
   assert.equal(trap.signal, "bait");
   assert.ok(got.some((m) => m.type === "pulse" && Object.values(m.countries).some((c) => c[2] > 0)), "the count shows the trap");
   assert.ok(!JSON.stringify(got).includes(ip), "no address on the live line");
+});
+
+test("more bait, more harmless paths, and browser headers give a false Holm away", () => {
+  for (const p of ["/graphql", "/swagger/index.html", "/api/v1/users", "/v1/models", "/login", "/metrics", "/phpinfo"]) assert.ok(isBait(p), p);
+  for (const p of ["/sitemap.xml", "/ads.txt", "/security.txt", "/humans.txt"]) assert.ok(!isBait(p) && signalFor({ method: "GET", path: p, status: 404, topic: "" }) === null, p);
+  assert.ok(hasBrowserMarks(new Headers({ origin: "https://evil.example" })));
+  assert.ok(hasBrowserMarks(new Headers({ cookie: "a=b" })));
+  assert.ok(!hasBrowserMarks(new Headers({ "user-agent": "Holm-Friends/1", "x-holm-client": "holm/2.9.1", "x-holm-read-token": "t" })));
+  assert.ok(SIGNALS.spoof.cap < TRAP_SCORE && !SIGNALS.spoof.hard, "one spoofed request never traps");
+});
+
+test("a script that wears Holm's name is flagged; a swarm network traps its other non-Holm clients at the first step", async () => {
+  const ip = net(), t = inbox();
+  const r = await fetch(`${BASE}/${t}`, { method: "POST", body: note(), headers: { ...HOLM, origin: "https://evil.example", "cf-connecting-ip": ip } });
+  assert.equal(r.status, 200, "answered as before");
+  await settle();
+  let d = await data();
+  const spoof = [...d.watch, ...d.trapped].find((c) => c.tag === tagOf("holm", ip));
+  assert.ok(spoof && spoof.score >= 35, "spoof gave points");
+
+  // Wrangler dev gives every test client the same network. By now it has 5 or more trapped clients: it is hot.
+  for (let i = 0; i < 5; i++) await fetch(`${BASE}/.env`, { headers: { "user-agent": "curl/8", "cf-connecting-ip": net() } });
+  await settle();
+  const stray = net();
+  await fetch(`${BASE}/just-looking`, { headers: { "user-agent": "curl/8", "cf-connecting-ip": stray } });
+  await settle();
+  d = await data();
+  const caught = d.trapped.find((c) => c.tag === tagOf("other", stray));
+  if (d.trapped.some((c) => c.asn)) assert.equal(caught?.reason, "swarm", "one stray step from a hot network is enough");
+  // A real Holm from the same network still works.
+  const holm = net(), t2 = inbox();
+  assert.equal((await post(t2, note("S".repeat(40)), holm)).status, 200);
+  assert.equal((await poll(t2, net())).length, 1, "the Holm user's note arrived");
 });

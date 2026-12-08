@@ -10,7 +10,7 @@
 
 import { DurableObject } from "cloudflare:workers";
 import {
-  BLOOM_BITS, DAY, GENESIS, SIGNALS, TRAP_SCORE,
+  BLOOM_BITS, DAY, GENESIS, SIEGE_SIZE, SIGNALS, SWARM_SIZE, TRAP_SCORE,
   blockText, bloomAdd, bloomHas, clean, decay, escalate, isTag, pointsFor, sha256Hex, signalLabel, uaClass, verifyChain,
 } from "./ttc-rules.js";
 import { requestIp } from "./security.js";
@@ -28,6 +28,7 @@ const MAX_EVENTS = 20, MAX_ISOLATE_KEYS = 10_000;
 // and verdict every 5 s. Nothing of it is stored; a daily cap keeps the watching inside the Free plan.
 const TAP_EVERY = 5_000, TAPS_PER_DAY = 15_000;
 const VERDICTS = { clean: 0, flag: 1, trap: 2, trapped: 3 };
+const MAX_PACKETS = 40;
 
 const now = () => Math.floor(Date.now() / 1000);
 const sentinel = (env) => env.SENTINEL?.get(env.SENTINEL.idFromName(SENTINEL_NAME));
@@ -83,7 +84,7 @@ export async function decoyInbox(env) {
 
 const iso = {
   bits: null, epoch: "", version: 0, fetchedAt: 0, loading: null, exact: new Map(), sent: new Map(), pending: new Map(),
-  watch: false, tap: { countries: {}, holm: 0, n: 0 }, tapAt: 0, tapLater: false,
+  watch: false, tap: { countries: {}, holm: 0, n: 0, packets: [] }, tapAt: 0, tapLater: false,
 };
 
 function remember(map, key, value) {
@@ -202,7 +203,7 @@ export function adminChanged(tag, trapped) {
  * Counts one finished request for the live view, only while an admin watches (the filter says so). verdict: clean,
  * flag, trap or trapped. A Worker copy sends its counts at most every 5 s.
  */
-export function tap(env, ctx, client, verdict) {
+export function tap(env, ctx, client, verdict, info = {}) {
   if (!iso.watch) return;
   const stub = sentinel(env);
   if (!stub) return;
@@ -210,6 +211,14 @@ export function tap(env, ctx, client, verdict) {
   counts[VERDICTS[verdict] ?? 0]++;
   if (client.family === "holm" && verdict === "clean") iso.tap.holm++;
   iso.tap.n++;
+  // Packet tracking: the newest requests one by one (at most 40 per 5 s and copy; the counts above stay exact).
+  // A clean request shows only its day tag, which changes every day, and never its inbox.
+  if (iso.tap.packets.length < MAX_PACKETS) {
+    iso.tap.packets.push({
+      t: Date.now(), v: verdict, m: info.m ?? "", k: info.k ?? "", s: info.s ?? 0, c: client.country, a: client.asn, u: client.uaClass,
+      g: verdict === "clean" ? client.day.slice(0, 8) : client.tag, p: info.p ?? "", sig: info.sig ?? "",
+    });
+  }
   const wait = TAP_EVERY - (Date.now() - iso.tapAt);
   if (wait > 0) {
     // Counts that come in between are sent once the 5 s are over, even if no request follows.
@@ -225,7 +234,7 @@ export function tap(env, ctx, client, verdict) {
 function flushTap(env, ctx) {
   const stub = sentinel(env);
   const body = iso.tap;
-  iso.tap = { countries: {}, holm: 0, n: 0 };
+  iso.tap = { countries: {}, holm: 0, n: 0, packets: [] };
   iso.tapAt = Date.now();
   const send = stub.fetch("https://sentinel/tap", { method: "POST", body: JSON.stringify(body) })
     .then((r) => r.json())
@@ -266,6 +275,8 @@ const SCHEMA = [
      signal TEXT NOT NULL, points REAL NOT NULL, score REAL NOT NULL, verdict TEXT NOT NULL, detail TEXT NOT NULL,
      prev TEXT NOT NULL, hash TEXT NOT NULL)`,
   "CREATE INDEX IF NOT EXISTS ledger_day ON ledger (day)",
+  "CREATE INDEX IF NOT EXISTS hits_subject ON hits (subject, day)",
+  "CREATE INDEX IF NOT EXISTS clients_asn ON clients (asn) WHERE trapped_at IS NOT NULL",
   "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
 
@@ -289,6 +300,7 @@ export class Sentinel extends DurableObject {
       this.head = head ? { seq: head.seq, hash: head.hash } : { seq: 0, hash: this.meta("anchor") ?? GENESIS };
       this.volatile = new Set(); // trapped while the day's budget was used up: held in memory until a restart
       this.budgetDay = -1;
+      this.told = new Set(); // swarms and sieges already announced on the live line
       this.tapDay = Math.floor(now() / DAY);
       this.taps = Number(this.meta(`taps:${this.tapDay}`) ?? 0);
       if ((await ctx.storage.getAlarm()) == null) await ctx.storage.setAlarm(Date.now() + 3_600_000);
@@ -379,7 +391,11 @@ export class Sentinel extends DurableObject {
       if (!/^[A-Z][A-Z0-9]$/.test(code) || !Array.isArray(counts)) continue;
       countries[code] = counts.slice(0, 4).map((n) => Math.max(0, Math.min(1e6, Number(n) || 0)));
     }
-    this.broadcast({ type: "pulse", now: now(), countries, holm: Math.max(0, Number(input.holm) || 0), n: Math.max(0, Number(input.n) || 0) });
+    const packets = (Array.isArray(input.packets) ? input.packets : []).slice(0, MAX_PACKETS).map((p) => ({
+      t: Number(p.t) || Date.now(), v: VERDICTS[p.v] != null ? p.v : "clean", m: clean(p.m, 8), k: clean(p.k, 10), s: Number(p.s) || 0,
+      c: clean(p.c, 2), a: Number(p.a) || 0, u: clean(p.u, 12), g: clean(p.g, 24), p: clean(p.p, 80), sig: clean(p.sig, 12),
+    }));
+    this.broadcast({ type: "pulse", now: now(), countries, holm: Math.max(0, Number(input.holm) || 0), n: Math.max(0, Number(input.n) || 0), packets });
     return { watch: this.watching() };
   }
 
@@ -455,6 +471,14 @@ export class Sentinel extends DurableObject {
         if (signal === "unauth" || signal === "probe") {
           const others = this.sql.exec("SELECT COUNT(DISTINCT subject) AS n FROM hits WHERE tag = ? AND signal IN ('unauth', 'probe') AND day = ? AND subject != ?", tag, day, subject).one().n;
           signal = escalate(signal, others);
+          // Siege: many different clients trying the same inbox today are one attacker with many addresses.
+          if (inbox) {
+            const crowd = this.sql.exec("SELECT COUNT(DISTINCT tag) AS n FROM hits WHERE subject = ? AND day = ? AND signal IN ('unauth', 'probe', 'siege') AND tag != ?", inbox, day, tag).one().n;
+            if (crowd + 1 >= SIEGE_SIZE) {
+              signal = "siege";
+              this.tell(`siege:${inbox}:${day}`, "siege", `Inbox ${inbox} is under attack`, `${crowd + 1} different clients tried to read it today without its token. Each of them gets points for it.`);
+            }
+          }
         }
         const today = this.sql.exec("SELECT COALESCE(SUM(points), 0) AS points, COALESCE(MAX(subject = ?), 0) AS seen FROM hits WHERE tag = ? AND signal = ? AND day = ?", subject, tag, signal, day).one();
         add = pointsFor(signal, { points: today.points, seen: !!today.seen });
@@ -466,10 +490,14 @@ export class Sentinel extends DurableObject {
       events++;
       score += add;
       let verdict = trapped ? "trapped" : add > 0 ? "flag" : "seen";
-      if (!trapped && (rule.hard || score >= TRAP_SCORE)) {
+      // Swarm: a client that isn't Holm, from a network with several trapped clients today, is trapped on its first
+      // flagged step. A real Holm on the same network is another client and is never touched by this.
+      const swarm = !trapped && !rule.hard && add > 0 && input.family !== "holm" && this.hot(Number(input.asn) || 0, t);
+      if (swarm) this.tell(`swarm:${input.asn}:${day}`, "swarm", `Swarm from AS${input.asn}`, `${clean(input.org ?? "", 60) || "This network"} has ${SWARM_SIZE} or more trapped clients today. Its other clients that aren't Holm are now trapped on their first flagged step.`);
+      if (!trapped && (rule.hard || swarm || score >= TRAP_SCORE)) {
         trapped = true;
         verdict = "trap";
-        reason = rule.hard ? signal : `score:${signal}`;
+        reason = rule.hard ? signal : swarm ? "swarm" : `score:${signal}`;
         trappedAt = t;
         if (mode === "none") this.volatile.add(tag);
         this.added(tag);
@@ -501,6 +529,20 @@ export class Sentinel extends DurableObject {
     }
     if (live.length) this.broadcast({ type: "events", items: live });
     return { trapped };
+  }
+
+  /** Whether a network has SWARM_SIZE or more clients trapped in the last day. */
+  hot(asn, t) {
+    if (!asn) return false;
+    return this.sql.exec("SELECT COUNT(*) AS n FROM clients WHERE asn = ? AND trapped_at > ?", asn, t - DAY).one().n >= SWARM_SIZE;
+  }
+
+  /** An alert for the operators on the live line, once per subject and day. Never stored, never sent to a client. */
+  tell(key, kind, title, text) {
+    if (this.told.has(key)) return;
+    if (this.told.size > 2_000) this.told.clear();
+    this.told.add(key);
+    this.broadcast({ type: "alert", kind, title, text, t: now() });
   }
 
   async trust(tags) {

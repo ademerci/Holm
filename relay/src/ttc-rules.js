@@ -25,6 +25,9 @@ export const SIGNALS = Object.freeze({
   decoy: { points: TRAP_SCORE, hard: true, label: "Decoy from robots.txt" },
   fork: { points: TRAP_SCORE, hard: true, label: "Fork or bridge client" },
   manual: { points: TRAP_SCORE, hard: true, label: "Trapped by the admin" },
+  swarm: { points: TRAP_SCORE, hard: true, label: "Not Holm, from a network with trapped clients" },
+  spoof: { points: 35, label: "Says it is Holm, sends browser headers", cap: 70 },
+  siege: { points: 30, label: "One of many clients trying the same inbox", distinct: true },
   probe: { points: 30, label: "Read token tried on a second inbox", distinct: true },
   unauth: { points: 3, label: "Read without a valid token", distinct: true, cap: 9 },
   foreign: { points: 25, label: "Not a Holm client on an inbox" },
@@ -45,12 +48,23 @@ export const signalLabel = (name) => SIGNALS[name]?.label ?? name;
 const BAIT = [
   /(^|\/)\.(env|git|svn|hg|bzr|aws|ssh|docker|vscode|idea|npmrc|htaccess|htpasswd|ds_store|bash_history|config)(\/|$|\.)/i,
   /\.(php\d?|phtml|asp|aspx|ashx|jsp|jspx|cgi|pl|sh|bak|sql|old|swp|ini|log|yml|yaml|conf|pem|key|tar|tgz|gz|zip|rar|7z)$/i,
+  /^\/(graphql|swagger|api-docs|openapi|v2\/_catalog|v1\/(models|chat|completions)|\.kube|metrics|phpinfo|sftp-config|terraform|dump|database|db\/|s3cfg|env\.js|_next\/|static\/|assets\/|user\/login|users\/sign_in|login|signin|register|api\/(v\d\/)?(users|auth|login|admin|config|keys|token))/i,
   /^\/(wp-|wordpress|xmlrpc|phpmyadmin|pma|myadmin|mysql|dbadmin|adminer|cgi-bin|actuator|server-status|server-info|vendor\/|boaform|hnap1|owa\/|ecp\/|autodiscover|solr|console|manager\/html|druid|telescope|_ignition|_profiler|debug|jenkins|setup|install|shell|cmd|eval|api\/jsonws|remote\/|sdk|geoserver|hudson|webdav|portal|login\.action|struts|cf_scripts|mgmt|backup|internal\/|config\.json|credentials|secrets|id_rsa)/i,
 ];
 const TRAVERSAL = /(\.\.|%2e%2e|%252e|%00|\x00)/i;
 
 /** Paths that a person or a crawler may ask for in good faith: never points. */
-const HARMLESS = /^\/(favicon\.ico|robots\.txt|apple-touch-icon[\w.-]*\.png|\.well-known\/[\w./-]*)$/i;
+const HARMLESS = /^\/(favicon\.ico|robots\.txt|sitemap\.xml|ads\.txt|humans\.txt|security\.txt|apple-touch-icon[\w.-]*\.png|\.well-known\/[\w./-]*)$/i;
+
+/**
+ * Headers only a browser sends. Holm is a desktop app (.NET): it never sends them, so a client that says it is Holm
+ * and sends one is a script or a web page wearing Holm's name.
+ */
+const BROWSER_MARKS = ["origin", "referer", "cookie", "sec-ch-ua", "sec-fetch-site", "sec-fetch-dest"];
+export const hasBrowserMarks = (headers) => BROWSER_MARKS.some((name) => headers.has(name));
+
+/** How many trapped clients in one day make a network "hot", and how many clients on one inbox make a siege. */
+export const SWARM_SIZE = 5, SIEGE_SIZE = 4;
 
 /** Whether this path is bait: a scanner's guess, a decoy from robots.txt or a path traversal. */
 export function isBait(path) {
