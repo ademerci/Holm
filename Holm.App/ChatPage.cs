@@ -851,6 +851,13 @@ internal sealed class ChatPage : HubView
         wave.Margin = new Thickness(4, 0, 0, 0);
         wave.PointerReleased += (_, e) => { e.Handled = true; _social.Wave(friend); };
         actions.Children.Add(wave);
+        if (_social.Call is { } call)
+        {
+            var video = RoundButton(HubTheme.Glyph("", 15), L10n.Format("Video call with {0}", friend.Name), 34, Brushes.Transparent, HubTheme.CardStrong);
+            video.Margin = new Thickness(4, 0, 0, 0);
+            video.PointerReleased += (_, e) => { e.Handled = true; call(friend); };
+            actions.Children.Add(video);
+        }
         if (_social.Stream is { } stream)
         {
             var share = RoundButton(HubTheme.Glyph("\uE7F4", 14), L10n.Format("Share your screen with {0}", friend.Name), 34, Brushes.Transparent, HubTheme.CardStrong);

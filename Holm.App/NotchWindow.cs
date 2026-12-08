@@ -88,6 +88,7 @@ public sealed partial class NotchWindow : Window
         InitMediaKeys(platform);
         InitWeather(platform);
         _sound = platform.Sound;
+        _callMedia = platform.CallMedia;
         InitHotKey(platform);
         InitClickAway(platform);
         InitFullscreen(platform);
@@ -131,6 +132,7 @@ public sealed partial class NotchWindow : Window
         InitAccount();
         InitActivity();
         InitStreaming();
+        InitVideoCalls();
         InitSendLater();
         InitUpdates();
         BuildFocumon();

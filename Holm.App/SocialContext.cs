@@ -36,6 +36,8 @@ internal sealed class SocialContext
     public Action<Friend> Wave { get; init; } = _ => { };
     /// <summary>Invites a friend to watch our screen (null: streaming isn't offered).</summary>
     public Action<Friend>? Stream { get; init; }
+    /// <summary>Starts a video call with a friend (null: calls aren't offered on this system).</summary>
+    public Action<Friend>? Call { get; init; }
     /// <summary>Sends a GIF (its link).</summary>
     public Action<Friend, string> SendGif { get; init; } = (_, _) => { };
     /// <summary>Sends selected files to a friend using Beam.</summary>

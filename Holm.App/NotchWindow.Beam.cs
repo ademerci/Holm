@@ -154,6 +154,8 @@ public sealed partial class NotchWindow
     void StopSharing()
     {
         DiscardStreamOffer();
+        DiscardCallOffer();
+        _liveCall?.HangUp();
         _friends.Stop();
         _nearby?.Dispose();
         _nearby = null;

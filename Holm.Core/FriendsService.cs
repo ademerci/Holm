@@ -32,6 +32,12 @@ internal sealed partial class FriendsService
     public static readonly TimeSpan SendPatience = TimeSpan.FromSeconds(40);
     /// <summary>How long a stream invitation waits for the friend to click Watch.</summary>
     public static readonly TimeSpan StreamPatience = TimeSpan.FromSeconds(60);
+    /// <summary>
+    /// How long a caller waits on the relay for the friend's notch to come (it comes when the call reaches it); a call
+    /// note older than <see cref="CallFreshSeconds"/> no longer rings, since the caller is about to give up.
+    /// </summary>
+    public static readonly TimeSpan CallPatience = TimeSpan.FromSeconds(60);
+    const long CallFreshSeconds = 30;
     /// <summary>An older "are you there?" or answer is history: it came in while Holm wasn't running.</summary>
     const long FreshSeconds = 30;
     /// <summary>A "something waits for you" note is answered this long after it was left.</summary>
@@ -65,6 +71,8 @@ internal sealed partial class FriendsService
     public event Action<Friend>? ProfileReceived;
     /// <summary>A friend wants to stream their screen to us; meet them on the relay with the secret (UI thread).</summary>
     public event Action<Friend, byte[]>? StreamOffered;
+    /// <summary>A friend is calling us (a video call); meet them on the relay with the secret (UI thread).</summary>
+    public event Action<Friend, byte[]>? CallOffered;
     /// <summary>A friend's notch told us what they're doing, or that they stopped (UI thread).</summary>
     public event Action<Friend>? ActivityChanged;
     /// <summary>What we're doing, for the friends who ask; null when there's nothing or we don't share it.</summary>
@@ -870,6 +878,15 @@ internal sealed partial class FriendsService
         return PostLoggedAsync("stream invitation", to, FriendNotes.Seal(me, to, note), ct);
     }
 
+    /// <summary>Leaves a note asking the friend's notch to ring for our video call, meeting on the relay with <paramref name="secret"/>.</summary>
+    /// <exception cref="IOException">The note couldn't be delivered.</exception>
+    public Task InviteToCallAsync(Friend to, byte[] secret, CancellationToken ct)
+    {
+        var me = EnsureMe();
+        var note = new FriendNote(FriendNoteKind.VideoCall, me.Name, DateTimeOffset.UtcNow.ToUnixTimeSeconds(), Secret: secret);
+        return PostLoggedAsync("call", to, FriendNotes.Seal(me, to, note), ct);
+    }
+
     /// <summary>Waves at a friend. False when it's too soon after the last wave (see <see cref="WaveLimit"/>).</summary>
     public bool Wave(Friend to)
     {
@@ -1192,6 +1209,12 @@ internal sealed partial class FriendsService
             case FriendNoteKind.Stream:
                 SawOnline(friend);
                 StreamOffered?.Invoke(friend, note.Secret!);
+                break;
+            case FriendNoteKind.VideoCall when friend == null || liveAge > CallFreshSeconds:
+                break; // strangers can't call us; an old call came while Holm wasn't running, and the caller gave up
+            case FriendNoteKind.VideoCall:
+                SawOnline(friend);
+                CallOffered?.Invoke(friend, note.Secret!);
                 break;
             case FriendNoteKind.Chat when friend == null:
                 Diag.Log("Friends: a chat message from someone who isn't a friend");

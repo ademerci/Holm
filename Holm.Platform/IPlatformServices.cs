@@ -26,6 +26,7 @@ public interface IPlatformServices
     IMediaKeysPlatform MediaKeys { get; }
     ILocationPlatform Location { get; }
     ISoundPlatform Sound { get; }
+    ICallMediaPlatform CallMedia { get; }
 }
 
 /// <summary>For systems without a backend yet: the app runs, with nothing from the system in it.</summary>
@@ -53,5 +54,6 @@ public sealed class NoPlatformServices : IPlatformServices
     public IMediaKeysPlatform MediaKeys { get; } = new NoMediaKeysPlatform();
     public ILocationPlatform Location { get; } = new NoLocationPlatform();
     public ISoundPlatform Sound { get; } = new NoSoundPlatform();
+    public ICallMediaPlatform CallMedia { get; } = new NoCallMediaPlatform();
     public IIdentityPlatform Identity { get; } = new UnixIdentityPlatform(System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "Holm"));
 }

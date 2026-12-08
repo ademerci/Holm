@@ -27,4 +27,5 @@ public sealed class WindowsPlatformServices : IPlatformServices
     public IMediaKeysPlatform MediaKeys { get; } = new WindowsMediaKeysPlatform();
     public ILocationPlatform Location { get; } = new WindowsLocationPlatform();
     public ISoundPlatform Sound { get; } = new WindowsSoundPlatform();
+    public ICallMediaPlatform CallMedia { get; } = new WindowsCallMediaPlatform();
 }

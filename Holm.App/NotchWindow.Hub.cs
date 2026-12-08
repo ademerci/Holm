@@ -117,6 +117,7 @@ public sealed partial class NotchWindow
         Edit = EditChat,
         Wave = WaveAt,
         Stream = StreamTo,
+        Call = _callMedia.IsSupported ? CallFriend : null,
         QuickReactions = () => ChatReaction.Quick(_settings.QuickReactions),
         SetQuickReactions = list => { _settings.QuickReactions = list.ToList(); _settings.Save(); },
         RecentGifs = () => _settings.RecentGifs,

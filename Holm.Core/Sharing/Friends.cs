@@ -356,6 +356,8 @@ public enum FriendNoteKind
     ChatEdit,
     /// <summary>An edit to a previously sent group chat message.</summary>
     GroupChatEdit,
+    /// <summary>"I'm calling you" (a video call): meet me on the relay with this secret. Holm before 2.10 leaves it unopened.</summary>
+    VideoCall,
 }
 
 public static class FriendNotes
@@ -460,6 +462,7 @@ public static class FriendNotes
                 FriendNoteKind.GroupLeave => "group-leave",
                 FriendNoteKind.ChatEdit => "chat-edit",
                 FriendNoteKind.GroupChatEdit => "group-chat-edit",
+                FriendNoteKind.VideoCall => "video-call",
                 _ => throw new ArgumentOutOfRangeException(nameof(note)),
             },
             F = note.From,
@@ -604,6 +607,8 @@ public static class FriendNotes
                 "profile" => new FriendNote(FriendNoteKind.Profile, from, dto.T, Profile: ProfileOf(from, dto)),
                 "stream" when dto.S != null && Convert.FromBase64String(dto.S) is { Length: ShareCode.SecretLength } streamSecret
                     => new FriendNote(FriendNoteKind.Stream, from, dto.T, Secret: streamSecret),
+                "video-call" when dto.S != null && Convert.FromBase64String(dto.S) is { Length: ShareCode.SecretLength } callSecret
+                    => new FriendNote(FriendNoteKind.VideoCall, from, dto.T, Secret: callSecret),
                 "chat" when ChatText.Clean(ChatText.FromNote(dto.M)) is { } message && Guid.TryParseExact(dto.I, "N", out _)
                     => new FriendNote(FriendNoteKind.Chat, from, dto.T, Code: dto.C is { Length: <= 200 } ? dto.C : null, Text: message, MessageId: dto.I,
                                       Gif: dto.G == true ? ChatGif.Clean(message) : null),
