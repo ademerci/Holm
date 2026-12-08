@@ -1,4 +1,5 @@
 # Tests the relay (relay/) against a local wrangler dev: notes, limits, read tokens, TTC and the admin pages.
+# Run by hand on main with "deploy" on, it then publishes the relay to Cloudflare and tells the dev Discord.
 name: Relay
 
 on:
@@ -8,13 +9,23 @@ on:
   pull_request:
     paths: ["relay/**", ".github/workflows/relay.yml"]
   workflow_dispatch:
+    inputs:
+      deploy:
+        description: 'Publish the tested relay to Cloudflare (main only)'
+        type: boolean
+        default: false
+      note:
+        description: 'Text to add to the Discord message (optional)'
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
+# A run started by hand has its own group: a later push must not cancel a deploy.
 concurrency:
-  group: relay-${{ github.ref }}
-  cancel-in-progress: true
+  group: relay-${{ github.event_name == 'workflow_dispatch' && 'manual' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 jobs:
   test:
@@ -30,3 +41,52 @@ jobs:
           node-version: '24'
       - run: npm ci
       - run: npm test
+
+  # Never on a push: someone decides to publish. Needs the secret CLOUDFLARE_API_TOKEN (Workers Scripts: Edit,
+  # for the account in wrangler.toml); DISCORD_DEV_WEBHOOK is optional.
+  deploy:
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy && github.ref == 'refs/heads/main'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: relay-deploy
+      cancel-in-progress: false
+    defaults:
+      run:
+        working-directory: relay
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - name: Publish to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "::error::The repository secret CLOUDFLARE_API_TOKEN is not set (see relay/README.md, Deploy)."
+            exit 1
+          fi
+          CLOUDFLARE_ACCOUNT_ID="$(sed -n 's/^ACCOUNT_ID = "\(.*\)"$/\1/p' wrangler.toml)" npx wrangler deploy
+      - name: Check that the relay answers
+        run: curl -fsS --retry 5 --retry-delay 5 --retry-all-errors https://relay.holmnotch.ch/ | grep -q "Holm relay"
+      - name: Tell the dev Discord
+        if: always()
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_DEV_WEBHOOK }}
+          NOTE: ${{ inputs.note }}
+          RESULT: ${{ job.status }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$DISCORD_WEBHOOK" ]; then
+            echo "No DISCORD_DEV_WEBHOOK secret: no message sent."
+            exit 0
+          fi
+          if [ "$RESULT" = "success" ]; then head="Holm relay deployed"; else head="Holm relay deploy FAILED"; fi
+          text="**$head** from main (${GITHUB_SHA::7}) by $GITHUB_ACTOR: $(git log -1 --format=%s)"
+          if [ -n "$NOTE" ]; then text="$text"$'\n'"$NOTE"; fi
+          text="$text"$'\n'"<$RUN_URL>"
+          jq -n --arg content "${text::1900}" '{content: $content, allowed_mentions: {parse: []}}' |
+            curl -fsS -H "content-type: application/json" -d @- "$DISCORD_WEBHOOK"
