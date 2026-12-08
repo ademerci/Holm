@@ -112,6 +112,25 @@ $env:HOLM_RELAY_URL = "http://127.0.0.1:8787"; dotnet test Holm.Tests -c Release
 
 Without step 2 nothing changes for users: Holm can't reach the relay and keeps using ntfy as before.
 
+## Deploy (each time `relay/` changed on `main`)
+
+A merge does not publish the relay: someone decides. Two ways, the same result:
+
+- **From GitHub:** *Actions › Relay › Run workflow* on `main` with *deploy* on. It runs the tests, then
+  `wrangler deploy`, checks that `https://relay.holmnotch.ch/` answers and posts the result in the dev Discord.
+  The optional *note* is added to that message.
+- **From your terminal:** `cd relay`, `npm ci`, `npx wrangler deploy` (after `npx wrangler login`).
+
+The GitHub way needs two repository secrets (*Settings › Secrets and variables › Actions*), set once:
+
+| Secret | What |
+| --- | --- |
+| `CLOUDFLARE_API_TOKEN` | dash.cloudflare.com › My Profile › API Tokens › Create Token › template *Edit Cloudflare Workers*, limited to the account and the zone `holmnotch.ch`. Without it the deploy job stops with an error. |
+| `DISCORD_DEV_WEBHOOK` | Optional. Discord › the dev channel › Edit channel › Integrations › Webhooks › New webhook › Copy URL. Without it the deploy works and no message is sent. |
+
+The Worker's own secrets (`ADMIN_KEY`, `CF_API_TOKEN`, `TTC_KEY`) stay on Cloudflare; a deploy does not change them.
+A bad deploy is taken back with `npx wrangler rollback` (or *Deployments › Rollback* in the dashboard).
+
 ## Free plan budget (per day, reset 00:00 UTC)
 
 | Limit | Free | One note costs |
