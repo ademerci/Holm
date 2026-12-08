@@ -11,7 +11,11 @@ const topo = JSON.parse(readFileSync(require.resolve("world-atlas/countries-110m
 countries.registerLocale(JSON.parse(readFileSync(require.resolve("i18n-iso-countries/langs/en.json"), "utf8")));
 const shapes = feature(topo, topo.objects.countries).features;
 
-const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []);
+// A ring that crosses the antimeridian (Russia's Chukotka and Wrangel Island) jumps from 180° to -180°: counted as
+// is, that edge spans the globe and turns a whole row of the map Russian. Such a ring is moved to 0°..360° instead.
+const crosses = (ring) => ring.some((p, i) => i && Math.abs(p[0] - ring[i - 1][0]) > 180);
+const unwrap = (poly) => (poly.some(crosses) ? poly.map((ring) => ring.map(([x, y]) => [x < 0 ? x + 360 : x, y])) : poly);
+const polygonsOf = (g) => (g.type === "Polygon" ? [g.coordinates] : g.type === "MultiPolygon" ? g.coordinates : []).map(unwrap);
 
 function inRing(lon, lat, ring) {
   let inside = false;
@@ -21,7 +25,7 @@ function inRing(lon, lat, ring) {
   }
   return inside;
 }
-const inPolygon = (lon, lat, poly) => inRing(lon, lat, poly[0]) && !poly.slice(1).some((hole) => inRing(lon, lat, hole));
+const inPolygon = (lon, lat, poly) => [lon, lon + 360].some((x) => inRing(x, lat, poly[0]) && !poly.slice(1).some((hole) => inRing(x, lat, hole)));
 
 // Land dots: a 2° grid from 84°N to 56°S (Antarctica left out). Each row is a string, one character per dot:
 // a space for sea, else String.fromCharCode(48 + i) for the i-th country in "codes", so the page can colour countries.
@@ -58,7 +62,7 @@ for (const s of shapes) {
   const code = countries.numericToAlpha2(s.id);
   if (!code) continue;
   const best = polygonsOf(s.geometry).map((p) => ringCentroid(p[0])).sort((a, b) => b.area - a.area)[0];
-  if (best) centres[code] = [+best.lon.toFixed(1), +best.lat.toFixed(1), countries.getName(code, "en", { select: "alias" }) ?? code];
+  if (best) centres[code] = [+(best.lon > 180 ? best.lon - 360 : best.lon).toFixed(1), +best.lat.toFixed(1), countries.getName(code, "en", { select: "alias" }) ?? code];
 }
 // Small countries Natural Earth 1:110m leaves out but that people live in.
 Object.assign(centres, {

@@ -279,3 +279,32 @@ test("the TTC page is locked down like the relay page, and its data needs the ke
   assert.ok(d.graph.links.length > 0);
   assert.ok(!JSON.stringify(d).includes(ip), "no address in the admin data");
 });
+
+test("the console's live line needs the key, then shows traps and counts as they happen", async () => {
+  const b64 = (s) => Buffer.from(s).toString("base64url");
+  const open = (key) => new WebSocket(`ws://127.0.0.1:${PORT}/admin/ttc/live`, { protocols: ["holm-admin", "k." + b64(key)], headers: { "cf-connecting-ip": net() } });
+  const wrong = open("wrong");
+  const refused = await new Promise((r) => { wrong.addEventListener("open", () => r(false)); wrong.addEventListener("error", () => r(true)); });
+  assert.ok(refused, "a wrong key gets no line");
+
+  const plain = await fetch(`${BASE}/admin/ttc/live`, { headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } });
+  assert.equal(plain.status, 426, "only a WebSocket");
+
+  const ws = open(KEY);
+  const got = [];
+  ws.addEventListener("message", (e) => got.push(JSON.parse(e.data)));
+  await new Promise((r, j) => { ws.addEventListener("open", r); ws.addEventListener("error", () => j(new Error("live line refused"))); });
+  assert.equal(ws.protocol, "holm-admin", "the key never comes back");
+  const ip = net();
+  assert.equal((await fetch(`${BASE}/.git/config`, { headers: { "user-agent": "python-requests/2.31", "cf-connecting-ip": ip } })).status, 404);
+  const until = Date.now() + 5_000;
+  while (Date.now() < until && !(got.some((m) => m.type === "events") && got.some((m) => m.type === "pulse"))) await new Promise((r) => setTimeout(r, 100));
+  ws.close();
+  assert.equal(got[0]?.type, "hello");
+  const trap = got.filter((m) => m.type === "events").flatMap((m) => m.items).find((e) => e.tag === tagOf("other", ip));
+  assert.ok(trap, JSON.stringify(got));
+  assert.equal(trap.verdict, "trap");
+  assert.equal(trap.signal, "bait");
+  assert.ok(got.some((m) => m.type === "pulse" && Object.values(m.countries).some((c) => c[2] > 0)), "the count shows the trap");
+  assert.ok(!JSON.stringify(got).includes(ip), "no address on the live line");
+});

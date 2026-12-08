@@ -187,6 +187,20 @@ export const adminJson = (status, body, extra = {}) => new Response(JSON.stringi
  * The door to every admin route: rate limits, then the admin key. Null when the key is right, else the answer to
  * give. probe.adminTried and probe.adminOk tell TTC what happened (a wrong key is a signal, the right one trusts).
  */
+/**
+ * A browser can't set headers on a WebSocket, so the live admin page sends its key as a second subprotocol:
+ * "holm-admin, k.<key as base64url>". The relay answers with "holm-admin" only, so the key never comes back.
+ */
+function socketKey(request) {
+  const offered = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
+  const coded = offered.find((p) => p.startsWith("k."))?.slice(2) ?? "";
+  if (!offered.includes("holm-admin") || !/^[A-Za-z0-9_-]{1,512}$/.test(coded)) return "";
+  try {
+    const bytes = Uint8Array.from(atob(coded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+    return new TextDecoder().decode(bytes);
+  } catch { return ""; }
+}
+
 export async function authorize(request, env, probe = {}) {
   const ip = requestIp(request);
   if (env.ADMIN_LIMIT && !(await env.ADMIN_LIMIT.limit({ key: ip })).success) {
@@ -197,7 +211,7 @@ export async function authorize(request, env, probe = {}) {
   }
   if (!env.ADMIN_KEY) return adminJson(503, { error: "admin not configured" });
   const auth = request.headers.get("authorization") ?? "";
-  const key = auth.startsWith("Bearer ") ? auth.slice(7) : "";
+  const key = auth.startsWith("Bearer ") ? auth.slice(7) : socketKey(request);
   probe.adminTried = true;
   if (!(await sameAdminKey(key, env.ADMIN_KEY))) {
     adminFailures.hit(ip);
@@ -220,9 +234,12 @@ export function adminPage(html) {
   });
 }
 
+/** The operations console (admin.html): the same page for /admin and /admin/ttc, with the world map's grid. */
+export const consolePage = () => adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)));
+
 /** /admin and /admin/stats, or null for anything else. */
 export async function admin(request, env, path, probe = {}) {
-  if (path === "/admin" || path === "/admin/") return adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)));
+  if (path === "/admin" || path === "/admin/") return consolePage();
   if (path !== "/admin/stats") return null;
   const denied = await authorize(request, env, probe);
   if (denied) return denied;

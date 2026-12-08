@@ -30,7 +30,7 @@ import {
 } from "./notes.js";
 import { admin, inboxHash, track } from "./stats.js";
 import { createLimiter, hasForkMarker, isHolmClient, requestIp, withAdminHeaders } from "./security.js";
-import { clientOf, decoyInbox, isTrapped, report, reportFromInbox, trust } from "./sentinel.js";
+import { clientOf, decoyInbox, isTrapped, report, reportFromInbox, tap, trust } from "./sentinel.js";
 import { ttcAdmin } from "./ttc-admin.js";
 import { isBait, robotsTxt, signalFor } from "./ttc-rules.js";
 
@@ -146,6 +146,7 @@ export default {
         if (probe.adminOk) await trust(env, ctx, client);
         else if (probe.adminTried && response.status === 401) report(env, ctx, client, { signal: "adminkey", method: request.method, path, status: 401 });
         else if (response.status === 404) report(env, ctx, client, { signal: "stray", method: request.method, path, status: 404 });
+        if (response.status === 101) return response; // the live console's WebSocket: a 101 can't be copied
         return finish(response);
       }
       if (path === "/robots.txt") return new Response(robotsTxt(await decoyInbox(env)), { headers: { "content-type": "text/plain" } });
@@ -160,12 +161,14 @@ export default {
         const response = hard === "decoy" ? await shadow(request, url) : await route(request, env, url, ip, probe, client);
         report(env, ctx, client, event(hard, response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trap", signal: hard });
+        tap(env, ctx, client, "trap");
         return response;
       }
       if (await isTrapped(env, ctx, client)) {
         const response = await shadow(request, url);
         report(env, ctx, client, event("trapped", response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trapped" });
+        tap(env, ctx, client, "trapped");
         return response;
       }
 
@@ -183,6 +186,7 @@ export default {
       if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "", "", { client: client.day, verdict: signal ? "flag" : "", signal: signal ?? "" });
       // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
       if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
+      tap(env, ctx, client, signal ? "flag" : "clean");
       return response;
     } catch (e) {
       console.error(`relay request failed (${e?.status ?? "internal"})`);
