@@ -24,6 +24,10 @@ const TRUST_DAYS = 30;
 const FILTER_EVERY = 60_000, EXACT_FOR = 5 * 60_000;
 const SEND_EVERY = 10_000, TRAPPED_REPORT_EVERY = 5 * 60_000, TRUST_EVERY = 10 * 60_000;
 const MAX_EVENTS = 20, MAX_ISOLATE_KEYS = 10_000;
+// Live view (/admin/ttc/live): while an admin watches, every Worker copy sends a count of its requests by country
+// and verdict every 5 s. Nothing of it is stored; a daily cap keeps the watching inside the Free plan.
+const TAP_EVERY = 5_000, TAPS_PER_DAY = 15_000;
+const VERDICTS = { clean: 0, flag: 1, trap: 2, trapped: 3 };
 
 const now = () => Math.floor(Date.now() / 1000);
 const sentinel = (env) => env.SENTINEL?.get(env.SENTINEL.idFromName(SENTINEL_NAME));
@@ -77,7 +81,10 @@ export async function decoyInbox(env) {
   return decoyCache;
 }
 
-const iso = { bits: null, epoch: "", version: 0, fetchedAt: 0, loading: null, exact: new Map(), sent: new Map(), pending: new Map() };
+const iso = {
+  bits: null, epoch: "", version: 0, fetchedAt: 0, loading: null, exact: new Map(), sent: new Map(), pending: new Map(),
+  watch: false, tap: { countries: {}, holm: 0, n: 0 }, tapAt: 0, tapLater: false,
+};
 
 function remember(map, key, value) {
   if (map.size >= MAX_ISOLATE_KEYS && !map.has(key)) map.clear(); // bounded: forgetting only costs one more check
@@ -105,6 +112,7 @@ function refresh(env) {
       else if (iso.bits) for (const tag of body.adds ?? []) if (isTag(tag)) bloomAdd(iso.bits, tag);
       iso.epoch = body.epoch;
       iso.version = body.version;
+      iso.watch = !!body.watch;
     } catch { /* fail open: the relay keeps working, traps catch up a minute later */ }
     finally {
       iso.fetchedAt = Date.now();
@@ -190,6 +198,46 @@ export function adminChanged(tag, trapped) {
   }
 }
 
+/**
+ * Counts one finished request for the live view, only while an admin watches (the filter says so). verdict: clean,
+ * flag, trap or trapped. A Worker copy sends its counts at most every 5 s.
+ */
+export function tap(env, ctx, client, verdict) {
+  if (!iso.watch) return;
+  const stub = sentinel(env);
+  if (!stub) return;
+  const counts = (iso.tap.countries[client.country] ??= [0, 0, 0, 0]);
+  counts[VERDICTS[verdict] ?? 0]++;
+  if (client.family === "holm" && verdict === "clean") iso.tap.holm++;
+  iso.tap.n++;
+  const wait = TAP_EVERY - (Date.now() - iso.tapAt);
+  if (wait > 0) {
+    // Counts that come in between are sent once the 5 s are over, even if no request follows.
+    if (!iso.tapLater && ctx?.waitUntil) {
+      iso.tapLater = true;
+      ctx.waitUntil(new Promise((r) => setTimeout(r, wait)).then(() => { iso.tapLater = false; if (iso.tap.n) flushTap(env, ctx); }));
+    }
+    return;
+  }
+  flushTap(env, ctx);
+}
+
+function flushTap(env, ctx) {
+  const stub = sentinel(env);
+  const body = iso.tap;
+  iso.tap = { countries: {}, holm: 0, n: 0 };
+  iso.tapAt = Date.now();
+  const send = stub.fetch("https://sentinel/tap", { method: "POST", body: JSON.stringify(body) })
+    .then((r) => r.json())
+    .then((answer) => { iso.watch = !!answer.watch; })
+    .catch(() => { iso.watch = false; });
+  if (ctx?.waitUntil) ctx.waitUntil(send);
+  return send;
+}
+
+/** An admin opened the live view through this copy: it starts counting at once, the others with their next filter. */
+export function startWatching() { iso.watch = true; }
+
 /** The Sentinel's answer for the admin page (ttc-admin.js). */
 export const ask = (env, path, init) => sentinel(env).fetch(`https://sentinel${path}`, init);
 
@@ -241,6 +289,8 @@ export class Sentinel extends DurableObject {
       this.head = head ? { seq: head.seq, hash: head.hash } : { seq: 0, hash: this.meta("anchor") ?? GENESIS };
       this.volatile = new Set(); // trapped while the day's budget was used up: held in memory until a restart
       this.budgetDay = -1;
+      this.tapDay = Math.floor(now() / DAY);
+      this.taps = Number(this.meta(`taps:${this.tapDay}`) ?? 0);
       if ((await ctx.storage.getAlarm()) == null) await ctx.storage.setAlarm(Date.now() + 3_600_000);
     });
   }
@@ -289,10 +339,65 @@ export class Sentinel extends DurableObject {
     this.used++;
   }
 
+  // ── Live view: admin WebSockets (hibernatable: a quiet watcher costs nothing) ──
+
+  live(request) {
+    if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return json({ error: "WebSocket only" }, 426);
+    if (this.ctx.getWebSockets("admin").length >= 8) return json({ error: "too many watchers" }, 429);
+    const { 0: client, 1: server } = new WebSocketPair();
+    this.ctx.acceptWebSocket(server, ["admin"]);
+    this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
+    server.send(JSON.stringify({ type: "hello", now: now(), watching: this.watching() }));
+    return new Response(null, { status: 101, webSocket: client, headers: { "sec-websocket-protocol": "holm-admin" } });
+  }
+
+  watching() {
+    const day = Math.floor(now() / DAY);
+    if (this.tapDay !== day) { this.tapDay = day; this.taps = 0; }
+    // A console in a background tab keeps its line for alerts but asks for no counts ("pulses:off").
+    return this.taps < TAPS_PER_DAY && this.ctx.getWebSockets("admin").some((ws) => ws.deserializeAttachment()?.pulses !== false);
+  }
+
+  /** Sends one message to every admin watching; never stores it. */
+  broadcast(message) {
+    const sockets = this.ctx.getWebSockets("admin");
+    if (!sockets.length) return;
+    const text = JSON.stringify(message);
+    for (const ws of sockets) { try { ws.send(text); } catch { /* a closing socket */ } }
+  }
+
+  tapped(input) {
+    const watch = this.watching();
+    if (!watch) return { watch };
+    this.taps++;
+    if (this.taps % 250 === 0) {
+      this.setMeta(`taps:${this.tapDay}`, this.taps);
+      this.sql.exec("DELETE FROM meta WHERE key LIKE 'taps:%' AND key != ?", `taps:${this.tapDay}`);
+    }
+    const countries = {};
+    for (const [code, counts] of Object.entries(input.countries ?? {}).slice(0, 260)) {
+      if (!/^[A-Z][A-Z0-9]$/.test(code) || !Array.isArray(counts)) continue;
+      countries[code] = counts.slice(0, 4).map((n) => Math.max(0, Math.min(1e6, Number(n) || 0)));
+    }
+    this.broadcast({ type: "pulse", now: now(), countries, holm: Math.max(0, Number(input.holm) || 0), n: Math.max(0, Number(input.n) || 0) });
+    return { watch: this.watching() };
+  }
+
+  webSocketMessage(ws, message) {
+    if (message === "pulses:on" || message === "pulses:off") ws.serializeAttachment({ pulses: message === "pulses:on" });
+    else if (message === "hello") ws.send(JSON.stringify({ type: "hello", now: now(), watching: this.watching() }));
+  }
+
+  webSocketClose(ws, code) {
+    try { ws.close(code === 1005 ? 1000 : code, "bye"); } catch { /* already closed */ }
+  }
+
   async fetch(request) {
     const url = new URL(request.url);
+    if (url.pathname === "/live") return this.live(request);
     const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
     switch (url.pathname) {
+      case "/tap": return json(this.tapped(body));
       case "/filter": return this.filter(url.searchParams.get("epoch"), Number(url.searchParams.get("version")));
       case "/check": return json({ trapped: this.trapped(url.searchParams.get("tag")) });
       case "/report": return json(await this.serial(() => this.report(body)));
@@ -308,12 +413,12 @@ export class Sentinel extends DurableObject {
 
   filter(epoch, version) {
     if (epoch === this.epoch && Number.isSafeInteger(version)) {
-      if (version === this.version) return json({ epoch, version });
+      if (version === this.version) return json({ epoch, version, watch: this.watching() });
       if (!this.adds.length || this.adds[0].v <= version + 1) {
-        return json({ epoch, version: this.version, adds: this.adds.filter((a) => a.v > version).map((a) => a.tag) });
+        return json({ epoch, version: this.version, adds: this.adds.filter((a) => a.v > version).map((a) => a.tag), watch: this.watching() });
       }
     }
-    return json({ epoch: this.epoch, version: this.version, full: toBase64(this.bits) });
+    return json({ epoch: this.epoch, version: this.version, full: toBase64(this.bits), watch: this.watching() });
   }
 
   trapped(tag) {
@@ -334,6 +439,7 @@ export class Sentinel extends DurableObject {
     let reason = row?.trap_reason ?? null, trappedAt = row?.trapped_at ?? null, events = row?.events ?? 0;
     let mode = this.budget(day);
     let wrote = false, processed = false;
+    const live = [];
 
     for (const ev of input.events.slice(0, MAX_EVENTS)) {
       let signal = ev.signal;
@@ -368,6 +474,11 @@ export class Sentinel extends DurableObject {
         if (mode === "none") this.volatile.add(tag);
         this.added(tag);
       }
+      live.push({
+        t, tag, signal, label: signalLabel(signal), verdict, points: Math.round(add * 10) / 10, score: Math.round(score * 10) / 10,
+        method: clean(ev.method ?? "", 8), where: inbox ? `inbox ${inbox}` : path || "-", status: Number(ev.status) || 0,
+        country: clean(input.country ?? "XX", 2), asn: Number(input.asn) || 0, org: clean(input.org ?? "", 60), uaClass: clean(input.uaClass ?? "", 12),
+      });
       if (mode === "full" && subject) {
         this.sql.exec(`INSERT INTO edges (src, dst, kind, n, first, last) VALUES (?, ?, ?, 1, ?, ?)
                        ON CONFLICT (src, dst, kind) DO UPDATE SET n = n + 1, last = excluded.last`, tag, (inbox ? "i:" : "p:") + subject, signal, t, t);
@@ -388,6 +499,7 @@ export class Sentinel extends DurableObject {
                     tag, input.family === "holm" ? "holm" : "other", row?.first ?? t, t, score, t, trappedAt, reason,
                     clean(input.country ?? "XX", 2), Number(input.asn) || 0, clean(input.org ?? "", 60), clean(input.ua ?? "", 120), clean(input.uaClass ?? "", 12), events);
     }
+    if (live.length) this.broadcast({ type: "events", items: live });
     return { trapped };
   }
 
@@ -413,6 +525,7 @@ export class Sentinel extends DurableObject {
     this.budget(Math.floor(t / DAY));
     await this.append(t, tag, why, 0, 0, "release", why === "trust" ? "the admin signed in from this address" : "let out by the admin");
     if (was) this.rebuild();
+    this.broadcast({ type: "release", t, tag, why, released: was });
     return { ok: true, released: was };
   }
 

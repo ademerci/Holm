@@ -40,10 +40,21 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   100 points trap it too. A trapped client gets the same answers as before: a note is "taken" (200), a poll is empty,
   a WebSocket opens and stays quiet, and requests that were refused before are refused the same way. Nothing it sends
   arrives anywhere, nothing it reads is real, and it is never told. It stays trapped until the admin lets it out.
-- **Catch.** `https://relay.holmnotch.ch/admin/ttc` (same admin key as `/admin`) shows the trapped and watched
-  clients, their country and network, a graph of what they touched (inboxes as hashes, paths, networks), the signals
-  and the ledger: a hash chain of every event, which the page can check from its anchor to its head. Each client can be
-  trapped or let out by hand.
+- **Catch.** *Holm Watch*, the operations console at `https://relay.holmnotch.ch/admin` (also `/admin/ttc`, same
+  admin key), has five views:
+  - **Watch**: a live world map (every request comes in as a light from its country to the relay, by verdict: clean,
+    flagged, trap, trapped visit), a live event feed, a threat level and live counts with sparklines.
+  - **Relay**: the relay's own counts as before (world map of connections, notes, Free plan, versions, refusals).
+  - **Clients**: trapped and watched clients with search; each opens a panel with its details and what it did, and
+    can be trapped or let out by hand.
+  - **Graph**: what flagged clients touched (inboxes as hashes, paths, networks), lit up when they act.
+  - **Ledger**: the hash chain of every event, checked from its anchor to its head.
+  
+  Alerts for the operators: a trap or a spike shows as a message on the console, in its alert list and, when switched
+  on, as a sound and a desktop notification. The trapped client is never told. The console's live line is a WebSocket
+  (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
+  country every 5 s (at most 15,000 a day, never stored). A console in a background tab keeps the alerts but asks for
+  no counts. `?demo` shows the console with made-up data.
 
 Safety, so the traps never hit real users and the relay never goes down for them:
 - A client is a keyed hash of its address *and* whether it says it is Holm. A scanner and a real Holm behind the same
