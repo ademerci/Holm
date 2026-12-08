@@ -6,6 +6,7 @@
 // Secrets: ADMIN_KEY (the page's key) and CF_API_TOKEN (Account Analytics: Read, to query the counts).
 
 import PAGE from "./admin.html"; // wrangler bundles .html as text
+import ALLO from "./allo.woff2"; // the console's typeface, bundled as bytes (wrangler.toml rules); licence in allo-OFL.txt
 import { ADMIN_HEADERS, createLimiter, requestIp, sameAdminKey } from "./security.js";
 import { countriesAboveFloor, findSpikes, flowsAboveFloor } from "./insights.js";
 import { GEO } from "./geo.js";
@@ -229,7 +230,7 @@ export function adminPage(html) {
       ...ADMIN_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "content-security-policy":
-        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     },
   });
 }
@@ -237,9 +238,13 @@ export function adminPage(html) {
 /** The operations console (admin.html): the same page for /admin and /admin/ttc, with the world map's grid. */
 export const consolePage = () => adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)));
 
-/** /admin and /admin/stats, or null for anything else. */
+/** The console's typeface (Allo by Josh Puckett, SIL Open Font License 1.1), served from the relay itself: no font host sees the admin. */
+export const consoleFont = () => new Response(ALLO, { headers: { ...ADMIN_HEADERS, "content-type": "font/woff2", "cache-control": "public, max-age=2592000, immutable" } });
+
+/** /admin, its typeface and /admin/stats, or null for anything else. */
 export async function admin(request, env, path, probe = {}) {
   if (path === "/admin" || path === "/admin/") return consolePage();
+  if (path === "/admin/allo.woff2") return consoleFont();
   if (path !== "/admin/stats") return null;
   const denied = await authorize(request, env, probe);
   if (denied) return denied;

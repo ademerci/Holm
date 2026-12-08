@@ -356,6 +356,13 @@ test("the admin page has strict security headers and /admin/stats is key-checked
   assert.match(html, /<title>Holm relay<\/title>/);
   assert.ok(!html.includes("fonts.googleapis.com"), "no external font origin");
   assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`), "inline script uses CSP nonce");
+  assert.match(csp, /font-src 'self'/);
+  const font = await fetch(`${BASE}/admin/allo.woff2`);
+  assert.equal(font.status, 200);
+  assert.equal(font.headers.get("content-type"), "font/woff2");
+  assert.equal(font.headers.get("x-content-type-options"), "nosniff");
+  assert.match(font.headers.get("cache-control") ?? "", /immutable/);
+  assert.equal(new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4)), "wOF2");
 
   const adminIp = "10.206.6.6";
   assert.equal((await fetch(`${BASE}/admin/stats`, { headers: { "cf-connecting-ip": adminIp } })).status, 401);

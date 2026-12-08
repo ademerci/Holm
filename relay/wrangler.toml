@@ -5,6 +5,9 @@ main = "src/index.js"
 compatibility_date = "2025-09-01"
 workers_dev = false
 
+# The console's typeface is bundled as bytes and served at /admin/allo.woff2 (src/stats.js).
+rules = [{ type = "Data", globs = ["**/*.woff2"], fallthrough = true }]
+
 # The relay's address, on our own domain (the zone holmnotch.ch must be on this Cloudflare account).
 routes = [{ pattern = "relay.holmnotch.ch", custom_domain = true }]
 
