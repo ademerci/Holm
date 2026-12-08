@@ -8,170 +8,217 @@
 <style>
 /*
   Holm Watch: the relay's operations console. One page for /admin and /admin/ttc.
-  Look: an instrument, not a landing page. Flat panels on near black, hairlines, square corners, data in a
-  monospace face, one header bar and one status bar. The map keeps one moving part: a radar sweep from the relay,
-  while every request comes in as a light from its country. Clean is blue, flagged is ochre, a trap is rose, a
-  trapped client's visit is violet; each also has its own shape (circle, triangle, diamond, ring).
-  Palette checked with the dataviz validator (dark, surface #0F2440): all checks pass.
+  Look: a control room at night. Near black, bone white type (Allo, sharp, thin numerals), no decoration that does
+  not carry data. The map is the stage: every country takes the colour of its status, the numbers float on it.
+  Status colours are quiet on purpose and ordered by heat: steel (clean), sand (flagged, watched), burnt orange
+  (a trap closing), red (trapped). Each also has its own shape (circle, triangle, diamond, square), so no state is
+  told by colour alone. Red is used for nothing else.
 */
+@font-face { font-family: "Allo"; src: url("/admin/allo.woff2") format("woff2"); font-weight: 100 900; font-style: normal; font-display: swap; }
 :root {
-  --sea: #0A0C0F; --deep: #0C0F13; --panel: #101317; --panel2: #101317; --raise: #1B222B;
-  --hair: #1C2229; --hair2: #2B343F;
-  --text: #D8DEE6; --text2: #9AA5B2; --muted: #6C7785;
-  --clean: #4C9AFF; --flag: #BF9828; --trap: #F2557A; --trapped: #A779F2; --good: #3FC1A5; --beam: #E6ECF2;
-  --land: #252D38;
+  --sea: #09090A; --deep: #0D0D0F; --panel: #111113; --panel2: #151517; --raise: #1F1F23;
+  --hair: #1E1E22; --hair2: #2E2E33;
+  --text: #ECE9E2; --text2: #A9A69F; --muted: #85827C;
+  --clean: #7C99B8; --flag: #CDB26E; --trap: #E07B32; --trapped: #D92B31; --good: #8DB49C; --beam: #ECE9E2;
+  --land: #1C1C1F;
   --ease-out: cubic-bezier(.23, 1, .32, 1); --ease-in-out: cubic-bezier(.77, 0, .175, 1); --ease-drawer: cubic-bezier(.32, .72, 0, 1);
-  --sans: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", Ubuntu, "Noto Sans", system-ui, sans-serif;
+  --sans: "Allo", "Inter", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --r: 3px;
+  --r: 10px;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--sea); color: var(--text); font: 14px/1.5 var(--sans); -webkit-font-smoothing: antialiased; }
-body { min-height: 100dvh; background:
-  repeating-linear-gradient(0deg, rgba(173, 198, 230, .015) 0 1px, transparent 1px 64px),
-  repeating-linear-gradient(90deg, rgba(173, 198, 230, .015) 0 1px, transparent 1px 64px), var(--sea); background-attachment: fixed; }
+html, body { margin: 0; background: var(--sea); color: var(--text); font: 400 13.5px/1.5 var(--sans); font-variation-settings: "ROND" 0; font-optical-sizing: auto; font-feature-settings: "calt"; -webkit-font-smoothing: antialiased; }
+body { min-height: 100dvh; }
 [hidden] { display: none !important; }
-button, input { font: inherit; color: inherit; }
+button, input { font: inherit; font-variation-settings: inherit; color: inherit; }
 button { cursor: pointer; }
 :focus-visible { outline: 2px solid var(--beam); outline-offset: 2px; }
-.num { font-variant-numeric: tabular-nums; }
+.num, .big, .figure, time, td { font-variant-numeric: tabular-nums; }
 .hash { font: 12px/1.4 var(--mono); letter-spacing: .01em; }
-a { color: var(--clean); }
+a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(--muted); }
+::selection { background: rgba(236, 233, 226, .22); }
 
-/* Verdict marks: a shape per verdict, for color blind readers too */
+/* Verdict marks: a shape per verdict, for colour blind readers too */
 .mk { display: inline-block; width: 9px; height: 9px; flex: none; vertical-align: middle; }
 .mk-clean { border-radius: 50%; background: var(--clean); }
 .mk-flag { background: var(--flag); clip-path: polygon(50% 0, 100% 100%, 0 100%); }
 .mk-trap { background: var(--trap); transform: rotate(45deg) scale(.82); }
-.mk-trapped { border-radius: 50%; border: 2px solid var(--trapped); }
-.mk-release, .mk-good { border-radius: 2px; background: var(--good); }
+.mk-trapped { background: var(--trapped); }
+.mk-release, .mk-good { border-radius: 50%; border: 2px solid var(--good); }
 .mk-seen { border-radius: 50%; background: var(--muted); }
 
 /* ── Login ── */
 .login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
-.gate { width: min(420px, 100%); padding: 6px; border-radius: 30px; background: rgba(255, 255, 255, .025); box-shadow: 0 0 0 1px var(--hair); }
-.gate .core { padding: 36px 32px 30px; border-radius: 24px; background: var(--panel); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
-.gate .lamp { width: 56px; height: 56px; margin-bottom: 22px; border-radius: 50%; position: relative; background: radial-gradient(circle, var(--beam) 0 3px, rgba(207, 232, 255, .18) 4px, transparent 28px); box-shadow: 0 0 0 1px var(--hair2); overflow: hidden; }
-.gate .lamp::after { content: ""; position: absolute; inset: 0; background: conic-gradient(from 0deg, transparent 0 300deg, rgba(207, 232, 255, .45) 350deg, transparent 360deg); animation: sweep 6s linear infinite; }
-.gate h1 { margin: 0; font-size: 28px; font-weight: 600; letter-spacing: -.02em; }
-.gate p { margin: 6px 0 26px; color: var(--text2); }
-.gate form { display: flex; gap: 8px; padding: 5px; border-radius: 999px; background: var(--deep); box-shadow: 0 0 0 1px var(--hair2); }
-.gate input { flex: 1; min-width: 0; padding: 10px 14px; border: 0; background: none; outline: none; }
-.gate .go { display: inline-flex; align-items: center; gap: 10px; padding: 6px 6px 6px 18px; border: 0; border-radius: 999px; background: var(--text); color: var(--sea); font-weight: 600; transition: transform .14s var(--ease-out); }
+.gate { width: min(400px, 100%); }
+.gate .core { padding: 34px 32px 28px; border-radius: 14px; background: var(--panel); border: 1px solid var(--hair); }
+.lamp { position: relative; width: 20px; height: 20px; flex: none; border: 1.5px solid var(--text); border-radius: 5px; }
+.lamp::after { content: ""; position: absolute; left: 50%; top: -1.5px; width: 6px; height: 7px; margin-left: -3px; background: var(--text); border-radius: 0 0 2px 2px; }
+.gate .lamp { margin-bottom: 26px; transform: scale(1.3); transform-origin: 0 50%; }
+.gate h1 { margin: 0; font-size: 30px; font-weight: 300; letter-spacing: -.02em; }
+.gate p { margin: 8px 0 26px; color: var(--text2); }
+.gate form { display: flex; gap: 6px; padding: 5px; border-radius: 10px; background: var(--deep); border: 1px solid var(--hair2); }
+.gate input { flex: 1; min-width: 0; padding: 9px 12px; border: 0; background: none; outline: none; }
+.gate .go { display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border: 0; border-radius: 7px; background: var(--text); color: var(--sea); font-weight: 600; transition: transform .14s var(--ease-out); }
 .gate .go:active { transform: scale(.97); }
-.gate .go span { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: rgba(6, 17, 28, .1); transition: transform .2s var(--ease-out); }
+.gate .go span { transition: transform .2s var(--ease-out); }
 @media (hover: hover) and (pointer: fine) { .gate .go:hover span { transform: translate(2px, -1px); } }
-.gate .err { min-height: 22px; margin-top: 12px; color: var(--trap); font-size: 13px; }
+.gate .err { min-height: 22px; margin-top: 12px; color: var(--trapped); font-size: 13px; }
 .gate .demo-link { display: inline-block; margin-top: 4px; color: var(--muted); font-size: 13px; }
 
 /* ── Shell ── */
-.shell { max-width: 1480px; margin: 0 auto; padding: 18px 24px 64px; }
-.bar { position: sticky; top: 12px; z-index: 20; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; margin-bottom: 18px; }
-.brand { display: flex; align-items: center; gap: 12px; }
-.brand .lamp { width: 30px; height: 30px; border-radius: 50%; position: relative; overflow: hidden; background: radial-gradient(circle, var(--beam) 0 2px, rgba(207, 232, 255, .16) 3px, transparent 15px); box-shadow: 0 0 0 1px var(--hair2); }
-.brand .lamp::after { content: ""; position: absolute; inset: 0; background: conic-gradient(from 0deg, transparent 0 300deg, rgba(207, 232, 255, .5) 350deg, transparent 360deg); animation: sweep 6s linear infinite; }
-.brand b { font-size: 16px; font-weight: 600; letter-spacing: -.01em; }
-.brand small { display: block; color: var(--muted); font-size: 12px; line-height: 1.2; }
-.pill-demo { margin-left: 4px; padding: 2px 9px; border-radius: 999px; background: rgba(191, 152, 40, .16); color: #E2C46A; font-size: 12px; }
+.shell { padding: 0 20px 56px; }
+.bar { position: sticky; top: 0; z-index: 20; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; height: 58px; margin: 0 -20px; padding: 0 20px; background: rgba(9, 9, 10, .82); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.brand b { font-size: 15px; font-weight: 600; letter-spacing: -.01em; }
+.brand small { display: block; color: var(--muted); font-size: 11.5px; line-height: 1.2; white-space: nowrap; }
+.pill-demo { margin-left: 4px; padding: 2px 8px; border-radius: 5px; border: 1px solid var(--hair2); color: var(--flag); font-size: 11.5px; white-space: nowrap; }
 
-.nav { position: relative; display: flex; gap: 2px; padding: 5px; border-radius: 999px; background: rgba(12, 29, 48, .78); box-shadow: 0 0 0 1px var(--hair2), 0 12px 40px -12px rgba(0, 0, 0, .6); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-.nav button { position: relative; z-index: 1; padding: 7px 16px; border: 0; border-radius: 999px; background: none; color: var(--text2); font-weight: 500; transition: color .2s ease; }
-.nav button[aria-selected="true"] { color: var(--text); }
-.nav button .n { margin-left: 6px; padding: 0 6px; border-radius: 999px; background: rgba(242, 85, 122, .18); color: #FF9DB4; font-size: 11px; }
-.nav .ind { position: absolute; z-index: 0; top: 5px; left: 0; height: calc(100% - 10px); width: 100px; border-radius: 999px; background: var(--raise); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .06); transform-origin: 0 50%; transition: transform .26s var(--ease-in-out); }
+.nav { position: relative; display: flex; gap: 2px; padding: 4px; border-radius: 999px; background: var(--panel); border: 1px solid var(--hair); }
+.nav button { position: relative; z-index: 1; padding: 6px 15px; border: 0; border-radius: 999px; background: none; color: var(--text2); font-weight: 500; white-space: nowrap; transition: color .2s ease; }
+.nav button[aria-selected="true"] { color: var(--sea); }
+.nav button .n { margin-left: 6px; padding: 0 5px; border-radius: 4px; background: var(--trapped); color: #fff; font-size: 11px; font-variant-numeric: tabular-nums; }
+.nav .ind { position: absolute; z-index: 0; top: 4px; left: 0; height: calc(100% - 8px); width: 100px; border-radius: 999px; background: var(--text); transform-origin: 0 50%; transition: transform .26s var(--ease-in-out); }
 
 .tools { display: flex; justify-content: flex-end; align-items: center; gap: 8px; }
-.live { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 999px; background: rgba(12, 29, 48, .78); box-shadow: 0 0 0 1px var(--hair2); color: var(--text2); font-size: 13px; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-.live i { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); position: relative; }
-.live.on i { background: var(--good); }
-.live.on i::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1px solid var(--good); animation: ping 2s var(--ease-out) infinite; }
-.ibtn { position: relative; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: rgba(12, 29, 48, .78); box-shadow: 0 0 0 1px var(--hair2); color: var(--text2); transition: transform .14s var(--ease-out), color .2s ease; backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
-.ibtn:active { transform: scale(.94); }
-@media (hover: hover) and (pointer: fine) { .ibtn:hover { color: var(--text); } }
-.ibtn svg { width: 17px; height: 17px; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }
-.ibtn .badge { position: absolute; top: -3px; right: -3px; min-width: 17px; height: 17px; padding: 0 4px; border-radius: 999px; background: var(--trap); color: #fff; font-size: 10px; font-weight: 600; line-height: 17px; text-align: center; transform: scale(1); transition: transform .2s var(--ease-out), opacity .2s var(--ease-out); }
-.ibtn .badge.none { transform: scale(.6); opacity: 0; }
-
-/* Threat strip */
-.threat { display: flex; align-items: center; gap: 14px; margin-bottom: 18px; padding: 10px 18px; border-radius: 999px; background: rgba(12, 29, 48, .55); box-shadow: 0 0 0 1px var(--hair); font-size: 13px; color: var(--text2); }
-.threat .lvl { display: flex; gap: 3px; }
-.threat .lvl i { width: 22px; height: 6px; border-radius: 3px; background: var(--raise); transition: background-color .3s ease; }
+.threat { display: flex; align-items: center; gap: 9px; margin-right: 6px; font-size: 12.5px; color: var(--text2); white-space: nowrap; flex: none; }
+.threat .lvl { display: flex; gap: 2px; }
+.threat .lvl i { width: 4px; height: 14px; border-radius: 1px; background: var(--raise); transition: background-color .3s ease; }
 .threat b { color: var(--text); font-weight: 600; }
 .threat[data-level="0"] .lvl i:nth-child(1) { background: var(--good); }
 .threat[data-level="1"] .lvl i:nth-child(-n+2) { background: var(--flag); }
-.threat[data-level="2"] .lvl i { background: var(--trap); }
-.threat .sep { flex: 1; }
-.threat .clock { font-variant-numeric: tabular-nums; color: var(--muted); }
+.threat[data-level="2"] .lvl i { background: var(--trapped); }
+.threat .why, .threat .sep { display: none; }
+.threat .clock { color: var(--muted); font-variant-numeric: tabular-nums; padding-left: 9px; border-left: 1px solid var(--hair2); }
+.live { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 11px; border-radius: 8px; border: 1px solid var(--hair2); color: var(--text2); font-size: 12.5px; white-space: nowrap; }
+.live i { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); position: relative; }
+.live.on i { background: var(--good); }
+.live.on i::after { content: ""; position: absolute; inset: -4px; border-radius: 50%; border: 1px solid var(--good); animation: ping 2.4s var(--ease-out) infinite; }
+.ibtn { position: relative; display: grid; place-items: center; width: 32px; height: 32px; flex: none; border: 1px solid var(--hair2); border-radius: 8px; background: none; color: var(--text2); transition: transform .14s var(--ease-out), color .2s ease, border-color .2s ease; }
+.ibtn:active { transform: scale(.94); }
+@media (hover: hover) and (pointer: fine) { .ibtn:hover { color: var(--text); border-color: var(--muted); } }
+.ibtn svg { width: 16px; height: 16px; stroke: currentColor; stroke-width: 1.4; fill: none; stroke-linecap: round; stroke-linejoin: round; }
+.ibtn .badge { position: absolute; top: -5px; right: -5px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 5px; background: var(--trapped); color: #fff; font-size: 10px; font-weight: 600; line-height: 16px; text-align: center; transition: transform .2s var(--ease-out), opacity .2s var(--ease-out); }
+.ibtn .badge.none { transform: scale(.6); opacity: 0; }
 
 /* Views */
-.view { opacity: 1; transform: none; transition: opacity .22s var(--ease-out), transform .22s var(--ease-out); }
+.view { opacity: 1; transform: none; transition: opacity .22s var(--ease-out), transform .22s var(--ease-out); padding-top: 14px; }
 .view.enter { opacity: 0; transform: translateY(8px); }
+#v-watch { padding-top: 0; }
 
-/* Cards: an outer hairline ring and an inner face, like a plate in a tray */
-.card { position: relative; min-width: 0; padding: 20px 22px; border-radius: var(--r); background: linear-gradient(180deg, var(--panel2), var(--panel)); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .045), 0 0 0 1px var(--hair); outline: 1px solid rgba(173, 198, 230, .045); outline-offset: 4px; }
-.card h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 14px; font-size: 14px; font-weight: 600; letter-spacing: -.005em; }
-.card h2 small { color: var(--muted); font-size: 12px; font-weight: 400; }
-.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
+/* Cards */
+.card { position: relative; min-width: 0; padding: 16px 18px 18px; border-radius: var(--r); background: var(--panel); border: 1px solid var(--hair); }
+.card h2 { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0 0 14px; font-size: 13px; font-weight: 500; color: var(--text); }
+.card h2 .mk { margin-right: 7px; }
+.card h2 small { color: var(--muted); font-size: 12px; font-weight: 400; text-align: right; }
+.grid { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 14px; margin-bottom: 14px; }
 .s3 { grid-column: span 3; } .s4 { grid-column: span 4; } .s5 { grid-column: span 5; } .s6 { grid-column: span 6; } .s7 { grid-column: span 7; } .s8 { grid-column: span 8; } .s9 { grid-column: span 9; } .s12 { grid-column: span 12; }
 .muted { color: var(--muted); }
 .empty { color: var(--muted); font-size: 13px; padding: 8px 0; }
 
-/* ── Watch: the sea chart ── */
-.sea { padding: 0; overflow: hidden; }
-.sea .head { position: absolute; z-index: 3; top: 18px; left: 22px; right: 22px; display: flex; justify-content: space-between; gap: 12px; pointer-events: none; }
-.sea .head h2 { margin: 0; }
-.sea .legend { display: flex; gap: 14px; color: var(--text2); font-size: 12px; }
-.sea .legend span { display: inline-flex; align-items: center; gap: 6px; }
-.seabox { position: relative; aspect-ratio: 900 / 430; min-height: 300px; max-height: 70vh; overflow: hidden; contain: strict; border-radius: var(--r); background: radial-gradient(ellipse at 50% 45%, #0D2238 0%, #08172A 70%); }
+/* ── Watch: the stage ── */
+.stage { position: relative; height: clamp(540px, 66vh, 760px); margin: 0 -20px 14px; overflow: hidden; }
+.stage::after { content: ""; position: absolute; left: 0; right: 0; bottom: 0; height: 70px; background: linear-gradient(180deg, transparent, var(--sea)); pointer-events: none; z-index: 2; }
+.seabox { position: absolute; inset: 0; overflow: hidden; contain: strict; cursor: grab; touch-action: none; }
+.seabox.grabbing { cursor: grabbing; }
 .seabox canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
-.beam { position: absolute; z-index: 1; width: 1600px; height: 1600px; margin: -800px 0 0 -800px; border-radius: 50%; pointer-events: none;
-  background: conic-gradient(from 0deg, rgba(207, 232, 255, 0) 0deg, rgba(207, 232, 255, 0) 312deg, rgba(207, 232, 255, .07) 345deg, rgba(207, 232, 255, .16) 359deg, rgba(207, 232, 255, 0) 360deg);
-  -webkit-mask-image: radial-gradient(circle, #000 0, #000 12%, transparent 58%); mask-image: radial-gradient(circle, #000 0, #000 12%, transparent 58%);
-  animation: sweep 10s linear infinite; will-change: transform; }
-.seabox .fx { z-index: 2; }
-.tip { position: absolute; z-index: 6; pointer-events: none; padding: 8px 12px; border-radius: 12px; background: rgba(6, 17, 28, .94); box-shadow: 0 0 0 1px var(--hair2); font-size: 12px; line-height: 1.55; white-space: nowrap; opacity: 0; transform: translateY(4px); transition: opacity .15s var(--ease-out), transform .15s var(--ease-out); }
+.seabox .fx { z-index: 2; cursor: inherit; }
+.beam { display: none; }
+.stage .title { position: absolute; z-index: 3; top: 18px; left: 50%; transform: translateX(-50%); margin: 0; font-size: 12.5px; font-weight: 500; color: var(--text2); white-space: nowrap; pointer-events: none; }
+.stage .title small { color: var(--muted); font-size: 12.5px; font-weight: 400; }
+.tip { position: absolute; z-index: 6; pointer-events: none; padding: 9px 12px; border-radius: 8px; background: rgba(17, 17, 19, .96); border: 1px solid var(--hair2); font-size: 12px; line-height: 1.6; white-space: nowrap; opacity: 0; transform: translateY(4px); transition: opacity .15s var(--ease-out), transform .15s var(--ease-out); }
 .tip.on { opacity: 1; transform: none; }
 .tip b { font-weight: 600; }
-.tip .row { display: flex; align-items: center; gap: 6px; color: var(--text2); }
-.sea .foot { position: absolute; z-index: 3; left: 22px; bottom: 16px; right: 22px; display: flex; justify-content: space-between; color: var(--muted); font-size: 12px; pointer-events: none; }
+.tip .row { display: flex; align-items: center; gap: 7px; color: var(--text2); }
+.stage .foot { position: absolute; z-index: 3; left: 20px; bottom: 14px; color: var(--muted); font-size: 12px; pointer-events: none; }
+
+/* The numbers float on the map */
+.kpis { position: absolute; z-index: 3; top: 22px; left: 20px; display: flex; flex-direction: column; gap: 15px; width: 210px; pointer-events: none; }
+.kpi .label { display: flex; align-items: center; gap: 8px; color: var(--text2); font-size: 12px; }
+.kpi .row { display: flex; align-items: flex-end; gap: 12px; }
+.kpi .big { font-size: 38px; font-weight: 200; letter-spacing: -.035em; line-height: 1.08; text-shadow: 0 0 18px var(--sea), 0 0 6px var(--sea); }
+.kpi .hint { display: none; }
+.kpi svg { display: block; width: 74px; height: 20px; margin-bottom: 8px; overflow: visible; opacity: .9; }
+
+/* Held clients, on the right of the stage */
+.held { position: absolute; z-index: 4; top: 22px; right: 20px; width: 250px; padding: 14px 14px 8px; border-radius: var(--r); background: rgba(17, 17, 19, .9); border: 1px solid var(--hair); }
+.held h2 { display: flex; justify-content: space-between; align-items: baseline; margin: 0 0 8px; font-size: 13px; font-weight: 500; }
+.held h2 small { color: var(--muted); font-size: 12px; font-weight: 400; }
+.held ul { margin: 0; padding: 0; list-style: none; }
+.held li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 1px 10px; align-items: center; padding: 8px 0; border-top: 1px solid var(--hair); cursor: pointer; }
+.held li small { grid-column: 2; display: block; color: var(--muted); font-size: 11.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.held li .mini { grid-column: 3; grid-row: 1 / span 2; }
+.held .more { display: block; width: 100%; padding: 8px 0 4px; border: 0; border-top: 1px solid var(--hair); background: none; color: var(--text2); font-size: 12px; text-align: left; }
+.mini { padding: 3px 9px; border: 1px solid var(--hair2); border-radius: 6px; background: none; color: var(--text2); font-size: 11.5px; transition: color .15s ease, border-color .15s ease; }
+@media (hover: hover) and (pointer: fine) { .mini:hover, .held .more:hover { color: var(--text); border-color: var(--muted); } }
+
+/* Status legend and zoom */
+.key { position: absolute; z-index: 3; right: 20px; bottom: 16px; display: grid; grid-template-columns: auto auto; gap: 5px 10px; align-items: center; padding: 10px 12px; border-radius: 8px; background: rgba(17, 17, 19, .9); border: 1px solid var(--hair); color: var(--text2); font-size: 11.5px; }
+.key span { display: inline-flex; align-items: center; gap: 7px; }
+.key .ramp { display: flex; gap: 2px; }
+.key .ramp i { width: 9px; height: 9px; }
+.zoom { position: absolute; z-index: 5; right: 284px; top: 22px; display: flex; gap: 4px; }
+.zoom .zbtn { min-width: 28px; height: 28px; display: grid; place-items: center; padding: 0 6px; border: 1px solid var(--hair2); background: rgba(17, 17, 19, .9); color: var(--text2); font-weight: 500; font-size: 13px; border-radius: 7px; font-variant-numeric: tabular-nums; transition: color .15s ease, border-color .15s ease; }
+.zoom .zbtn:last-child { font-size: 11px; min-width: 46px; }
+@media (hover: hover) and (pointer: fine) { .zoom .zbtn:hover:not(:disabled) { color: var(--text); border-color: var(--muted); } }
+.zoom .zbtn:disabled { opacity: .4; }
+
+/* Replay */
+.replay { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 18px; margin-bottom: 14px; padding: 12px 16px; }
+.rp-btns { display: flex; gap: 4px; }
+.rp-btns .ibtn svg { fill: currentColor; stroke: none; width: 14px; height: 14px; }
+#rpPlay { background: var(--text); color: var(--sea); border-color: var(--text); }
+#rpPlay .i-play { display: none; } #rpPlay.paused .i-play { display: block; } #rpPlay.paused .i-pause { display: none; }
+.rp-time { min-width: 150px; }
+.rp-time b { display: block; font-size: 22px; font-weight: 300; letter-spacing: -.02em; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.rp-time span { color: var(--muted); font-size: 12px; white-space: nowrap; }
+.rp-time.live span { color: var(--good); }
+.rp-track { position: relative; height: 54px; cursor: ew-resize; touch-action: none; }
+.rp-track canvas { position: absolute; left: 0; top: 0; width: 100%; height: 40px; }
+.rp-track .ax { position: absolute; left: 0; right: 0; bottom: -2px; display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; pointer-events: none; }
+.rp-go { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--hair2); background: none; color: var(--text2); font-weight: 500; white-space: nowrap; transition: color .15s ease, border-color .15s ease, opacity .2s ease; }
+.rp-go:disabled { opacity: .35; cursor: default; }
+@media (hover: hover) and (pointer: fine) { .rp-go:hover:not(:disabled) { color: var(--text); border-color: var(--muted); } }
+
+/* Countries × time */
+.mx { display: grid; gap: 2px; }
+.mx .r { display: grid; grid-template-columns: 104px repeat(60, minmax(0, 1fr)); gap: 2px; align-items: center; }
+.mx .r > span { color: var(--text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mx .r i { display: block; aspect-ratio: 1; background: #18181B; cursor: pointer; }
+.mx .r i.later { opacity: .22; }
+.mx .r i.at { box-shadow: 0 0 0 1px var(--text); position: relative; z-index: 1; }
+.mx .axr { display: grid; grid-template-columns: 104px 1fr; margin-top: 6px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mx .axr div { display: flex; justify-content: space-between; }
 
 /* Feed */
-.feed { display: flex; flex-direction: column; min-height: 340px; padding: 18px 0 0; }
-.feed h2 { padding: 0 20px; }
-.chips { display: flex; gap: 4px; padding: 0 20px 12px; }
-.chip { padding: 4px 11px; border: 0; border-radius: 999px; background: none; color: var(--text2); font-size: 12px; box-shadow: 0 0 0 1px var(--hair2); transition: background-color .2s ease, color .2s ease; }
-.chip[aria-pressed="true"] { background: var(--raise); color: var(--text); }
-.feed ol { flex: 1 1 0; min-height: 0; contain: size; margin: 0; padding: 0 10px 10px; list-style: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raise) transparent; }
-.ev { display: grid; grid-template-columns: 9px 1fr auto; gap: 4px 10px; align-items: center; padding: 9px 10px; border-radius: 12px; cursor: pointer; transition: opacity .24s var(--ease-out), transform .24s var(--ease-out), background-color .2s ease; }
+.feed { display: flex; flex-direction: column; min-height: 340px; padding: 16px 0 0; }
+.feed h2 { padding: 0 18px; }
+.chips { display: flex; gap: 4px; padding: 0 18px 10px; }
+.chip { padding: 3px 11px; border: 1px solid var(--hair2); border-radius: 6px; background: none; color: var(--text2); font-size: 12px; transition: background-color .2s ease, color .2s ease, border-color .2s ease; }
+.chip[aria-pressed="true"] { background: var(--text); border-color: var(--text); color: var(--sea); }
+.feed ol { flex: 1 1 0; min-height: 0; contain: size; margin: 0; padding: 0 8px 8px; list-style: none; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--raise) transparent; }
+.ev { display: grid; grid-template-columns: 9px 1fr auto; gap: 2px 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--hair); cursor: pointer; transition: opacity .24s var(--ease-out), transform .24s var(--ease-out), background-color .2s ease; }
 .ev.enter { opacity: 0; transform: translateY(-8px); }
-@media (hover: hover) and (pointer: fine) { .ev:hover { background: rgba(173, 198, 230, .05); } }
+@media (hover: hover) and (pointer: fine) { .ev:hover { background: rgba(236, 233, 226, .035); } }
 .ev .what { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ev .what b { font-weight: 600; }
-.ev time { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.ev .who { grid-column: 2 / -1; color: var(--text2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ev.trap { background: rgba(242, 85, 122, .07); }
+.ev time { color: var(--muted); font-size: 11.5px; }
+.ev .who { grid-column: 2 / -1; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ev.trap { box-shadow: inset 2px 0 0 var(--trap); }
 
-/* KPI tiles */
-.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 18px; margin-bottom: 18px; }
-.kpi { padding: 16px 18px 12px; }
-.kpi .label { display: flex; align-items: center; gap: 7px; color: var(--text2); font-size: 12px; }
-.kpi .big { margin-top: 6px; font-size: 30px; font-weight: 600; letter-spacing: -.03em; line-height: 1.1; font-variant-numeric: tabular-nums; }
-.kpi .hint { color: var(--muted); font-size: 12px; min-height: 18px; }
-.kpi svg { display: block; width: 100%; height: 30px; margin-top: 6px; overflow: visible; }
-
-/* Bars */
-.bars { display: flex; flex-direction: column; gap: 11px; }
+/* Bars: segmented, like a level meter */
+.bars { display: flex; flex-direction: column; gap: 12px; }
 .br .top { display: flex; justify-content: space-between; gap: 10px; font-size: 13px; }
 .br .top span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .br .top .v { color: var(--text2); font-variant-numeric: tabular-nums; }
-.br .track { display: flex; gap: 2px; height: 6px; margin-top: 5px; border-radius: 3px; background: rgba(173, 198, 230, .06); overflow: hidden; }
-.br .track i { display: block; height: 100%; border-radius: 3px; transform-origin: 0 50%; }
-.stackleg { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 14px; color: var(--text2); font-size: 12px; }
+.br .track, .q .meter, .gauge, .pts .m, .rank .bar { -webkit-mask-image: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px); mask-image: repeating-linear-gradient(90deg, #000 0 3px, transparent 3px 5px); }
+.br .track { display: flex; height: 8px; margin-top: 6px; background: var(--raise); overflow: hidden; }
+.br .track i { display: block; height: 100%; }
+.stackleg { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 16px; color: var(--text2); font-size: 12px; }
 .stackleg span { display: inline-flex; align-items: center; gap: 6px; }
 
 /* ── Relay view ── */
-.stat .big { margin-top: 4px; font-size: 36px; font-weight: 600; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.stat .big { margin-top: 2px; font-size: 44px; font-weight: 200; letter-spacing: -.035em; line-height: 1.1; }
 .stat .hint { color: var(--muted); font-size: 12px; }
 .spikes { display: flex; flex-direction: column; gap: 10px; }
 .spike { display: grid; grid-template-columns: 9px 1fr auto; gap: 12px; align-items: baseline; }
@@ -181,84 +228,88 @@ a { color: var(--clean); }
 .world svg { display: block; width: 100%; height: auto; }
 .world .land { fill: var(--land); }
 .world .end { fill: var(--sea); stroke: var(--beam); stroke-width: 1.2; }
-.world .local { fill: none; stroke: #5FA6F0; stroke-opacity: .55; }
-.world .arc { fill: none; stroke: #5FA6F0; stroke-linecap: round; }
-.world .run { fill: none; stroke: var(--beam); stroke-width: 1.6; stroke-linecap: round; stroke-dasharray: 1 23; animation: run 2.4s linear infinite; }
-.world .stage { position: relative; }
+.world .local { fill: none; stroke: var(--clean); stroke-opacity: .55; }
+.world .arc { fill: none; stroke: var(--clean); stroke-linecap: round; }
+.world .run { fill: none; stroke: var(--beam); stroke-width: 1.4; stroke-linecap: round; stroke-dasharray: 1 23; animation: run 2.4s linear infinite; }
+.world .stage { position: relative; height: auto; margin: 0; overflow: visible; }
+.world .stage::after { display: none; }
 .rank { display: grid; grid-template-columns: 1fr auto; gap: 2px 12px; font-size: 13px; align-content: start; }
 .rank .v { color: var(--text2); font-variant-numeric: tabular-nums; }
-.rank .bar { grid-column: 1 / -1; height: 4px; margin-bottom: 8px; border-radius: 2px; background: rgba(173, 198, 230, .06); }
-.rank .bar i { display: block; height: 100%; border-radius: 2px; }
+.rank .bar { grid-column: 1 / -1; height: 6px; margin-bottom: 8px; background: var(--raise); }
+.rank .bar i { display: block; height: 100%; }
 .scale { display: flex; align-items: center; gap: 8px; margin-top: 14px; color: var(--muted); font-size: 11px; }
-.scale i { flex: 1; display: flex; gap: 2px; height: 6px; }
-.scale b { flex: 1; border-radius: 2px; }
+.scale i { flex: 1; display: flex; gap: 2px; height: 8px; }
+.scale b { flex: 1; }
 .chart { position: relative; height: 230px; }
 .chart svg { width: 100%; height: 100%; display: block; overflow: visible; }
 .chart .gl { stroke: var(--hair); }
 .chart .ax { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
-.chart .kept { fill: none; stroke: var(--clean); stroke-width: 2; stroke-linejoin: round; }
-.chart .area { fill: rgba(76, 154, 255, .1); }
-.chart .checks { fill: none; stroke: var(--text2); stroke-opacity: .5; stroke-width: 1.5; stroke-dasharray: 3 4; }
+.chart .kept { fill: none; stroke: var(--text); stroke-width: 1.5; stroke-linejoin: round; }
+.chart .area { fill: rgba(236, 233, 226, .05); }
+.chart .checks { fill: none; stroke: var(--clean); stroke-width: 1.5; stroke-dasharray: 3 4; }
 .chart .guide { stroke: var(--hair2); opacity: 0; }
-.chart .pt { fill: var(--clean); opacity: 0; }
+.chart .pt { fill: var(--text); opacity: 0; }
 .chart.hover .guide, .chart.hover .pt { opacity: 1; }
-.chart .readout { position: absolute; top: 4px; padding: 8px 12px; border-radius: 12px; background: rgba(6, 17, 28, .94); box-shadow: 0 0 0 1px var(--hair2); font-size: 12px; pointer-events: none; opacity: 0; white-space: nowrap; transition: opacity .15s var(--ease-out); }
+.chart .readout { position: absolute; top: 4px; padding: 8px 12px; border-radius: 8px; background: rgba(17, 17, 19, .96); border: 1px solid var(--hair2); font-size: 12px; pointer-events: none; opacity: 0; white-space: nowrap; transition: opacity .15s var(--ease-out); }
 .chart.hover .readout { opacity: 1; }
 .chartleg { display: flex; gap: 16px; margin-top: 10px; color: var(--text2); font-size: 12px; }
-.chartleg i { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; background: var(--clean); }
-.chartleg i.c { background: none; border-top: 2px dashed var(--text2); opacity: .6; }
+.chartleg i { display: inline-block; width: 14px; height: 2px; margin-right: 6px; vertical-align: middle; background: var(--text); }
+.chartleg i.c { background: none; border-top: 2px dashed var(--clean); }
 .cols { display: flex; align-items: flex-end; gap: 3px; height: 110px; }
-.cols i { flex: 1; min-height: 1px; border-radius: 3px 3px 0 0; background: rgba(76, 154, 255, .35); transform-origin: 50% 100%; }
-.cols i.now { background: var(--clean); }
+.cols i { flex: 1; min-height: 1px; background: #33424F; transform-origin: 50% 100%; }
+.cols i.now { background: var(--text); }
 .axis { display: flex; justify-content: space-between; margin-top: 8px; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
 .q + .q { margin-top: 16px; }
 .q .top { display: flex; justify-content: space-between; font-size: 13px; }
-.q .meter { position: relative; height: 6px; margin-top: 6px; border-radius: 3px; background: rgba(173, 198, 230, .07); overflow: hidden; }
-.q .meter i { position: absolute; inset: 0; border-radius: 3px; background: var(--clean); transform-origin: 0 50%; transition: transform .5s var(--ease-out); }
-.q.warn .meter i { background: var(--flag); } .q.over .meter i { background: var(--trap); }
-.q .meter b { position: absolute; top: 0; bottom: 0; width: 1px; background: rgba(230, 238, 247, .3); }
+.q .meter { position: relative; height: 8px; margin-top: 6px; background: var(--raise); overflow: hidden; }
+.q .meter i { position: absolute; inset: 0; background: var(--clean); transform-origin: 0 50%; transition: transform .5s var(--ease-out); }
+.q.warn .meter i { background: var(--flag); } .q.over .meter i { background: var(--trapped); }
+.q .meter b { display: none; }
 .q .of { margin-top: 4px; color: var(--muted); font-size: 12px; }
-.figure { font-size: 34px; font-weight: 600; letter-spacing: -.03em; font-variant-numeric: tabular-nums; }
+.figure { font-size: 44px; font-weight: 200; letter-spacing: -.035em; line-height: 1.1; }
 .notice { display: flex; gap: 12px; align-items: center; color: var(--text2); }
 
 /* ── Clients ── */
-.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 14px; }
-.search { flex: 1; min-width: 200px; max-width: 360px; padding: 9px 14px; border: 0; border-radius: 999px; background: var(--deep); box-shadow: 0 0 0 1px var(--hair2); outline: none; }
-.seg { display: flex; padding: 4px; border-radius: 999px; background: var(--deep); box-shadow: 0 0 0 1px var(--hair2); }
-.seg button { padding: 5px 14px; border: 0; border-radius: 999px; background: none; color: var(--text2); font-size: 13px; transition: background-color .2s ease, color .2s ease; }
-.seg button[aria-pressed="true"] { background: var(--raise); color: var(--text); }
+.toolbar { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }
+.search { flex: 1; min-width: 200px; max-width: 360px; height: 32px; padding: 0 12px; border: 1px solid var(--hair2); border-radius: 8px; background: var(--deep); outline: none; }
+.search:focus { border-color: var(--muted); }
+.seg { display: flex; padding: 3px; border-radius: 8px; border: 1px solid var(--hair2); }
+.seg button { padding: 3px 11px; border: 0; border-radius: 5px; background: none; color: var(--text2); font-size: 12.5px; transition: background-color .2s ease, color .2s ease; }
+.seg button[aria-pressed="true"] { background: var(--text); color: var(--sea); }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
-th { padding: 8px 10px; color: var(--muted); font-weight: 500; font-size: 12px; text-align: left; border-bottom: 1px solid var(--hair); white-space: nowrap; }
-td { padding: 10px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
+th { position: sticky; top: 0; padding: 7px 10px; background: var(--panel); color: var(--muted); font-weight: 400; font-size: 12px; text-align: left; border-bottom: 1px solid var(--hair2); white-space: nowrap; }
+td { padding: 8px 10px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
 tr.pick { cursor: pointer; transition: background-color .2s ease; }
-@media (hover: hover) and (pointer: fine) { tr.pick:hover td { background: rgba(173, 198, 230, .04); } }
-tr.sel td { background: rgba(76, 154, 255, .07); }
+@media (hover: hover) and (pointer: fine) { tr.pick:hover td { background: rgba(236, 233, 226, .035); } }
+tr.sel td { background: rgba(236, 233, 226, .06); }
 td .state { display: inline-flex; align-items: center; gap: 7px; }
 .pts { display: flex; align-items: center; gap: 8px; }
-.pts .m { position: relative; width: 70px; height: 5px; border-radius: 3px; background: rgba(173, 198, 230, .08); overflow: hidden; }
+.pts .m { position: relative; width: 70px; height: 7px; background: var(--raise); overflow: hidden; }
 .pts .m i { position: absolute; inset: 0; background: var(--flag); transform-origin: 0 50%; }
 .tablewrap { overflow-x: auto; }
 
 /* Drawer */
-.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(3, 9, 16, .55); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease-out); }
+.scrim { position: fixed; inset: 0; z-index: 40; background: rgba(0, 0, 0, .6); opacity: 0; pointer-events: none; transition: opacity .3s var(--ease-out); }
 .scrim.on { opacity: 1; pointer-events: auto; }
-.drawer { position: fixed; z-index: 41; top: 12px; right: 12px; bottom: 12px; width: min(440px, calc(100vw - 24px)); padding: 6px; border-radius: 28px; background: rgba(12, 29, 48, .6); box-shadow: 0 0 0 1px var(--hair2), 0 30px 80px -20px rgba(0, 0, 0, .7); transform: translateX(calc(100% + 24px)); transition: transform .34s var(--ease-drawer); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.drawer { position: fixed; z-index: 41; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--panel); border-left: 1px solid var(--hair2); transform: translateX(100%); transition: transform .34s var(--ease-drawer); }
 .drawer.on { transform: none; }
-.drawer .core { height: 100%; overflow: auto; padding: 24px; border-radius: 22px; background: var(--panel); box-shadow: inset 0 1px 0 rgba(255, 255, 255, .05); }
+.drawer .core { height: 100%; overflow: auto; padding: 22px; }
 .drawer header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 18px; }
-.drawer h3 { margin: 0; font-size: 18px; font-weight: 600; }
+.drawer h3 { margin: 0; font-size: 18px; font-weight: 500; }
 dl { display: grid; grid-template-columns: 110px 1fr; gap: 9px 14px; margin: 0; font-size: 13px; }
 dt { color: var(--muted); }
 dd { margin: 0; overflow-wrap: anywhere; }
-.gauge { position: relative; height: 8px; margin: 18px 0 6px; border-radius: 4px; background: rgba(173, 198, 230, .08); overflow: hidden; }
-.gauge i { position: absolute; inset: 0; border-radius: 4px; transform-origin: 0 50%; transition: transform .4s var(--ease-out); }
+.gauge { position: relative; height: 10px; margin: 18px 0 6px; background: var(--raise); overflow: hidden; }
+.gauge i { position: absolute; inset: 0; transform-origin: 0 50%; transition: transform .4s var(--ease-out); }
 .act { display: flex; gap: 8px; margin-top: 22px; }
-.btn { display: inline-flex; align-items: center; gap: 8px; padding: 10px 18px; border: 0; border-radius: 999px; background: var(--raise); font-weight: 600; transition: transform .14s var(--ease-out), background-color .2s ease; }
+.btn { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 13px; border: 1px solid var(--hair2); border-radius: 8px; background: none; color: var(--text); font-weight: 500; white-space: nowrap; transition: transform .14s var(--ease-out), background-color .2s ease, border-color .2s ease, color .2s ease; }
 .btn:active { transform: scale(.97); }
-.btn.danger { background: rgba(242, 85, 122, .18); color: #FFB3C4; }
-.btn.danger.armed { background: var(--trap); color: #fff; }
-.btn.ok { background: rgba(63, 193, 165, .16); color: #8FE6D2; }
-.btn.ok.armed { background: var(--good); color: #06111C; }
+@media (hover: hover) and (pointer: fine) { .btn:hover { border-color: var(--muted); } }
+.btn[aria-pressed="true"] { background: var(--text); color: var(--sea); border-color: var(--text); }
+.btn.danger { border-color: rgba(217, 43, 49, .55); color: #F0767A; }
+.btn.danger.armed { background: var(--trapped); border-color: var(--trapped); color: #fff; }
+.btn.ok { border-color: rgba(141, 180, 156, .5); color: #A9CDB6; }
+.btn.ok.armed { background: var(--good); border-color: var(--good); color: var(--sea); }
 .timeline { margin: 22px 0 0; padding: 0; list-style: none; }
 .timeline li { position: relative; display: grid; grid-template-columns: 9px 1fr; gap: 10px; padding: 0 0 14px; font-size: 13px; }
 .timeline li::before { content: ""; position: absolute; left: 4px; top: 14px; bottom: 0; width: 1px; background: var(--hair2); }
@@ -267,184 +318,124 @@ dd { margin: 0; overflow-wrap: anywhere; }
 .timeline small { display: block; color: var(--muted); }
 
 /* Graph */
-.graphbox { position: relative; height: min(68vh, 680px); min-height: 380px; overflow: hidden; border-radius: 16px; background: radial-gradient(ellipse at 50% 45%, #0D2238, #08172A 70%); cursor: grab; touch-action: none; }
+.graphbox { position: relative; height: min(68vh, 680px); min-height: 380px; overflow: hidden; border-radius: 8px; background: var(--deep); cursor: grab; touch-action: none; }
 .graphbox.drag { cursor: grabbing; }
 .graphbox canvas { width: 100%; height: 100%; display: block; }
 .gleg { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 12px; color: var(--text2); font-size: 12px; }
 .gleg span { display: inline-flex; align-items: center; gap: 6px; }
-.gleg i { width: 10px; height: 10px; border-radius: 50%; }
+.gleg i { width: 9px; height: 9px; border-radius: 50%; }
 
 /* Ledger chain */
-.chain { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 6px 2px 10px; scrollbar-width: thin; scrollbar-color: var(--raise) transparent; }
-.blk { flex: none; width: 150px; padding: 12px 14px; border-radius: 16px; background: var(--deep); box-shadow: 0 0 0 1px var(--hair2); transition: box-shadow .25s ease, transform .25s var(--ease-out); }
+.chain { display: flex; align-items: stretch; gap: 0; overflow-x: auto; padding: 4px 2px 10px; scrollbar-width: thin; scrollbar-color: var(--raise) transparent; }
+.blk { flex: none; width: 150px; padding: 11px 13px; border-radius: 8px; background: var(--deep); border: 1px solid var(--hair2); transition: border-color .25s ease, transform .25s var(--ease-out); }
 .blk .s { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); }
-.blk .sig { margin: 6px 0 4px; font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.blk .sig { margin: 6px 0 4px; font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .blk .hash { color: var(--text2); font-size: 11px; }
-.blk.ok { box-shadow: 0 0 0 1px var(--good), 0 0 24px -8px var(--good); }
-.blk.bad { box-shadow: 0 0 0 1px var(--trap), 0 0 24px -8px var(--trap); }
+.blk.ok { border-color: var(--good); }
+.blk.bad { border-color: var(--trapped); }
 .blk.scan { transform: translateY(-3px); }
-.link { flex: none; align-self: center; width: 26px; height: 1px; background: var(--hair2); position: relative; }
+.link { flex: none; align-self: center; width: 22px; height: 1px; background: var(--hair2); position: relative; }
 .link::after { content: ""; position: absolute; right: 0; top: -3px; border: 3px solid transparent; border-left: 5px solid var(--hair2); border-right: 0; }
-.verdict { display: inline-flex; align-items: center; gap: 6px; }
+.verdict { display: inline-flex; align-items: center; gap: 7px; }
 .chainstate { display: flex; align-items: center; gap: 12px; margin-top: 10px; color: var(--text2); font-size: 13px; }
-.chainstate .ok { color: var(--good); } .chainstate .bad { color: var(--trap); }
+.chainstate .sep { flex: 1; }
+.chainstate .ok { color: var(--good); } .chainstate .bad { color: var(--trapped); }
 
 /* Alerts: popover and toasts */
-.pop { position: fixed; z-index: 30; top: 64px; right: 24px; width: min(380px, calc(100vw - 24px)); max-height: 70vh; overflow: auto; padding: 6px; border-radius: 24px; background: rgba(12, 29, 48, .86); box-shadow: 0 0 0 1px var(--hair2), 0 30px 80px -20px rgba(0, 0, 0, .7); transform-origin: calc(100% - 70px) 0; opacity: 0; transform: scale(.96) translateY(-4px); pointer-events: none; transition: opacity .16s var(--ease-out), transform .16s var(--ease-out); backdrop-filter: blur(18px); -webkit-backdrop-filter: blur(18px); }
+.pop { position: fixed; z-index: 30; top: 60px; right: 20px; width: min(380px, calc(100vw - 24px)); max-height: 70vh; overflow: auto; border-radius: var(--r); background: var(--panel2); border: 1px solid var(--hair2); box-shadow: 0 24px 60px rgba(0, 0, 0, .6); transform-origin: calc(100% - 60px) 0; opacity: 0; transform: scale(.97) translateY(-4px); pointer-events: none; transition: opacity .16s var(--ease-out), transform .16s var(--ease-out); }
 .pop.on { opacity: 1; transform: none; pointer-events: auto; }
-.pop .core { padding: 16px; border-radius: 18px; background: var(--panel); }
-.pop h3 { display: flex; justify-content: space-between; margin: 0 0 12px; font-size: 14px; }
-.pop h3 button { border: 0; background: none; color: var(--clean); font-size: 12px; }
+.pop .core { padding: 16px; }
+.pop h3 { display: flex; justify-content: space-between; margin: 0 0 12px; font-size: 14px; font-weight: 500; }
+.pop h3 button { border: 0; background: none; color: var(--text2); font-size: 12px; }
 .switch { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 0; font-size: 13px; color: var(--text2); }
-.switch button { width: 38px; height: 22px; border: 0; border-radius: 999px; background: var(--raise); position: relative; transition: background-color .2s ease; }
-.switch button::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: var(--text2); transition: transform .2s var(--ease-out), background-color .2s ease; }
-.switch button[aria-checked="true"] { background: rgba(63, 193, 165, .4); }
-.switch button[aria-checked="true"]::after { transform: translateX(16px); background: var(--text); }
+.switch button { width: 36px; height: 20px; border: 0; border-radius: 999px; background: var(--raise); position: relative; transition: background-color .2s ease; }
+.switch button::after { content: ""; position: absolute; top: 3px; left: 3px; width: 14px; height: 14px; border-radius: 50%; background: var(--text2); transition: transform .2s var(--ease-out), background-color .2s ease; }
+.switch button[aria-checked="true"] { background: var(--text); }
+.switch button[aria-checked="true"]::after { transform: translateX(16px); background: var(--sea); }
 .alist { margin: 10px 0 0; padding: 10px 0 0; list-style: none; border-top: 1px solid var(--hair); }
 .alist li { display: grid; grid-template-columns: 9px 1fr; gap: 10px; padding: 8px 0; font-size: 13px; cursor: pointer; }
+.alist li .mk { margin-top: 6px; }
 .alist li small { display: block; color: var(--muted); }
-.alist li.unread b::after { content: ""; display: inline-block; width: 6px; height: 6px; margin-left: 6px; border-radius: 50%; background: var(--clean); vertical-align: middle; }
-.toasts { position: fixed; z-index: 50; right: 20px; bottom: 20px; display: flex; flex-direction: column-reverse; gap: 10px; width: min(380px, calc(100vw - 40px)); pointer-events: none; }
-.toast { display: grid; grid-template-columns: 9px 1fr auto; gap: 12px; align-items: start; padding: 14px 16px; border-radius: 18px; background: rgba(16, 37, 60, .94); box-shadow: 0 0 0 1px var(--hair2), 0 20px 50px -16px rgba(0, 0, 0, .8); pointer-events: auto; cursor: pointer; opacity: 0; transform: translateY(100%); transition: opacity .26s var(--ease-out), transform .26s var(--ease-out); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px); }
+.alist li b { font-weight: 500; }
+.alist li.unread b::after { content: ""; display: inline-block; width: 5px; height: 5px; margin-left: 7px; background: var(--text); vertical-align: middle; }
+.toasts { position: fixed; z-index: 50; right: 20px; bottom: 42px; display: flex; flex-direction: column-reverse; gap: 8px; width: min(380px, calc(100vw - 40px)); pointer-events: none; }
+.toast { display: grid; grid-template-columns: 9px 1fr auto; gap: 12px; align-items: start; padding: 12px 14px; border-radius: var(--r); background: var(--panel2); border: 1px solid var(--hair2); box-shadow: 0 16px 40px rgba(0, 0, 0, .55); pointer-events: auto; cursor: pointer; opacity: 0; transform: translateY(100%); transition: opacity .26s var(--ease-out), transform .26s var(--ease-out); }
 .toast.on { opacity: 1; transform: none; }
-.toast.trap { box-shadow: 0 0 0 1px rgba(242, 85, 122, .55), 0 20px 50px -16px rgba(0, 0, 0, .8); }
+.toast.trap { border-color: rgba(224, 123, 50, .6); }
 .toast .mk { margin-top: 6px; }
-.toast b { display: block; font-weight: 600; font-size: 14px; }
-.toast span { color: var(--text2); font-size: 13px; }
+.toast b { display: block; font-weight: 500; font-size: 13.5px; }
+.toast span { color: var(--text2); font-size: 12.5px; }
 .toast button { border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; padding: 0 2px; }
 
-.footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 26px; color: var(--muted); font-size: 12px; }
+.footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 22px; color: var(--muted); font-size: 12px; }
 
-/* ── Instrument look ── */
-html, body { font-size: 13px; }
-body { background: var(--sea); }
-.shell { max-width: none; padding: 0 16px 48px; }
-.bar { top: 0; height: 46px; margin: 0 -16px 12px; padding: 0 16px; background: var(--sea); border-bottom: 1px solid var(--hair); }
-.brand b { font-size: 14px; }
-.brand .lamp { width: 22px; height: 22px; }
-.nav { align-self: stretch; padding: 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
-.nav button { padding: 0 14px; border-radius: 0; }
-.nav button .n { border-radius: 2px; }
-.nav .ind { top: auto; bottom: -1px; height: 2px; border-radius: 0; background: var(--text); box-shadow: none; }
-.live, .ibtn { border-radius: 3px; background: none; box-shadow: none; border: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; }
-.live { padding: 5px 10px; font: 12px var(--mono); }
-.ibtn { width: 30px; height: 30px; }
-.threat { margin-bottom: 12px; padding: 7px 12px; border-radius: 3px; background: var(--panel); box-shadow: none; border: 1px solid var(--hair); }
-.threat .lvl i { width: 16px; height: 8px; border-radius: 1px; }
-.grid { gap: 12px; margin-bottom: 12px; }
-.card { padding: 12px 14px 14px; border-radius: 3px; background: var(--panel); box-shadow: none; border: 1px solid var(--hair); outline: 0; }
-.card h2 { margin: -12px -14px 12px; padding: 8px 14px; border-bottom: 1px solid var(--hair); background: var(--deep); font-size: 12px; color: var(--text2); }
-.card h2 small { font-size: 11px; }
-.sea .head { top: 10px; left: 14px; right: 14px; }
-.sea .head h2, .world h2 { margin: 0 0 10px; padding: 0; border: 0; background: none; }
-.sea .foot { left: 14px; right: 14px; bottom: 10px; font: 11px var(--mono); }
-.sea { padding: 0; }
-.seabox { border-radius: 2px; background:
-  repeating-linear-gradient(0deg, rgba(173,198,230,.028) 0 1px, transparent 1px 46px),
-  repeating-linear-gradient(90deg, rgba(173,198,230,.028) 0 1px, transparent 1px 46px), #0B0E12;
-  cursor: grab; touch-action: none; }
-.seabox.grabbing { cursor: grabbing; }
-.seabox .fx { cursor: inherit; }
-.zoom { position: absolute; z-index: 5; right: 12px; bottom: 36px; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
-.zoom .zbtn { width: 30px; height: 30px; display: grid; place-items: center; padding: 0; border: 1px solid var(--hair2);
-  background: rgba(10,14,18,.92); color: var(--text2); font: 600 15px var(--mono); border-radius: 2px; transition: color .15s ease, border-color .15s ease; }
-.zoom .zbtn:last-child { width: auto; min-width: 44px; height: 22px; font: 600 10px var(--mono); letter-spacing: .04em; margin-top: 2px; }
-@media (hover: hover) and (pointer: fine) { .zoom .zbtn:hover:not(:disabled) { color: var(--text); border-color: var(--beam); } }
-.zoom .zbtn:disabled { opacity: .4; }
-.beam { background: conic-gradient(from 0deg, rgba(230, 236, 242, 0) 0deg, rgba(230, 236, 242, 0) 336deg, rgba(230, 236, 242, .045) 354deg, rgba(230, 236, 242, .16) 359.6deg, rgba(230, 236, 242, 0) 360deg); animation-duration: 8s; }
-.feed { padding: 0; }
-.feed h2 { margin: 0 0 10px; padding: 8px 14px; }
-.chips { padding: 0 12px 8px; }
-.chip, .seg, .seg button, .search, .btn, .tip, .chart .readout { border-radius: 3px; }
-.feed ol { padding: 0 6px 6px; }
-.ev { padding: 6px 8px; border-radius: 2px; border-bottom: 1px solid var(--hair); }
-.ev .what { font-size: 12px; }
-.ev .who, .ev time { font: 11px var(--mono); }
-.ev.trap { background: rgba(242, 85, 122, .06); box-shadow: inset 2px 0 0 var(--trap); }
-.kpis { gap: 12px; margin-bottom: 12px; }
-.kpi { padding: 10px 14px 8px; }
-.kpi .big { font: 500 26px/1.15 var(--mono); letter-spacing: -.02em; }
-.stat .big, .figure { font: 500 30px/1.2 var(--mono); letter-spacing: -.02em; }
-.br .track, .br .track i, .q .meter, .q .meter i, .rank .bar, .rank .bar i, .gauge, .gauge i, .pts .m { border-radius: 1px; }
-.br .track { height: 5px; }
-.cols i { border-radius: 1px 1px 0 0; }
-.search { box-shadow: none; border: 1px solid var(--hair2); padding: 6px 10px; }
-.seg { padding: 2px; box-shadow: none; border: 1px solid var(--hair2); }
-.seg button { padding: 4px 10px; font-size: 12px; }
-.chip { box-shadow: none; border: 1px solid var(--hair2); }
-.btn { padding: 6px 12px; border: 1px solid var(--hair2); background: var(--raise); font-weight: 500; }
-th { padding: 6px 10px; font-size: 11px; position: sticky; top: 0; background: var(--panel); }
-td { padding: 6px 10px; font-size: 12px; }
-td.num, td .num { font-family: var(--mono); }
-.graphbox { border-radius: 2px; background: #0B0E12; }
-.blk { border-radius: 3px; box-shadow: none; border: 1px solid var(--hair2); }
-.blk.ok { box-shadow: none; border-color: var(--good); }
-.blk.bad { box-shadow: none; border-color: var(--trap); }
-.drawer { top: 0; right: 0; bottom: 0; padding: 0; border-radius: 0; background: var(--panel); box-shadow: none; border-left: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; transform: translateX(100%); }
-.drawer .core { padding: 18px; border-radius: 0; box-shadow: none; }
-.pop { top: 52px; right: 16px; padding: 0; border-radius: 3px; background: var(--panel); box-shadow: 0 16px 40px rgba(0, 0, 0, .5); border: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; }
-.pop .core { border-radius: 3px; }
-.toasts { bottom: 38px; right: 16px; }
-.toast, .toast.trap { padding: 10px 12px; border-radius: 3px; background: #141920; box-shadow: 0 12px 30px rgba(0, 0, 0, .5); border: 1px solid var(--hair2); border-left: 3px solid var(--text2); backdrop-filter: none; -webkit-backdrop-filter: none; }
-.toast.trap { border-left-color: var(--trap); }
-.toast b { font-size: 13px; }
-.toast span { font-size: 12px; }
-.gate { padding: 0; border-radius: 4px; background: none; box-shadow: none; border: 1px solid var(--hair2); }
-.gate .core { padding: 28px; border-radius: 4px; box-shadow: none; }
-.gate h1 { font-size: 22px; }
-.gate form, .gate .go { border-radius: 3px; }
-.gate .go { padding: 6px 6px 6px 14px; }
-.gate .go span { border-radius: 2px; width: 26px; height: 26px; }
-.footer { margin-top: 14px; }
 /* Packets */
-.pkt { max-height: calc(100vh - 250px); min-height: 320px; overflow: auto; border: 1px solid var(--hair); }
+.pkt { max-height: calc(100vh - 250px); min-height: 320px; overflow: auto; border: 1px solid var(--hair); border-radius: 8px; }
 .pkt table { font-family: var(--mono); }
-.pkt td { padding: 3px 10px; font-size: 12px; white-space: nowrap; border-bottom-color: rgba(28, 34, 41, .7); }
-.pkt tr.v-flag td { background: rgba(191, 152, 40, .07); }
-.pkt tr.v-trap td { background: rgba(242, 85, 122, .1); }
-.pkt tr.v-trapped td { background: rgba(167, 121, 242, .08); }
-.pkt td.dim { color: var(--muted); }
-.side { display: grid; gap: 12px; align-content: start; }
-/* Status bar */
-.statusbar { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: flex; gap: 18px; align-items: center; height: 26px; padding: 0 16px; background: var(--deep); border-top: 1px solid var(--hair); color: var(--text2); font: 11px var(--mono); white-space: nowrap; overflow: hidden; }
-.statusbar .sep { flex: 1; }
-.statusbar b { color: var(--text); font-weight: 500; }
+.pkt th { font-family: var(--sans); background: var(--panel); }
+.pkt td { padding: 4px 10px; font-size: 12px; white-space: nowrap; }
+.pkt tr.v-flag td { background: rgba(205, 178, 110, .06); }
+.pkt tr.v-trap td { background: rgba(224, 123, 50, .1); }
+.pkt tr.v-trapped td { background: rgba(217, 43, 49, .09); }
+.pkt td.dim, .dim { color: var(--muted); }
+.side { display: grid; gap: 14px; align-content: start; }
 
-@keyframes sweep { to { transform: rotate(360deg); } }
+/* Status bar */
+.statusbar { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: flex; gap: 20px; align-items: center; height: 28px; padding: 0 20px; background: var(--sea); border-top: 1px solid var(--hair); color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+.statusbar .sep { flex: 1; }
+.statusbar b { color: var(--text2); font-weight: 500; }
+
 @keyframes ping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } }
 @keyframes run { to { stroke-dashoffset: -48; } }
 
 @media (prefers-reduced-motion: reduce) {
-  .beam, .gate .lamp::after, .brand .lamp::after, .live.on i::after { animation: none; }
+  .live.on i::after { animation: none; }
   .world .run { display: none; }
   .view, .view.enter, .ev, .ev.enter, .toast { transform: none !important; }
   .drawer { transition: opacity .2s ease; transform: none; opacity: 0; pointer-events: none; }
   .drawer.on { opacity: 1; pointer-events: auto; }
 }
+@media (max-width: 1340px) {
+  .threat > span:nth-child(2) { display: none; }
+  .brand small { display: none; }
+}
 @media (max-width: 1180px) {
-  .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stage { height: auto; overflow: visible; display: flex; flex-direction: column; gap: 14px; margin: 0 0 14px; }
+  .stage::after { display: none; }
+  .seabox { position: relative; inset: auto; height: 420px; order: 0; margin: 0 -20px; }
+  .kpis { position: static; order: 1; width: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; pointer-events: auto; }
+  .held { position: static; order: 2; width: auto; }
+  .key { top: 362px; bottom: auto; right: 0; }
+  .zoom { right: 0; top: 14px; }
+  .stage .foot { top: 392px; bottom: auto; left: 0; }
+  .replay { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .rp-track { grid-column: 1 / -1; grid-row: 2; }
   .s3, .s4 { grid-column: span 6; }
   .s5, .s7, .s8, .s9 { grid-column: span 12; }
   .feed { height: 440px; }
+  .threat .clock { display: none; }
 }
 @media (max-width: 860px) {
-  .bar { grid-template-columns: 1fr auto; }
+  .bar { grid-template-columns: 1fr auto; height: auto; padding-top: 10px; padding-bottom: 10px; row-gap: 10px; }
   .nav { grid-column: 1 / -1; grid-row: 2; justify-self: center; overflow-x: auto; max-width: 100%; }
   .world { grid-template-columns: 1fr; }
   .s6 { grid-column: span 12; }
+  .mx .r { grid-template-columns: 70px repeat(60, minmax(0, 1fr)); gap: 1px; }
+  .mx .axr { grid-template-columns: 70px 1fr; }
 }
 @media (max-width: 640px) {
-  .shell { padding: 12px 14px 48px; }
-  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .grid { gap: 12px; }
+  .shell { padding: 0 14px 48px; }
+  .bar { margin: 0 -14px; padding-left: 14px; padding-right: 14px; }
+  .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .kpi .big { font-size: 30px; }
   .s3, .s4 { grid-column: span 12; }
-  .nav button { padding: 7px 11px; }
-  .threat .why { display: none; }
-  .seabox { aspect-ratio: auto; height: 230px; min-height: 0; }
-  .sea .legend, .sea .foot span:last-child, .brand small, #liveText { display: none; }
+  .nav button { padding: 6px 11px; }
+  .seabox { height: 240px; margin: 0 -14px; }
+  .key, .stage .title, .stage .foot, #liveText, .threat { display: none; }
   .feed { height: 380px; }
-  .live { padding: 10px; }
-  .threat { border-radius: 18px; flex-wrap: wrap; }
+  .live { padding: 0 10px; }
+  .rp-speed { display: none; }
+  .rp-time { min-width: 0; }
 }
 </style>
 </head>
@@ -481,43 +472,71 @@ td.num, td .num { font-family: var(--mono); }
       <button role="tab" data-view="ledger" aria-selected="false">Ledger</button>
     </nav>
     <div class="tools">
+      <div class="threat" id="threat" data-level="0">
+        <span class="lvl" aria-hidden="true"><i></i><i></i><i></i></span>
+        <span>Threat level</span><b id="threatName">Calm</b>
+        <span class="why" id="threatWhy">Nothing flagged in the last 5 minutes</span>
+        <span class="clock" id="clock"></span>
+      </div>
       <span class="live" id="live"><i></i><span id="liveText">Offline</span></span>
       <button class="ibtn" id="bell" aria-label="Alerts" aria-expanded="false"><svg viewBox="0 0 24 24"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></svg><span class="badge none" id="badge">0</span></button>
       <button class="ibtn" id="logout" aria-label="Log out"><svg viewBox="0 0 24 24"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 8l-4 4 4 4"/><path d="M6 12h10"/></svg></button>
     </div>
   </div>
 
-  <div class="threat" id="threat" data-level="0">
-    <span class="lvl" aria-hidden="true"><i></i><i></i><i></i></span>
-    <span>Threat level <b id="threatName">Calm</b></span>
-    <span class="why" id="threatWhy">Nothing flagged in the last 5 minutes</span>
-    <span class="sep"></span>
-    <span class="clock" id="clock"></span>
-  </div>
-
   <!-- Watch -->
   <section class="view" id="v-watch" data-view="watch">
+    <div class="stage">
+      <div class="seabox" id="seabox">
+        <canvas id="base" aria-hidden="true"></canvas>
+        <div class="beam" id="beam" aria-hidden="true"></div>
+        <canvas class="fx" id="fx" role="img" aria-label="World map: every country takes the colour of its status, each request comes in as a light from its country to the relay"></canvas>
+        <div class="tip" id="seatip"></div>
+      </div>
+      <h2 class="title">Live traffic <small id="seaNote">from every country to the relay</small></h2>
+      <div class="kpis" id="kpis"></div>
+      <div class="zoom">
+        <button id="zOut" class="zbtn" title="Zoom out" aria-label="Zoom out" disabled>&minus;</button>
+        <button id="zIn" class="zbtn" title="Zoom in" aria-label="Zoom in">+</button>
+        <button id="zReset" class="zbtn" title="Reset view" aria-label="Reset view"><span id="zoomPct">100%</span></button>
+      </div>
+      <div class="held" id="held">
+        <h2>Held clients <small id="heldCount"></small></h2>
+        <ul id="heldList"></ul>
+      </div>
+      <div class="foot"><span id="seaFoot">Waiting for the live line</span></div>
+      <div class="key" aria-label="Country status">
+        <span><i class="mk mk-clean"></i>Clean</span><span class="ramp" id="keyClean"></span>
+        <span><i class="mk mk-flag"></i>Flagged, watched</span><span class="ramp" id="keyFlag"></span>
+        <span><i class="mk mk-trap"></i>Trap closing</span><span class="ramp" id="keyTrap"></span>
+        <span><i class="mk mk-trapped"></i>Trapped</span><span class="ramp" id="keyTrapped"></span>
+      </div>
+    </div>
+
+    <div class="card replay" id="replay">
+      <div class="rp-btns">
+        <button class="ibtn" id="rpBack" title="Back 1 minute" aria-label="Back 1 minute"><svg viewBox="0 0 24 24"><path d="M11 6v12l-8-6zM21 6v12l-8-6z"/></svg></button>
+        <button class="ibtn" id="rpPlay" title="Pause" aria-label="Pause"><svg class="i-pause" viewBox="0 0 24 24"><path d="M7 5h3.5v14H7zM13.5 5H17v14h-3.5z"/></svg><svg class="i-play" viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg></button>
+        <button class="ibtn" id="rpFwd" title="Forward 1 minute" aria-label="Forward 1 minute"><svg viewBox="0 0 24 24"><path d="M13 6v12l8-6zM3 6v12l8-6z"/></svg></button>
+      </div>
+      <div class="rp-time live" id="rpTimeBox"><b id="rpTime">–</b><span id="rpState">Live</span></div>
+      <div class="rp-track" id="rpTrack" role="slider" tabindex="0" aria-label="Replay position" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0">
+        <canvas id="rpCanvas" aria-hidden="true"></canvas>
+        <div class="ax"><span>60 min ago</span><span id="rpNote"></span><span>now</span></div>
+      </div>
+      <div class="seg rp-speed" id="rpSpeed" role="group" aria-label="Replay speed">
+        <button data-s="1" aria-pressed="true">1×</button><button data-s="4" aria-pressed="false">4×</button><button data-s="16" aria-pressed="false">16×</button>
+      </div>
+      <button class="rp-go" id="rpLive" disabled>Go live</button>
+    </div>
+
     <div class="grid">
-      <div class="card sea s8">
-        <div class="seabox" id="seabox">
-          <canvas id="base" aria-hidden="true"></canvas>
-          <div class="beam" id="beam" aria-hidden="true"></div>
-          <canvas class="fx" id="fx" role="img" aria-label="Live world map: each request comes in as a light from its country to the relay"></canvas>
-          <div class="tip" id="seatip"></div>
-          <div class="zoom" aria-hidden="false">
-            <button id="zIn" class="zbtn" title="Zoom in" aria-label="Zoom in">+</button>
-            <button id="zOut" class="zbtn" title="Zoom out" aria-label="Zoom out" disabled>&minus;</button>
-            <button id="zReset" class="zbtn" title="Reset view" aria-label="Reset view"><span id="zoomPct">100%</span></button>
-          </div>
-        </div>
-        <div class="head">
-          <h2>Live traffic <small id="seaNote">from every country to the relay</small></h2>
-          <div class="legend"><span><i class="mk mk-clean"></i>Clean</span><span><i class="mk mk-flag"></i>Flagged</span><span><i class="mk mk-trap"></i>Trap</span><span><i class="mk mk-trapped"></i>Trapped visit</span></div>
-        </div>
-        <div class="foot"><span id="seaFoot">Waiting for the live line</span><span>Countries with trapped clients glow violet</span></div>
+      <div class="card s8">
+        <h2>Countries × time <small>last 60 minutes, one cell per minute. Click a cell to go there</small></h2>
+        <div class="mx" id="matrix"></div>
       </div>
       <div class="card feed s4">
-        <h2>Live events <small id="feedCount">0 this session</small></h2>
+        <h2><span id="feedTitle">Live events</span> <small id="feedCount">0 this session</small></h2>
         <div class="chips" role="group" aria-label="Filter events">
           <button class="chip" data-f="all" aria-pressed="true">All</button>
           <button class="chip" data-f="trap" aria-pressed="false">Traps</button>
@@ -526,9 +545,8 @@ td.num, td .num { font-family: var(--mono); }
         <ol id="feed" aria-live="polite"></ol>
       </div>
     </div>
-    <div class="kpis" id="kpis"></div>
     <div class="grid">
-      <div class="card s4"><h2>By country now <small>last 5 min</small></h2><div class="bars" id="nowCountries"></div>
+      <div class="card s4"><h2>By country <small id="nowSpan">last 5 min</small></h2><div class="bars" id="nowCountries"></div>
         <div class="stackleg"><span><i class="mk mk-clean"></i>Clean</span><span><i class="mk mk-flag"></i>Flagged</span><span><i class="mk mk-trap"></i>Trap</span><span><i class="mk mk-trapped"></i>Trapped</span></div></div>
       <div class="card s4"><h2>Signals <small>last 24 h</small></h2><div class="bars" id="signals"></div></div>
       <div class="card s4"><h2>Networks behind traps <small>trapped clients</small></h2><div class="bars" id="networks"></div></div>
@@ -612,7 +630,7 @@ td.num, td .num { font-family: var(--mono); }
           </div>
           <button class="btn" id="pktPause" aria-pressed="false">Pause</button>
           <button class="btn" id="pktClear">Clear</button>
-          <span class="muted num" id="pktRate" style="font:12px var(--mono)"></span>
+          <span class="muted num" id="pktRate" style="font-size:12px"></span>
         </div>
         <div class="pkt"><table id="packets"></table></div>
       </div>
@@ -629,7 +647,7 @@ td.num, td .num { font-family: var(--mono); }
     <div class="card">
       <h2>Who touched what <small>flagged and trapped clients, their networks, the inboxes and paths they tried. Drag to move, scroll to zoom, click a client</small></h2>
       <div class="graphbox" id="graphBox"><canvas id="graph"></canvas><div class="tip" id="gtip"></div></div>
-      <div class="gleg"><span><i style="background:var(--trapped)"></i>Trapped client</span><span><i style="background:var(--flag)"></i>Watched client</span><span><i style="background:var(--text2)"></i>Network</span><span><i style="background:var(--clean)"></i>Inbox (hash)</span><span><i style="background:#3B536F"></i>Path</span><span><i style="background:var(--trap)"></i>Live event</span></div>
+      <div class="gleg"><span><i style="background:var(--trapped)"></i>Trapped client</span><span><i style="background:var(--flag)"></i>Watched client</span><span><i style="background:var(--text2)"></i>Network</span><span><i style="background:var(--clean)"></i>Inbox (hash)</span><span><i style="background:#4A4A50"></i>Path</span><span><i style="background:var(--trap)"></i>Live event</span></div>
     </div>
   </section>
 
@@ -669,10 +687,18 @@ const demo = new URLSearchParams(location.search).has("demo");
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fmt = (v) => Number(v || 0).toLocaleString("en");
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const COLOR = { clean: "#4C9AFF", flag: "#BF9828", trap: "#F2557A", trapped: "#A779F2", good: "#3FC1A5", beam: "#E6ECF2", seen: "#7389A3", release: "#3FC1A5" };
+// Status colours, ordered by heat. Each ramp runs dark to bright with one hue; the last step is the mark's colour.
+const RAMPS = {
+  clean: ["#1B222B", "#243240", "#31465B", "#46627F", "#7C99B8"],
+  flag: ["#2E2A1C", "#4A4228", "#6F6236", "#9B8848", "#CDB26E"],
+  trap: ["#3A2012", "#5E3013", "#8A4416", "#B95C1E", "#E07B32"],
+  trapped: ["#2E0D0F", "#4A1215", "#6E171B", "#9A1D22", "#D92B31"],
+};
+const COLOR = { clean: RAMPS.clean[4], flag: RAMPS.flag[4], trap: RAMPS.trap[4], trapped: RAMPS.trapped[4], good: "#8DB49C", beam: "#ECE9E2", seen: "#85827C", release: "#8DB49C" };
 const VNAME = { clean: "Clean", flag: "Flagged", trap: "Trap", trapped: "Trapped visit", seen: "Seen", release: "Let out" };
 const mk = (v) => '<i class="mk mk-' + (COLOR[v] ? v : "seen") + '"></i>';
 const countryName = (c) => (c === "~" ? "Other" : c === "XX" ? "Unknown" : GEO.centres[c]?.[2] ?? c);
+const hm = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 const clock = (t) => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 const when = (t) => new Date(t * 1000).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
 function ago(t) {
@@ -684,7 +710,10 @@ const prefs = (() => { try { return JSON.parse(localStorage.getItem("holm-watch"
 const savePrefs = () => { try { localStorage.setItem("holm-watch", JSON.stringify(prefs)); } catch {} };
 
 const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], feed: [], alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
-const BUCKET = 10, BUCKETS = 30; // 10 s buckets, 5 minutes
+const BUCKET = 10, BUCKETS = 30, HIST = 360; // 10 s buckets; the numbers look at 5 minutes, the tab remembers 60
+const R = { at: null, playing: false, speed: 1 }; // replay: the moment on show, null while live
+const nowS = () => Date.now() / 1000;
+const viewT = () => R.at ?? nowS();
 
 // ───────────── Talking to the relay ─────────────
 
@@ -725,6 +754,7 @@ async function login() {
   $("login").hidden = true; $("app").hidden = false; $("statusbar").hidden = false; $("demoPill").hidden = !demo;
   go(location.hash.slice(1) || "watch", true);
   layoutMap();
+  document.fonts?.ready.then(() => { moveIndicator(); baseSoon(true); });
   loadStats();
   connect();
 }
@@ -754,7 +784,7 @@ function go(view, first) {
   }
   if (location.hash.slice(1) !== view) history.replaceState(null, "", "#" + view);
   if (view === "graph") requestAnimationFrame(() => { sizeGraph(); fit(); paintGraph(); });
-  if (view === "watch") requestAnimationFrame(layoutMap);
+  if (view === "watch") requestAnimationFrame(() => { layoutMap(); renderMatrix(); paintReplay(); });
   if (view === "relay" && S.stats) requestAnimationFrame(drawChart);
   if (view === "packets") renderPackets();
 }
@@ -816,13 +846,13 @@ function bucket() {
   if (!b || b.t !== t) {
     b = { t, v: [0, 0, 0, 0], holm: 0, countries: {}, flags: 0, traps: 0 };
     S.buckets.push(b);
-    while (S.buckets.length > BUCKETS) S.buckets.shift();
+    while (S.buckets.length > HIST) S.buckets.shift();
   }
   return b;
 }
-const recent = () => { const since = Math.floor(Date.now() / 1000) - BUCKET * BUCKETS; return S.buckets.filter((b) => b.t > since); };
+const recent = () => { const T = viewT(), since = Math.floor(T) - BUCKET * BUCKETS; return S.buckets.filter((b) => b.t > since && b.t <= T); };
 function series(pick) {
-  const now = Math.floor(Date.now() / 1000 / BUCKET) * BUCKET, byT = new Map(S.buckets.map((b) => [b.t, b]));
+  const now = Math.floor(viewT() / BUCKET) * BUCKET, byT = new Map(S.buckets.map((b) => [b.t, b]));
   return Array.from({ length: BUCKETS }, (_, i) => { const b = byT.get(now - (BUCKETS - 1 - i) * BUCKET); return b ? pick(b) : 0; });
 }
 
@@ -831,7 +861,7 @@ function pulse(m) {
   for (const [code, counts] of Object.entries(m.countries ?? {})) {
     const c = (b.countries[code] ??= [0, 0, 0, 0]);
     counts.forEach((n, i) => { c[i] += n; b.v[i] += n; });
-    spawnFrom(code, counts);
+    if (R.at == null) spawnFrom(code, counts);
   }
   b.holm += m.holm || 0;
   if (m.packets?.length && !S.pktPaused) {
@@ -846,14 +876,15 @@ function pulse(m) {
 function event(ev) {
   const b = bucket();
   if (ev.verdict === "trap") b.traps++; else if (ev.verdict === "flag") b.flags++;
+  if (ev.country && ev.country !== "XX") { const hot = (b.hot ??= {}); if (ev.verdict === "trap") hot[ev.country] = 2; else hot[ev.country] ??= 1; }
   addFeed(ev);
-  ripple(ev.country, ev.verdict);
+  if (R.at == null) ripple(ev.country, ev.verdict);
   flashNode(ev.tag);
   if (ev.verdict === "trap") {
     const from = countryName(ev.country) + (ev.org ? " · " + ev.org : ev.asn ? " · AS" + ev.asn : "");
     alarm("trap", "Trapped " + ev.tag.slice(0, 8) + " from " + countryName(ev.country), ev.label + " · " + from + (ev.where && ev.where !== "-" ? " · " + ev.where : ""), ev.tag);
   }
-  const flagsMinute = recent().filter((x) => x.t > Date.now() / 1000 - 60).reduce((s, x) => s + x.flags + x.traps, 0);
+  const flagsMinute = S.buckets.filter((x) => x.t > Date.now() / 1000 - 60).reduce((s, x) => s + x.flags + x.traps, 0);
   if (flagsMinute >= 20 && Date.now() - S.spikeAt > 5 * 60000) {
     S.spikeAt = Date.now();
     alarm("flag", "Spike: " + flagsMinute + " flagged requests in one minute", "Someone is probing the relay. The Watch view shows from where.");
@@ -877,9 +908,10 @@ function layoutMap() {
   M.dpr = Math.min(2, devicePixelRatio || 1);
   M.w = w; M.h = h;
   // The grid spans lat 84 to -56: fit its width, crop the empty far south if the box is short.
-  M.cb = Math.min(w / GEO.cols, (h - 40) / GEO.rows);
-  M.oxb = (w - M.cb * GEO.cols) / 2;
-  M.oyb = Math.max(30, (h - M.cb * GEO.rows) / 2 + 12);
+  const wide = innerWidth > 1180, padL = wide ? 110 : 0, padR = wide ? 160 : 0; // the numbers float left, held clients right
+  M.cb = Math.min((w - padL - padR) / GEO.cols, (h - 90) / GEO.rows);
+  M.oxb = padL + (w - padL - padR - M.cb * GEO.cols) / 2;
+  M.oyb = Math.max(44, (h - M.cb * GEO.rows) / 2 + 4);
   for (const id of ["base", "fx"]) { const c = $(id); c.width = Math.round(w * M.dpr); c.height = Math.round(h * M.dpr); }
   applyView();
 }
@@ -920,32 +952,55 @@ function zoomAt(sx, sy, factor) {
 }
 function resetView() { M.z = 1; M.tx = 0; M.ty = 0; applyView(); }
 
+// Every country takes the colour of its status: trapped clients held there (red), a trap closing (orange),
+// watched clients or flagged requests (sand), clean traffic (steel, brighter with more of it), else unlit.
+function countryTones() {
+  const held = Object.fromEntries((S.ttc?.countries ?? []).map((x) => [x.name, x.n])), watched = {}, seen = {};
+  for (const c of S.ttc?.watch ?? []) watched[c.country] = (watched[c.country] ?? 0) + 1;
+  let top = 1;
+  for (const b of recent()) {
+    for (const [code, v] of Object.entries(b.countries)) { const t = (seen[code] ??= [0, 0, 0, 0]); v.forEach((n, i) => { t[i] += n; }); top = Math.max(top, t[0]); }
+    for (const [code, level] of Object.entries(b.hot ?? {})) { const t = (seen[code] ??= [0, 0, 0, 0]); if (level === 2) t[2] ||= 1; else t[1] ||= 1; }
+  }
+  const tones = {};
+  for (const code of new Set([...Object.keys(held), ...Object.keys(watched), ...Object.keys(seen)])) {
+    const v = seen[code] ?? [0, 0, 0, 0], h = held[code] ?? 0, w = watched[code] ?? 0;
+    tones[code] = h || v[3] ? RAMPS.trapped[Math.min(3, (h ? Math.min(3, Math.ceil(Math.log2(h + 1))) : 1) + (v[3] ? 1 : 0))]
+      : v[2] ? RAMPS.trap[4]
+      : w || v[1] ? RAMPS.flag[Math.min(4, (w ? Math.ceil(Math.log2(w + 1)) : 1) + (v[1] ? 1 : 0))]
+      : v[0] ? RAMPS.clean[Math.min(4, 1 + Math.floor(Math.log1p(v[0]) / Math.log1p(top) * 3.999))] : "";
+  }
+  return tones;
+}
+let baseAt = 0;
+function baseSoon(force) {
+  const n = performance.now();
+  if ((!force && n - baseAt < 900) || !M.w || S.view !== "watch" || $("app").hidden) return;
+  drawBase();
+}
 function drawBase() {
+  baseAt = performance.now();
   const c = $("base").getContext("2d");
   c.setTransform(M.dpr, 0, 0, M.dpr, 0, 0);
   c.clearRect(0, 0, M.w, M.h);
-  // Chart lines: parallels every 30 degrees, a quiet equator.
-  c.strokeStyle = "rgba(173,198,230,.05)"; c.lineWidth = 1;
-  for (let lat = 60; lat >= -30; lat -= 30) { const y = proj(0, lat)[1]; c.beginPath(); c.setLineDash(lat === 0 ? [2, 6] : []); c.moveTo(0, y); c.lineTo(M.w, y); c.stroke(); }
-  c.setLineDash([]);
-  const trapped = Object.fromEntries((S.ttc?.countries ?? []).map((x) => [x.name, x.n]));
-  const most = Math.max(1, ...Object.values(trapped));
-  const r = Math.max(0.9, M.cell * 0.3);
+  const tones = countryTones();
+  const size = Math.max(1.2, M.cell * 0.76), off = (M.cell - size) / 2;
   for (let row = 0; row < GEO.rows; row++) {
     const line = GEO.grid[row];
     for (let col = 0; col < GEO.cols; col++) {
       if (line[col] === " ") continue;
-      const code = GEO.codes[line.charCodeAt(col) - 48];
-      const n = trapped[code];
-      c.fillStyle = n ? "rgba(167,121,242," + (0.35 + 0.55 * Math.sqrt(n / most)).toFixed(2) + ")" : code === "CH" ? "#7C8998" : "#27303B";
-      c.beginPath(); c.arc(M.ox + (col + 0.5) * M.cell, M.oy + (row + 0.5) * M.cell, r, 0, 6.2832); c.fill();
+      c.fillStyle = tones[GEO.codes[line.charCodeAt(col) - 48]] || "#1C1C1F";
+      c.fillRect(M.ox + col * M.cell + off, M.oy + row * M.cell + off, size, size);
     }
   }
-  // The lighthouse: range rings around the relay.
+  // The relay: one mark and one range ring.
   const [x, y] = M.relay;
-  for (const [rad, a] of [[26, .16], [60, .08], [120, .05]]) { c.strokeStyle = "rgba(230,236,242," + a + ")"; c.beginPath(); c.arc(x, y, rad, 0, 6.2832); c.stroke(); }
-  c.fillStyle = COLOR.beam; c.beginPath(); c.arc(x, y, 3.2, 0, 6.2832); c.fill();
-  c.fillStyle = "rgba(230,236,242,.75)"; c.font = "600 11px " + getComputedStyle(document.body).fontFamily; c.fillText("Relay", x + 9, y - 8);
+  c.strokeStyle = "rgba(236,233,226,.22)"; c.lineWidth = 1; c.beginPath(); c.arc(x, y, 16, 0, 6.2832); c.stroke();
+  c.fillStyle = "#09090A"; c.fillRect(x - 5, y - 5, 10, 10);
+  c.fillStyle = COLOR.beam; c.fillRect(x - 3, y - 3, 6, 6);
+  c.font = "500 11px " + getComputedStyle(document.body).fontFamily;
+  c.strokeStyle = "#09090A"; c.lineWidth = 3; c.strokeText("Relay", x + 12, y - 10);
+  c.fillStyle = "rgba(236,233,226,.9)"; c.fillText("Relay", x + 12, y - 10);
 }
 
 const VI = ["clean", "flag", "trap", "trapped"];
@@ -1026,9 +1081,10 @@ $("fx").addEventListener("pointermove", (e) => {
   const sum = [0, 0, 0, 0];
   for (const b of recent()) (b.countries[code] ?? [0, 0, 0, 0]).forEach((n, i) => { sum[i] += n; });
   const trappedHere = (S.ttc?.countries ?? []).find((x) => x.name === code)?.n ?? 0;
+  const watchedHere = (S.ttc?.watch ?? []).filter((x) => x.country === code).length;
   tip.innerHTML = "<b>" + esc(countryName(code)) + "</b>" + VI.map((v, i) => '<div class="row">' + mk(v) + " " + fmt(sum[i]) + " " + VNAME[v].toLowerCase() + "</div>").join("") +
-    '<div class="row">' + fmt(trappedHere) + " trapped clients</div>";
-  tip.style.left = Math.min(r.width - 190, x + 14) + "px"; tip.style.top = Math.min(r.height - 130, y + 14) + "px";
+    '<div class="row">' + fmt(trappedHere) + " trapped, " + fmt(watchedHere) + " watched clients</div>";
+  tip.style.left = Math.min(r.width - 190, x + 14) + "px"; tip.style.top = Math.min(r.height - 150, y + 14) + "px";
   tip.classList.add("on");
 });
 $("fx").addEventListener("pointerleave", () => { if (!M.drag) $("seatip").classList.remove("on"); });
@@ -1070,7 +1126,7 @@ const KPI = [
   { id: "online", label: "Holms online", mark: "good", hint: "open connections", value: () => S.stats?.online ?? null, spark: null, color: COLOR.good },
 ];
 const sumV = (i) => recent().reduce((s, b) => s + b.v[i], 0);
-$("kpis").innerHTML = KPI.map((k) => '<div class="card kpi"><div class="label">' + mk(k.mark) + k.label + '</div><div class="big" id="k-' + k.id + '">–</div><div class="hint">' + k.hint + '</div><svg id="ks-' + k.id + '" viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"></svg></div>').join("");
+$("kpis").innerHTML = KPI.map((k) => '<div class="kpi" title="' + esc(k.label + ": " + k.hint) + '"><div class="label">' + mk(k.mark) + k.label + '</div><div class="row"><div class="big" id="k-' + k.id + '">–</div><svg id="ks-' + k.id + '" viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"></svg></div><div class="hint">' + k.hint + "</div></div>").join("");
 
 function tween(el, to, unit = "") {
   if (to == null) { el.textContent = "–"; el.dataset.v = ""; return; }
@@ -1088,11 +1144,11 @@ function tween(el, to, unit = "") {
 function sparkline(vals, color) {
   const top = Math.max(1, ...vals), n = vals.length - 1 || 1;
   const pts = vals.map((v, i) => (i * 120 / n).toFixed(1) + "," + (28 - v / top * 24).toFixed(1));
-  return '<polyline points="0,28 ' + pts.join(" ") + ' 120,28" fill="' + color + '" fill-opacity=".1" stroke="none"/>' +
-    '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + color + '" stroke-width="1.5" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
+  return '<polyline points="0,28 ' + pts.join(" ") + ' 120,28" fill="' + color + '" fill-opacity=".12" stroke="none"/>' +
+    '<polyline points="' + pts.join(" ") + '" fill="none" stroke="' + color + '" stroke-width="1.25" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>';
 }
 
-function renderLive() {
+function renderLive(force) {
   for (const k of KPI) {
     tween($("k-" + k.id), k.value(), k.unit);
     if (k.spark) $("ks-" + k.id).innerHTML = sparkline(series(k.spark), k.color);
@@ -1106,24 +1162,27 @@ function renderLive() {
     r.v.map((n, i) => (n ? '<i style="width:' + (n / top * 100) + "%;background:" + COLOR[VI[i]] + '"></i>' : "")).join("") + "</div></div>").join("")
     : '<div class="empty">Live counts start when the console is connected and requests come in</div>';
   threat();
+  baseSoon(force);
+  renderMatrix();
 }
 
 function threat() {
   const r = recent(), flags = r.reduce((s, b) => s + Math.max(b.v[1], b.flags), 0), traps = r.reduce((s, b) => s + b.traps, 0), visits = r.reduce((s, b) => s + b.v[3], 0);
   const level = traps >= 3 || flags >= 40 ? 2 : traps >= 1 || flags >= 8 ? 1 : 0;
   $("threat").dataset.level = level;
-  $("threatName").textContent = ["Calm", "Watch", "Alert"][level];
+  $("threatName").textContent = ["Calm", "Elevated", "High"][level];
   $("threatWhy").textContent = flags || traps || visits
     ? fmt(flags) + " flagged, " + fmt(traps) + " trap" + (traps === 1 ? "" : "s") + ", " + fmt(visits) + " trapped visits in the last 5 minutes"
     : "Nothing flagged in the last 5 minutes";
+  $("threat").title = $("threatWhy").textContent;
 }
 
 function addFeed(ev) {
   ev.t = ev.t || Math.floor(Date.now() / 1000);
   S.feed.unshift(ev);
-  if (S.feed.length > 300) S.feed.pop();
+  if (S.feed.length > 600) S.feed.pop();
   $("feedCount").textContent = fmt(S.feed.length) + " this session";
-  if (!shows(ev)) return;
+  if (!shows(ev) || R.at != null) return;
   const ol = $("feed");
   ol.querySelector(".empty")?.remove();
   const li = document.createElement("li");
@@ -1142,9 +1201,9 @@ function feedHtml(ev) {
     '<span class="who">' + (ev.tag ? '<span class="hash">' + esc(ev.tag.slice(0, 8)) + "</span> " : "") + esc(who) + (ev.score != null && ev.verdict !== "release" ? " · " + ev.score + " points" : "") + "</span>";
 }
 function renderFeed() {
-  const items = S.feed.filter(shows).slice(0, 60);
+  const T = R.at, items = S.feed.filter((ev) => shows(ev) && (T == null || ev.t <= T)).slice(0, 60);
   $("feed").innerHTML = items.length ? items.map((ev) => '<li class="ev' + (ev.verdict === "trap" ? " trap" : "") + '" data-tag="' + esc(ev.tag || "") + '">' + feedHtml(ev) + "</li>").join("")
-    : '<li class="empty">Waiting for traffic. New flags and traps show here the moment they happen</li>';
+    : '<li class="empty">' + (T == null ? "Waiting for traffic. New flags and traps show here the moment they happen" : "Nothing was flagged up to this moment") + "</li>";
 }
 document.querySelector(".chips").addEventListener("click", (e) => {
   const b = e.target.closest(".chip");
@@ -1154,6 +1213,163 @@ document.querySelector(".chips").addEventListener("click", (e) => {
   renderFeed();
 });
 $("feed").addEventListener("click", (e) => { const li = e.target.closest(".ev"); if (li?.dataset.tag) openClient(li.dataset.tag); });
+
+// ───────────── Watch: held clients, countries × time, replay ─────────────
+
+function renderHeld() {
+  const list = S.ttc?.trapped ?? [];
+  $("heldCount").textContent = list.length ? fmt(list.length) + " trapped" : "";
+  $("heldList").innerHTML = list.length
+    ? list.slice(0, 4).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + '<span class="hash">' + esc(c.tag.slice(0, 10)) + "</span><small>" + esc(countryName(c.country)) + " · " + esc(reason(c.reason)) + '</small><button class="mini">Open</button></li>').join("") +
+      (list.length > 4 ? '<li class="all" data-all="1"><span></span><small>' + fmt(list.length - 4) + ' more in Clients</small><button class="mini">All</button></li>' : "")
+    : '<li class="empty" style="cursor:default;display:block">No client is trapped</li>';
+}
+$("heldList").addEventListener("click", (e) => {
+  const li = e.target.closest("li");
+  if (li?.dataset.all) go("clients"); else if (li?.dataset.tag) openClient(li.dataset.tag);
+});
+
+// One tone for a count of [clean, flagged, trap, trapped]: the hottest state wins, more of it is brighter.
+function tone(v, top) {
+  if (v[3]) return RAMPS.trapped[Math.min(4, 2 + Math.floor(Math.log2(v[3])))];
+  if (v[2]) return RAMPS.trap[v[2] > 1 ? 4 : 3];
+  if (v[1]) return RAMPS.flag[Math.min(4, 1 + Math.floor(Math.log2(v[1])))];
+  if (v[0]) return RAMPS.clean[Math.min(4, 1 + Math.floor(Math.log1p(v[0]) / Math.log1p(top) * 3.999))];
+  return "";
+}
+
+function renderMatrix() {
+  const el = $("matrix");
+  if (S.view !== "watch" || $("app").hidden) return;
+  const end = Math.floor(nowS() / 60) * 60 + 60, start = end - 3600, T = viewT();
+  const rows = new Map();
+  let top = 1;
+  const row = (code) => { let r = rows.get(code); if (!r) rows.set(code, (r = { code, n: 0, heat: 0, cells: Array.from({ length: 60 }, () => [0, 0, 0, 0]) })); return r; };
+  for (const b of S.buckets) {
+    if (b.t < start) continue;
+    const m = Math.min(59, Math.floor((b.t - start) / 60));
+    for (const [code, v] of Object.entries(b.countries)) {
+      const r = row(code), c = r.cells[m];
+      v.forEach((k, i) => { c[i] += k; });
+      r.n += v[0] + v[1] + v[2] + v[3]; r.heat += v[1] + 20 * (v[2] + v[3]);
+      top = Math.max(top, c[0]);
+    }
+    for (const [code, level] of Object.entries(b.hot ?? {})) {
+      const r = row(code), c = r.cells[m];
+      if (level === 2) { c[2] = Math.max(c[2], 1); r.heat += 20; } else { c[1] = Math.max(c[1], 1); r.heat += 1; }
+    }
+  }
+  const list = [...rows.values()].sort((a, b) => b.heat * 5 + b.n - (a.heat * 5 + a.n)).slice(0, 12);
+  if (!list.length) { el.innerHTML = '<div class="empty">The matrix fills while the console is connected and requests come in. The relay stores no live counts, so it starts empty</div>'; return; }
+  el.innerHTML = list.map((r) => '<div class="r"><span title="' + esc(countryName(r.code)) + '">' + esc(countryName(r.code)) + "</span>" + r.cells.map((c, m) => {
+    const t = start + m * 60, bg = tone(c, top), sum = c[0] + c[1] + c[2] + c[3];
+    return '<i data-t="' + t + '" class="' + (t > T ? "later" : T < t + 60 ? "at" : "") + '"' + (bg ? ' style="background:' + bg + '"' : "") + ' title="' + esc(countryName(r.code) + " " + hm(t) + ": " + (sum ? fmt(c[0]) + " clean, " + fmt(c[1]) + " flagged, " + fmt(c[2]) + " traps, " + fmt(c[3]) + " trapped visits" : "nothing")) + '"></i>';
+  }).join("") + "</div>").join("") +
+    '<div class="axr"><span></span><div><span>' + hm(start) + "</span><span>" + hm(start + 1200) + "</span><span>" + hm(start + 2400) + "</span><span>now</span></div></div>";
+}
+$("matrix").addEventListener("click", (e) => { const i = e.target.closest("i[data-t]"); if (i) seek(Number(i.dataset.t) + 59, false); });
+
+// Replay runs on what this tab recorded while the console was open (up to 60 minutes): the relay stores no live
+// counts. R.at is the moment on show, null while live. Lists of trapped and watched clients stay at the present.
+let replayQueued = 0;
+function replayChanged() {
+  if (replayQueued) return;
+  replayQueued = requestAnimationFrame(() => { replayQueued = 0; renderFeed(); renderLive(true); paintReplay(); });
+}
+function goLive() { R.at = null; R.playing = false; replayChanged(); }
+function seek(t, play) {
+  const first = S.buckets[0]?.t ?? nowS();
+  if (t >= nowS() - 2) return goLive();
+  R.at = Math.max(first, t); R.playing = !!play;
+  M.parts = []; M.rings = [];
+  replayChanged();
+}
+
+function paintReplay() {
+  if (S.view !== "watch" || $("app").hidden) return;
+  const n = nowS(), T = viewT(), live = R.at == null, behind = Math.max(0, Math.round(n - T));
+  $("rpTime").textContent = clock(T);
+  $("rpState").textContent = live ? "Live" : (R.playing ? "Replay " + R.speed + "×" : "Paused") + " · " + (behind < 60 ? behind + " s" : Math.floor(behind / 60) + " min " + (behind % 60) + " s") + " behind";
+  $("rpTimeBox").classList.toggle("live", live);
+  $("rpLive").disabled = live;
+  const play = $("rpPlay"), paused = !live && !R.playing;
+  play.classList.toggle("paused", paused); play.title = paused ? "Play" : "Pause"; play.setAttribute("aria-label", play.title);
+  $("rpTrack").setAttribute("aria-valuenow", String(-Math.round(behind / 60)));
+  $("rpTrack").setAttribute("aria-valuetext", live ? "Live" : $("rpState").textContent);
+  const first = S.buckets[0]?.t;
+  $("rpNote").textContent = first ? "recorded in this tab since " + hm(first) : "recording starts with the live line";
+  $("feedTitle").textContent = live ? "Live events" : "Events up to " + clock(T);
+  $("nowSpan").textContent = live ? "last 5 min" : "5 min before " + clock(T);
+  $("seaNote").textContent = live ? "from every country to the relay" : "replay, as it was at " + clock(T);
+
+  const cv = $("rpCanvas"), w = cv.clientWidth, h = 40;
+  if (!w) return;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = h * dpr; }
+  const c = cv.getContext("2d");
+  c.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c.clearRect(0, 0, w, h);
+  const span = HIST * BUCKET, t0 = n - span, x = (t) => (t - t0) / span * w, bw = Math.max(1, w / HIST - 1);
+  c.fillStyle = "#1F1F23"; c.fillRect(0, h - 1, w, 1);
+  let top = 1;
+  for (const b of S.buckets) top = Math.max(top, b.v[0] + b.v[1] + b.v[2] + b.v[3]);
+  for (const b of S.buckets) {
+    if (b.t < t0) continue;
+    const tot = b.v[0] + b.v[1] + b.v[2] + b.v[3], bh = tot ? Math.max(2, Math.sqrt(tot / top) * (h - 8)) : 0;
+    c.globalAlpha = b.t > T ? 0.28 : 1;
+    c.fillStyle = "#4B5560"; c.fillRect(x(b.t), h - 1 - bh, bw, bh);
+    if (b.traps || b.v[2]) { c.fillStyle = COLOR.trap; c.fillRect(x(b.t) - 0.5, 6, bw + 1, h - 7); }
+  }
+  c.globalAlpha = 1;
+  const px = Math.max(1, Math.min(w - 1, x(T)));
+  c.fillStyle = COLOR.beam; c.fillRect(px - 1, 0, 2, h); c.fillRect(px - 4, 0, 8, 3);
+}
+
+{
+  const track = $("rpTrack");
+  let scrub = false;
+  const to = (e) => { const r = track.getBoundingClientRect(), span = HIST * BUCKET; seek(nowS() - span + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * span, false); };
+  track.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; scrub = true; track.setPointerCapture(e.pointerId); to(e); });
+  track.addEventListener("pointermove", (e) => { if (scrub) to(e); });
+  const stop = () => { scrub = false; };
+  track.addEventListener("pointerup", stop); track.addEventListener("pointercancel", stop);
+  track.addEventListener("keydown", (e) => {
+    const step = { ArrowLeft: -10, ArrowRight: 10, PageDown: -60, PageUp: 60 }[e.key];
+    if (step) { e.preventDefault(); seek(viewT() + step, false); }
+    else if (e.key === "Home") { e.preventDefault(); seek(0, false); }
+    else if (e.key === "End") { e.preventDefault(); goLive(); }
+  });
+  $("rpBack").addEventListener("click", () => seek(viewT() - 60, R.at == null ? true : R.playing));
+  $("rpFwd").addEventListener("click", () => seek(viewT() + 60, R.playing));
+  $("rpPlay").addEventListener("click", () => {
+    if (R.at == null) { R.at = nowS(); R.playing = false; } // freeze the present; the tab keeps recording
+    else R.playing = !R.playing;
+    replayChanged();
+  });
+  $("rpSpeed").addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-s]");
+    if (!b) return;
+    R.speed = Number(b.dataset.s);
+    for (const x of $("rpSpeed").children) x.setAttribute("aria-pressed", String(x === b));
+    paintReplay();
+  });
+  $("rpLive").addEventListener("click", goLive);
+  for (const [id, ramp] of [["keyClean", RAMPS.clean], ["keyFlag", RAMPS.flag], ["keyTrap", RAMPS.trap], ["keyTrapped", RAMPS.trapped]]) $(id).innerHTML = ramp.map((c) => '<i style="background:' + c + '"></i>').join("");
+}
+setInterval(() => {
+  if ($("app").hidden || document.hidden) return;
+  if (R.at != null && R.playing) {
+    const before = Math.floor(R.at / BUCKET);
+    R.at += 0.2 * R.speed;
+    if (R.at >= nowS() - 1) { goLive(); return; }
+    const after = Math.floor(R.at / BUCKET);
+    if (after !== before) {
+      for (const b of S.buckets) if (b.t > before * BUCKET && b.t <= after * BUCKET) for (const [code, counts] of Object.entries(b.countries)) spawnFrom(code, counts);
+      renderFeed(); renderLive(true);
+    }
+  }
+  paintReplay();
+}, 200);
 
 // ───────────── Packets: every request, one row each ─────────────
 
@@ -1176,7 +1392,7 @@ function renderPackets() {
   $("pktTalkers").innerHTML = bars(tally((p) => p.g.slice(0, 8) + " · " + p.c), COLOR.clean);
   $("pktStatus").innerHTML = bars(tally((p) => p.s).map((r) => ({ ...r, color: Number(r.name) >= 400 ? COLOR.flag : COLOR.clean })), COLOR.clean);
 }
-const pktRate = () => { const since = Date.now() - 10000; return recent().filter((b) => b.t * 1000 > since - 10000).reduce((s, b) => s + b.v[0] + b.v[1] + b.v[2] + b.v[3], 0) / 20; };
+const pktRate = () => { const since = Date.now() - 10000; return S.buckets.filter((b) => b.t * 1000 > since - 10000).reduce((s, b) => s + b.v[0] + b.v[1] + b.v[2] + b.v[3], 0) / 20; };
 $("pktSearch").addEventListener("input", renderPackets);
 $("pktSeg").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-v]");
@@ -1213,8 +1429,9 @@ function renderTtc() {
   $("cBudgetHint").textContent = fmt(d.budget.used) + " of " + fmt(cap) + (d.budget.used >= d.budget.full ? ", traps only now" : " ledger rows");
   renderClients();
   renderLedger();
+  renderHeld();
   setGraph(d.graph);
-  if ($("app").hidden === false && S.view === "watch") drawBase();
+  baseSoon(true);
   if (S.picked && $("drawer").classList.contains("on")) openClient(S.picked, true);
   renderLive();
 }
@@ -1340,7 +1557,7 @@ $("verify").addEventListener("click", async () => {
 
 // ───────────── Graph ─────────────
 
-const GCOL = { trapped: COLOR.trapped, flagged: COLOR.flag, inbox: COLOR.clean, path: "#4A5563", network: "#9AA5B2" };
+const GCOL = { trapped: COLOR.trapped, flagged: COLOR.flag, inbox: COLOR.clean, path: "#4A4A50", network: "#A9A69F" };
 let G = { nodes: [], links: [], byId: new Map() }, gv = { x: 0, y: 0, k: 1 }, ghover = null, flashes = new Map(), gRunning = false;
 function setGraph(g) {
   const old = G.byId, same = g.nodes.length === old.size && g.nodes.every((n) => old.has(n.id));
@@ -1390,19 +1607,19 @@ function paintGraph(now = performance.now()) {
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
   if (!G.nodes.length) {
-    c.fillStyle = "#7389A3"; c.font = "13px " + getComputedStyle(document.body).fontFamily; c.textAlign = "center";
+    c.fillStyle = COLOR.seen; c.font = "13px " + getComputedStyle(document.body).fontFamily; c.textAlign = "center";
     c.fillText("No flagged clients yet. The graph fills when TTC flags someone", w / 2, h / 2); c.textAlign = "start"; return;
   }
   c.translate(w / 2 + gv.x, h / 2 + gv.y); c.scale(gv.k, gv.k);
   for (const l of G.links) {
-    c.strokeStyle = l.kind === "network" ? "rgba(166,184,204,.14)" : ["bait", "decoy", "probe", "fork"].includes(l.kind) ? "rgba(242,85,122,.45)" : "rgba(76,154,255,.28)";
+    c.strokeStyle = l.kind === "network" ? "rgba(236,233,226,.1)" : ["bait", "decoy", "probe", "fork"].includes(l.kind) ? "rgba(224,123,50,.42)" : "rgba(124,153,184,.3)";
     c.lineWidth = Math.min(3, 1 + Math.log10(l.n || 1)) / gv.k;
     c.beginPath(); c.moveTo(l.s.x, l.s.y); c.lineTo(l.t.x, l.t.y); c.stroke();
   }
   let active = false;
   for (const n of G.nodes) {
     const r = gr(n) / Math.sqrt(gv.k);
-    c.fillStyle = GCOL[n.type] || "#7389A3";
+    c.fillStyle = GCOL[n.type] || COLOR.seen;
     c.beginPath(); c.arc(n.x, n.y, r, 0, 6.2832); c.fill();
     if (n.id === S.picked || n === ghover) { c.strokeStyle = COLOR.beam; c.lineWidth = 2 / gv.k; c.stroke(); }
     const f = flashes.get(n.id);
@@ -1451,7 +1668,7 @@ $("graph").addEventListener("wheel", (e) => { e.preventDefault(); gv.k = Math.ma
 
 const KINDS = [["note", "Kept notes"], ["live", "Online checks"], ["open", "Connections"], ["invite", "Invite codes"], ["poll", "Code lookups"], ["refused", "Refused"], ["trapped", "Trapped (TTC)"]];
 const QUOTA = [["workerRequests", "Worker requests"], ["objectRequests", "Durable Object requests"], ["rowsWritten", "Rows written"], ["storage", "Storage"]];
-const RAMP = ["#1E4268", "#245887", "#2B6FA8", "#3586C8", "#4C9AFF", "#79B4FF", "#A9CEFF"];
+const RAMP = ["#243240", "#2C3D50", "#384E66", "#46627F", "#5C7B9B", "#7C99B8", "#AFC2D6"];
 let maxCountry = 1, place = { countries: [], flows: [] };
 const shade = (n) => RAMP[Math.min(RAMP.length - 1, Math.floor(Math.log1p(n) / Math.log1p(maxCountry) * (RAMP.length - 1) + 0.0001))];
 const mb = (b) => (b >= 1024 ** 3 ? (b / 1024 ** 3).toFixed(1) + " GB" : (b / 1024 ** 2).toFixed(1) + " MB");
@@ -1478,7 +1695,7 @@ function renderStats() {
   drawWorld();
   const topC = place.countries[0]?.n || 1;
   $("countries").innerHTML = place.countries.filter((c) => c.country !== "~").slice(0, 9).concat(place.countries.filter((c) => c.country === "~")).map((c) =>
-    "<span>" + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / topC * 100) + "%;background:" + (c.country === "~" ? "#3B536F" : shade(c.n)) + '"></i></div>').join("") || '<span class="muted">No connections counted yet</span>';
+    "<span>" + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / topC * 100) + "%;background:" + (c.country === "~" ? "#4A4A50" : shade(c.n)) + '"></i></div>').join("") || '<span class="muted">No connections counted yet</span>';
   $("scale").innerHTML = RAMP.map((b) => '<b style="background:' + b + '"></b>').join("");
   if (S.view === "relay") drawChart();
   $("quota").innerHTML = QUOTA.map(([k, name]) => {
@@ -1519,7 +1736,7 @@ function drawWorld() {
     for (let c = 0; c < GEO.cols; c++) {
       if (row[c] === " ") continue;
       const code = GEO.codes[row.charCodeAt(c) - 48], f = fill[code];
-      land += '<rect class="land"' + (f ? ' style="fill:' + f + '" data-c="' + code + '"' : "") + ' x="' + (c * 4 + 0.6) + '" y="' + (r * 4 + 0.6) + '" width="2.8" height="2.8" rx="1.4"/>';
+      land += '<rect class="land"' + (f ? ' style="fill:' + f + '" data-c="' + code + '"' : "") + ' x="' + (c * 4 + 0.6) + '" y="' + (r * 4 + 0.6) + '" width="2.9" height="2.9"/>';
     }
   });
   const at = (c) => GEO.centres[c] && wproj(GEO.centres[c][0], GEO.centres[c][1]);
@@ -1745,9 +1962,29 @@ async function demoCall(path, init) {
   demoState.totals.trapped = demoState.trapped.length;
   return { ok: true };
 }
+function seedDemo() {
+  const n = Math.floor(nowS() / BUCKET) * BUCKET, bad = DEMO_BAD.map((x) => [x, x[1]]);
+  for (let i = HIST - 1; i >= 1; i--) {
+    const t = n - i * BUCKET, b = { t, v: [0, 0, 0, 0], holm: 0, countries: {}, flags: 0, traps: 0 };
+    const wave = 0.55 + 0.45 * Math.sin(i / 38) ** 2, add = (code, k, amount) => { (b.countries[code] ??= [0, 0, 0, 0])[k] += amount; b.v[k] += amount; };
+    for (let j = 0; j < Math.round((22 + rnd(22)) * wave); j++) add(pickW(DEMO_CLEAN), 0, 1 + rnd(5));
+    for (let j = 0; j < rnd(5); j++) add(pickW(bad)[0], 1, 1 + rnd(3));
+    if (Math.random() < 0.5) add(pickW(bad)[0], 3, 1 + rnd(2));
+    b.holm = Math.round(b.v[0] * 0.8);
+    S.buckets.push(b);
+    if (Math.random() < 0.55) {
+      const [country, , asn, org] = pickW(bad), sig = pickW(DEMO_SIG.map((x) => [x, x[1]])), trap = ["bait", "decoy"].includes(sig[0]) && Math.random() < 0.3;
+      if (trap) { b.traps++; (b.hot ??= {})[country] = 2; } else { b.flags++; (b.hot ??= {})[country] ??= 1; }
+      S.feed.unshift({ t: t + rnd(BUCKET), tag: hex(24), signal: sig[0], label: demoState.labels[sig[0]], verdict: trap ? "trap" : "flag", points: trap ? 100 : 5, score: trap ? 100 : 5 + rnd(60), where: sig[3] === "inbox" ? "inbox " + hex(12) : sig[3], country, asn, org, uaClass: pickW([["cli", 1], ["python", 1], ["scanner", 1]]) });
+    }
+  }
+  $("feedCount").textContent = fmt(S.feed.length) + " this session";
+  renderFeed(); renderLive(true);
+}
 let demoTimer = 0;
 function startDemo() {
   if (demoTimer) return;
+  if (!S.buckets.length) seedDemo();
   demoTimer = setInterval(() => {
     if (document.hidden) return;
     const countries = {};
@@ -1780,10 +2017,10 @@ $("form").addEventListener("submit", (e) => { e.preventDefault(); S.key = $("key
 $("logout").addEventListener("click", () => logout());
 $("logout2").addEventListener("click", (e) => { e.preventDefault(); logout(); });
 let resizeTimer = 0;
-addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { moveIndicator(); layoutMap(); if (S.view === "relay") drawChart(); if (S.view === "graph") { sizeGraph(); paintGraph(); } }, 120); });
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { moveIndicator(); layoutMap(); renderMatrix(); if (S.view === "relay") drawChart(); if (S.view === "graph") { sizeGraph(); paintGraph(); } }, 120); });
 let tickN = 0;
 setInterval(() => {
-  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + "  ·  " + new Date().toISOString().slice(11, 16) + " UTC";
+  $("clock").textContent = new Date().toISOString().slice(11, 19) + " UTC";
   if ($("app").hidden || document.hidden) return;
   tickN++;
   if (S.view === "packets" && S.pktDirty) renderPackets();

@@ -15,7 +15,8 @@ const FORK_MARKER = /holynotch|elifox|holm[-_ ]?bridge/i;
 /** Enforce admin security headers even on a 404 or an error produced outside stats.js, preserving nonce CSPs. */
 export function withAdminHeaders(response) {
   const headers = new Headers(response.headers);
-  for (const [name, value] of Object.entries(ADMIN_HEADERS)) headers.set(name, value);
+  const font = headers.get("content-type") === "font/woff2"; // the console's typeface is public and may be cached
+  for (const [name, value] of Object.entries(ADMIN_HEADERS)) if (!(font && name === "cache-control")) headers.set(name, value);
   if (!headers.has("content-security-policy")) headers.set("content-security-policy", DEFAULT_ADMIN_CSP);
   return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }

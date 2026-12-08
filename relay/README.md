@@ -69,6 +69,13 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
   country every 5 s (at most 15,000 a day, never stored). A console in a background tab keeps the alerts but asks for
   no counts. `?demo` shows the console with made-up data.
+  The **Watch** view is a stage: every country on the map takes the colour of its status (steel for clean traffic,
+  sand for flagged requests and watched clients, orange while a trap closes, red where trapped clients are held), with
+  the live numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix (one
+  cell per minute, 60 minutes). Replay runs on what the open tab recorded itself, up to 60 minutes: the relay still
+  stores no live counts, so a fresh tab starts empty, and the lists of trapped and watched clients always show the
+  present. The typeface is Allo by Josh Puckett (SIL Open Font License 1.1, `src/allo-OFL.txt`), a Latin subset
+  served by the relay at `/admin/allo.woff2`, so no font host sees the console.
 
 More traps:
 - **Spoof.** Holm is a desktop app and never sends what only a browser sends (`Origin`, `Referer`, `Cookie`,
