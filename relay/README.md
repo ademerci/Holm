@@ -44,6 +44,9 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   admin key), has five views:
   - **Watch**: a live world map (every request comes in as a light from its country to the relay, by verdict: clean,
     flagged, trap, trapped visit), a live event feed, a threat level and live counts with sparklines.
+  - **Packets**: every request as one row while the console is open (time, verdict, method, kind, status, country,
+    network, client, app, target), with filter, pause, kinds, top talkers and status codes. At most 40 rows per
+    Worker copy every 5 s, never stored. A clean request shows a tag that changes daily and never its inbox.
   - **Relay**: the relay's own counts as before (world map of connections, notes, Free plan, versions, refusals).
   - **Clients**: trapped and watched clients with search; each opens a panel with its details and what it did, and
     can be trapped or let out by hand.
@@ -55,6 +58,17 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
   country every 5 s (at most 15,000 a day, never stored). A console in a background tab keeps the alerts but asks for
   no counts. `?demo` shows the console with made-up data.
+
+More traps:
+- **Spoof.** Holm is a desktop app and never sends what only a browser sends (`Origin`, `Referer`, `Cookie`,
+  `Sec-CH-UA`, `Sec-Fetch-Site`, `Sec-Fetch-Dest`). A client that says it is Holm on an inbox and sends one gets 35
+  points (70 a day at most, so it needs one more wrong step to be trapped).
+- **Swarm.** When a network (AS number) has 5 or more clients trapped in one day, every other client from it that
+  is not Holm is trapped on its first flagged step. A real Holm on that network is another client and is not touched.
+- **Siege.** When 4 or more different clients try to read the same inbox on one day without its token, each gets 30
+  points for it and the console shows an alert for that inbox.
+- More bait paths (GraphQL, Swagger, login pages, API guesses, metrics, dumps); `sitemap.xml`, `ads.txt`,
+  `humans.txt` and `security.txt` are harmless and give no points.
 
 Safety, so the traps never hit real users and the relay never goes down for them:
 - A client is a keyed hash of its address *and* whether it says it is Holm. A scanner and a real Holm behind the same

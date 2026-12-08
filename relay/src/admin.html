@@ -8,21 +8,22 @@
 <style>
 /*
   Holm Watch: the relay's operations console. One page for /admin and /admin/ttc.
-  Concept: a night sea chart. The relay is the lighthouse; its beam sweeps the map while every request comes in
-  as a light from its country. Clean is blue, flagged is ochre, a trap is rose, a trapped client's visit is violet;
-  each also has its own shape (circle, triangle, diamond, ring), so color is never the only sign.
+  Look: an instrument, not a landing page. Flat panels on near black, hairlines, square corners, data in a
+  monospace face, one header bar and one status bar. The map keeps one moving part: a radar sweep from the relay,
+  while every request comes in as a light from its country. Clean is blue, flagged is ochre, a trap is rose, a
+  trapped client's visit is violet; each also has its own shape (circle, triangle, diamond, ring).
   Palette checked with the dataviz validator (dark, surface #0F2440): all checks pass.
 */
 :root {
-  --sea: #06111C; --deep: #0A1827; --panel: #0C1D30; --panel2: #10253C; --raise: #15304D;
-  --hair: rgba(173, 198, 230, .09); --hair2: rgba(173, 198, 230, .17);
-  --text: #E6EEF7; --text2: #A6B8CC; --muted: #7389A3;
-  --clean: #4C9AFF; --flag: #BF9828; --trap: #F2557A; --trapped: #A779F2; --good: #3FC1A5; --beam: #CFE8FF;
-  --land: #17304C;
+  --sea: #0A0C0F; --deep: #0C0F13; --panel: #101317; --panel2: #101317; --raise: #1B222B;
+  --hair: #1C2229; --hair2: #2B343F;
+  --text: #D8DEE6; --text2: #9AA5B2; --muted: #6C7785;
+  --clean: #4C9AFF; --flag: #BF9828; --trap: #F2557A; --trapped: #A779F2; --good: #3FC1A5; --beam: #E6ECF2;
+  --land: #252D38;
   --ease-out: cubic-bezier(.23, 1, .32, 1); --ease-in-out: cubic-bezier(.77, 0, .175, 1); --ease-drawer: cubic-bezier(.32, .72, 0, 1);
   --sans: "Avenir Next", "Segoe UI Variable Text", "Segoe UI", Ubuntu, "Noto Sans", system-ui, sans-serif;
   --mono: ui-monospace, "SF Mono", "Cascadia Mono", "JetBrains Mono", Menlo, Consolas, monospace;
-  --r: 22px;
+  --r: 3px;
   color-scheme: dark;
 }
 * { box-sizing: border-box; }
@@ -314,6 +315,90 @@ dd { margin: 0; overflow-wrap: anywhere; }
 
 .footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 12px; margin-top: 26px; color: var(--muted); font-size: 12px; }
 
+/* ── Instrument look ── */
+html, body { font-size: 13px; }
+body { background: var(--sea); }
+.shell { max-width: none; padding: 0 16px 48px; }
+.bar { top: 0; height: 46px; margin: 0 -16px 12px; padding: 0 16px; background: var(--sea); border-bottom: 1px solid var(--hair); }
+.brand b { font-size: 14px; }
+.brand .lamp { width: 22px; height: 22px; }
+.nav { align-self: stretch; padding: 0; border-radius: 0; background: none; box-shadow: none; backdrop-filter: none; -webkit-backdrop-filter: none; }
+.nav button { padding: 0 14px; border-radius: 0; }
+.nav button .n { border-radius: 2px; }
+.nav .ind { top: auto; bottom: -1px; height: 2px; border-radius: 0; background: var(--text); box-shadow: none; }
+.live, .ibtn { border-radius: 3px; background: none; box-shadow: none; border: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.live { padding: 5px 10px; font: 12px var(--mono); }
+.ibtn { width: 30px; height: 30px; }
+.threat { margin-bottom: 12px; padding: 7px 12px; border-radius: 3px; background: var(--panel); box-shadow: none; border: 1px solid var(--hair); }
+.threat .lvl i { width: 16px; height: 8px; border-radius: 1px; }
+.grid { gap: 12px; margin-bottom: 12px; }
+.card { padding: 12px 14px 14px; border-radius: 3px; background: var(--panel); box-shadow: none; border: 1px solid var(--hair); outline: 0; }
+.card h2 { margin: -12px -14px 12px; padding: 8px 14px; border-bottom: 1px solid var(--hair); background: var(--deep); font-size: 12px; color: var(--text2); }
+.card h2 small { font-size: 11px; }
+.sea .head { top: 10px; left: 14px; right: 14px; }
+.sea .head h2, .world h2 { margin: 0 0 10px; padding: 0; border: 0; background: none; }
+.sea .foot { left: 14px; right: 14px; bottom: 10px; font: 11px var(--mono); }
+.sea { padding: 0; }
+.seabox { border-radius: 2px; background: #0B0E12; }
+.beam { background: conic-gradient(from 0deg, rgba(230, 236, 242, 0) 0deg, rgba(230, 236, 242, 0) 336deg, rgba(230, 236, 242, .045) 354deg, rgba(230, 236, 242, .16) 359.6deg, rgba(230, 236, 242, 0) 360deg); animation-duration: 8s; }
+.feed { padding: 0; }
+.feed h2 { margin: 0 0 10px; padding: 8px 14px; }
+.chips { padding: 0 12px 8px; }
+.chip, .seg, .seg button, .search, .btn, .tip, .chart .readout { border-radius: 3px; }
+.feed ol { padding: 0 6px 6px; }
+.ev { padding: 6px 8px; border-radius: 2px; border-bottom: 1px solid var(--hair); }
+.ev .what { font-size: 12px; }
+.ev .who, .ev time { font: 11px var(--mono); }
+.ev.trap { background: rgba(242, 85, 122, .06); box-shadow: inset 2px 0 0 var(--trap); }
+.kpis { gap: 12px; margin-bottom: 12px; }
+.kpi { padding: 10px 14px 8px; }
+.kpi .big { font: 500 26px/1.15 var(--mono); letter-spacing: -.02em; }
+.stat .big, .figure { font: 500 30px/1.2 var(--mono); letter-spacing: -.02em; }
+.br .track, .br .track i, .q .meter, .q .meter i, .rank .bar, .rank .bar i, .gauge, .gauge i, .pts .m { border-radius: 1px; }
+.br .track { height: 5px; }
+.cols i { border-radius: 1px 1px 0 0; }
+.search { box-shadow: none; border: 1px solid var(--hair2); padding: 6px 10px; }
+.seg { padding: 2px; box-shadow: none; border: 1px solid var(--hair2); }
+.seg button { padding: 4px 10px; font-size: 12px; }
+.chip { box-shadow: none; border: 1px solid var(--hair2); }
+.btn { padding: 6px 12px; border: 1px solid var(--hair2); background: var(--raise); font-weight: 500; }
+th { padding: 6px 10px; font-size: 11px; position: sticky; top: 0; background: var(--panel); }
+td { padding: 6px 10px; font-size: 12px; }
+td.num, td .num { font-family: var(--mono); }
+.graphbox { border-radius: 2px; background: #0B0E12; }
+.blk { border-radius: 3px; box-shadow: none; border: 1px solid var(--hair2); }
+.blk.ok { box-shadow: none; border-color: var(--good); }
+.blk.bad { box-shadow: none; border-color: var(--trap); }
+.drawer { top: 0; right: 0; bottom: 0; padding: 0; border-radius: 0; background: var(--panel); box-shadow: none; border-left: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; transform: translateX(100%); }
+.drawer .core { padding: 18px; border-radius: 0; box-shadow: none; }
+.pop { top: 52px; right: 16px; padding: 0; border-radius: 3px; background: var(--panel); box-shadow: 0 16px 40px rgba(0, 0, 0, .5); border: 1px solid var(--hair2); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.pop .core { border-radius: 3px; }
+.toasts { bottom: 38px; right: 16px; }
+.toast, .toast.trap { padding: 10px 12px; border-radius: 3px; background: #141920; box-shadow: 0 12px 30px rgba(0, 0, 0, .5); border: 1px solid var(--hair2); border-left: 3px solid var(--text2); backdrop-filter: none; -webkit-backdrop-filter: none; }
+.toast.trap { border-left-color: var(--trap); }
+.toast b { font-size: 13px; }
+.toast span { font-size: 12px; }
+.gate { padding: 0; border-radius: 4px; background: none; box-shadow: none; border: 1px solid var(--hair2); }
+.gate .core { padding: 28px; border-radius: 4px; box-shadow: none; }
+.gate h1 { font-size: 22px; }
+.gate form, .gate .go { border-radius: 3px; }
+.gate .go { padding: 6px 6px 6px 14px; }
+.gate .go span { border-radius: 2px; width: 26px; height: 26px; }
+.footer { margin-top: 14px; }
+/* Packets */
+.pkt { max-height: calc(100vh - 250px); min-height: 320px; overflow: auto; border: 1px solid var(--hair); }
+.pkt table { font-family: var(--mono); }
+.pkt td { padding: 3px 10px; font-size: 12px; white-space: nowrap; border-bottom-color: rgba(28, 34, 41, .7); }
+.pkt tr.v-flag td { background: rgba(191, 152, 40, .07); }
+.pkt tr.v-trap td { background: rgba(242, 85, 122, .1); }
+.pkt tr.v-trapped td { background: rgba(167, 121, 242, .08); }
+.pkt td.dim { color: var(--muted); }
+.side { display: grid; gap: 12px; align-content: start; }
+/* Status bar */
+.statusbar { position: fixed; z-index: 25; left: 0; right: 0; bottom: 0; display: flex; gap: 18px; align-items: center; height: 26px; padding: 0 16px; background: var(--deep); border-top: 1px solid var(--hair); color: var(--text2); font: 11px var(--mono); white-space: nowrap; overflow: hidden; }
+.statusbar .sep { flex: 1; }
+.statusbar b { color: var(--text); font-weight: 500; }
+
 @keyframes sweep { to { transform: rotate(360deg); } }
 @keyframes ping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.6); opacity: 0; } }
 @keyframes run { to { stroke-dashoffset: -48; } }
@@ -378,6 +463,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <nav class="nav" role="tablist" aria-label="Views" id="nav">
       <span class="ind" id="ind" aria-hidden="true"></span>
       <button role="tab" data-view="watch" aria-selected="true">Watch</button>
+      <button role="tab" data-view="packets" aria-selected="false">Packets</button>
       <button role="tab" data-view="relay" aria-selected="false">Relay</button>
       <button role="tab" data-view="clients" aria-selected="false">Clients<span class="n" id="navTrapped" hidden></span></button>
       <button role="tab" data-view="graph" aria-selected="false">Graph</button>
@@ -498,6 +584,30 @@ dd { margin: 0; overflow-wrap: anywhere; }
     </div>
   </section>
 
+  <!-- Packets -->
+  <section class="view" id="v-packets" data-view="packets" hidden>
+    <div class="grid">
+      <div class="card s9">
+        <h2>Packets <small>every request as it passes the relay, newest first. Clean requests show a tag that changes daily and never an inbox</small></h2>
+        <div class="toolbar">
+          <input class="search" id="pktSearch" type="search" placeholder="Filter: country, AS, client, path, method, status" aria-label="Filter packets">
+          <div class="seg" id="pktSeg" role="group" aria-label="Verdict">
+            <button data-v="all" aria-pressed="true">All</button><button data-v="clean" aria-pressed="false">Clean</button><button data-v="flag" aria-pressed="false">Flagged</button><button data-v="trap" aria-pressed="false">Trap</button><button data-v="trapped" aria-pressed="false">Trapped</button>
+          </div>
+          <button class="btn" id="pktPause" aria-pressed="false">Pause</button>
+          <button class="btn" id="pktClear">Clear</button>
+          <span class="muted num" id="pktRate" style="font:12px var(--mono)"></span>
+        </div>
+        <div class="pkt"><table id="packets"></table></div>
+      </div>
+      <div class="s3 side">
+        <div class="card"><h2>Kinds <small>in the buffer</small></h2><div class="bars" id="pktKinds"></div></div>
+        <div class="card"><h2>Top talkers <small>clients by packets</small></h2><div class="bars" id="pktTalkers"></div></div>
+        <div class="card"><h2>Status codes</h2><div class="bars" id="pktStatus"></div></div>
+      </div>
+    </div>
+  </section>
+
   <!-- Graph -->
   <section class="view" id="v-graph" data-view="graph" hidden>
     <div class="card">
@@ -524,6 +634,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
   <div class="footer"><span>Clients are keyed hashes, never addresses. Live counts are not stored. Trapped clients get answers that look real and are never told</span><span><a href="#" id="logout2">Log out</a></span></div>
 </div>
 
+<div class="statusbar" id="statusbar" hidden><span id="sbLive">offline</span><span id="sbRate"></span><span id="sbTtc"></span><span id="sbChain"></span><span class="sep"></span><span id="sbClock"></span></div>
 <div class="scrim" id="scrim"></div>
 <aside class="drawer" id="drawer" aria-label="Client" aria-hidden="true"><div class="core" id="drawerCore"></div></aside>
 <div class="pop" id="pop" role="dialog" aria-label="Alerts"><div class="core">
@@ -542,7 +653,7 @@ const demo = new URLSearchParams(location.search).has("demo");
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fmt = (v) => Number(v || 0).toLocaleString("en");
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-const COLOR = { clean: "#4C9AFF", flag: "#BF9828", trap: "#F2557A", trapped: "#A779F2", good: "#3FC1A5", beam: "#CFE8FF", seen: "#7389A3", release: "#3FC1A5" };
+const COLOR = { clean: "#4C9AFF", flag: "#BF9828", trap: "#F2557A", trapped: "#A779F2", good: "#3FC1A5", beam: "#E6ECF2", seen: "#7389A3", release: "#3FC1A5" };
 const VNAME = { clean: "Clean", flag: "Flagged", trap: "Trap", trapped: "Trapped visit", seen: "Seen", release: "Let out" };
 const mk = (v) => '<i class="mk mk-' + (COLOR[v] ? v : "seen") + '"></i>';
 const countryName = (c) => (c === "~" ? "Other" : c === "XX" ? "Unknown" : GEO.centres[c]?.[2] ?? c);
@@ -556,7 +667,7 @@ try { localStorage.removeItem("holm-admin-key"); } catch {} // the key lives onl
 const prefs = (() => { try { return JSON.parse(localStorage.getItem("holm-watch") || "{}"); } catch { return {}; } })();
 const savePrefs = () => { try { localStorage.setItem("holm-watch", JSON.stringify(prefs)); } catch {} };
 
-const S = { key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], feed: [], alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
+const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], feed: [], alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
 const BUCKET = 10, BUCKETS = 30; // 10 s buckets, 5 minutes
 
 // ───────────── Talking to the relay ─────────────
@@ -595,7 +706,7 @@ async function login() {
   const ok = await loadTtc();
   loading = false;
   if (!ok) return;
-  $("login").hidden = true; $("app").hidden = false; $("demoPill").hidden = !demo;
+  $("login").hidden = true; $("app").hidden = false; $("statusbar").hidden = false; $("demoPill").hidden = !demo;
   go(location.hash.slice(1) || "watch", true);
   layoutMap();
   loadStats();
@@ -605,13 +716,13 @@ async function login() {
 function logout(message) {
   S.key = ""; $("key").value = "";
   closeLive();
-  $("app").hidden = true; $("login").hidden = false; $("error").textContent = message || "";
+  $("app").hidden = true; $("statusbar").hidden = true; $("login").hidden = false; $("error").textContent = message || "";
   $("key").focus();
 }
 
 // ───────────── Views ─────────────
 
-const VIEWS = ["watch", "relay", "clients", "graph", "ledger"];
+const VIEWS = ["watch", "packets", "relay", "clients", "graph", "ledger"];
 function go(view, first) {
   if (!VIEWS.includes(view)) view = "watch";
   const prev = S.view;
@@ -629,6 +740,7 @@ function go(view, first) {
   if (view === "graph") requestAnimationFrame(() => { sizeGraph(); fit(); paintGraph(); });
   if (view === "watch") requestAnimationFrame(layoutMap);
   if (view === "relay" && S.stats) requestAnimationFrame(drawChart);
+  if (view === "packets") renderPackets();
 }
 function moveIndicator() {
   const b = document.querySelector('.nav button[aria-selected="true"]'), ind = $("ind");
@@ -671,6 +783,7 @@ let refreshSoon = 0;
 function onLive(m) {
   if (m.type === "pulse") pulse(m);
   else if (m.type === "events") { for (const ev of m.items ?? []) event(ev); refresh(1500); }
+  else if (m.type === "alert") alarm("trapped", m.title, m.text);
   else if (m.type === "release") {
     addFeed({ t: m.t, tag: m.tag, verdict: "release", label: m.why === "trust" ? "Trusted: admin signed in" : "Let out by the admin", country: "", where: "" });
     refresh(800);
@@ -705,6 +818,12 @@ function pulse(m) {
     spawnFrom(code, counts);
   }
   b.holm += m.holm || 0;
+  if (m.packets?.length && !S.pktPaused) {
+    for (const p of m.packets) S.packets.unshift(p);
+    S.packets.sort((x, y) => y.t - x.t);
+    if (S.packets.length > 800) S.packets.length = 800;
+    S.pktDirty = true;
+  }
   renderLive();
 }
 
@@ -767,15 +886,15 @@ function drawBase() {
       if (line[col] === " ") continue;
       const code = GEO.codes[line.charCodeAt(col) - 48];
       const n = trapped[code];
-      c.fillStyle = n ? "rgba(167,121,242," + (0.35 + 0.55 * Math.sqrt(n / most)).toFixed(2) + ")" : code === "CH" ? "#3A6A9E" : "#1B3658";
+      c.fillStyle = n ? "rgba(167,121,242," + (0.35 + 0.55 * Math.sqrt(n / most)).toFixed(2) + ")" : code === "CH" ? "#7C8998" : "#27303B";
       c.beginPath(); c.arc(M.ox + (col + 0.5) * M.cell, M.oy + (row + 0.5) * M.cell, r, 0, 6.2832); c.fill();
     }
   }
   // The lighthouse: range rings around the relay.
   const [x, y] = M.relay;
-  for (const [rad, a] of [[26, .16], [60, .08], [120, .05]]) { c.strokeStyle = "rgba(207,232,255," + a + ")"; c.beginPath(); c.arc(x, y, rad, 0, 6.2832); c.stroke(); }
+  for (const [rad, a] of [[26, .16], [60, .08], [120, .05]]) { c.strokeStyle = "rgba(230,236,242," + a + ")"; c.beginPath(); c.arc(x, y, rad, 0, 6.2832); c.stroke(); }
   c.fillStyle = COLOR.beam; c.beginPath(); c.arc(x, y, 3.2, 0, 6.2832); c.fill();
-  c.fillStyle = "rgba(207,232,255,.75)"; c.font = "600 11px " + getComputedStyle(document.body).fontFamily; c.fillText("Relay", x + 9, y - 8);
+  c.fillStyle = "rgba(230,236,242,.75)"; c.font = "600 11px " + getComputedStyle(document.body).fontFamily; c.fillText("Relay", x + 9, y - 8);
 }
 
 const VI = ["clean", "flag", "trap", "trapped"];
@@ -958,6 +1077,39 @@ document.querySelector(".chips").addEventListener("click", (e) => {
 });
 $("feed").addEventListener("click", (e) => { const li = e.target.closest(".ev"); if (li?.dataset.tag) openClient(li.dataset.tag); });
 
+// ───────────── Packets: every request, one row each ─────────────
+
+const KIND = { note: "note", live: "online check", open: "connect", invite: "invite", poll: "lookup", refused: "refused", trapped: "trapped", "": "page" };
+function renderPackets() {
+  S.pktDirty = false;
+  const q = $("pktSearch").value.trim().toLowerCase();
+  const list = S.packets.filter((p) => (S.pktFilter === "all" || p.v === S.pktFilter) &&
+    (!q || [p.c, countryName(p.c), "as" + p.a, p.g, p.p, p.m, p.s, p.u, KIND[p.k] ?? p.k, p.sig].join(" ").toLowerCase().includes(q)));
+  $("packets").innerHTML = "<tr><th>Time</th><th></th><th>Method</th><th>Kind</th><th>Status</th><th>From</th><th>Network</th><th>Client</th><th>App</th><th>Target or signal</th></tr>" +
+    (list.length ? list.slice(0, 300).map((p) => {
+      const d = new Date(p.t), time = d.toLocaleTimeString([], { hour12: false }) + "." + String(d.getMilliseconds()).padStart(3, "0");
+      const full = p.g.length === 24;
+      return '<tr class="v-' + esc(p.v) + (full ? " pick" : "") + '"' + (full ? ' data-tag="' + esc(p.g) + '"' : "") + '><td class="dim">' + time + "</td><td>" + mk(p.v) + "</td><td>" + esc(p.m) + "</td><td>" + esc(KIND[p.k] ?? p.k) +
+        '</td><td class="' + (p.s >= 400 ? "" : "dim") + '">' + p.s + "</td><td>" + esc(p.c) + '</td><td class="dim">AS' + p.a + "</td><td>" + esc(p.g.slice(0, 8)) + '</td><td class="dim">' + esc(p.u) +
+        "</td><td>" + esc(p.p || "") + (p.sig ? ' <span class="dim">' + esc(label(p.sig)) + "</span>" : "") + "</td></tr>";
+    }).join("") : '<tr><td colspan="10" class="empty">' + (S.packets.length ? "No packet matches the filter" : "No packets yet. They show here while the live line is open and requests come in") + "</td></tr>");
+  const tally = (key, name) => { const m = new Map(); for (const p of S.packets) { const k = key(p); m.set(k, (m.get(k) ?? 0) + 1); } return [...m].map(([k, n]) => ({ name: name ? name(k) : String(k), n })).sort((a, b) => b.n - a.n).slice(0, 7); };
+  $("pktKinds").innerHTML = bars(tally((p) => p.k, (k) => KIND[k] ?? k), COLOR.clean);
+  $("pktTalkers").innerHTML = bars(tally((p) => p.g.slice(0, 8) + " · " + p.c), COLOR.clean);
+  $("pktStatus").innerHTML = bars(tally((p) => p.s).map((r) => ({ ...r, color: Number(r.name) >= 400 ? COLOR.flag : COLOR.clean })), COLOR.clean);
+}
+const pktRate = () => { const since = Date.now() - 10000; return recent().filter((b) => b.t * 1000 > since - 10000).reduce((s, b) => s + b.v[0] + b.v[1] + b.v[2] + b.v[3], 0) / 20; };
+$("pktSearch").addEventListener("input", renderPackets);
+$("pktSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-v]");
+  if (!b) return;
+  S.pktFilter = b.dataset.v;
+  for (const x of $("pktSeg").children) x.setAttribute("aria-pressed", String(x === b));
+  renderPackets();
+});
+$("pktPause").addEventListener("click", () => { S.pktPaused = !S.pktPaused; $("pktPause").textContent = S.pktPaused ? "Resume" : "Pause"; $("pktPause").setAttribute("aria-pressed", String(S.pktPaused)); });
+$("pktClear").addEventListener("click", () => { S.packets = []; renderPackets(); });
+
 // ───────────── TTC data: clients, signals, graph, ledger ─────────────
 
 const label = (sig) => S.ttc?.labels?.[sig] ?? sig;
@@ -1110,7 +1262,7 @@ $("verify").addEventListener("click", async () => {
 
 // ───────────── Graph ─────────────
 
-const GCOL = { trapped: COLOR.trapped, flagged: COLOR.flag, inbox: COLOR.clean, path: "#3B536F", network: "#A6B8CC" };
+const GCOL = { trapped: COLOR.trapped, flagged: COLOR.flag, inbox: COLOR.clean, path: "#4A5563", network: "#9AA5B2" };
 let G = { nodes: [], links: [], byId: new Map() }, gv = { x: 0, y: 0, k: 1 }, ghover = null, flashes = new Map(), gRunning = false;
 function setGraph(g) {
   const old = G.byId, same = g.nodes.length === old.size && g.nodes.every((n) => old.has(n.id));
@@ -1525,7 +1677,15 @@ function startDemo() {
     if (Math.random() < 0.5) { const b = pickW(DEMO_BAD.map((x) => [x[0], x[1]])); (countries[b] ??= [0, 0, 0, 0])[1] += 1 + rnd(3); }
     if (Math.random() < 0.25) { const b = pickW(DEMO_BAD.map((x) => [x[0], x[1]])); (countries[b] ??= [0, 0, 0, 0])[3] += 1; }
     const n = Object.values(countries).reduce((s, v) => s + v[0] + v[1] + v[3], 0);
-    onLive({ type: "pulse", countries, holm: Math.round(n * 0.8), n });
+    const packets = [];
+    for (const [c, v] of Object.entries(countries)) v.forEach((k, i) => {
+      for (let j = 0; j < k; j++) {
+        const bad = DEMO_BAD.find((b) => b[0] === c), sig = i ? pickW(DEMO_SIG.map((x) => [x, x[1]])) : null;
+        packets.push({ t: Date.now() - rnd(1000), v: VI[i], m: i ? sig[2] : pickW([["GET", 5], ["POST", 3]]), k: i ? (i === 3 ? "trapped" : "refused") : pickW([["live", 6], ["note", 2], ["open", 1], ["poll", 1]]), s: i ? sig[4] : 200,
+          c, a: i && bad ? bad[2] : 3303 + rnd(40), u: i ? pickW([["cli", 1], ["python", 1], ["scanner", 1]]) : "holm", g: i ? hex(24) : hex(8), p: i ? (sig[3] === "inbox" ? "inbox " + hex(12) : sig[3]) : "", sig: i ? sig[0] : "" });
+      }
+    });
+    onLive({ type: "pulse", countries, holm: Math.round(n * 0.8), n, packets });
     if (Math.random() < 0.35) {
       const [country, , asn, org] = pickW(DEMO_BAD.map((b) => [b, b[1]])), sig = pickW(DEMO_SIG.map((s) => [s, s[1]]));
       const trap = ["bait", "decoy"].includes(sig[0]) && Math.random() < 0.4;
@@ -1548,6 +1708,17 @@ setInterval(() => {
   $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) + "  ·  " + new Date().toISOString().slice(11, 16) + " UTC";
   if ($("app").hidden || document.hidden) return;
   tickN++;
+  if (S.view === "packets" && S.pktDirty) renderPackets();
+  const rate = pktRate();
+  $("pktRate").textContent = rate.toFixed(1) + " req/s · " + fmt(S.packets.length) + " in buffer" + (S.pktPaused ? " · paused" : "");
+  $("sbLive").innerHTML = "line <b>" + esc($("liveText").textContent.toLowerCase()) + "</b>";
+  $("sbRate").innerHTML = "<b>" + rate.toFixed(1) + "</b> req/s";
+  if (S.ttc) {
+    const cap = S.ttc.budget.full + S.ttc.budget.hard;
+    $("sbTtc").innerHTML = "trapped <b>" + fmt(S.ttc.totals.trapped) + "</b> · watched <b>" + fmt(S.ttc.totals.watched) + "</b> · budget <b>" + Math.round(S.ttc.budget.used / cap * 100) + "%</b>";
+    $("sbChain").innerHTML = "chain <b>#" + S.ttc.chain.head.seq + "</b> " + esc(S.ttc.chain.head.hash.slice(0, 12));
+  }
+  $("sbClock").textContent = new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
   if (tickN % 10 === 0) renderLive(); // the 5-minute window moves on
   if (tickN % 30 === 0) loadTtc();
   if (tickN % 60 === 0) loadStats();
