@@ -1150,5 +1150,9 @@
   "Couldn't call {0}": "No se pudo llamar a {0}",
   "{0} is calling": "{0} te está llamando",
   "Video call": "Videollamada",
-  "Missed call from {0}": "Llamada perdida de {0}"
+  "Missed call from {0}": "Llamada perdida de {0}",
+  "Dev": "Dev",
+  "Admin": "Admin",
+  "Holm developer, checked by their key": "Desarrollador de Holm, verificado por su clave",
+  "Holm admin, checked by their key": "Admin de Holm, verificado por su clave"
 }

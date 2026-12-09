@@ -212,6 +212,7 @@ internal sealed class ActivityPage : HubView
     {
         var line = new StackPanel { Orientation = Orientation.Horizontal };
         line.Children.Add(new TextBlock { Text = friend.Name, FontSize = size, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 170 });
+        if (HubTheme.RankBadge(DevRanks.Of(friend.Key)) is { } rank) line.Children.Add(rank);
         if (_social.TrophiesOf(friend) is int trophies and > 0)
         {
             var pill = new StackPanel { Orientation = Orientation.Horizontal };
@@ -232,7 +233,7 @@ internal sealed class ActivityPage : HubView
     {
         var (text, fill) = _social.Face(friend.Name);
         var grid = new Grid { Width = size, Height = size, VerticalAlignment = VerticalAlignment.Center };
-        grid.Children.Add(HubTheme.Face(text, fill, size));
+        grid.Children.Add(HubTheme.Ringed(HubTheme.Face(text, fill, size), DevRanks.Of(friend.Key)));
         if (_social.IsOnline(friend))
             grid.Children.Add(new Border
             {
