@@ -356,7 +356,7 @@ public enum FriendNoteKind
     ChatEdit,
     /// <summary>An edit to a previously sent group chat message.</summary>
     GroupChatEdit,
-    /// <summary>"I'm calling you" (a video call): meet me on the relay with this secret. Holm before 2.10 leaves it unopened.</summary>
+    /// <summary>"I'm calling you" (a video call): meet me on the relay with this secret. Holm before 2.9.1 leaves it unopened.</summary>
     VideoCall,
 }
 

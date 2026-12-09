@@ -1,12 +1,12 @@
-Holm 2.10.0 — Lihou brings video calls with friends, Dev and Admin badges for Holm's developers, natural German texts and steadier synced lyrics. Lihou is a small tidal island off Guernsey.
+Holm 2.9.1 — Chausey brings video calls with friends, Dev and Admin badges for Holm's developers, natural German texts and steadier synced lyrics.
 
 ## Download
 
 | File | How to run |
 | --- | --- |
-| **Holm-2.10.0-win-x64.zip** | Unzip and run `Holm.exe`. Holm’s updater also uses this file. |
+| **Holm-2.9.1-win-x64.zip** | Unzip and run `Holm.exe`. Holm’s updater also uses this file. |
 | **Holm.exe** | Run the self-contained app directly. |
-| **Holm-2.10.0-linux-x64.tar.gz** | Unpack and run `./Holm`. |
+| **Holm-2.9.1-linux-x64.tar.gz** | Unpack and run `./Holm`. |
 
 Requires Windows 10 (2004 or newer) or Windows 11, x64, or Linux x64 with X11 (Wayland through XWayland). No .NET installation is required.
 
