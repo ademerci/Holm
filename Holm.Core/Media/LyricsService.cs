@@ -27,16 +27,16 @@ public static class LyricsService
     const int MaxResponseBytes = 512 * 1024;
     const int MaxCacheEntries = 64;
     const int MaxLines = 2000;
-    static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(250);
 
     static readonly HttpClient Http = CreateClient();
     static readonly ConcurrentDictionary<string, SyncedLyrics?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    // Linear time (NonBacktracking) instead of a 250 ms timeout, which a busy PC hit: titles stayed uncleaned, lyrics missing.
     static readonly Regex TimestampRegex = new(
         @"\[(\d{1,3}):(\d{2})(?:[.:](\d{1,3}))?\]",
-        RegexOptions.Compiled, RegexTimeout);
+        RegexOptions.NonBacktracking);
     static readonly Regex SuffixNoiseRegex = new(
         @"\s*[\(\[](?:feat\.?|ft\.?|remaster(?:ed)?|live|deluxe|radio edit|bonus track|explicit|clean|version)[^\)\]]*[\)\]]|\s+-\s+(?:remaster(?:ed)?|live|single version|radio edit|feat\.?).*$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled, RegexTimeout);
+        RegexOptions.IgnoreCase | RegexOptions.NonBacktracking);
 
     static HttpClient CreateClient()
     {
@@ -55,15 +55,8 @@ public static class LyricsService
     public static string CleanTitle(string title)
     {
         string raw = title ?? "";
-        try
-        {
-            string cleaned = SuffixNoiseRegex.Replace(raw, "").Trim();
-            return cleaned.Length > 0 ? cleaned : raw.Trim();
-        }
-        catch (RegexMatchTimeoutException)
-        {
-            return raw.Trim();
-        }
+        string cleaned = SuffixNoiseRegex.Replace(raw, "").Trim();
+        return cleaned.Length > 0 ? cleaned : raw.Trim();
     }
 
     /// <summary>
@@ -75,37 +68,33 @@ public static class LyricsService
     {
         if (string.IsNullOrWhiteSpace(lrc)) return null;
         var lines = new List<LyricLine>();
-        try
+        foreach (string raw in lrc.Split('\n'))
         {
-            foreach (string raw in lrc.Split('\n'))
+            string line = raw.Trim();
+            if (line.Length == 0) continue;
+            var matches = TimestampRegex.Matches(line);
+            if (matches.Count == 0) continue;
+
+            string text = TimestampRegex.Replace(line, "").Trim();
+            if (text.Length == 0) continue;
+
+            foreach (Match m in matches)
             {
-                string line = raw.Trim();
-                if (line.Length == 0) continue;
-                var matches = TimestampRegex.Matches(line);
-                if (matches.Count == 0) continue;
-
-                string text = TimestampRegex.Replace(line, "").Trim();
-                if (text.Length == 0) continue;
-
-                foreach (Match m in matches)
+                if (!int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) continue;
+                if (!int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int secs)) continue;
+                int ms = 0;
+                if (m.Groups[3].Success)
                 {
-                    if (!int.TryParse(m.Groups[1].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int mins)) continue;
-                    if (!int.TryParse(m.Groups[2].Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int secs)) continue;
-                    int ms = 0;
-                    if (m.Groups[3].Success)
-                    {
-                        string frac = m.Groups[3].Value;
-                        if (frac.Length == 1) ms = int.Parse(frac, CultureInfo.InvariantCulture) * 100;
-                        else if (frac.Length == 2) ms = int.Parse(frac, CultureInfo.InvariantCulture) * 10;
-                        else ms = int.Parse(frac[..3], CultureInfo.InvariantCulture);
-                    }
-                    lines.Add(new LyricLine(new TimeSpan(0, 0, mins, secs, ms), text));
-                    if (lines.Count >= MaxLines) break;
+                    string frac = m.Groups[3].Value;
+                    if (frac.Length == 1) ms = int.Parse(frac, CultureInfo.InvariantCulture) * 100;
+                    else if (frac.Length == 2) ms = int.Parse(frac, CultureInfo.InvariantCulture) * 10;
+                    else ms = int.Parse(frac[..3], CultureInfo.InvariantCulture);
                 }
+                lines.Add(new LyricLine(new TimeSpan(0, 0, mins, secs, ms), text));
                 if (lines.Count >= MaxLines) break;
             }
+            if (lines.Count >= MaxLines) break;
         }
-        catch (RegexMatchTimeoutException) { return null; }
 
         if (lines.Count < 2) return null;
         lines.Sort((a, b) => a.Time.CompareTo(b.Time));
