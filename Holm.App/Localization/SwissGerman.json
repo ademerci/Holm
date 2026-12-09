@@ -1150,5 +1150,9 @@
   "Couldn't call {0}": "Ha {0} nöd chönne aalüte",
   "{0} is calling": "{0} lüt aa",
   "Video call": "Videoaaruef",
-  "Missed call from {0}": "Verpasste Aaruef vo {0}"
+  "Missed call from {0}": "Verpasste Aaruef vo {0}",
+  "Dev": "Dev",
+  "Admin": "Admin",
+  "Holm developer, checked by their key": "Holm-Entwickler, dur de Schlüssel bestätigt",
+  "Holm admin, checked by their key": "Holm-Admin, dur de Schlüssel bestätigt"
 }

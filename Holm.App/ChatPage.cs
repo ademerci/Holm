@@ -835,7 +835,7 @@ internal sealed class ChatPage : HubView
         row.ContextMenu = FriendMenu(friend);
         row.Children.Add(FaceWithDot(friend, 38));
         var words = new StackPanel { Margin = new Thickness(11, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = friend.Name, FontSize = 15, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        words.Children.Add(HubTheme.WithRank(new TextBlock { Text = friend.Name, FontSize = 15, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, DevRanks.Of(friend.Key)));
         bool online = _social.IsOnline(friend);
         string line = online ? L10n.T("Active now") : L10n.T("Offline · messages wait about 12 hours");
         if (friend.Status != null) line += " · " + friend.Status;
@@ -1262,7 +1262,7 @@ internal sealed class ChatPage : HubView
     {
         var (text, fill) = _social.Face(friend.Name);
         var grid = new Grid { Width = size, Height = size };
-        grid.Children.Add(HubTheme.Face(text, fill, size));
+        grid.Children.Add(HubTheme.Ringed(HubTheme.Face(text, fill, size), DevRanks.Of(friend.Key)));
         if (_social.IsOnline(friend))
             grid.Children.Add(new Border
             {

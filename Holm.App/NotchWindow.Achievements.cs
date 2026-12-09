@@ -210,9 +210,10 @@ public sealed partial class NotchWindow
         var picture = ProfileEditor.PictureBrush(profile.Picture);
         IBrush fill = picture ?? (FriendProfile.CleanColor(profile.Color) is { } color && Color.TryParse(color, out var c) ? new SolidColorBrush(c) : AvatarColor(name));
         var row = new Avalonia.Controls.Grid { ColumnDefinitions = new Avalonia.Controls.ColumnDefinitions("Auto,*") };
-        row.Children.Add(HubTheme.Face(picture != null ? "" : Initials(name), fill, 36));
+        var rank = DevRanks.Of(_friends.Me?.PublicKey);
+        row.Children.Add(HubTheme.Ringed(HubTheme.Face(picture != null ? "" : Initials(name), fill, 36), rank));
         var words = new Avalonia.Controls.StackPanel { Margin = new Avalonia.Thickness(10, 0, 0, 0), VerticalAlignment = Avalonia.Layout.VerticalAlignment.Center };
-        words.Children.Add(new Avalonia.Controls.TextBlock { Text = name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis });
+        words.Children.Add(HubTheme.WithRank(new Avalonia.Controls.TextBlock { Text = name, FontWeight = FontWeight.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis }, rank));
         words.Children.Add(new Avalonia.Controls.TextBlock
         {
             Text = FriendProfile.CleanText(profile.Status, FriendProfile.MaxStatus) ?? L10n.T("Set a status"), FontSize = 11,

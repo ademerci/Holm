@@ -6,6 +6,7 @@ using Avalonia.Input;
 using Avalonia.Layout;
 using Avalonia.Media;
 using Holm.App.Controls;
+using WinNotch.Sharing;
 
 namespace Holm.App;
 
@@ -74,6 +75,43 @@ internal static class HubTheme
             HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
         },
     };
+
+    /// <summary>A developer's "Dev" or "Admin" pill beside their name (<see cref="DevRanks"/>); null for everyone else.</summary>
+    public static Border? RankBadge(DevRank rank)
+    {
+        if (rank == DevRank.None) return null;
+        IBrush fill = RankBrush(rank);
+        var badge = new Border
+        {
+            Background = fill, CornerRadius = new CornerRadius(Look.Pick(2, Round(8))), Padding = new Thickness(6, 1, 6, 1),
+            Margin = new Thickness(6, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = rank == DevRank.Admin ? L10n.T("Admin") : L10n.T("Dev"), FontSize = 10, FontWeight = FontWeight.Bold, Foreground = Look.InkOn(fill) },
+        };
+        ToolTip.SetTip(badge, rank == DevRank.Admin ? L10n.T("Holm admin, checked by their key") : L10n.T("Holm developer, checked by their key"));
+        return badge;
+    }
+
+    /// <summary>A name with the rank's badge right after it; the name still trims when the line is short.</summary>
+    public static Control WithRank(TextBlock name, DevRank rank)
+    {
+        if (RankBadge(rank) is not { } badge) return name;
+        var line = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), HorizontalAlignment = HorizontalAlignment.Left };
+        Grid.SetColumn(badge, 1);
+        line.Children.Add(name);
+        line.Children.Add(badge);
+        return line;
+    }
+
+    static IBrush RankBrush(DevRank rank) => rank == DevRank.Admin ? Gold : Accent;
+
+    /// <summary>Rings a developer's face in their rank's colour; anyone else's stays as it is.</summary>
+    public static Border Ringed(Border face, DevRank rank)
+    {
+        if (rank == DevRank.None) return face;
+        face.BorderBrush = RankBrush(rank);
+        face.BorderThickness = new Thickness(Math.Max(2, face.Width / 20));
+        return face;
+    }
 
     public static TextBlock Caption(string title) => new()
     {
