@@ -140,6 +140,7 @@ type PendingMediaSlot = Arc<Mutex<Option<(Option<Arc<MediaInfo>>, bool)>>>;
 pub struct MediaEqController {
     pub media: MediaService,
     pub info: Option<Arc<MediaInfo>>,
+    pub info_seq: u64,
     pub sleep_timer: SleepTimer,
     pub eq_running: bool,
     pub eq_reactive: bool,
@@ -1047,6 +1048,7 @@ impl MediaEqController {
         Self {
             media,
             info: None,
+            info_seq: 0,
             sleep_timer: SleepTimer::new(),
             eq_running: false,
             eq_reactive: false,
@@ -1195,6 +1197,7 @@ impl MediaEqController {
         self.art_texture = new_art;
         self.backdrop_texture = new_bg;
         self.info = info;
+        self.info_seq = self.info_seq.wrapping_add(1);
         let media_shown = settings.media_controls
             && self.info.as_ref().is_some_and(|i| !i.title.is_empty())
             && !choosing_place;
@@ -1340,7 +1343,7 @@ impl MediaEqController {
         state: NotchState,
         animations: bool,
         now_s: f64,
-    ) {
+    ) -> bool {
         let backdrop_tex = self.info.as_ref().and_then(|i| {
             i.backdrop
                 .as_ref()
@@ -1351,6 +1354,8 @@ impl MediaEqController {
         let expanded = state == NotchState::Expanded;
 
         let mut cw = shape.cover_wash.lock().unwrap_or_else(|e| e.into_inner());
+        let before = cw.shown_backdrop;
+        let before_anim = cw.is_animating();
         cw.update(
             look,
             backdrop_tex,
@@ -1360,6 +1365,7 @@ impl MediaEqController {
             animations,
             now_s,
         );
+        cw.shown_backdrop != before || cw.is_animating() != before_anim
     }
 
     #[allow(clippy::too_many_arguments)]

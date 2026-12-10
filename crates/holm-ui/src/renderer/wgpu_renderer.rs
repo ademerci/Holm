@@ -174,13 +174,28 @@ impl WgpuRenderer {
             return Err(RenderError::NoHardwareAdapter);
         }
 
+        let arc_win = Arc::new(RwhPlatformWindow::new(window));
+        match arc_win.to_raw_display_handle() {
+            Some(raw_window_handle::RawDisplayHandle::Xlib(d)) if d.display.is_none() => {
+                return Err(RenderError::Gpu(
+                    "Xlib display pointer is not set; falling back to CPU".to_string(),
+                ));
+            }
+            Some(raw_window_handle::RawDisplayHandle::Xcb(d)) if d.connection.is_none() => {
+                return Err(RenderError::Gpu(
+                    "XCB connection pointer is not set; falling back to CPU".to_string(),
+                ));
+            }
+            None => return Err(RenderError::NoHardwareAdapter),
+            _ => {}
+        }
+
         let backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::GL;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
 
-        let arc_win = Arc::new(RwhPlatformWindow::new(window));
         let surface = instance
             .create_surface(arc_win)
             .map_err(|e| RenderError::Gpu(e.to_string()))?;

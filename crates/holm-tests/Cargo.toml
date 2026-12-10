@@ -9,6 +9,7 @@ aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-
 base64 = "0.23.1"
 der = "0.7.10"
 hex = "0.4.3"
+holm-app = { path = "../holm-app" }
 holm-core = { path = "../holm-core" }
 holm-gif = { path = "../holm-gif" }
 holm-platform = { path = "../holm-platform" }

@@ -1190,6 +1190,26 @@ fn gpu_primary_probe_and_cpu_fallback_parity() {
     .expect("CPU fallback");
     assert!(!active.is_gpu());
 
+    // X11 window without an Xlib Display* / XCB connection pointer must return Err and fall back
+    // to CpuRenderer rather than panicking inside wgpu_hal.
+    let x11_no_display = NativeWindow::X11 {
+        window: NonZeroU32::new(1).unwrap(),
+        visual_id: None,
+    };
+    assert!(matches!(
+        WgpuRenderer::new(x11_no_display, 200, 100, 1.0),
+        Err(RenderError::Gpu(_))
+    ));
+    let x11_fallback = ActiveRenderer::new_for_window(
+        RenderBackend::AutoGpuWithCpuFallback,
+        x11_no_display,
+        200,
+        100,
+        1.0,
+    )
+    .expect("X11 without display pointer falls back cleanly to CpuRenderer");
+    assert!(!x11_fallback.is_gpu());
+
     // 3. Build shared 160x140 @ 2.0x DisplayList exercising all parity-critical primitives
     let mut textures = TextureStore::new();
     let tex_id = TextureId(777);

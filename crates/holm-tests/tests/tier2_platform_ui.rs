@@ -1363,5 +1363,799 @@ pub mod f20 {
 }
 
 // ============================================================================
-// Slot for E2E-M4b (`mod f21` and `mod f22` appended here once M5 lands)
+// Feature #21 — `holm-app` 5 Windows, 15 States & Tools (Tier 2)
 // ============================================================================
+pub mod f21 {
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    use holm_app::host::headless::HeadlessHostDriver;
+    use holm_app::host::{HostEvent, HostEventLoop, HostSession};
+    use holm_app::program::SingleInstanceLock;
+    use holm_app::state::{EXPANDED_WIDTH, MAX_EAR};
+    use holm_app::windows::overlays::{
+        ColorPickerAction, ColorPickerWindow, DEFAULT_MAX_STREAM_PIXELS, MAX_STREAM_SIDE,
+        decode_bounded_jpeg,
+    };
+    use holm_app::windows::settings::DialogKind;
+    use holm_app::windows::settings::switches::SettingKey;
+    use holm_app::windows::{AppUiDispatcher, WindowRegistry};
+    use holm_core::layout::NotchPlacement;
+    use holm_core::settings::AppSettings;
+    use holm_platform::{NativeWindow, PlatformServices, ScreenImage, UiDispatcher};
+    use holm_ui::{
+        KeyCode, Modifiers, NodeId, NodeKind, PointerButton, RenderBackend, Scene, SurfaceRole,
+        UiEngine,
+    };
+
+    use holm_tests::{
+        ChildProcessGuard, IsolatedHolmEnv, ReadOnlyGuard, SpringGlobalGuard, holm_app_binary,
+        jpeg_with_sof0_dimensions, valid_1x1_jpeg,
+    };
+    #[cfg(target_os = "linux")]
+    use holm_tests::XvfbDisplay;
+
+    fn make_headless_registry(settings: AppSettings) -> (HostEventLoop, WindowRegistry) {
+        let ev_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+        let dispatcher = Arc::new(AppUiDispatcher::new(
+            std::thread::current().id(),
+            ev_loop.wake_queue(),
+            ev_loop.waker(),
+        ));
+        let reg = WindowRegistry::new(
+            RenderBackend::ForceCpu,
+            PlatformServices::none(),
+            dispatcher,
+            settings,
+            0,
+        );
+        (ev_loop, reg)
+    }
+
+    fn find_visible_text(scene: &Scene, root: NodeId, needle: &str) -> Option<NodeId> {
+        let node = scene.nodes.get(root)?;
+        if !node.visible {
+            return None;
+        }
+        if let NodeKind::Text(ref td) = node.kind
+            && td.text.contains(needle)
+        {
+            return Some(root);
+        }
+        for &ch in &node.children {
+            if let Some(found) = find_visible_text(scene, ch, needle) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn find_visible_text_input(scene: &Scene, root: NodeId) -> Option<NodeId> {
+        let node = scene.nodes.get(root)?;
+        if !node.visible {
+            return None;
+        }
+        if matches!(node.kind, NodeKind::TextInput(_)) {
+            return Some(root);
+        }
+        for &ch in &node.children {
+            if let Some(found) = find_visible_text_input(scene, ch) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    fn click_node(
+        reg: &mut WindowRegistry,
+        session: &mut dyn HostSession,
+        role: SurfaceRole,
+        target: NodeId,
+        now_s: f64,
+    ) {
+        let _ = reg.engine.render_surface(role);
+        let (cx, cy) = {
+            let scene = reg.engine.scene(role).expect("scene exists");
+            let mut cur = Some(target);
+            let mut clickable = None;
+            while let Some(id) = cur {
+                if let Some(n) = scene.nodes.get(id) {
+                    if n.handlers.on_click.is_some() || matches!(n.kind, NodeKind::TextInput(_)) {
+                        clickable = Some(id);
+                        break;
+                    }
+                    cur = n.parent;
+                } else {
+                    break;
+                }
+            }
+            let nid = clickable.unwrap_or(target);
+            let r = scene.nodes.get(nid).expect("node exists").window_rect;
+            (f64::from(r.x + r.width * 0.5), f64::from(r.y + r.height * 0.5))
+        };
+        reg.handle_event(
+            session,
+            HostEvent::PointerDown {
+                role,
+                x: cx,
+                y: cy,
+                button: PointerButton::Left,
+                click_count: 1,
+            },
+            now_s,
+        );
+        reg.handle_event(
+            session,
+            HostEvent::PointerUp {
+                role,
+                x: cx,
+                y: cy,
+                button: PointerButton::Left,
+            },
+            now_s + 0.01,
+        );
+    }
+
+    #[test]
+    fn f21_t2_01_restart_timeout_when_lock_never_released() {
+        let env = IsolatedHolmEnv::new("f21-t2-01");
+        let bin = holm_app_binary();
+
+        let lock1 = SingleInstanceLock::acquire_in(&env.data_dir, false)
+            .expect("first instance holds lock");
+
+        let mut cmd = env.command_headless(bin);
+        cmd.args(["--restart", "--diag"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let start = Instant::now();
+        let mut child = ChildProcessGuard::spawn(&mut cmd);
+
+        // Must keep polling during the 50 * 200ms = 10s budget (still running at 8s)
+        std::thread::sleep(Duration::from_secs(8));
+        assert!(
+            child.try_wait().expect("try_wait at 8s").is_none(),
+            "--restart gave up prematurely before 10s budget (elapsed {:?})",
+            start.elapsed()
+        );
+
+        let status = child.wait_with_timeout(Duration::from_secs(8));
+        assert!(status.success(), "--restart timeout must exit 0 cleanly");
+        assert!(
+            start.elapsed() >= Duration::from_secs(9),
+            "timeout elapsed too quickly: {:?}",
+            start.elapsed()
+        );
+
+        let diag = std::fs::read_to_string(env.diag_log_path()).expect("diag.log");
+        assert!(diag.contains("Another Holm instance already holds holm-app.lock; exiting."));
+
+        // Original lock remains exclusively held & uncorrupted
+        assert!(SingleInstanceLock::acquire_in(&env.data_dir, false).is_none());
+        drop(lock1);
+    }
+
+    #[test]
+    fn f21_t2_02_narrow_display_400px_clamping_and_fit_scale() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        let (mut ev_loop, mut reg) = make_headless_registry(AppSettings::default());
+        reg.open_notch(ev_loop.session_mut()).expect("open_notch");
+        let resting_width = reg.notch.as_ref().unwrap().shape.window_width;
+
+        {
+            let notch = reg.notch.as_mut().unwrap();
+            notch.hovered = true;
+            notch.screen_width_override = Some(400.0);
+        }
+        reg.apply_notch_state(Some(ev_loop.session_mut()), false, 1.0);
+
+        {
+            let notch = reg.notch.as_ref().unwrap();
+            assert!(
+                notch.shape.window_width <= 400.0,
+                "narrow display width {} exceeded 400px",
+                notch.shape.window_width
+            );
+            let expected_scale = NotchPlacement::fit_scale(1.0, EXPANDED_WIDTH + 2.0 * MAX_EAR, 400.0);
+            assert!(expected_scale < 1.0);
+            assert!((notch.last_resolved.scale - expected_scale).abs() < 1e-6);
+        }
+
+        // Restoring display width restores resting window width
+        {
+            let notch = reg.notch.as_mut().unwrap();
+            notch.hovered = false;
+            notch.screen_width_override = None;
+        }
+        reg.apply_notch_state(Some(ev_loop.session_mut()), false, 2.0);
+        let restored = reg.notch.as_ref().unwrap().shape.window_width;
+        assert!(
+            (restored - resting_width).abs() < 0.5,
+            "restored width {restored} != resting {resting_width}"
+        );
+
+        // Live 400x800 Xvfb probe on Linux: app runs without crashing on narrow screen
+        #[cfg(target_os = "linux")]
+        if let Some(xvfb) = XvfbDisplay::start_with_geometry(400, 800) {
+            let env = IsolatedHolmEnv::new("f21-t2-02-xvfb");
+            let mut cmd = env.command(holm_app_binary());
+            cmd.arg("--diag")
+                .env("DISPLAY", xvfb.display())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let mut child = ChildProcessGuard::spawn(&mut cmd);
+            std::thread::sleep(Duration::from_millis(500));
+            assert!(
+                child.try_wait().expect("try_wait narrow Xvfb").is_none(),
+                "holm-app exited prematurely on 400x800 Xvfb"
+            );
+            child.terminate();
+            assert!(!env.error_log_path().exists(), "unexpected error.log on 400x800 Xvfb");
+        }
+    }
+
+    #[test]
+    fn f21_t2_03_jelly_secret_not_triggered_on_wrong_page_mods_dialog_or_textbox() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        let (mut ev_loop, mut reg) = make_headless_registry(AppSettings::default());
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("open_settings");
+
+        // (a) Wrong page ("design")
+        reg.open_settings(ev_loop.session_mut(), Some("design"))
+            .expect("navigate design");
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "jelly".to_string(),
+            },
+            1.0,
+        );
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("navigate general");
+        assert!(
+            reg.hub
+                .as_ref()
+                .unwrap()
+                .switches
+                .has_hidden_secret(reg.engine.scene(SurfaceRole::HubWindow).unwrap(), "general"),
+            "(a) wrong page must not reveal jelly"
+        );
+
+        // (b) Modifier chord clears typed_secret
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "jel".to_string(),
+            },
+            1.1,
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::KeyDown {
+                role: SurfaceRole::HubWindow,
+                key: KeyCode::Char('l'),
+                modifiers: Modifiers::CTRL,
+            },
+            1.15,
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "ly".to_string(),
+            },
+            1.2,
+        );
+        assert!(
+            reg.hub
+                .as_ref()
+                .unwrap()
+                .switches
+                .has_hidden_secret(reg.engine.scene(SurfaceRole::HubWindow).unwrap(), "general"),
+            "(b) modifier chord must reset jelly secret buffer"
+        );
+
+        // (c) Modal dialog open blocks secret input
+        {
+            let mut hub = reg.hub.take().unwrap();
+            hub.show_reset_dialog(&mut reg.engine);
+            reg.hub = Some(hub);
+        }
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "jelly".to_string(),
+            },
+            1.3,
+        );
+        {
+            let mut hub = reg.hub.take().unwrap();
+            hub.hide_dialog(&mut reg.engine);
+            reg.hub = Some(hub);
+        }
+        assert!(
+            reg.hub
+                .as_ref()
+                .unwrap()
+                .switches
+                .has_hidden_secret(reg.engine.scene(SurfaceRole::HubWindow).unwrap(), "general"),
+            "(c) open modal dialog must block jelly secret"
+        );
+
+        // (d) Typing into TextBox on "profile" page does not leak into typed_secret
+        reg.open_settings(ev_loop.session_mut(), Some("profile"))
+            .expect("navigate profile");
+        let input_node = {
+            let scene = reg.engine.scene(SurfaceRole::HubWindow).unwrap();
+            find_visible_text_input(scene, scene.root).expect("profile page has TextInput")
+        };
+        click_node(
+            &mut reg,
+            ev_loop.session_mut(),
+            SurfaceRole::HubWindow,
+            input_node,
+            1.4,
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "jelly".to_string(),
+            },
+            1.45,
+        );
+        assert!(reg.hub.as_ref().unwrap().typed_secret.is_empty());
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("navigate back to general");
+        assert!(
+            reg.hub
+                .as_ref()
+                .unwrap()
+                .switches
+                .has_hidden_secret(reg.engine.scene(SurfaceRole::HubWindow).unwrap(), "general"),
+            "(d) TextBox typing on another page must not leak into jelly secret"
+        );
+    }
+
+    #[test]
+    fn f21_t2_04_settings_window_unsaved_close_guard_and_esc_priority() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        let (mut ev_loop, mut reg) = make_headless_registry(AppSettings::default());
+        let orig_bounce = reg.state.settings.bounce;
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("open_settings");
+
+        {
+            let hub = reg.hub.as_mut().unwrap();
+            hub.switches.toggle_key(SettingKey::Bounce, false, 1.0);
+            assert!(hub.has_unsaved_changes(&reg.state.settings, &reg.platform));
+        }
+
+        // CloseRequested opens UnappliedClose modal with 3 buttons
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::CloseRequested(SurfaceRole::HubWindow),
+            1.1,
+        );
+        assert!(reg.open_surfaces.contains_key(&SurfaceRole::HubWindow));
+        assert_eq!(
+            reg.hub.as_ref().unwrap().dialog_open,
+            Some(DialogKind::UnappliedClose)
+        );
+        {
+            let scene = reg.engine.scene(SurfaceRole::HubWindow).unwrap();
+            for label in ["Keep editing", "Discard", "Apply and close"] {
+                assert!(
+                    find_visible_text(scene, scene.root, label).is_some(),
+                    "missing modal choice '{label}'"
+                );
+            }
+        }
+
+        // Esc closes dialog first, NOT the Hub window
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::KeyDown {
+                role: SurfaceRole::HubWindow,
+                key: KeyCode::Escape,
+                modifiers: Modifiers::default(),
+            },
+            1.2,
+        );
+        assert!(reg.open_surfaces.contains_key(&SurfaceRole::HubWindow));
+        assert_eq!(reg.hub.as_ref().unwrap().dialog_open, None);
+
+        // Re-trigger close guard and click "Discard" -> closes Hub without saving
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::CloseRequested(SurfaceRole::HubWindow),
+            1.3,
+        );
+        let discard_node = {
+            let scene = reg.engine.scene(SurfaceRole::HubWindow).unwrap();
+            find_visible_text(scene, scene.root, "Discard").expect("Discard button")
+        };
+        click_node(
+            &mut reg,
+            ev_loop.session_mut(),
+            SurfaceRole::HubWindow,
+            discard_node,
+            1.4,
+        );
+        assert!(!reg.open_surfaces.contains_key(&SurfaceRole::HubWindow));
+        assert!(reg.hub.is_none());
+        assert_eq!(reg.state.settings.bounce, orig_bounce);
+    }
+
+    #[test]
+    fn f21_t2_05_stream_viewer_pixel_bomb_and_concurrent_frame_drop_safety() {
+        let _ro = ReadOnlyGuard::enabled();
+
+        // (a) Oversized & corrupt JPEG rejection
+        assert!(decode_bounded_jpeg(&[]).is_err());
+        assert!(decode_bounded_jpeg(b"not-a-jpeg").is_err());
+
+        let over_side = jpeg_with_sof0_dimensions(MAX_STREAM_SIDE as u16 + 1, 1);
+        let err_side = decode_bounded_jpeg(&over_side).unwrap_err();
+        assert!(err_side.contains("exceed max side"), "unexpected: {err_side}");
+
+        // 6000 * 6000 = 36_000_000 > DEFAULT_MAX_STREAM_PIXELS (33_554_432)
+        let over_pixels = jpeg_with_sof0_dimensions(6000, 6000);
+        assert!(u64::from(6000u32) * u64::from(6000u32) > DEFAULT_MAX_STREAM_PIXELS);
+        let err_px = decode_bounded_jpeg(&over_pixels).unwrap_err();
+        assert!(err_px.contains("exceeds cap"), "unexpected: {err_px}");
+
+        // (b) Busy decoder drops all 100 concurrent frames without OOM, then accepts next valid frame
+        let (mut ev_loop, mut reg) = make_headless_registry(AppSettings::default());
+        reg.open_stream_viewer(ev_loop.session_mut(), "Bob")
+            .expect("open_stream_viewer");
+        let valid = valid_1x1_jpeg();
+        let disp: Arc<dyn UiDispatcher> = Arc::clone(&reg.dispatcher) as Arc<dyn UiDispatcher>;
+
+        let mut sv = reg.stream_viewer.take().unwrap();
+        sv.decoding.store(true, Ordering::SeqCst);
+        for _ in 0..100 {
+            assert!(!sv.submit_frame_async(valid.clone(), None, Arc::clone(&disp)));
+        }
+        assert_eq!(sv.dropped_frames, 100);
+        assert!(!sv.got_frame);
+
+        sv.decoding.store(false, Ordering::SeqCst);
+        sv.submit_frame_sync(&valid, &mut reg.engine, 1.0)
+            .expect("valid 1x1 JPEG succeeds once decoder is idle");
+        assert!(sv.got_frame);
+        assert_eq!(sv.frame_size, Some((1, 1)));
+        reg.stream_viewer = Some(sv);
+    }
+
+    #[test]
+    fn f21_t2_06_color_picker_boundary_pixel_and_shift_nudge_clamping() {
+        let _ro = ReadOnlyGuard::enabled();
+
+        let (w, h) = (100u32, 50u32);
+        let mut bgra = vec![0u8; (w * h * 4) as usize];
+        // Bottom-left pixel (0, 49) = RGB(18, 52, 86) = #123456 -> BGRA [86, 52, 18, 255]
+        let idx = (49 * w * 4) as usize;
+        bgra[idx] = 86;
+        bgra[idx + 1] = 52;
+        bgra[idx + 2] = 18;
+        bgra[idx + 3] = 255;
+        let shot = ScreenImage {
+            width: w as i32,
+            height: h as i32,
+            bgra,
+        };
+
+        let ev_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+        let dispatcher: Arc<dyn UiDispatcher> = Arc::new(AppUiDispatcher::new(
+            std::thread::current().id(),
+            ev_loop.wake_queue(),
+            ev_loop.waker(),
+        ));
+        let platform = PlatformServices::none();
+        let mut engine = UiEngine::new(
+            RenderBackend::ForceCpu,
+            Arc::clone(&platform.notch_window),
+            dispatcher,
+        );
+        engine
+            .attach_surface(SurfaceRole::ColorPickerOverlay, NativeWindow::Headless, w, h, 1.0)
+            .expect("attach ColorPickerOverlay");
+
+        let mut cp = ColorPickerWindow::build(&mut engine, shot, w, h, 1.0, false);
+        assert_eq!((cp.x, cp.y), (50, 25));
+
+        for _ in 0..20 {
+            cp.on_key_down(&mut engine, KeyCode::Left, Modifiers::SHIFT);
+        }
+        for _ in 0..20 {
+            cp.on_key_down(&mut engine, KeyCode::Down, Modifiers::SHIFT);
+        }
+        assert_eq!((cp.x, cp.y), (0, 49), "coordinates must clamp to [0..99, 0..49]");
+
+        let (lx, ly) = cp.loupe_position();
+        assert!(
+            (0..w as i32).contains(&lx) && (0..h as i32).contains(&ly),
+            "loupe position ({lx}, {ly}) escaped 100x50 screen bounds"
+        );
+
+        cp.on_key_down(&mut engine, KeyCode::Enter, Modifiers::default());
+        assert!(cp.done);
+        assert_eq!(
+            cp.take_actions(),
+            vec![ColorPickerAction::Picked {
+                hex: "#123456".to_string(),
+                r: 18,
+                g: 52,
+                b: 86,
+                for_design_page: false,
+            }]
+        );
+    }
+}
+
+// ============================================================================
+// Feature #22 — `HOLM_SELFTEST`, CI Workflows & Footprint Tools (Tier 2)
+// ============================================================================
+pub mod f22 {
+    use std::fs;
+    #[cfg(target_os = "linux")]
+    use std::process::Command;
+
+    use holm_tests::{IsolatedHolmEnv, TempDir, holm_app_binary, workspace_root};
+    #[cfg(target_os = "linux")]
+    use holm_tests::write_rgba_png;
+
+    #[cfg(target_os = "linux")]
+    fn make_solid_rgba(w: u32, h: u32, px: [u8; 4]) -> Vec<u8> {
+        let mut rgba = Vec::with_capacity((w * h * 4) as usize);
+        for _ in 0..(w * h) {
+            rgba.extend_from_slice(&px);
+        }
+        rgba
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f22_t2_01_compare_py_fails_on_dimension_mismatch() {
+        let td = TempDir::new("f22-t2-01");
+        let src = td.join("src");
+        let out = td.join("out");
+
+        write_rgba_png(
+            &src.join("selftest-Linux/closed.png"),
+            1120,
+            74,
+            &make_solid_rgba(1120, 74, [0, 0, 0, 255]),
+        );
+        write_rgba_png(
+            &src.join("selftest-Windows/closed.png"),
+            1120,
+            74,
+            &make_solid_rgba(1120, 74, [0, 0, 0, 255]),
+        );
+        write_rgba_png(
+            &src.join("selftest-Linux/open.png"),
+            1120,
+            600,
+            &make_solid_rgba(1120, 600, [0, 0, 0, 255]),
+        );
+        write_rgba_png(
+            &src.join("selftest-Windows/open.png"),
+            1120,
+            604,
+            &make_solid_rgba(1120, 604, [0, 0, 0, 255]),
+        );
+
+        let pycache = workspace_root().join("tools/selftest/__pycache__");
+        let pycache_before = fs::metadata(&pycache).and_then(|m| m.modified()).ok();
+        let res = Command::new("python3")
+            .current_dir(workspace_root())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["-B", "tools/selftest/compare.py"])
+            .arg(&src)
+            .arg(&out)
+            .output()
+            .expect("run compare.py");
+        assert_eq!(res.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        assert!(stdout.contains("sizes differ"), "stdout: {stdout}");
+        assert_eq!(
+            fs::metadata(&pycache).and_then(|m| m.modified()).ok(),
+            pycache_before
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f22_t2_02_compare_py_threshold_24_per_channel_and_alpha_zero_rgb_ignored() {
+        // (a) >1% opaque pixels differ by +30 RGB (>= NOTICEABLE=24) -> exit 1 with 40x40 cell report
+        let td_a = TempDir::new("f22-t2-02a");
+        let src_a = td_a.join("src");
+        let out_a = td_a.join("out");
+        let closed = make_solid_rgba(1120, 74, [10, 10, 10, 255]);
+        let open_base = make_solid_rgba(1120, 200, [10, 10, 10, 255]);
+        let mut open_diff = open_base.clone();
+        // Mutate top 10 rows (~5% of pixels) by +30 on R
+        for y in 0..10u32 {
+            for x in 0..1120u32 {
+                let i = ((y * 1120 + x) * 4) as usize;
+                open_diff[i] = 40;
+            }
+        }
+        write_rgba_png(&src_a.join("selftest-Linux/closed.png"), 1120, 74, &closed);
+        write_rgba_png(&src_a.join("selftest-Windows/closed.png"), 1120, 74, &closed);
+        write_rgba_png(&src_a.join("selftest-Linux/open.png"), 1120, 200, &open_base);
+        write_rgba_png(&src_a.join("selftest-Windows/open.png"), 1120, 200, &open_diff);
+
+        let res_a = Command::new("python3")
+            .current_dir(workspace_root())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["-B", "tools/selftest/compare.py"])
+            .arg(&src_a)
+            .arg(&out_a)
+            .output()
+            .expect("run compare.py subcase a");
+        assert_eq!(res_a.status.code(), Some(1));
+        let stdout_a = String::from_utf8_lossy(&res_a.stdout);
+        assert!(stdout_a.contains("px in x "), "stdout_a: {stdout_a}");
+
+        // (b) 50% of A=0 pixels differ (0,0,0,0) vs (255,255,255,0) -> exit 0 with 0.000% diff
+        let td_b = TempDir::new("f22-t2-02b");
+        let src_b = td_b.join("src");
+        let out_b = td_b.join("out");
+        let open_zero_black = make_solid_rgba(1120, 200, [0, 0, 0, 0]);
+        let mut open_zero_half_white = open_zero_black.clone();
+        for y in 0..100u32 {
+            for x in 0..1120u32 {
+                let i = ((y * 1120 + x) * 4) as usize;
+                open_zero_half_white[i] = 255;
+                open_zero_half_white[i + 1] = 255;
+                open_zero_half_white[i + 2] = 255;
+            }
+        }
+        write_rgba_png(&src_b.join("selftest-Linux/closed.png"), 1120, 74, &closed);
+        write_rgba_png(&src_b.join("selftest-Windows/closed.png"), 1120, 74, &closed);
+        write_rgba_png(
+            &src_b.join("selftest-Linux/open.png"),
+            1120,
+            200,
+            &open_zero_black,
+        );
+        write_rgba_png(
+            &src_b.join("selftest-Windows/open.png"),
+            1120,
+            200,
+            &open_zero_half_white,
+        );
+
+        let pycache = workspace_root().join("tools/selftest/__pycache__");
+        let pycache_before = fs::metadata(&pycache).and_then(|m| m.modified()).ok();
+        let res_b = Command::new("python3")
+            .current_dir(workspace_root())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["-B", "tools/selftest/compare.py"])
+            .arg(&src_b)
+            .arg(&out_b)
+            .output()
+            .expect("run compare.py subcase b");
+        assert!(res_b.status.success());
+        let stdout_b = String::from_utf8_lossy(&res_b.stdout);
+        assert!(
+            stdout_b.contains("open.png: Linux vs Windows: 0.000% of pixels noticeably different"),
+            "stdout_b: {stdout_b}"
+        );
+        assert_eq!(
+            fs::metadata(&pycache).and_then(|m| m.modified()).ok(),
+            pycache_before
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f22_t2_03_compare_py_fails_when_required_image_missing() {
+        let td = TempDir::new("f22-t2-03");
+        let src = td.join("src");
+        let out = td.join("out");
+
+        let closed = make_solid_rgba(1120, 74, [0, 0, 0, 255]);
+        let open = make_solid_rgba(1120, 200, [0, 0, 0, 255]);
+        write_rgba_png(&src.join("selftest-Linux/closed.png"), 1120, 74, &closed);
+        write_rgba_png(&src.join("selftest-Linux/open.png"), 1120, 200, &open);
+        write_rgba_png(&src.join("selftest-Windows/closed.png"), 1120, 74, &closed);
+
+        let pycache = workspace_root().join("tools/selftest/__pycache__");
+        let pycache_before = fs::metadata(&pycache).and_then(|m| m.modified()).ok();
+        let res = Command::new("python3")
+            .current_dir(workspace_root())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["-B", "tools/selftest/compare.py"])
+            .arg(&src)
+            .arg(&out)
+            .output()
+            .expect("run compare.py");
+        assert_eq!(res.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        assert!(stdout.contains("open.png: missing on Windows"), "stdout: {stdout}");
+        assert_eq!(
+            fs::metadata(&pycache).and_then(|m| m.modified()).ok(),
+            pycache_before
+        );
+    }
+
+    #[test]
+    fn f22_t2_04_holm_selftest_non_writable_output_exits_nonzero_cleanly() {
+        let env = IsolatedHolmEnv::new("f22-t2-04");
+        let td = TempDir::new("f22-t2-04-blocked");
+        let blocked = td.join("blocked-out");
+        fs::write(&blocked, b"not-a-dir").expect("create blocking file");
+
+        let mut cmd = env.command_headless(holm_app_binary());
+        cmd.env("HOLM_SELFTEST", &blocked);
+        let out = cmd.output().expect("run holm-app with blocked selftest path");
+        assert!(!out.status.success(), "must exit non-zero on non-directory output path");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("Self-test failed:"), "stderr: {stderr}");
+    }
+
+    #[test]
+    fn f22_t2_05_ci_release_and_dev_release_dual_os_completeness_guards() {
+        let root = workspace_root();
+
+        let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        for tok in [
+            "rid: win-x64",
+            "rid: linux-x64",
+            "for f in Holm.exe \"Holm-$VERSION-win-x64.zip\" \"Holm-$VERSION-linux-x64.tar.gz\"; do",
+            "test -s \"assets/$f\"",
+        ] {
+            assert!(release.contains(tok), "release.yml missing guard '{tok}'");
+        }
+
+        let dev_rel = fs::read_to_string(root.join(".github/workflows/dev-release.yml")).unwrap();
+        for tok in [
+            "rid: win-x64",
+            "rid: linux-x64",
+            "Holm-$version-test-build.$build.exe",
+            "Holm-$version-test-build.$build-linux-x64",
+            "Holm-$version-rust-test-build.$build.exe",
+            "Holm-$version-rust-test-build.$build-linux-x64",
+            "test -s \"release/$f\"",
+        ] {
+            assert!(dev_rel.contains(tok), "dev-release.yml missing guard '{tok}'");
+        }
+
+        let cross = fs::read_to_string(root.join(".github/workflows/cross-platform.yml")).unwrap();
+        assert!(cross.matches("os: [windows-latest, ubuntu-latest]").count() >= 2);
+        assert!(cross.contains("compare-rust:"));
+
+        let fp = fs::read_to_string(root.join(".github/workflows/footprint.yml")).unwrap();
+        assert!(fp.contains("measure:"));
+        assert!(fp.contains("measure-linux:"));
+
+        #[cfg(target_os = "linux")]
+        {
+            let td = TempDir::new("f22-t2-05-fp");
+            let missing_bin = td.join("does-not-exist");
+            let out = Command::new("bash")
+                .current_dir(&root)
+                .env("TMPDIR", td.path())
+                .args(["tools/measure-footprint.sh", "--bin"])
+                .arg(&missing_bin)
+                .output()
+                .expect("run measure-footprint.sh with missing bin");
+            assert_eq!(out.status.code(), Some(2));
+        }
+    }
+}

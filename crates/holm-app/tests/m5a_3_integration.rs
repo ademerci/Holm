@@ -3074,4 +3074,572 @@ mod m5a3_remediation_regressions {
         assert_eq!(peek, Some(("Text copied", "2 lines")));
         assert_eq!(screen.calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn cover_wash_backdrop_updates_on_apply_state_and_steps_fade() {
+        let backdrop = Arc::new(MediaBitmap {
+            texture_id: TextureId(0x9100_0001),
+            width: 24,
+            height: 24,
+            rgba_premul: vec![180u8; 24 * 24 * 4],
+        });
+        let media_info = Arc::new(MediaInfo {
+            title: "Wash Track".into(),
+            artist: "Album".into(),
+            is_playing: true,
+            backdrop: Some(backdrop),
+            backdrop_shade: 0.6,
+            accent: Color32::from_argb(255, 80, 140, 220),
+            ..Default::default()
+        });
+
+        // 1. animations = false on "album" (wash = true): immediate shown_backdrop & opacity 1.0
+        let (mut ev_loop, mut registry, _) = make_custom_registry(
+            AppSettings {
+                design: "album".into(),
+                animations: false,
+                ..Default::default()
+            },
+            PlatformServices::none(),
+        );
+        let t = ev_loop.now_s();
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut registry.engine.textures,
+                &registry.state.look,
+                &registry.state.settings,
+                Some(Arc::clone(&media_info)),
+                false,
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 0.1);
+        assert_eq!(registry.state.notch_state, NotchState::Media);
+        {
+            let notch = registry.notch.as_ref().unwrap();
+            let cw = notch.shape.cover_wash.lock().unwrap();
+            assert_eq!(cw.shown_backdrop, Some(TextureId(0x9100_0001)));
+            assert!(!cw.is_animating());
+            assert!((cw.front().opacity - 1.0).abs() < 1e-6);
+        }
+
+        // Switching to non-playing in non-Expanded clears shown_backdrop
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut registry.engine.textures,
+                &registry.state.look,
+                &registry.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "Wash Track".into(),
+                    is_playing: false,
+                    backdrop: media_info.backdrop.clone(),
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 0.2);
+        {
+            let notch = registry.notch.as_ref().unwrap();
+            let cw = notch.shape.cover_wash.lock().unwrap();
+            assert_eq!(cw.shown_backdrop, None);
+            assert!((cw.front().opacity - 0.0).abs() < 1e-6);
+        }
+
+        // 2. animations = true on "album": step_frame advances fade-in and settles to opacity 1.0,
+        //    and switching to "classic" / non-wash design (or stopping) fades out cleanly
+        let (mut ev2, mut reg2, _) = make_custom_registry(
+            AppSettings {
+                design: "album".into(),
+                animations: true,
+                ..Default::default()
+            },
+            PlatformServices::none(),
+        );
+        let mut t2 = ev2.now_s();
+        {
+            let notch = reg2.notch.as_mut().unwrap();
+            let surf = reg2
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut reg2.engine.textures,
+                &reg2.state.look,
+                &reg2.state.settings,
+                Some(media_info),
+                false,
+            );
+        }
+        reg2.apply_notch_state(Some(ev2.session_mut()), true, t2);
+        assert!(reg2.notch.as_ref().unwrap().shape.cover_wash.lock().unwrap().is_animating());
+
+        for _ in 0..60 {
+            t2 += 0.025;
+            reg2.step_frame_with_session(Some(ev2.session_mut()), t2);
+        }
+        {
+            let cw = reg2.notch.as_ref().unwrap().shape.cover_wash.lock().unwrap();
+            assert_eq!(cw.shown_backdrop, Some(TextureId(0x9100_0001)));
+            assert!(!cw.is_animating(), "cover_wash fade-in must settle after >700ms");
+            assert!((cw.front().opacity - 1.0).abs() < 1e-6);
+        }
+
+        // Clear playing & non-expanded -> animated fade-out settles to opacity 0.0
+        {
+            let notch = reg2.notch.as_mut().unwrap();
+            let surf = reg2
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut reg2.engine.textures,
+                &reg2.state.look,
+                &reg2.state.settings,
+                None,
+                false,
+            );
+        }
+        reg2.apply_notch_state(Some(ev2.session_mut()), true, t2);
+        assert!(reg2.notch.as_ref().unwrap().shape.cover_wash.lock().unwrap().is_animating());
+        for _ in 0..40 {
+            t2 += 0.025;
+            reg2.step_frame_with_session(Some(ev2.session_mut()), t2);
+        }
+        {
+            let cw = reg2.notch.as_ref().unwrap().shape.cover_wash.lock().unwrap();
+            assert_eq!(cw.shown_backdrop, None);
+            assert!(!cw.is_animating(), "cover_wash fade-out must settle after >500ms");
+            assert!(cw.front().opacity <= 1e-6);
+        }
+    }
+
+    #[test]
+    fn equalizer_starts_after_spring_settles_and_pauses_during_motion() {
+        struct MockAudioMeter {
+            meter_level: Mutex<f32>,
+            starts: AtomicUsize,
+            stops: AtomicUsize,
+        }
+
+        impl holm_platform::AudioPlatform for MockAudioMeter {
+            fn subscribe_volume_changed(
+                &self,
+                _: Arc<dyn Fn(f32, bool) + Send + Sync>,
+            ) -> Subscription {
+                Subscription::empty()
+            }
+            fn subscribe_default_device_changed(
+                &self,
+                _: Arc<dyn Fn() + Send + Sync>,
+            ) -> Subscription {
+                Subscription::empty()
+            }
+            fn start(&self) {}
+            fn stop(&self) {}
+            fn try_get_volume(&self) -> Option<(f32, bool)> {
+                Some((0.5, false))
+            }
+            fn set_volume(&self, _: f32) {}
+            fn set_mute(&self, _: bool) {}
+            fn toggle_mute(&self) {}
+            fn start_meter(&self) {
+                self.starts.fetch_add(1, Ordering::SeqCst);
+            }
+            fn stop_meter(&self) {
+                self.stops.fetch_add(1, Ordering::SeqCst);
+            }
+            fn meter_working(&self) -> bool {
+                true
+            }
+            fn meter_bar(&self, _: usize, _: usize) -> f32 {
+                *self.meter_level.lock().unwrap()
+            }
+            fn outputs(&self) -> (Vec<holm_platform::AudioOutput>, Option<String>) {
+                (Vec::new(), None)
+            }
+            fn set_default_output(&self, _: &str) -> bool {
+                false
+            }
+        }
+
+        let audio = Arc::new(MockAudioMeter {
+            meter_level: Mutex::new(0.85),
+            starts: AtomicUsize::new(0),
+            stops: AtomicUsize::new(0),
+        });
+        let mut platform = PlatformServices::none();
+        platform.audio = Arc::clone(&audio) as Arc<dyn holm_platform::AudioPlatform>;
+
+        let (mut ev_loop, mut registry, _) = make_custom_registry(
+            AppSettings {
+                media_controls: true,
+                animations: true,
+                reactive_equalizer: true,
+                ..Default::default()
+            },
+            platform,
+        );
+        let mut t = ev_loop.now_s();
+
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut registry.engine.textures,
+                &registry.state.look,
+                &registry.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "EQ Track".into(),
+                    artist: "Synth".into(),
+                    is_playing: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), true, t);
+        assert_eq!(registry.state.notch_state, NotchState::Media);
+        assert!(
+            registry.notch.as_ref().unwrap().motion.motion_running,
+            "animated transition into Media must start motion"
+        );
+        assert!(
+            !registry.notch.as_ref().unwrap().media_eq.eq_running,
+            "equalizer must stay paused while spring motion is still running"
+        );
+
+        // Step frames until springs settle (no second apply_notch_state call!)
+        for _ in 0..120 {
+            t += 1.0 / 60.0;
+            registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
+            if !registry.notch.as_ref().unwrap().motion.motion_running {
+                break;
+            }
+        }
+        assert!(!registry.notch.as_ref().unwrap().motion.motion_running);
+        assert!(
+            registry.notch.as_ref().unwrap().media_eq.eq_running,
+            "equalizer must activate automatically when step_frame settles springs"
+        );
+        assert!(
+            registry
+                .engine
+                .motion
+                .timers
+                .get(&timers::TIMER_EQ_40MS)
+                .is_some_and(|tm| tm.enabled),
+            "TIMER_EQ_40MS must be enabled once equalizer starts"
+        );
+        assert!(audio.starts.load(Ordering::SeqCst) >= 1);
+
+        // TIMER_EQ_40MS ticks advance eq_shown toward live meter
+        for _ in 0..12 {
+            t += 0.045;
+            registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        }
+        assert!(registry.notch.as_ref().unwrap().media_eq.eq_shown[0] > 0.70);
+
+        // Hover boost via handle_event starts motion and pauses equalizer immediately
+        registry.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::PointerEnter {
+                role: SurfaceRole::OverlayNotch,
+                x: 280.0,
+                y: 12.0,
+            },
+            t + 0.01,
+        );
+        assert!(registry.notch.as_ref().unwrap().motion.motion_running);
+        assert!(
+            !registry.notch.as_ref().unwrap().media_eq.eq_running,
+            "hover boost motion in handle_event must pause equalizer"
+        );
+        assert!(
+            registry
+                .engine
+                .motion
+                .timers
+                .get(&timers::TIMER_EQ_40MS)
+                .is_some_and(|tm| !tm.enabled)
+        );
+        assert!(audio.stops.load(Ordering::SeqCst) >= 1);
+
+        // Leave notch and settle back into Media, then start a countdown timer -> must pause EQ
+        registry.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::PointerLeave(SurfaceRole::OverlayNotch),
+            t + 0.02,
+        );
+        for _ in 0..120 {
+            t += 1.0 / 60.0;
+            registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
+            if !registry.notch.as_ref().unwrap().motion.motion_running {
+                break;
+            }
+        }
+        assert!(registry.notch.as_ref().unwrap().media_eq.eq_running);
+
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            notch.notify.countdown = Some(
+                Countdown::new(SignedDuration::from_mins(2), Timestamp::now()).unwrap(),
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 0.1);
+        assert!(
+            !registry.notch.as_ref().unwrap().media_eq.eq_running,
+            "equalizer must pause when a countdown timer is active (has_timer == true)"
+        );
+    }
+
+    #[test]
+    fn call_pause_pauses_and_resumes_both_sync_and_async_media_paths() {
+        struct CallTestMedia {
+            pauses: AtomicUsize,
+            plays: AtomicUsize,
+        }
+        impl MediaPlatform for CallTestMedia {
+            fn subscribe_changed(&self, _: Arc<dyn Fn(bool) + Send + Sync>) -> Subscription {
+                Subscription::empty()
+            }
+            fn start_async(&self) -> BoxFuture<'_, ()> {
+                Box::pin(ready(()))
+            }
+            fn read_async(&self) -> BoxFuture<'_, Option<MediaState>> {
+                Box::pin(ready(None))
+            }
+            fn read_timeline(&self) -> Option<MediaTimeline> {
+                None
+            }
+            fn read_cover_async(&self) -> BoxFuture<'_, Option<Vec<u8>>> {
+                Box::pin(ready(None))
+            }
+            fn play_pause(&self) {}
+            fn play(&self) {
+                self.plays.fetch_add(1, Ordering::SeqCst);
+            }
+            fn pause(&self) {
+                self.pauses.fetch_add(1, Ordering::SeqCst);
+            }
+            fn next(&self) {}
+            fn previous(&self) {}
+            fn seek(&self, _: SignedDuration) {}
+            fn set_shuffle(&self, _: bool) {}
+            fn set_repeat(&self, _: i32) {}
+        }
+
+        struct CallTestSensors {
+            activities: Mutex<Vec<SensorActivity>>,
+        }
+        impl holm_platform::SensorPlatform for CallTestSensors {
+            fn subscribe_changed(&self, _: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+                Subscription::empty()
+            }
+            fn start(&self) {}
+            fn stop(&self) {}
+            fn in_use(&self) -> Vec<SensorActivity> {
+                self.activities.lock().unwrap().clone()
+            }
+            fn try_get_microphone_mute(&self) -> Option<bool> {
+                None
+            }
+            fn set_microphone_mute(&self, _: bool) {}
+        }
+
+        let media = Arc::new(CallTestMedia {
+            pauses: AtomicUsize::new(0),
+            plays: AtomicUsize::new(0),
+        });
+        let sensors = Arc::new(CallTestSensors {
+            activities: Mutex::new(Vec::new()),
+        });
+        let mut platform = PlatformServices::none();
+        platform.media = Arc::clone(&media) as Arc<dyn MediaPlatform>;
+        platform.sensors = Arc::clone(&sensors) as Arc<dyn holm_platform::SensorPlatform>;
+
+        // Path A: synchronous (no Tokio runtime_handle), call start pauses & preserves NotchState::Call (190x32), call end resumes
+        let settings = AppSettings {
+            calls: true,
+            pause_for_calls: true,
+            media_controls: true,
+            animations: false,
+            ..Default::default()
+        };
+        let (mut ev_loop, mut registry, _) = make_custom_registry(settings.clone(), platform.clone());
+        let t = ev_loop.now_s();
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut registry.engine.textures,
+                &registry.state.look,
+                &registry.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "Focus".into(),
+                    app: "Spotify".into(),
+                    is_playing: true,
+                    can_play_pause: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t);
+        assert_eq!(registry.state.notch_state, NotchState::Media);
+
+        *sensors.activities.lock().unwrap() = vec![SensorActivity {
+            camera: false,
+            name: "Discord".into(),
+            key: "discord".into(),
+            since: Timestamp::now(),
+        }];
+        registry
+            .notch
+            .as_mut()
+            .unwrap()
+            .refresh_platform_once(&registry.state.settings, &registry.platform);
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 0.5);
+        assert_eq!(registry.state.notch_state, NotchState::Call);
+        let notch = registry.notch.as_ref().unwrap();
+        assert!((notch.last_resolved.width - 190.0).abs() < 1e-3);
+        assert!((notch.last_resolved.height - 32.0).abs() < 1e-3);
+        assert_eq!(media.pauses.load(Ordering::SeqCst), 1);
+
+        sensors.activities.lock().unwrap().clear();
+        registry
+            .notch
+            .as_mut()
+            .unwrap()
+            .refresh_platform_once(&registry.state.settings, &registry.platform);
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 1.0);
+        assert_eq!(media.plays.load(Ordering::SeqCst), 1);
+
+        // Path B: simulated async media path (runtime_handle set):
+        // 1) call begins -> pause(), 2) media updates is_playing: false -> saw_paused,
+        // 3) user manually resumes -> is_playing: true -> clears paused,
+        // 4) call ends -> does NOT call play() again!
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (mut ev2, mut reg2, _) = make_custom_registry(settings, platform);
+        reg2.set_runtime_handle(rt.handle().clone());
+        let t2 = ev2.now_s();
+        {
+            let notch = reg2.notch.as_mut().unwrap();
+            let surf = reg2
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut reg2.engine.textures,
+                &reg2.state.look,
+                &reg2.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "Focus".into(),
+                    app: "Spotify".into(),
+                    is_playing: true,
+                    can_play_pause: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        reg2.apply_notch_state(Some(ev2.session_mut()), false, t2);
+        *sensors.activities.lock().unwrap() = vec![SensorActivity {
+            camera: false,
+            name: "Discord".into(),
+            key: "discord".into(),
+            since: Timestamp::now(),
+        }];
+        // Drive via TIMER_LIVE_500MS on step_frame_with_session
+        reg2.step_frame_with_session(Some(ev2.session_mut()), t2 + 0.6);
+        assert_eq!(reg2.state.notch_state, NotchState::Call);
+        assert_eq!(media.pauses.load(Ordering::SeqCst), 2);
+
+        // Async media reports is_playing = false
+        {
+            let notch = reg2.notch.as_mut().unwrap();
+            let surf = reg2
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut reg2.engine.textures,
+                &reg2.state.look,
+                &reg2.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "Focus".into(),
+                    app: "Spotify".into(),
+                    is_playing: false,
+                    can_play_pause: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        reg2.apply_notch_state(Some(ev2.session_mut()), false, t2 + 0.7);
+
+        // User manually resumes during the call
+        {
+            let notch = reg2.notch.as_mut().unwrap();
+            let surf = reg2
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut reg2.engine.textures,
+                &reg2.state.look,
+                &reg2.state.settings,
+                Some(Arc::new(MediaInfo {
+                    title: "Focus".into(),
+                    app: "Spotify".into(),
+                    is_playing: true,
+                    can_play_pause: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        reg2.apply_notch_state(Some(ev2.session_mut()), false, t2 + 0.8);
+
+        // Call ends -> must NOT resume because user already resumed manually
+        sensors.activities.lock().unwrap().clear();
+        reg2.step_frame_with_session(Some(ev2.session_mut()), t2 + 1.4);
+        assert_eq!(media.plays.load(Ordering::SeqCst), 1);
+    }
 }

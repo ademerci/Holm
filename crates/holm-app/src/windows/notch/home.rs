@@ -926,6 +926,10 @@ impl HomeController {
                     width: percent(1.0),
                     height: auto(),
                 },
+                min_size: Size {
+                    width: auto(),
+                    height: length(32.0),
+                },
                 ..Default::default()
             },
             NodeKind::Container {
@@ -1010,7 +1014,11 @@ impl HomeController {
                     start: line(1),
                     end: auto(),
                 },
-                justify_self: Some(AlignSelf::CENTER),
+                justify_self: Some(if look.instrument {
+                    AlignSelf::END
+                } else {
+                    AlignSelf::CENTER
+                }),
                 align_items: AlignItems::CENTER,
                 ..Default::default()
             },

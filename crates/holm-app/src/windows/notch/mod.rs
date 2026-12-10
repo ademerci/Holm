@@ -108,6 +108,7 @@ pub struct NotchWindow {
     pub screen_width_override: Option<f64>,
     last_activity_key: Option<(String, String, Option<String>)>,
     last_activity_since_s: i64,
+    call_pause_sync_seq: Option<u64>,
 }
 
 type OcrResultSlot = Arc<Mutex<Option<(PathBuf, Option<String>)>>>;
@@ -265,6 +266,7 @@ impl NotchWindow {
             screen_width_override: None,
             last_activity_key: None,
             last_activity_since_s: 0,
+            call_pause_sync_seq: None,
         };
 
         win.refresh_platform_once(&state.settings, platform);
@@ -372,6 +374,51 @@ impl NotchWindow {
             .map(|m| (m.bounds_px.x, m.bounds_px.y, m.bounds_px.width, m.bounds_px.height))
             .unwrap_or((0, 0, 1920, 1080));
         self.notify.refresh_system_status(settings, platform, bounds);
+        self.update_call_pause(settings);
+    }
+
+    /// Evaluates `CallPause` and triggers `media.pause()` / `media.play()` (`NotchWindow.Call.cs:155-172`).
+    pub fn update_call_pause(&mut self, settings: &AppSettings) {
+        if !settings.media_controls || !settings.pause_for_calls {
+            self.notify.call_pause.reset();
+            self.call_pause_sync_seq = None;
+            return;
+        }
+        if self.call_pause_sync_seq.is_some_and(|s| s != self.media_eq.info_seq)
+            || self.runtime_handle.is_some()
+        {
+            self.call_pause_sync_seq = None;
+        }
+        let call = self.notify.active_call();
+        let player = self
+            .media_eq
+            .info
+            .as_ref()
+            .map(|i| {
+                if !i.app_id.is_empty() {
+                    i.app_id.as_str()
+                } else {
+                    i.app.as_str()
+                }
+            })
+            .unwrap_or("");
+        let raw_playing = self.media_eq.info.as_ref().is_some_and(|i| i.is_playing);
+        let playing = raw_playing
+            && !(self.runtime_handle.is_none()
+                && self.call_pause_sync_seq == Some(self.media_eq.info_seq));
+        let (pause, resume) =
+            self.notify
+                .call_pause
+                .update(call.as_ref().map(|c| c.key.as_str()), playing, player);
+        if pause {
+            self.media_eq.media.pause();
+            if self.runtime_handle.is_none() {
+                self.call_pause_sync_seq = Some(self.media_eq.info_seq);
+            }
+        } else if resume {
+            self.call_pause_sync_seq = None;
+            self.media_eq.media.play();
+        }
     }
 
     /// Computes active `StateInputs` from live controller, settings, and hook state.
@@ -487,7 +534,7 @@ impl NotchWindow {
         &mut self,
         engine: &mut UiEngine,
         state: &mut AppState,
-        _platform: &PlatformServices,
+        platform: &PlatformServices,
         sharing: &mut dyn SharingHooks,
         session: &mut Option<&mut dyn HostSession>,
         dev_top: i32,
@@ -715,7 +762,7 @@ impl NotchWindow {
                     engine,
                     state,
                     &mut self.motion,
-                    _platform,
+                    platform,
                     sharing,
                     &self.ai_wings,
                     session,
@@ -776,9 +823,6 @@ impl NotchWindow {
             self.motion.unfold(engine, &parts, now_s);
         }
 
-        // Scale/EQ/Verity dynamic timers
-        self.sync_periodic_timers(engine, resolved.state, now_s);
-
         // Target spring geometry
         let target = NotchShapeTarget {
             w: resolved.width,
@@ -833,12 +877,41 @@ impl NotchWindow {
             );
         }
 
+        let backdrop_changed = self.media_eq.update_backdrop(
+            &self.shape,
+            &state.look,
+            resolved.state,
+            state.settings.animations,
+            now_s,
+        );
+        if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            if backdrop_changed {
+                surf.scene.mark_dirty(
+                    self.shape.nodes.cover_wash_node,
+                    holm_ui::DirtyFlags::PAINT,
+                );
+            }
+            self.media_eq.update_equalizer(
+                &mut surf.scene,
+                &mut engine.motion,
+                &*platform.audio,
+                &state.settings,
+                resolved.state,
+                self.notify.countdown.is_some(),
+                self.motion.motion_running || inputs.hidden_for_fullscreen,
+                now_s,
+            );
+        }
+
+        // Scale/EQ/Verity dynamic timers
+        self.sync_periodic_timers(engine, resolved.state, now_s);
+        self.update_call_pause(&state.settings);
+
         self.last_resolved = resolved;
     }
 
     fn sync_periodic_timers(&self, engine: &mut UiEngine, state: NotchState, now_s: f64) {
-        let eq_on = self.media_eq.eq_running
-            && matches!(state, NotchState::Media | NotchState::Expanded);
+        let eq_on = self.media_eq.eq_running && state == NotchState::Media;
         engine.motion.set_timer_enabled(timers::TIMER_EQ_40MS, eq_on, now_s);
 
         let gif_on = (self.verity.lane_node != Default::default()
@@ -904,6 +977,25 @@ impl NotchWindow {
 
         if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
             let scene = &mut surf.scene;
+            let cover_wash_was_anim = {
+                let mut cw = self
+                    .shape
+                    .cover_wash
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                if cw.is_animating() {
+                    cw.step(now_s);
+                    true
+                } else {
+                    false
+                }
+            };
+            if cover_wash_was_anim {
+                scene.mark_dirty(
+                    self.shape.nodes.cover_wash_node,
+                    holm_ui::DirtyFlags::PAINT,
+                );
+            }
             self.home.step_sky(scene, &self.shape, now_s);
             let _ = self.ai_wings.step_rings(scene, now_s);
             let now_utc = Timestamp::now();
@@ -922,6 +1014,7 @@ impl NotchWindow {
         }
 
         // Step spring shape when moving
+        let was_motion_running = self.motion.motion_running;
         if self.motion.motion_running || engine.motion.any_spring_active() {
             let popup_rects = self.context_menu.popup_rects();
             let popup_bottom = self.context_menu.popup_bottom();
@@ -939,6 +1032,21 @@ impl NotchWindow {
                 &popup_rects,
                 popup_bottom,
             );
+        }
+        if was_motion_running != self.motion.motion_running {
+            if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+                self.media_eq.update_equalizer(
+                    &mut surf.scene,
+                    &mut engine.motion,
+                    &*platform.audio,
+                    &state.settings,
+                    state.notch_state,
+                    self.notify.countdown.is_some(),
+                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    now_s,
+                );
+            }
+            self.sync_periodic_timers(engine, state.notch_state, now_s);
         }
 
         // Drain sub-controller callbacks & refresh state if needed
@@ -1074,6 +1182,17 @@ impl NotchWindow {
                     .map(|m| (m.bounds_px.x, m.bounds_px.y, m.bounds_px.width, m.bounds_px.height))
                     .unwrap_or((0, 0, 1920, 1080));
                 let prev_fg = (self.notify.foreground_browser, self.notify.foreground_fullscreen);
+                let prev_call = self
+                    .notify
+                    .active_call
+                    .as_ref()
+                    .map(|c| (c.key.clone(), c.since));
+                let prev_sensors: Vec<(bool, String)> = self
+                    .notify
+                    .sensor_activities
+                    .iter()
+                    .map(|a| (a.camera, a.key.clone()))
+                    .collect();
                 self.notify.refresh_system_status(&state.settings, platform, bounds);
                 self.notify.drain_download_events(platform, now_s, &mut engine.motion);
                 let outage_changed = self.notify.drain_outage_events(now_s, &mut engine.motion);
@@ -1086,17 +1205,36 @@ impl NotchWindow {
                         &state.settings,
                         self.home.choosing_place,
                     );
+                    if state.notch_state == NotchState::Expanded {
+                        self.media_eq.update_live_progress(&mut surf.scene);
+                    }
                     let ai_changed = self.ai_wings.drain_pending(&mut surf.scene, &state.look, &state.settings);
                     sum.changed || ai_changed
                 } else {
                     false
                 };
 
+                let next_call = self
+                    .notify
+                    .active_call
+                    .as_ref()
+                    .map(|c| (c.key.clone(), c.since));
+                let next_sensors: Vec<(bool, String)> = self
+                    .notify
+                    .sensor_activities
+                    .iter()
+                    .map(|a| (a.camera, a.key.clone()))
+                    .collect();
+
                 if media_changed
                     || outage_changed
                     || prev_fg != (self.notify.foreground_browser, self.notify.foreground_fullscreen)
+                    || prev_call != next_call
+                    || prev_sensors != next_sensors
                 {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+                } else {
+                    self.update_call_pause(&state.settings);
                 }
             }
             timers::TIMER_MINUTE => {
@@ -1177,6 +1315,39 @@ impl NotchWindow {
     /// Handles a `HostEvent` targeting `SurfaceRole::OverlayNotch`.
     #[allow(clippy::too_many_arguments)]
     pub fn handle_event(
+        &mut self,
+        event: &HostEvent,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        now_s: f64,
+    ) {
+        let was_motion_running = self.motion.motion_running;
+        self.handle_event_inner(
+            event, engine, state, platform, sharing, session, dev_top, now_s,
+        );
+        if was_motion_running != self.motion.motion_running {
+            if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+                self.media_eq.update_equalizer(
+                    &mut surf.scene,
+                    &mut engine.motion,
+                    &*platform.audio,
+                    &state.settings,
+                    state.notch_state,
+                    self.notify.countdown.is_some(),
+                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    now_s,
+                );
+            }
+            self.sync_periodic_timers(engine, state.notch_state, now_s);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_event_inner(
         &mut self,
         event: &HostEvent,
         engine: &mut UiEngine,

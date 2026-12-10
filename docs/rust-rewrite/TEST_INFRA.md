@@ -2,7 +2,7 @@
 
 ## Test Philosophy
 - Opaque-box, requirement-driven verification derived from `ORIGINAL_REQUEST.md`, `PROJECT.md § Feature Inventory` (Items #1–#22), and the authoritative C# reference specifications (`Holm.Core/`, `Holm.Platform/`, `Holm.Platform.Linux/`, `Holm.Platform.Windows/`, `Holm.App/`, `Holm.Tests/`).
-- Zero coupling to Rust private internals: all tests in `crates/holm-tests/` exercise only public crate APIs, CLI binary invocations (`holm-app` with `HOLM_DATA`, `HOLM_SELFTEST`, `HOLM_CPU=1`, `--diag`, `--restart`), local loopback HTTP/TCP/UDP endpoints, and on-disk JSON/binary schemas.
+- Zero coupling to Rust private internals: all tests in `crates/holm-tests/` exercise only public crate APIs, CLI binary invocations (`holm-app` with `HOLM_DATA`, `HOLM_SELFTEST`, `HOLM_CPU=1`, `--diag`, `--restart`), local loopback HTTP/TCP/UDP endpoints (including `InboxEndpoints` wired to `LoopbackInboxServer` with zero external `ntfy.sh`/`relay.holmnotch.ch` egress), isolated `XDG_RUNTIME_DIR` / `EnvVarGuard` / `DiagLogGuard` RAII state, and on-disk JSON/binary schemas.
 - Methodology: Category-Partition + Boundary Value Analysis (BVA) + Pairwise Combinatorial Testing + Real-World Workload Scenarios + Golden C#-Interop Vector Parity.
 - Dependency Hygiene: Zero deprecated, unmaintained, or out-of-date crates (`Cargo.lock` & `cargo metadata` audited).
 
@@ -25,17 +25,18 @@ Every `PROJECT.md § Feature Inventory` product feature (#1–#22) is mapped to 
 | 12 | `Friends`, `FriendInvite`, `Chat`, `SendLater`, `Waves` | `Sharing/Friends.cs`, `FriendInvite.cs`, `Chat.cs`, `FriendsService.cs`, `SendLater.cs`, `Waves.cs` | 7 | 10 | ✓ | ✓ | `spec_crypto_tiers.md` |
 | 13 | `PhoneShare` LAN Server | `Sharing/PhoneShare.cs`, `LanAddress` | 6 | 9 | ✓ | ✓ | `spec_crypto_tiers.md` |
 | 14 | `AccountVault`, `AccountSync`, `FirebaseClient` | `Account/AccountVault.cs`, `AccountService.cs`, `AccountSync.cs`, `Firebase.cs` | 6 | 8 | ✓ | ✓ | `spec_crypto_tiers.md` |
-| 15 | `holm-gif` Hardened GIF Handling | `Holm.App/Gifs.cs` (`GifInspector`, `GifDecoder`, `GifCache`, `GifPlayer`) | 7 | 10 | ✓ | ✓ | `spec_crypto_tiers.md` |
-| 16 | `holm-platform` Traits & `UnixIdentityPlatform` | `Holm.Platform/*.cs` (23 services, `No*`, `secret.key` `0x01` envelope) | 5 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
-| 17 | `holm-platform-linux` Backend | `Holm.Platform.Linux/*.cs`, `Holm.Tests/Linux/*.cs` | 6 | 6 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
+| 15 | `holm-gif` Hardened GIF Handling | `Holm.App/Gifs.cs` (`GifInspector`, `GifDecoder`, `GifCache`, `GifPlayer`) | 6 | 9 | ✓ | ✓ | `spec_crypto_tiers.md` |
+| — | *M2 Defense (`SafeDnsResolver`)* | `SafeDnsResolver` HTTP loopback verification (`tier1_sharing_crypto.rs`) | 1 | 0 | — | — | `tier1_sharing_crypto.rs` |
+| 16 | `holm-platform` Traits & `UnixIdentityPlatform` | `Holm.Platform/*.cs` (23 services, `No*`, `secret.key` `0x01` envelope) | 5 | 6 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
+| 17 | `holm-platform-linux` Backend | `Holm.Platform.Linux/*.cs`, `Holm.Tests/Linux/*.cs` | 6 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
 | 18 | `holm-platform-windows` Backend & PE Metadata | `Holm.Platform.Windows/*.cs`, DPAPI entropies, `UpdateInstallerTests.cs` | 5 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
-| 19 | `holm-ui` Layout, Text & Dual Renderer | `Fonts.cs`, `wgpu` GPU + `tiny-skia`/`softbuffer` CPU fallback, Wayland/X11/Win32 | 5 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
+| 19 | `holm-ui` Layout, Text & Dual Renderer | `Fonts.cs`, `wgpu` GPU + `tiny-skia`/`softbuffer` CPU fallback, Wayland/X11/Win32 | 6 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
 | 20 | `holm-ui` Theme, `MediaService` & Controls | `Look.cs`, `HubTheme.cs`, `MediaService.cs`, `Controls/*` | 5 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
 | 21 | `holm-app` 5 Windows, 15 States & Tools | `Program.cs` lock/CLI, `NotchWindow`, `SettingsWindow`, `ColorPickerWindow`, `StreamViewerWindow`, `StreamBadge` | 6 | 6 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
 | 22 | `HOLM_SELFTEST`, CI Workflows & Footprint | `NotchWindow.SelfTest.cs`, `tools/selftest/compare.py`, `tools/measure-footprint.sh`, `.github/workflows/` | 5 | 5 | ✓ | ✓ | `spec_platform_ui_tiers12.md` |
-| **Total** | **22 Feature Areas** | | **157** | **176** | **24** | **12** | **369 Total Tests** |
+| **Total (Tiers 1–4)** | **22 Feature Areas** | | **158** | **176** | **24** | **12** | **370 Tier 1–4 (+19 Smoke/Golden/Lib = 389 `holm-tests`)** |
 
-*(Note: Row #15 counts `7` Tier 1 + `10` Tier 2 in `spec_crypto_tiers.md § 2` vs `6+9` in the summary note; exact verified case counts will be finalized in `crates/holm-tests/` during Phase B.)*
+*(Note: Reconciled in `E2E-M5` against `cargo test -p holm-tests -- --list`: `158` Tier 1 (`82+38+38`), `176` Tier 2 (`86+53+37`), `24` Tier 3 (`tier3_pairwise.rs`), `12` Tier 4 (`tier4_scenarios.rs`), plus `15` Golden (`golden_interop.rs`), `1` Smoke (`workspace_smoke.rs`), and `3` harness self-checks (`src/lib.rs`), totaling `389` tests on Linux (`374` on non-Linux Unix, `370` on Windows after OS-gated `#[cfg]` targets).)*
 
 ## Test Architecture
 - **Test Runner**: `cargo test -p holm-tests` (plus `cargo test --workspace` and `python3 tools/selftest/compare.py` / `xvfb-run` headless verification).
@@ -82,7 +83,7 @@ Every `PROJECT.md § Feature Inventory` product feature (#1–#22) is mapped to 
 | `T4-12` | End-to-End Productivity Suite & Notch Ergonomics (`Notes`, `Reminders`, `Calculator`, `Clipboard`, `AI Usage`, `Verity`) | #6, #7, #8, #19, #20, #21 | High |
 
 ## Coverage Thresholds (N = 22 Feature Areas)
-- Tier 1: >= 5 per feature (>= 110 total; **157** specified)
+- Tier 1: >= 5 per feature (>= 110 total; **158** verified across `tier1_*.rs`)
 - Tier 2: >= 5 per feature (>= 110 total; **176** specified)
 - Tier 3: >= 22 pairwise cross-feature combinations (**24** specified)
 - Tier 4: >= 11 (`max(5, 22 / 2)`) realistic application scenarios (**12** specified)

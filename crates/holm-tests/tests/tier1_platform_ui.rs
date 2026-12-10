@@ -2124,5 +2124,1165 @@ pub mod f20 {
 }
 
 // ============================================================================
-// Slot for E2E-M4b (`mod f21` and `mod f22` appended here once M5 lands)
+// Feature #21 — `holm-app` 5 Windows, 15 States & Tools (Tier 1)
 // ============================================================================
+pub mod f21 {
+    use std::fs::{self, OpenOptions};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use holm_app::host::headless::HeadlessHostDriver;
+    use holm_app::host::{HostEvent, HostEventLoop, HostSession};
+    use holm_app::program::SingleInstanceLock;
+    use holm_app::selftest::invariants;
+    use holm_app::state::{
+        AI_WING_WIDTH, ActiveTool, BASE_WIDTH, EXPANDED_WIDTH, MAX_EAR, NotchState, StateInputs,
+        VERITY_CLOSED_ROOM, resolve_notch_state,
+    };
+    use holm_app::windows::settings::DialogKind;
+    use holm_app::windows::settings::switches::SettingKey;
+    use holm_app::windows::{AppUiDispatcher, WindowRegistry};
+    use holm_core::settings::AppSettings;
+    use holm_platform::{ClipPrivacy, PlatformServices, ScreenImage};
+    use holm_ui::{
+        HubTheme, KeyCode, Look, Modifiers, NodeId, NodeKind, PointerButton, RenderBackend,
+        Scene, SurfaceRole,
+    };
+    use jiff::Timestamp;
+
+    use holm_tests::{
+        ChildProcessGuard, IsolatedHolmEnv, ReadOnlyGuard, SpringGlobalGuard, TempDir,
+        holm_app_binary, valid_1x1_jpeg,
+    };
+    #[cfg(target_os = "linux")]
+    use holm_tests::XvfbDisplay;
+
+    fn make_headless_registry(settings: AppSettings) -> (HostEventLoop, WindowRegistry) {
+        let ev_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+        let dispatcher = Arc::new(AppUiDispatcher::new(
+            std::thread::current().id(),
+            ev_loop.wake_queue(),
+            ev_loop.waker(),
+        ));
+        let reg = WindowRegistry::new(
+            RenderBackend::ForceCpu,
+            PlatformServices::none(),
+            dispatcher,
+            settings,
+            0,
+        );
+        (ev_loop, reg)
+    }
+
+    fn scene_has_visible_text(scene: &Scene, root: NodeId, needle: &str) -> bool {
+        let Some(node) = scene.nodes.get(root) else {
+            return false;
+        };
+        if !node.visible {
+            return false;
+        }
+        if let NodeKind::Text(ref td) = node.kind
+            && td.text.contains(needle)
+        {
+            return true;
+        }
+        node.children
+            .iter()
+            .any(|&ch| scene_has_visible_text(scene, ch, needle))
+    }
+
+    #[test]
+    fn f21_t1_01_single_instance_lock_holm_data_and_diag_logging() {
+        let env = IsolatedHolmEnv::new("f21-t1-01");
+        let bin = holm_app_binary();
+
+        // Hold first single-instance lock via a real X11 `holm-app` child if Xvfb is available,
+        // otherwise via `SingleInstanceLock::acquire_in`.
+        #[cfg(target_os = "linux")]
+        let mut _xvfb_guard: Option<XvfbDisplay> = None;
+        let mut _first_child: Option<ChildProcessGuard> = None;
+        let mut _fallback_lock: Option<SingleInstanceLock> = None;
+
+        #[cfg(target_os = "linux")]
+        if let Some(xvfb) = XvfbDisplay::start() {
+            let mut cmd1 = env.command(bin);
+            cmd1.arg("--diag")
+                .env("DISPLAY", xvfb.display())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null());
+            let child1 = ChildProcessGuard::spawn(&mut cmd1);
+            let deadline = Instant::now() + Duration::from_secs(4);
+            let mut locked = false;
+            while Instant::now() < deadline {
+                if let Ok(f) = OpenOptions::new().read(true).write(true).open(env.lock_path())
+                    && matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))
+                {
+                    locked = true;
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            if locked {
+                _first_child = Some(child1);
+                _xvfb_guard = Some(xvfb);
+            } else {
+                drop(child1);
+                drop(xvfb);
+            }
+        }
+
+        if _first_child.is_none() {
+            _fallback_lock = Some(
+                SingleInstanceLock::acquire_in(&env.data_dir, false)
+                    .expect("acquire first lock in isolated HOLM_DATA"),
+            );
+        }
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&env.data_dir).unwrap().permissions().mode() & 0o777;
+            let lock_mode = fs::metadata(env.lock_path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(dir_mode, 0o700, "HOLM_DATA dir must be 0700");
+            assert_eq!(lock_mode, 0o600, "holm-app.lock must be 0600");
+        }
+
+        // Second `holm-app --diag` with same HOLM_DATA must exit 0 immediately and log to diag.log
+        let mut cmd2 = env.command_headless(bin);
+        cmd2.arg("--diag")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child2 = ChildProcessGuard::spawn(&mut cmd2);
+        let status2 = child2.wait_with_timeout(Duration::from_secs(5));
+        assert!(status2.success(), "second instance should exit 0 cleanly");
+
+        let diag_log = fs::read_to_string(env.diag_log_path())
+            .expect("diag.log must exist after --diag lock contention");
+        assert!(
+            diag_log.contains("Another Holm instance already holds holm-app.lock; exiting."),
+            "unexpected diag.log: {diag_log}"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let diag_mode =
+                fs::metadata(env.diag_log_path()).unwrap().permissions().mode() & 0o777;
+            assert_eq!(diag_mode, 0o600, "diag.log must be 0600");
+        }
+
+        assert_eq!(
+            fs::read_dir(&env.config_dir).unwrap().count(),
+            0,
+            "isolated XDG_CONFIG_HOME must remain empty"
+        );
+    }
+
+    #[test]
+    fn f21_t1_02_restart_lock_handoff_within_10s_budget() {
+        let env = IsolatedHolmEnv::new("f21-t1-02");
+        let selftest_out = TempDir::new("f21-t1-02-st");
+        let bin = holm_app_binary();
+
+        let lock1 = SingleInstanceLock::acquire_in(&env.data_dir, false)
+            .expect("first instance acquires lock");
+
+        let mut cmd = env.command_headless(bin);
+        cmd.args(["--restart", "--diag", "--selftest"])
+            .arg(selftest_out.path())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let mut child = ChildProcessGuard::spawn(&mut cmd);
+
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(
+            child.try_wait().expect("try_wait").is_none(),
+            "--restart instance must wait while lock1 is still held"
+        );
+
+        std::thread::sleep(Duration::from_millis(200));
+        drop(lock1);
+
+        let status = child.wait_with_timeout(Duration::from_secs(20));
+        assert!(status.success(), "--restart instance must exit 0 after handoff");
+        assert!(selftest_out.join("closed.png").is_file());
+        assert!(selftest_out.join("report.txt").is_file());
+    }
+
+    #[test]
+    fn f21_t1_03_all_15_notch_states_geometries_and_priority_precedence() {
+        assert_eq!(NotchState::ALL.len(), 15);
+        for pair in NotchState::ALL.windows(2) {
+            assert!(pair[0].priority_rank() < pair[1].priority_rank());
+        }
+
+        let mut inp = StateInputs {
+            hovered: true,
+            sharing: true,
+            task_visible: true,
+            task_extra_visible: false,
+            phone_showing: true,
+            volume_peek: true,
+            peek_message: true,
+            peek_active: true,
+            dictating: true,
+            call_active: true,
+            download_active: true,
+            download_peek: true,
+            media_playing: true,
+            media_badge_logos: 4,
+            timer_active: true,
+            has_focumon: true,
+            message_count: 3,
+            expanded_desired_h: 220.0,
+            share_desired_h: 150.0,
+            ..Default::default()
+        };
+
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Expanded);
+        assert_eq!((s.width, s.height, s.radius), (EXPANDED_WIDTH, 238.0, 32.0));
+
+        inp.hovered = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Share);
+        assert_eq!((s.width, s.height, s.radius), (400.0, 156.0, 28.0));
+
+        inp.sharing = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Task);
+        assert_eq!((s.width, s.height, s.radius), (420.0, 60.0, 26.0));
+        inp.task_extra_visible = true;
+        assert_eq!(resolve_notch_state(&inp).width, 490.0);
+
+        inp.task_visible = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Phone);
+        assert_eq!((s.width, s.height, s.radius), (420.0, 160.0, 28.0));
+
+        inp.phone_showing = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Volume);
+        assert_eq!((s.width, s.height, s.radius), (250.0, 34.0, 17.0));
+
+        inp.volume_peek = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Message);
+        assert_eq!((s.width, s.height, s.radius), (350.0, 54.0, 24.0));
+
+        inp.peek_message = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Peek);
+        assert_eq!((s.width, s.height, s.radius), (320.0, 38.0, 19.0));
+
+        inp.peek_active = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Dictation);
+        assert_eq!((s.width, s.height, s.radius), (190.0, 32.0, 16.0));
+
+        inp.dictating = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Call);
+        assert_eq!((s.width, s.height, s.radius), (190.0, 32.0, 16.0));
+
+        inp.call_active = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Download);
+        assert_eq!((s.width, s.height, s.radius), (330.0, 34.0, 17.0));
+
+        // Download without peek yields to Media while media is playing
+        inp.download_peek = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Media);
+        assert_eq!((s.width, s.height, s.radius), (262.0, 32.0, 16.0));
+
+        inp.media_playing = false;
+        assert_eq!(resolve_notch_state(&inp).state, NotchState::Download);
+
+        inp.download_active = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Timer);
+        assert_eq!((s.width, s.height, s.radius), (170.0, 30.0, 15.0));
+
+        inp.timer_active = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Focumon);
+        assert_eq!((s.width, s.height, s.radius), (190.0, 30.0, 15.0));
+
+        inp.has_focumon = false;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Badge);
+        assert_eq!((s.width, s.height, s.radius), (170.0, 30.0, 15.0));
+        inp.instrument_look = true;
+        assert_eq!(resolve_notch_state(&inp).width, 110.0);
+        inp.instrument_look = false;
+
+        inp.message_count = 0;
+        let s = resolve_notch_state(&inp);
+        assert_eq!(s.state, NotchState::Idle);
+        assert_eq!((s.width, s.height, s.radius, s.ear), (150.0, 30.0, 15.0, MAX_EAR));
+
+        // MiniIdle
+        inp.mini_idle = true;
+        let mini = resolve_notch_state(&inp);
+        assert!(mini.mini);
+        assert_eq!((mini.width, mini.height, mini.radius, mini.ear), (96.0, 6.0, 3.0, 0.0));
+        inp.mini_idle = false;
+
+        // AI wings (+48 single / +96 dual) & Verity closed room (+24)
+        inp.ai_usage = true;
+        inp.ai_rings = true;
+        inp.ai_has_claude = true;
+        let one_wing = resolve_notch_state(&inp);
+        assert!(!one_wing.ai_left && one_wing.ai_right);
+        assert_eq!(one_wing.width, 150.0 + AI_WING_WIDTH);
+
+        inp.ai_has_codex = true;
+        let two_wings = resolve_notch_state(&inp);
+        assert!(two_wings.ai_left && two_wings.ai_right);
+        assert_eq!(two_wings.width, 150.0 + 2.0 * AI_WING_WIDTH);
+
+        inp.verity_closed = true;
+        let with_verity = resolve_notch_state(&inp);
+        assert_eq!(with_verity.verity_room, VERITY_CLOSED_ROOM);
+        assert_eq!(
+            with_verity.width,
+            150.0 + 2.0 * AI_WING_WIDTH + VERITY_CLOSED_ROOM
+        );
+    }
+
+    #[test]
+    fn f21_t1_04_spring_motion_settling_and_hit_region_sync() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        // 1. Live binary `HOLM_SELFTEST` verifies real motion callbacks & corner invariants
+        let env = IsolatedHolmEnv::new("f21-t1-04");
+        let st_out = TempDir::new("f21-t1-04-st");
+        let mut cmd = env.command_headless(holm_app_binary());
+        cmd.env("HOLM_SELFTEST", st_out.path());
+        let out = cmd.output().expect("run holm-app selftest");
+        assert!(out.status.success(), "selftest failed: {}", String::from_utf8_lossy(&out.stderr));
+        let report = fs::read_to_string(st_out.join("report.txt")).expect("read report.txt");
+        assert!(report.contains("opening frame callbacks:"), "report: {report}");
+        assert!(report.contains("state: Expanded"), "report: {report}");
+        assert!(report.contains("corners:"), "report: {report}");
+
+        // 2. In-process `WindowRegistry` spring settle + hit-region synchronization + <=0.01px drift
+        let settings = AppSettings {
+            animations: true,
+            ..Default::default()
+        };
+        let (mut ev_loop, mut reg) = make_headless_registry(settings);
+        reg.open_notch(ev_loop.session_mut()).expect("open_notch");
+
+        let mut t = 1.0_f64;
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::PointerEnter {
+                role: SurfaceRole::OverlayNotch,
+                x: BASE_WIDTH * 0.5,
+                y: 15.0,
+            },
+            t,
+        );
+        // Advance past 140ms hover-expand delay
+        t += 0.20;
+        reg.handle_event(ev_loop.session_mut(), HostEvent::TimerDue, t);
+        assert_eq!(reg.state.notch_state, NotchState::Expanded);
+
+        for _ in 0..240 {
+            let running = reg.notch.as_ref().is_some_and(|n| n.motion.motion_running);
+            if !running && !reg.engine.motion.any_spring_active() {
+                break;
+            }
+            t += 1.0 / 60.0;
+            reg.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        }
+
+        {
+            let notch = reg.notch.as_ref().unwrap();
+            assert!(!notch.motion.motion_running, "opening springs must settle");
+            let expected_hw =
+                (notch.last_resolved.width + 2.0 * MAX_EAR) * 1.12 * notch.last_resolved.scale;
+            let expected_hh =
+                notch.last_resolved.height * notch.last_resolved.scale * 1.15 + 2.0;
+            assert!((notch.shape.effective_hit_region_width() - expected_hw).abs() < 1e-4);
+            assert!((notch.shape.effective_hit_region_height() - expected_hh).abs() < 1e-4);
+        }
+
+        invariants::check_opening_content_steady(&mut reg, ev_loop.session_mut(), t + 1.0)
+            .expect("opening content X-center drift must stay <= 0.01px");
+
+        // Close via PointerLeave + >300ms delay
+        t += 2.0;
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::PointerLeave(SurfaceRole::OverlayNotch),
+            t,
+        );
+        t += 0.35;
+        reg.handle_event(ev_loop.session_mut(), HostEvent::TimerDue, t);
+        assert_ne!(reg.state.notch_state, NotchState::Expanded);
+
+        for _ in 0..240 {
+            let running = reg.notch.as_ref().is_some_and(|n| n.motion.motion_running);
+            if !running && !reg.engine.motion.needs_animation_frames() {
+                break;
+            }
+            t += 1.0 / 60.0;
+            reg.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        }
+
+        let notch = reg.notch.as_ref().unwrap();
+        assert!(!notch.motion.motion_running, "closing springs must settle");
+        assert!(
+            !reg.engine.motion.needs_animation_frames(),
+            "idle motion must settle (springs={}, tweens={}, continuous={:?})",
+            reg.engine.motion.any_spring_active(),
+            reg.engine.motion.tweens.len(),
+            reg.engine.motion.continuous
+        );
+        assert!(
+            notch.shape.effective_hit_region_height() < notch.shape.window_height,
+            "closed hit region {} must shrink below window_height {}",
+            notch.shape.effective_hit_region_height(),
+            notch.shape.window_height
+        );
+    }
+
+    #[test]
+    fn f21_t1_05_all_5_windows_and_8_expanded_tools_operational() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        let (mut ev_loop, mut reg) = make_headless_registry(AppSettings::default());
+        reg.open_notch(ev_loop.session_mut()).expect("open_notch");
+        assert_eq!(
+            ev_loop
+                .session()
+                .window(SurfaceRole::OverlayNotch)
+                .unwrap()
+                .logical_size(),
+            (605, 37)
+        );
+
+        // Exercise all 8 productivity tools
+        assert_eq!(ActiveTool::PRODUCTIVITY_TOOLS.len(), 8);
+        let now_utc = Timestamp::now();
+        let mut t = 1.0_f64;
+        {
+            let mut sess_opt: Option<&mut dyn HostSession> = Some(ev_loop.session_mut());
+            let notch = reg.notch.as_mut().unwrap();
+            notch.hovered = true;
+
+            // 1. Notes
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Notes,
+                now_utc,
+                t,
+            );
+            assert_eq!(notch.tools.active_page_node(), Some(notch.tools.notes_page));
+            notch.tools.on_notes_changed(
+                &mut reg.engine.motion,
+                &mut reg.state.settings,
+                "E2E note",
+                t,
+            );
+            assert!(notch.tools.save_notes(&mut reg.engine.motion, &mut reg.state.settings, t));
+            assert_eq!(reg.state.settings.note_text, "E2E note");
+
+            // 2. Reminders
+            t += 0.1;
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Reminders,
+                now_utc,
+                t,
+            );
+            let scene = &mut reg.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch).unwrap().scene;
+            assert!(notch.tools.add_reminder(
+                scene,
+                &mut reg.state.settings,
+                &reg.state.look,
+                "15 min stretch",
+                now_utc
+            ));
+            assert_eq!(notch.tools.reminders.items().len(), 1);
+
+            // 3. Calculator
+            t += 0.1;
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Calculator,
+                now_utc,
+                t,
+            );
+            let scene = &mut reg.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch).unwrap().scene;
+            notch.tools.on_calc_input_changed(scene, &reg.state.look, "6*7");
+            assert_eq!(notch.tools.calc_result.as_deref(), Some("42"));
+            let clip = sess_opt.as_deref().unwrap().clipboard();
+            assert!(notch.tools.copy_calc_result(scene, &reg.state.look, clip));
+            assert_eq!(clip.read_text().as_deref(), Some("42"));
+
+            // 4. Clipboard
+            t += 0.1;
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Clipboard,
+                now_utc,
+                t,
+            );
+            let scene = &mut reg.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch).unwrap().scene;
+            assert!(notch.tools.record_clipboard_text(
+                scene,
+                &reg.state.look,
+                "clip-e2e-entry",
+                ClipPrivacy::Keep,
+                now_utc
+            ));
+            let key = notch.tools.clips.items()[0].key.clone();
+            let clip = sess_opt.as_deref().unwrap().clipboard();
+            assert!(notch.tools.restore_clipboard_entry(
+                scene,
+                &reg.state.look,
+                &key,
+                clip,
+                now_utc
+            ));
+            assert_eq!(clip.read_text().as_deref(), Some("clip-e2e-entry"));
+            notch.tools.clear_clipboard_history(scene, &reg.state.look, now_utc);
+            assert!(notch.tools.clips.items().is_empty());
+
+            // 5. Mixer
+            t += 0.1;
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Mixer,
+                now_utc,
+                t,
+            );
+            assert!(notch.tools.mixer_open);
+            notch.tools.hide_mixer(&reg.platform);
+            assert!(!notch.tools.mixer_open);
+
+            // 6. Ai & 7. Beam
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Ai,
+                now_utc,
+                t + 0.1,
+            );
+            assert_eq!(notch.tools.active_page_node(), Some(notch.tools.ai_page));
+            notch.tools.show_tool(
+                &mut reg.engine,
+                &mut reg.state,
+                &mut notch.motion,
+                &reg.platform,
+                &mut *reg.sharing,
+                &notch.ai_wings,
+                &mut sess_opt,
+                ActiveTool::Beam,
+                now_utc,
+                t + 0.2,
+            );
+            assert_eq!(notch.tools.active_page_node(), Some(notch.tools.beam_page));
+
+            // 8. ColorPicker is non-inline
+            assert!(!ActiveTool::ColorPicker.inline_page());
+        }
+
+        // Window 2: SettingsWindow (980x740, 232px sidebar, staged Apply)
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("open_settings");
+        assert_eq!(
+            ev_loop.session().window(SurfaceRole::HubWindow).unwrap().logical_size(),
+            (980, 740)
+        );
+        let geom = HubTheme::from_look(Look::from_settings(&reg.state.settings))
+            .settings_shell_geometry(1040.0);
+        assert_eq!(geom.sidebar_width, 232.0);
+        {
+            let mut hub = reg.hub.take().unwrap();
+            let before = reg.state.settings.bounce;
+            hub.switches.toggle_key(SettingKey::Bounce, false, t);
+            assert!(hub.has_unsaved_changes(&reg.state.settings, &reg.platform));
+            hub.request_close(&mut reg.engine, &reg.state.settings, &reg.platform);
+            assert_eq!(hub.dialog_open, Some(DialogKind::UnappliedClose));
+            hub.hide_dialog(&mut reg.engine);
+            hub.apply_changes(&mut reg.engine, &mut reg.state.settings, &reg.platform, t);
+            assert!(!hub.has_unsaved_changes(&reg.state.settings, &reg.platform));
+            assert_eq!(reg.state.settings.bounce, !before);
+            reg.hub = Some(hub);
+        }
+        reg.step_frame_with_session(Some(ev_loop.session_mut()), t + 0.3);
+
+        // Window 3: ColorPickerOverlay (picks #ABCDEF on Enter, cancels on Esc)
+        let mut bgra = vec![0u8; 4 * 4 * 4];
+        // Center pixel (2, 2) = RGB(0xAB, 0xCD, 0xEF) -> BGRA [0xEF, 0xCD, 0xAB, 0xFF]
+        let idx = (2 * 4 + 2) * 4;
+        bgra[idx] = 0xEF;
+        bgra[idx + 1] = 0xCD;
+        bgra[idx + 2] = 0xAB;
+        bgra[idx + 3] = 0xFF;
+        let shot = ScreenImage { width: 4, height: 4, bgra };
+        reg.open_color_picker_with_image(ev_loop.session_mut(), shot.clone(), false)
+            .expect("open_color_picker_with_image");
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::KeyDown {
+                role: SurfaceRole::ColorPickerOverlay,
+                key: KeyCode::Enter,
+                modifiers: Modifiers::default(),
+            },
+            t + 0.4,
+        );
+        assert!(!reg.open_surfaces.contains_key(&SurfaceRole::ColorPickerOverlay));
+        assert_eq!(ev_loop.session().clipboard().read_text().as_deref(), Some("#ABCDEF"));
+
+        reg.open_color_picker_with_image(ev_loop.session_mut(), shot, false)
+            .expect("reopen color picker");
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::KeyDown {
+                role: SurfaceRole::ColorPickerOverlay,
+                key: KeyCode::Escape,
+                modifiers: Modifiers::default(),
+            },
+            t + 0.5,
+        );
+        assert!(!reg.open_surfaces.contains_key(&SurfaceRole::ColorPickerOverlay));
+
+        // Window 4: StreamViewer (1100x700, F11 toggles fullscreen, decodes JPEG frames)
+        reg.open_stream_viewer(ev_loop.session_mut(), "Alice")
+            .expect("open_stream_viewer");
+        assert_eq!(
+            ev_loop.session().window(SurfaceRole::StreamViewer).unwrap().logical_size(),
+            (1100, 700)
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::KeyDown {
+                role: SurfaceRole::StreamViewer,
+                key: KeyCode::F11,
+                modifiers: Modifiers::default(),
+            },
+            t + 0.6,
+        );
+        assert!(reg.stream_viewer.as_ref().unwrap().fullscreen);
+        {
+            let mut sv = reg.stream_viewer.take().unwrap();
+            sv.submit_frame_sync(&valid_1x1_jpeg(), &mut reg.engine, t + 0.7)
+                .expect("decode valid_1x1_jpeg");
+            assert!(sv.got_frame);
+            assert_eq!(sv.frame_size, Some((1, 1)));
+            reg.stream_viewer = Some(sv);
+        }
+
+        // Window 5: StreamBadge (220x32, "● LIVE", "Waiting for viewers…")
+        reg.open_stream_badge(ev_loop.session_mut())
+            .expect("open_stream_badge");
+        assert_eq!(
+            ev_loop.session().window(SurfaceRole::StreamBadge).unwrap().logical_size(),
+            (220, 32)
+        );
+        assert_eq!(
+            reg.stream_badge.as_ref().unwrap().viewer_text,
+            "Waiting for viewers…"
+        );
+        let badge_scene = reg.engine.scene(SurfaceRole::StreamBadge).unwrap();
+        assert!(scene_has_visible_text(badge_scene, badge_scene.root, "● LIVE"));
+    }
+
+    #[test]
+    fn f21_t1_06_settings_window_jelly_secret_reveal_and_wobble_physics() {
+        let _ro = ReadOnlyGuard::enabled();
+        let _spring = SpringGlobalGuard::new();
+
+        let settings = AppSettings {
+            animations: true,
+            jelly: false,
+            ..Default::default()
+        };
+        let (mut ev_loop, mut reg) = make_headless_registry(settings);
+        reg.open_settings(ev_loop.session_mut(), Some("general"))
+            .expect("open_settings");
+
+        {
+            let hub = reg.hub.as_ref().unwrap();
+            let scene = reg.engine.scene(SurfaceRole::HubWindow).unwrap();
+            assert!(
+                hub.switches.has_hidden_secret(scene, "general"),
+                "jelly switch must start hidden"
+            );
+        }
+
+        // Plain lowercase "jelly" reveals hidden switch
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::TextInput {
+                role: SurfaceRole::HubWindow,
+                text: "jelly".to_string(),
+            },
+            1.0,
+        );
+        {
+            let hub = reg.hub.as_ref().unwrap();
+            let scene = reg.engine.scene(SurfaceRole::HubWindow).unwrap();
+            assert!(
+                !hub.switches.has_hidden_secret(scene, "general"),
+                "typing 'jelly' on general page must reveal hidden switch"
+            );
+        }
+
+        // Enable Jelly + Apply
+        {
+            let mut hub = reg.hub.take().unwrap();
+            hub.switches.toggle_key(SettingKey::Jelly, true, 1.1);
+            hub.apply_changes(&mut reg.engine, &mut reg.state.settings, &reg.platform, 1.1);
+            reg.hub = Some(hub);
+        }
+        assert!(reg.state.settings.jelly);
+
+        // Pointer release + window drag trigger wobble physics
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::PointerUp {
+                role: SurfaceRole::HubWindow,
+                x: 80.0,
+                y: 200.0,
+                button: PointerButton::Left,
+            },
+            1.2,
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::Moved {
+                role: SurfaceRole::HubWindow,
+                x: 100,
+                y: 100,
+            },
+            1.21,
+        );
+        reg.handle_event(
+            ev_loop.session_mut(),
+            HostEvent::Moved {
+                role: SurfaceRole::HubWindow,
+                x: 180,
+                y: 140,
+            },
+            1.22,
+        );
+        assert!(
+            reg.engine.motion.jelly_lean.velocity.abs() > 0.0
+                || reg.engine.motion.jelly_squash.velocity.abs() > 0.0,
+            "jelly springs must receive non-zero wobble velocity"
+        );
+
+        reg.step_frame_with_session(Some(ev_loop.session_mut()), 1.25);
+        let surface_node = reg.hub.as_ref().unwrap().surface_node;
+        let tr = reg
+            .engine
+            .scene(SurfaceRole::HubWindow)
+            .unwrap()
+            .nodes
+            .get(surface_node)
+            .unwrap()
+            .transform;
+        assert!(
+            tr.skew_x_deg.abs() > 0.0
+                || (tr.scale[0] - 1.0).abs() > 1e-4
+                || (tr.scale[1] - 1.0).abs() > 1e-4,
+            "jelly wobble must apply non-identity transform to Hub surface_node (got {tr:?})"
+        );
+    }
+}
+
+// ============================================================================
+// Feature #22 — `HOLM_SELFTEST`, CI Workflows & Footprint Tools (Tier 1)
+// ============================================================================
+pub mod f22 {
+    use std::fs;
+    #[cfg(target_os = "linux")]
+    use std::process::Command;
+
+    use holm_app::selftest::invariants;
+    use holm_tests::{
+        IsolatedHolmEnv, TempDir, holm_app_binary, read_png_rgba, workspace_root,
+    };
+    #[cfg(target_os = "linux")]
+    use holm_tests::write_rgba_png;
+
+    fn run_selftest_bin(
+        env: &IsolatedHolmEnv,
+        out_dir: &std::path::Path,
+        hub_page: Option<&str>,
+    ) -> std::process::Output {
+        let mut cmd = env.command_headless(holm_app_binary());
+        cmd.env("HOLM_SELFTEST", out_dir);
+        if let Some(page) = hub_page {
+            cmd.env("HOLM_SELFTEST_HUB", page);
+        }
+        cmd.output().expect("execute holm-app selftest")
+    }
+
+    #[test]
+    fn f22_t1_01_holm_selftest_generates_all_artifacts_and_preserves_settings_json() {
+        let env = IsolatedHolmEnv::new("f22-t1-01");
+        let st_out = TempDir::new("f22-t1-01-out");
+
+        let sentinel = br#"{"Animations":true,"ThemeDesign":"classic"}"#;
+        fs::write(env.settings_path(), sentinel).expect("seed settings.json");
+
+        let out = run_selftest_bin(&env, st_out.path(), None);
+        assert!(
+            out.status.success(),
+            "HOLM_SELFTEST failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let expected_files = [
+            "closed.png",
+            "open.png",
+            "notification-badges.png",
+            "ai-launcher-icons.png",
+            "verity.png",
+            "verity-moves.png",
+            "verity-open.png",
+            "verity-open-music.png",
+            "beam.png",
+            "account.png",
+            "report.txt",
+        ];
+        for name in expected_files {
+            let p = st_out.join(name);
+            assert!(p.is_file(), "missing selftest artifact {}", p.display());
+            assert!(
+                fs::metadata(&p).unwrap().len() > 0,
+                "empty selftest artifact {}",
+                p.display()
+            );
+        }
+
+        let (cw, ch, _) = read_png_rgba(&st_out.join("closed.png"));
+        assert_eq!((cw, ch), (1120, 74));
+
+        let (ow, oh, _) = read_png_rgba(&st_out.join("open.png"));
+        assert_eq!(ow, 1120);
+        assert!(oh > 74, "open.png height {oh} must exceed closed height 74");
+
+        for name in ["verity-open.png", "verity-open-music.png", "beam.png"] {
+            let (w, h, _) = read_png_rgba(&st_out.join(name));
+            assert_eq!(w, 1120, "{name} expected 1120px width");
+            assert!(h > 74, "{name} expected height > 74");
+        }
+
+        let (bw, bh, _) = read_png_rgba(&st_out.join("notification-badges.png"));
+        assert_eq!((bw, bh), (708, 60));
+        let (aw, ah, _) = read_png_rgba(&st_out.join("ai-launcher-icons.png"));
+        assert_eq!((aw, ah), (348, 60));
+        let (vw, vh, _) = read_png_rgba(&st_out.join("verity.png"));
+        assert_eq!((vw, vh), (2034, 288));
+        let (vmw, vmh, _) = read_png_rgba(&st_out.join("verity-moves.png"));
+        assert_eq!((vmw, vmh), (1836, 192));
+        let (acw, ach, _) = read_png_rgba(&st_out.join("account.png"));
+        assert_eq!((acw, ach), (980, 740));
+
+        assert_eq!(
+            fs::read(env.settings_path()).expect("read settings.json"),
+            sentinel,
+            "HOLM_SELFTEST must not mutate settings.json"
+        );
+    }
+
+    #[test]
+    fn f22_t1_02_holm_selftest_report_keys_and_png_corner_alphas() {
+        let env = IsolatedHolmEnv::new("f22-t1-02");
+        let st_out = TempDir::new("f22-t1-02-out");
+
+        let out = run_selftest_bin(&env, st_out.path(), None);
+        assert!(out.status.success());
+
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let report = fs::read_to_string(st_out.join("report.txt")).expect("read report.txt");
+        for required_key in [
+            "system:",
+            "backend:",
+            "scaling:",
+            "opening frame callbacks:",
+            "volume:",
+            "meter:",
+            "battery:",
+            "media:",
+            "state: Expanded",
+            "window:",
+            "corners:",
+        ] {
+            assert!(
+                report.contains(required_key) && stdout.contains(required_key),
+                "missing '{required_key}' in report/stdout"
+            );
+        }
+
+        let closed_path = st_out.join("closed.png");
+        let open_path = st_out.join("open.png");
+        let (cw, ch, c_rgba) = read_png_rgba(&closed_path);
+        assert!(cw >= 16 && ch >= 16);
+        let alpha_at = |rgba: &[u8], w: u32, x: u32, y: u32| -> u8 {
+            rgba[((y * w + x) * 4 + 3) as usize]
+        };
+        assert_eq!(alpha_at(&c_rgba, cw, 0, 0), 0);
+        assert_eq!(alpha_at(&c_rgba, cw, cw - 1, 0), 0);
+        assert_eq!(alpha_at(&c_rgba, cw, 5, 2), 0);
+
+        let (ow, oh, o_rgba) = read_png_rgba(&open_path);
+        assert_eq!(alpha_at(&o_rgba, ow, 5, oh / 2), 0);
+        assert_eq!(alpha_at(&o_rgba, ow, ow - 6, oh / 2), 0);
+        assert_eq!(alpha_at(&o_rgba, ow, 5, 2), 0);
+        assert_eq!(alpha_at(&o_rgba, ow, ow / 2, oh / 2), 255);
+
+        let corners_str =
+            invariants::verify_png_corners(&closed_path, &open_path).expect("verify_png_corners");
+        assert!(corners_str.contains("(5,2)=0,"));
+
+        let inv_src = fs::read_to_string(
+            workspace_root().join("crates/holm-app/src/selftest/invariants.rs"),
+        )
+        .expect("read invariants.rs");
+        for fn_name in [
+            "check_closed_notch_visibility",
+            "check_notification_restart",
+            "check_media_button_alignment",
+            "check_phone_actions_fit",
+            "check_open_notch_visibility",
+            "check_weather_location_while_playing",
+            "check_expanded_volume_feedback",
+            "check_wide_spring_frame",
+            "check_opening_content_steady",
+            "check_verity_placement",
+            "check_reminder_list_scrolls",
+        ] {
+            assert!(inv_src.contains(fn_name), "missing invariant {fn_name}");
+        }
+    }
+
+    #[test]
+    fn f22_t1_03_holm_selftest_hub_renders_hub_png() {
+        let env = IsolatedHolmEnv::new("f22-t1-03");
+        let st_out = TempDir::new("f22-t1-03-out");
+
+        let out = run_selftest_bin(&env, st_out.path(), Some("design"));
+        assert!(
+            out.status.success(),
+            "HOLM_SELFTEST_HUB=design failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+
+        let hub_png = st_out.join("hub.png");
+        assert!(hub_png.is_file(), "hub.png must be produced");
+        let (w, h, rgba) = read_png_rgba(&hub_png);
+        assert_eq!((w, h), (980, 740));
+        assert!(
+            rgba.as_chunks::<4>().0.iter().any(|px| px[3] == 255),
+            "hub.png must contain opaque rendered pixels"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn f22_t1_04_compare_py_passes_identical_selftest_pairs_without_pycache() {
+        let td = TempDir::new("f22-t1-04");
+        let src = td.join("src");
+        let out_dir = td.join("out");
+
+        let make_notch_pair = |w: u32, h: u32| -> Vec<u8> {
+            let mut rgba = vec![0u8; (w * h * 4) as usize];
+            for y in 0..h {
+                for x in (w / 4)..(w * 3 / 4) {
+                    let i = ((y * w + x) * 4) as usize;
+                    rgba[i] = 20;
+                    rgba[i + 1] = 22;
+                    rgba[i + 2] = 26;
+                    rgba[i + 3] = 255;
+                }
+            }
+            rgba
+        };
+        let closed = make_notch_pair(1120, 74);
+        let open = make_notch_pair(1120, 200);
+        for sys in ["Linux", "Windows"] {
+            write_rgba_png(&src.join(format!("selftest-{sys}/closed.png")), 1120, 74, &closed);
+            write_rgba_png(&src.join(format!("selftest-{sys}/open.png")), 1120, 200, &open);
+        }
+
+        let pycache = workspace_root().join("tools/selftest/__pycache__");
+        let pycache_before = fs::metadata(&pycache).and_then(|m| m.modified()).ok();
+
+        let res = Command::new("python3")
+            .current_dir(workspace_root())
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .args(["-B", "tools/selftest/compare.py"])
+            .arg(&src)
+            .arg(&out_dir)
+            .output()
+            .expect("run python3 -B tools/selftest/compare.py");
+        assert!(
+            res.status.success(),
+            "compare.py failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&res.stdout),
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        assert!(stdout.contains("closed.png: Linux vs Windows: 0.000% of pixels noticeably different"));
+        assert!(stdout.contains("open.png: Linux vs Windows: 0.000% of pixels noticeably different"));
+        assert!(out_dir.join("closed-Linux-vs-Windows.png").is_file());
+        assert!(out_dir.join("open-Linux-vs-Windows.png").is_file());
+        assert_eq!(
+            fs::metadata(&pycache).and_then(|m| m.modified()).ok(),
+            pycache_before,
+            "python3 -B + PYTHONDONTWRITEBYTECODE=1 must not create or touch __pycache__"
+        );
+    }
+
+    #[test]
+    fn f22_t1_05_footprint_tools_and_ci_dual_os_workflow_contracts() {
+        let root = workspace_root();
+
+        #[cfg(target_os = "linux")]
+        {
+            let env = IsolatedHolmEnv::new("f22-t1-05-fp");
+            let json_out = env.tmp_dir.join("footprint.json");
+            let md_out = env.tmp_dir.join("footprint.md");
+            let bin = holm_app_binary();
+            let out = Command::new("bash")
+                .current_dir(&root)
+                .env("TMPDIR", &env.tmp_dir)
+                .env("PYTHONDONTWRITEBYTECODE", "1")
+                .args(["tools/measure-footprint.sh", "--bin"])
+                .arg(bin)
+                .args(["--cpu", "--warmup", "0", "--sample", "1", "--env"])
+                .arg(format!("XDG_RUNTIME_DIR={}", env.runtime_dir.display()))
+                .arg("--json")
+                .arg(&json_out)
+                .arg("--markdown")
+                .arg(&md_out)
+                .output()
+                .expect("run tools/measure-footprint.sh");
+            assert!(
+                out.status.success(),
+                "measure-footprint.sh failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            for col in [
+                "AVERAGES",
+                "Binary MB",
+                "Start Wall ms",
+                "Start CPU ms",
+                "Private MB",
+                "PSS MB",
+                "RSS MB",
+                "Idle CPU ms/min",
+                "Threads",
+            ] {
+                assert!(stdout.contains(col), "missing column '{col}' in footprint output");
+            }
+            let json_val: serde_json::Value = serde_json::from_str(
+                &fs::read_to_string(&json_out).expect("read footprint JSON"),
+            )
+            .expect("parse footprint JSON");
+            assert_eq!(json_val["results"].as_array().map(Vec::len), Some(1));
+            assert_eq!(json_val["averages"].as_array().map(Vec::len), Some(1));
+            assert!(json_val["averages"][0]["rss_mb"].as_f64().is_some());
+            assert!(json_val["averages"][0]["threads"].as_f64().is_some());
+
+            let md = fs::read_to_string(&md_out).expect("read footprint markdown");
+            assert!(md.contains("| Variant |") && md.contains("RSS MB"));
+        }
+
+        // Cross-OS script & CI workflow contracts
+        let ps1 = fs::read_to_string(root.join("tools/Measure-Footprint.ps1")).unwrap();
+        for tok in [
+            "PrivateMemorySize64",
+            "WorkingSet64",
+            "PeakWorkingSet64",
+            "TotalProcessorTime",
+            "Threads.Count",
+            "Stop-Process",
+            "finally",
+        ] {
+            assert!(ps1.contains(tok), "Measure-Footprint.ps1 missing '{tok}'");
+        }
+
+        let cross = fs::read_to_string(root.join(".github/workflows/cross-platform.yml")).unwrap();
+        for tok in [
+            "windows-latest",
+            "ubuntu-latest",
+            "cargo test --workspace --locked",
+            "HOLM_SELFTEST",
+            "compare.py",
+            "ProductName",
+            "FileVersion",
+        ] {
+            assert!(cross.contains(tok), "cross-platform.yml missing '{tok}'");
+        }
+
+        let release = fs::read_to_string(root.join(".github/workflows/release.yml")).unwrap();
+        for tok in ["win-x64", "linux-x64", "cargo test --workspace --locked", "ProductName"] {
+            assert!(release.contains(tok), "release.yml missing '{tok}'");
+        }
+
+        let dev_rel = fs::read_to_string(root.join(".github/workflows/dev-release.yml")).unwrap();
+        for tok in ["win-x64", "linux-x64", "cargo test --workspace --locked", "ProductName"] {
+            assert!(dev_rel.contains(tok), "dev-release.yml missing '{tok}'");
+        }
+
+        let fp_yml = fs::read_to_string(root.join(".github/workflows/footprint.yml")).unwrap();
+        for tok in [
+            "windows-latest",
+            "ubuntu-latest",
+            "Measure-Footprint.ps1",
+            "measure-footprint.sh",
+        ] {
+            assert!(fp_yml.contains(tok), "footprint.yml missing '{tok}'");
+        }
+    }
+}

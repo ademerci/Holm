@@ -245,7 +245,7 @@ pub struct ToolsController {
     pub tool_bar: NodeId,
     pub tool_page_host: NodeId,
     pub tool_buttons: Vec<(String, NodeId, NotchButton)>,
-    pub own_row_placed: bool,
+    pub own_row_placed: Option<bool>,
 
     // 7 page roots
     pub notes_page: NodeId,
@@ -1166,7 +1166,7 @@ impl ToolsController {
             tool_bar,
             tool_page_host,
             tool_buttons: Vec::new(),
-            own_row_placed: false,
+            own_row_placed: None,
             notes_page,
             notes_input,
             reminders_page,
@@ -1276,13 +1276,7 @@ impl ToolsController {
                 _ => continue,
             };
 
-            let btn = if look.instrument {
-                let mut label_txt = look.heading(word);
-                if look.current.caps {
-                    label_txt = label_txt.to_uppercase();
-                }
-                NotchButton::pill(look, label_txt, Some(Brush::Solid(Color32::TRANSPARENT)))
-            } else if tool_id == HomeLayout::AI {
+            let btn = if look.instrument || tool_id == HomeLayout::AI {
                 NotchButton::default_round(look, NotchButtonContent::None)
             } else {
                 NotchButton::default_round(look, NotchButtonContent::Icon(glyph, 14.0))
@@ -1298,12 +1292,20 @@ impl ToolsController {
                         width: auto(),
                         height: length(28.0),
                     },
+                    padding: taffy::Rect {
+                        left: length(2.5),
+                        top: length(0.0),
+                        right: length(2.5),
+                        bottom: length(0.0),
+                    },
                     margin: taffy::Rect {
                         left: length(1.0),
                         top: length(0.0),
                         right: length(1.0),
                         bottom: length(0.0),
                     },
+                    justify_content: JustifyContent::CENTER,
+                    align_items: AlignItems::CENTER,
                     flex_shrink: 0.0,
                     ..Default::default()
                 }
@@ -1328,7 +1330,24 @@ impl ToolsController {
 
             let nid = scene.add_node(self.tool_bar, style, NodeKind::Custom(Box::new(btn.clone())));
             wire_notch_button(scene, nid, &btn);
-            if !look.instrument && tool_id == HomeLayout::AI {
+            if look.instrument {
+                let text_node = scene.add_node(
+                    nid,
+                    Style::default(),
+                    NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                        look.heading(word),
+                        TextStyle {
+                            font_family: look.font_key().to_string(),
+                            font_size: if look.current.caps { 10.0 } else { 11.0 },
+                            color: look.dim_notch,
+                            ..TextStyle::default()
+                        },
+                    ))),
+                );
+                if let Some(n) = scene.nodes.get_mut(text_node) {
+                    n.handlers.transparent_to_hit = true;
+                }
+            } else if tool_id == HomeLayout::AI {
                 let dial = scene.add_node(
                     nid,
                     Style {
@@ -1346,15 +1365,16 @@ impl ToolsController {
             }
             self.tool_buttons.push((tool_id.clone(), nid, btn));
         }
+        self.own_row_placed = None;
         self.update_tool_button_highlights(look);
     }
 
     pub fn place_toolbar(&mut self, scene: &mut Scene, look: &Look, media_clock_visible: bool) {
         let own_row = look.instrument && media_clock_visible;
-        if own_row == self.own_row_placed {
+        if self.own_row_placed == Some(own_row) {
             return;
         }
-        self.own_row_placed = own_row;
+        self.own_row_placed = Some(own_row);
         let target = if own_row {
             self.tool_row_instrument_slot
         } else {
@@ -1362,14 +1382,31 @@ impl ToolsController {
         };
         reparent_node(scene, self.tool_bar, target);
         scene.set_visible(self.tool_row_instrument_slot, own_row);
+        if let Some(n) = scene.nodes.get(self.tool_bar_host) {
+            let mut host_st = n.style.clone();
+            host_st.justify_self = Some(if !own_row && look.instrument {
+                AlignSelf::END
+            } else {
+                AlignSelf::CENTER
+            });
+            scene.set_style(self.tool_bar_host, host_st);
+        }
         if let Some(n) = scene.nodes.get_mut(self.tool_bar) {
             let mut st = n.style.clone();
             if own_row {
                 st.justify_content = JustifyContent::FLEX_START;
                 st.margin = taffy::Rect {
-                    left: length(0.0),
-                    top: length(-4.0),
+                    left: length(-4.0),
+                    top: length(10.0),
                     right: length(0.0),
+                    bottom: length(0.0),
+                };
+            } else if look.instrument {
+                st.justify_content = JustifyContent::FLEX_END;
+                st.margin = taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(4.0),
                     bottom: length(0.0),
                 };
             } else {

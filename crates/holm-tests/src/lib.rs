@@ -7,12 +7,13 @@
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::{self, Cursor, Write};
+use std::io::{self, BufReader, BufWriter, Cursor, Write};
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::agreement::{ECDH_P256, ECDH_P384, EphemeralPrivateKey};
 use aws_lc_rs::digest;
@@ -20,6 +21,11 @@ use aws_lc_rs::rand::SystemRandom;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use der::{Decode, Encode};
+use holm_app::host::headless::{HeadlessHostDriver, HeadlessSession};
+use holm_app::host::{
+    FilePickerOptions, HostBackendKind, HostClipboard, HostError, HostEvent, HostEventLoopDriver,
+    HostSession, HostWaker, HostWindow, HostWindowSpec, MenuItemSpec, ScreenMonitorInfo,
+};
 use holm_core::account::FirebaseEndpoints;
 use holm_core::diag::Diag;
 use holm_core::security::SecurityGuards;
@@ -27,7 +33,13 @@ use holm_core::settings::AppSettings;
 use holm_core::sharing::{IdentitySeal, LanCandidate, SharingError, SharingSystem};
 use holm_core::spring::Spring;
 use holm_core::updates::VersionTuple;
-use holm_platform::{IdentityPlatform, UnixIdentityPlatform};
+use holm_platform::{
+    AppIcon, AppVolumeEntry, AppVolumePlatform, AudioOutput, AudioPlatform, BoxFuture, ClipPrivacy,
+    ClipboardPlatform, ForegroundPlatform, ForegroundWindow, IdentityPlatform, MediaPlatform,
+    MediaState, MediaTimeline, NativeWindow, ScreenGrabber, ScreenImage, ScreenPlatform,
+    SensorActivity, SensorPlatform, SoundPlatform, Subscription, UnixIdentityPlatform,
+};
+use holm_ui::SurfaceRole;
 use spki::{AlgorithmIdentifierRef, ObjectIdentifier};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -40,6 +52,8 @@ static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 static INBOX_EVENT_COUNTER: AtomicU64 = AtomicU64::new(1);
 static SPRING_LOCK: Mutex<()> = Mutex::new(());
 static DIAG_LOG_LOCK: Mutex<()> = Mutex::new(());
+#[cfg(target_os = "linux")]
+static XVFB_PROBE_LOCK: Mutex<()> = Mutex::new(());
 
 /// Returns the repository workspace root (`.../Holm`).
 pub fn workspace_root() -> PathBuf {
@@ -2759,6 +2773,1232 @@ fn dispatch_firebase_request(
     ScriptedResponse::status(404)
 }
 
+// ============================================================================
+// E2E-M4b Process, Isolation, SelfTest & Media Fixture Harnesses
+// ============================================================================
+
+/// Resolves (and caches) the compiled `holm-app` binary path without blocking
+/// `target/.cargo-lock`.
+///
+/// Resolution order:
+/// 1. `HOLM_TEST_BIN` environment variable if set and pointing to an existing file.
+/// 2. `<current_exe_profile_dir>/holm-app{EXE_SUFFIX}` (`target/debug` or `target/release`).
+/// 3. `workspace_root()/target/{debug,release}/holm-app{EXE_SUFFIX}` (matching current profile first).
+/// 4. Fallback: builds `holm-app` into an isolated `TempDir` `--target-dir`, copies the
+///    compiled executable into `<profile_dir>/holm-app{EXE_SUFFIX}`, and drops the temp dir.
+pub fn holm_app_binary() -> &'static Path {
+    static APP_BIN: OnceLock<PathBuf> = OnceLock::new();
+    APP_BIN
+        .get_or_init(|| {
+            let bin_name = format!("holm-app{}", std::env::consts::EXE_SUFFIX);
+            if let Some(override_bin) = std::env::var_os("HOLM_TEST_BIN") {
+                let p = PathBuf::from(override_bin);
+                if p.is_file() {
+                    return p;
+                }
+            }
+
+            let cur_exe = std::env::current_exe().ok();
+            let profile_dir = cur_exe
+                .as_deref()
+                .and_then(|p| p.parent())
+                .and_then(|p| {
+                    if p.file_name().is_some_and(|n| n == "deps") {
+                        p.parent()
+                    } else {
+                        Some(p)
+                    }
+                })
+                .map(Path::to_path_buf);
+
+            let is_release = profile_dir
+                .as_deref()
+                .and_then(|p| p.file_name())
+                .is_some_and(|n| n == "release");
+
+            if let Some(ref pd) = profile_dir {
+                let candidate = pd.join(&bin_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+
+            let root = workspace_root();
+            let ordered_profiles = if is_release {
+                ["release", "debug"]
+            } else {
+                ["debug", "release"]
+            };
+            for prof in ordered_profiles {
+                let candidate = root.join("target").join(prof).join(&bin_name);
+                if candidate.is_file() {
+                    return candidate;
+                }
+            }
+
+            // Fallback: compile in an isolated TempDir so we never contend on `target/.cargo-lock`.
+            let build_tmp = TempDir::new("holm-app-bin-build");
+            let mut cmd = Command::new("cargo");
+            cmd.current_dir(&root)
+                .args(["build", "--offline", "--locked", "-p", "holm-app", "--bin", "holm-app", "--target-dir"])
+                .arg(build_tmp.path());
+            if is_release {
+                cmd.arg("--release");
+            }
+            let out = cmd
+                .output()
+                .expect("failed to invoke fallback cargo build for holm-app");
+            assert!(
+                out.status.success(),
+                "fallback cargo build -p holm-app failed:\nstdout: {}\nstderr: {}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let built = build_tmp
+                .path()
+                .join(if is_release { "release" } else { "debug" })
+                .join(&bin_name);
+            assert!(
+                built.is_file(),
+                "fallback build succeeded but {} missing",
+                built.display()
+            );
+
+            let dest_dir = profile_dir.unwrap_or_else(|| root.join("target").join("debug"));
+            fs::create_dir_all(&dest_dir).expect("create target profile dir");
+            let dest = dest_dir.join(&bin_name);
+            let staged = dest_dir.join(format!("{bin_name}.tmp.{}", std::process::id()));
+            fs::copy(&built, &staged).expect("copy built holm-app binary");
+            if fs::rename(&staged, &dest).is_err() && !dest.is_file() {
+                panic!("failed to place {} at {}", built.display(), dest.display());
+            }
+            let _ = fs::remove_file(&staged);
+            dest
+        })
+        .as_path()
+}
+
+/// Isolated `0700` environment roots (`HOLM_DATA`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `TMPDIR`)
+/// so spawned `holm-app` child processes never pollute `~/.config/Holm`, `/run/user/$UID/holm`,
+/// or `/tmp`.
+pub struct IsolatedHolmEnv {
+    _root: TempDir,
+    pub data_dir: PathBuf,
+    pub config_dir: PathBuf,
+    pub runtime_dir: PathBuf,
+    pub tmp_dir: PathBuf,
+}
+
+impl IsolatedHolmEnv {
+    pub fn new(label: &str) -> Self {
+        let root = TempDir::new_private(label);
+        let data_dir = root.join("data");
+        let config_dir = root.join("config");
+        let runtime_dir = root.join("runtime");
+        let tmp_dir = root.join("tmp");
+        for dir in [&data_dir, &config_dir, &runtime_dir, &tmp_dir] {
+            SecurityGuards::ensure_private_directory(dir)
+                .unwrap_or_else(|e| panic!("ensure private dir {}: {e}", dir.display()));
+        }
+        Self {
+            _root: root,
+            data_dir,
+            config_dir,
+            runtime_dir,
+            tmp_dir,
+        }
+    }
+
+    pub fn command(&self, bin: &Path) -> Command {
+        let mut cmd = Command::new(bin);
+        cmd.env("HOLM_DATA", &self.data_dir)
+            .env("XDG_CONFIG_HOME", &self.config_dir)
+            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+            .env("TMPDIR", &self.tmp_dir)
+            .env("TEMP", &self.tmp_dir)
+            .env("TMP", &self.tmp_dir)
+            .env("APPDATA", &self.config_dir)
+            .env("LOCALAPPDATA", &self.data_dir)
+            .env("HOLM_CPU", "1")
+            .env("PYTHONDONTWRITEBYTECODE", "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("XDG_SESSION_TYPE")
+            .env_remove("HOLM_SELFTEST")
+            .env_remove("HOLM_SELFTEST_HUB")
+            .env_remove("HOLM_GPU")
+            .env("DBUS_SESSION_BUS_ADDRESS", "")
+            .env("PULSE_SERVER", "");
+        cmd
+    }
+
+    pub fn command_headless(&self, bin: &Path) -> Command {
+        let mut cmd = self.command(bin);
+        cmd.env_remove("DISPLAY");
+        cmd
+    }
+
+    pub fn lock_path(&self) -> PathBuf {
+        self.data_dir.join("holm-app.lock")
+    }
+
+    pub fn diag_log_path(&self) -> PathBuf {
+        self.data_dir.join("diag.log")
+    }
+
+    pub fn error_log_path(&self) -> PathBuf {
+        self.data_dir.join("error.log")
+    }
+
+    pub fn settings_path(&self) -> PathBuf {
+        self.data_dir.join("settings.json")
+    }
+
+    pub fn write_settings_json(&self, json: &str) {
+        let path = self.settings_path();
+        fs::write(&path, json).unwrap_or_else(|e| panic!("write {}: {e}", path.display()));
+        SecurityGuards::set_private_permissions(&path);
+    }
+}
+
+/// RAII child process guard that kills and reaps any spawned child on `Drop`
+/// (ensuring children terminate before `IsolatedHolmEnv` removes temp directories).
+pub struct ChildProcessGuard {
+    child: Option<Child>,
+}
+
+impl ChildProcessGuard {
+    pub fn spawn(cmd: &mut Command) -> Self {
+        Self::try_spawn(cmd).expect("spawn child process")
+    }
+
+    pub fn try_spawn(cmd: &mut Command) -> io::Result<Self> {
+        cmd.spawn().map(|child| Self { child: Some(child) })
+    }
+
+    pub fn id(&self) -> u32 {
+        self.child.as_ref().expect("child already reaped").id()
+    }
+
+    pub fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
+        match self.child.as_mut() {
+            Some(c) => {
+                let res = c.try_wait()?;
+                if res.is_some() {
+                    self.child = None;
+                }
+                Ok(res)
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub fn wait_with_timeout(&mut self, timeout: Duration) -> ExitStatus {
+        let deadline = Instant::now() + timeout;
+        loop {
+            match self.child.as_mut().expect("child already reaped").try_wait() {
+                Ok(Some(status)) => {
+                    self.child = None;
+                    return status;
+                }
+                Ok(None) => {
+                    if Instant::now() >= deadline {
+                        self.terminate();
+                        panic!("child process timed out after {timeout:?}");
+                    }
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => {
+                    self.terminate();
+                    panic!("try_wait failed: {e}");
+                }
+            }
+        }
+    }
+
+    pub fn terminate(&mut self) {
+        if let Some(mut c) = self.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
+        }
+    }
+}
+
+impl Drop for ChildProcessGuard {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// Decodes a PNG file into `(width, height, straight_rgba_bytes)` using `png`.
+pub fn read_png_rgba(path: &Path) -> (u32, u32, Vec<u8>) {
+    let file = fs::File::open(path).unwrap_or_else(|e| panic!("open {}: {e}", path.display()));
+    let mut decoder = png::Decoder::new(BufReader::new(file));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::ALPHA);
+    let mut reader = decoder
+        .read_info()
+        .unwrap_or_else(|e| panic!("read png info {}: {e}", path.display()));
+    let buf_len = reader
+        .output_buffer_size()
+        .unwrap_or_else(|| panic!("png output_buffer_size missing for {}", path.display()));
+    let mut buf = vec![0u8; buf_len];
+    let info = reader
+        .next_frame(&mut buf)
+        .unwrap_or_else(|e| panic!("decode png frame {}: {e}", path.display()));
+    buf.truncate(info.buffer_size());
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => buf,
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in buf.as_chunks::<3>().0 {
+                out.extend_from_slice(&[px[0], px[1], px[2], 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for px in buf.as_chunks::<2>().0 {
+                out.extend_from_slice(&[px[0], px[0], px[0], px[1]]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity((info.width * info.height * 4) as usize);
+            for &g in &buf {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        other => panic!("unexpected PNG color type after EXPAND|ALPHA: {other:?}"),
+    };
+    (info.width, info.height, rgba)
+}
+
+/// Encodes straight RGBA8888 pixels as a PNG file.
+pub fn write_rgba_png(path: &Path, width: u32, height: u32, rgba: &[u8]) {
+    assert_eq!(
+        rgba.len(),
+        (width as usize) * (height as usize) * 4,
+        "RGBA buffer size mismatch for {width}x{height}"
+    );
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .unwrap_or_else(|e| panic!("create parent dir {}: {e}", parent.display()));
+    }
+    let file = fs::File::create(path).unwrap_or_else(|e| panic!("create {}: {e}", path.display()));
+    let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().expect("write PNG header");
+    writer.write_image_data(rgba).expect("write PNG image data");
+}
+
+/// Returns a minimal valid 1x1 baseline JPEG (`SOF0` `0xFF 0xC0 0x00 0x0B 0x08`).
+pub fn valid_1x1_jpeg() -> Vec<u8> {
+    vec![
+        0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xff, 0xdb, 0x00, 0x43, 0x00, 0x10, 0x0b, 0x0c, 0x0e, 0x0c,
+        0x0a, 0x10, 0x0e, 0x0d, 0x0e, 0x12, 0x11, 0x10, 0x13, 0x18, 0x28, 0x1a, 0x18, 0x16, 0x16,
+        0x18, 0x31, 0x23, 0x25, 0x1d, 0x28, 0x3a, 0x33, 0x3d, 0x3c, 0x39, 0x33, 0x38, 0x37, 0x40,
+        0x48, 0x5c, 0x4e, 0x40, 0x44, 0x57, 0x45, 0x37, 0x38, 0x50, 0x6d, 0x51, 0x57, 0x5f, 0x62,
+        0x67, 0x68, 0x67, 0x3e, 0x4d, 0x71, 0x79, 0x70, 0x64, 0x78, 0x5c, 0x65, 0x67, 0x63, 0xff,
+        0xc0, 0x00, 0x0b, 0x08, 0x00, 0x01, 0x00, 0x01, 0x01, 0x01, 0x11, 0x00, 0xff, 0xc4, 0x00,
+        0x1f, 0x00, 0x00, 0x01, 0x05, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b,
+        0xff, 0xc4, 0x00, 0xb5, 0x10, 0x00, 0x02, 0x01, 0x03, 0x03, 0x02, 0x04, 0x03, 0x05, 0x05,
+        0x04, 0x04, 0x00, 0x00, 0x01, 0x7d, 0x01, 0x02, 0x03, 0x00, 0x04, 0x11, 0x05, 0x12, 0x21,
+        0x31, 0x41, 0x06, 0x13, 0x51, 0x61, 0x07, 0x22, 0x71, 0x14, 0x32, 0x81, 0x91, 0xa1, 0x08,
+        0x23, 0x42, 0xb1, 0xc1, 0x15, 0x52, 0xd1, 0xf0, 0x24, 0x33, 0x62, 0x72, 0x82, 0x09, 0x0a,
+        0x16, 0x17, 0x18, 0x19, 0x1a, 0x25, 0x26, 0x27, 0x28, 0x29, 0x2a, 0x34, 0x35, 0x36, 0x37,
+        0x38, 0x39, 0x3a, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48, 0x49, 0x4a, 0x53, 0x54, 0x55, 0x56,
+        0x57, 0x58, 0x59, 0x5a, 0x63, 0x64, 0x65, 0x66, 0x67, 0x68, 0x69, 0x6a, 0x73, 0x74, 0x75,
+        0x76, 0x77, 0x78, 0x79, 0x7a, 0x83, 0x84, 0x85, 0x86, 0x87, 0x88, 0x89, 0x8a, 0x92, 0x93,
+        0x94, 0x95, 0x96, 0x97, 0x98, 0x99, 0x9a, 0xa2, 0xa3, 0xa4, 0xa5, 0xa6, 0xa7, 0xa8, 0xa9,
+        0xaa, 0xb2, 0xb3, 0xb4, 0xb5, 0xb6, 0xb7, 0xb8, 0xb9, 0xba, 0xc2, 0xc3, 0xc4, 0xc5, 0xc6,
+        0xc7, 0xc8, 0xc9, 0xca, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xe1, 0xe2,
+        0xe3, 0xe4, 0xe5, 0xe6, 0xe7, 0xe8, 0xe9, 0xea, 0xf1, 0xf2, 0xf3, 0xf4, 0xf5, 0xf6, 0xf7,
+        0xf8, 0xf9, 0xfa, 0xff, 0xda, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3f, 0x00, 0xf3, 0xfa,
+        0xff, 0xd9,
+    ]
+}
+
+/// Patches the `SOF0` frame dimensions (`width`, `height`) of [`valid_1x1_jpeg`] to build
+/// deterministic oversized JPEG header fixtures without external crates.
+pub fn jpeg_with_sof0_dimensions(width: u16, height: u16) -> Vec<u8> {
+    let mut bytes = valid_1x1_jpeg();
+    let sof0 = bytes
+        .windows(5)
+        .position(|w| w == [0xff, 0xc0, 0x00, 0x0b, 0x08])
+        .expect("SOF0 marker present in baseline JPEG");
+    let h_be = height.to_be_bytes();
+    let w_be = width.to_be_bytes();
+    bytes[sof0 + 5] = h_be[0];
+    bytes[sof0 + 6] = h_be[1];
+    bytes[sof0 + 7] = w_be[0];
+    bytes[sof0 + 8] = w_be[1];
+    bytes
+}
+
+/// Builds a valid baseline grayscale JPEG of `width x height` where every 8x8 block
+/// decodes cleanly via `decode_bounded_jpeg` (ideal for `StreamViewerWindow` E2E tests).
+pub fn valid_solid_jpeg(width: u16, height: u16) -> Vec<u8> {
+    assert!(width > 0 && height > 0);
+    let mut out = valid_1x1_jpeg();
+    // Truncate right after SOS header (before the 2-byte 1x1 scan payload + EOI)
+    let sos_payload_start = out.len() - 4;
+    out.truncate(sos_payload_start);
+
+    let sof0 = out
+        .windows(5)
+        .position(|w| w == [0xff, 0xc0, 0x00, 0x0b, 0x08])
+        .expect("SOF0 marker");
+    let h_be = height.to_be_bytes();
+    let w_be = width.to_be_bytes();
+    out[sof0 + 5] = h_be[0];
+    out[sof0 + 6] = h_be[1];
+    out[sof0 + 7] = w_be[0];
+    out[sof0 + 8] = w_be[1];
+
+    let bx = (width as usize).div_ceil(8);
+    let by = (height as usize).div_ceil(8);
+    let blocks = bx * by;
+
+    let mut acc: u32 = 0;
+    let mut bits: u8 = 0;
+    {
+        let mut push_bits = |val: u32, len: u8, dst: &mut Vec<u8>| {
+            acc = (acc << len) | val;
+            bits += len;
+            while bits >= 8 {
+                bits -= 8;
+                let byte = ((acc >> bits) & 0xff) as u8;
+                dst.push(byte);
+                if byte == 0xff {
+                    dst.push(0x00);
+                }
+            }
+        };
+
+        // Block 0: DC diff=63 (len=5 `11110`, value=7 bits `0111111`) + AC EOB (len=4 `1010`)
+        push_bits(0b1111_0011_1111_1010, 16, &mut out);
+        // Remaining blocks: DC diff=0 (`00`, 2 bits) + AC EOB (`1010`, 4 bits)
+        for _ in 1..blocks {
+            push_bits(0b00_1010, 6, &mut out);
+        }
+    }
+    if bits > 0 {
+        let pad = 8 - bits;
+        let pad_val = (1u32 << pad) - 1;
+        let byte = (((acc << pad) | pad_val) & 0xff) as u8;
+        out.push(byte);
+        if byte == 0xff {
+            out.push(0x00);
+        }
+    }
+    out.extend_from_slice(&[0xff, 0xd9]);
+    out
+}
+
+/// Ephemeral `Xvfb` X11 display for Linux live-window tests, cleanly stopped with `SIGTERM` on `Drop`.
+#[cfg(target_os = "linux")]
+pub struct XvfbDisplay {
+    child: Option<Child>,
+    display: String,
+}
+
+#[cfg(target_os = "linux")]
+fn terminate_xvfb_child(mut c: Child) {
+    let pid_str = c.id().to_string();
+    let _ = Command::new("kill")
+        .args(["-TERM", &pid_str])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        match c.try_wait() {
+            Ok(Some(_)) => return,
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => break,
+        }
+    }
+    let _ = c.kill();
+    let _ = c.wait();
+}
+
+#[cfg(target_os = "linux")]
+fn is_x_socket_ready(sock_path: &str) -> bool {
+    use std::os::linux::net::SocketAddrExt as _;
+    use std::os::unix::net::{SocketAddr as UnixSocketAddr, UnixStream};
+
+    if UnixStream::connect(sock_path).is_ok() {
+        return true;
+    }
+    if let Ok(abs_addr) = UnixSocketAddr::from_abstract_name(sock_path)
+        && UnixStream::connect_addr(&abs_addr).is_ok()
+    {
+        return true;
+    }
+    false
+}
+
+#[cfg(target_os = "linux")]
+impl XvfbDisplay {
+    pub fn is_available() -> bool {
+        Command::new("Xvfb")
+            .arg("-help")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok()
+    }
+
+    pub fn start() -> Option<Self> {
+        Self::start_with_geometry(1920, 1080)
+    }
+
+    pub fn start_with_geometry(width: u32, height: u32) -> Option<Self> {
+        if let Ok(mut child) = Command::new("Xvfb")
+            .args([
+                "-displayfd",
+                "1",
+                "-screen",
+                "0",
+                &format!("{width}x{height}x24"),
+                "-nolisten",
+                "tcp",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(stdout) = child.stdout.take() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                std::thread::spawn(move || {
+                    use std::io::BufRead;
+                    let mut reader = BufReader::new(stdout);
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).is_ok() {
+                        let _ = tx.send(line);
+                    }
+                });
+
+                if let Ok(line) = rx.recv_timeout(Duration::from_secs(3))
+                    && let Ok(num) = line.trim().parse::<u32>()
+                    && matches!(child.try_wait(), Ok(None))
+                {
+                    return Some(Self {
+                        child: Some(child),
+                        display: format!(":{num}"),
+                    });
+                }
+            }
+            terminate_xvfb_child(child);
+        }
+
+        Self::start_fallback_display(width, height)
+    }
+
+    fn start_fallback_display(width: u32, height: u32) -> Option<Self> {
+        let _guard = XVFB_PROBE_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let start = std::process::id() % 101;
+        for offset in 0..101u32 {
+            let d = 99 + ((start + offset) % 101);
+            let lock_path = format!("/tmp/.X{d}-lock");
+            let sock_path = format!("/tmp/.X11-unix/X{d}");
+            if Path::new(&lock_path).exists()
+                || Path::new(&sock_path).exists()
+                || is_x_socket_ready(&sock_path)
+            {
+                continue;
+            }
+            let Ok(mut child) = Command::new("Xvfb")
+                .args([
+                    &format!(":{d}"),
+                    "-screen",
+                    "0",
+                    &format!("{width}x{height}x24"),
+                    "-nolisten",
+                    "tcp",
+                ])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            else {
+                return None;
+            };
+
+            let deadline = Instant::now() + Duration::from_secs(3);
+            while Instant::now() < deadline {
+                match child.try_wait() {
+                    Ok(Some(_)) | Err(_) => break,
+                    Ok(None) => {}
+                }
+                if is_x_socket_ready(&sock_path) && matches!(child.try_wait(), Ok(None)) {
+                    return Some(Self {
+                        child: Some(child),
+                        display: format!(":{d}"),
+                    });
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+
+            terminate_xvfb_child(child);
+        }
+        None
+    }
+
+    pub fn display(&self) -> &str {
+        &self.display
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for XvfbDisplay {
+    fn drop(&mut self) {
+        if let Some(c) = self.child.take() {
+            terminate_xvfb_child(c);
+        }
+    }
+}
+
+/// Encodes straight RGBA8888 pixels as an in-memory PNG byte buffer.
+pub fn encode_rgba_png_bytes(width: u32, height: u32, rgba: &[u8]) -> Vec<u8> {
+    assert_eq!(
+        rgba.len(),
+        (width as usize) * (height as usize) * 4,
+        "RGBA buffer size mismatch for {width}x{height}"
+    );
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("write PNG header");
+        writer.write_image_data(rgba).expect("write PNG image data");
+    }
+    out
+}
+
+/// Computes the fraction of pixels where any RGBA channel differs by `>= noticeable`
+/// across two premultiplied RGBA8888 buffers of identical length.
+pub fn pixel_diff_share_premul(a: &[u8], b: &[u8], noticeable: u8) -> f64 {
+    assert_eq!(a.len(), b.len(), "RGBA buffer lengths must match");
+    assert_eq!(a.len() % 4, 0, "RGBA buffer length must be multiple of 4");
+    if a.is_empty() {
+        return 0.0;
+    }
+    let mut diff_px = 0usize;
+    let total_px = a.len() / 4;
+    for (pa, pb) in a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter()) {
+        if pa[3] == 0 && pb[3] == 0 {
+            continue;
+        }
+        let max_delta = pa[0]
+            .abs_diff(pb[0])
+            .max(pa[1].abs_diff(pb[1]))
+            .max(pa[2].abs_diff(pb[2]))
+            .max(pa[3].abs_diff(pb[3]));
+        if max_delta >= noticeable {
+            diff_px += 1;
+        }
+    }
+    diff_px as f64 / total_px as f64
+}
+
+/// Builds a minimal valid 1x1 single-frame GIF89a image.
+pub fn minimal_1x1_gif(r: u8, g: u8, b: u8) -> Vec<u8> {
+    vec![
+        b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0x80, 0, 0, r, g, b, 0, 0, 0, 0x2C, 0, 0,
+        0, 0, 1, 0, 1, 0, 0, 0x02, 0x02, 0x44, 0x01, 0x00, 0x3B,
+    ]
+}
+
+/// Encodes LZW image data sub-blocks for GIF frames.
+pub fn encode_lzw_indices(min_code_size: u8, indices: &[u8]) -> Vec<u8> {
+    let mut encoder = weezl::encode::Encoder::new(weezl::BitOrder::Lsb, min_code_size);
+    let compressed = encoder.encode(indices).expect("LZW encode");
+    let mut blocks = Vec::new();
+    blocks.push(min_code_size);
+    for chunk in compressed.chunks(255) {
+        blocks.push(chunk.len() as u8);
+        blocks.extend_from_slice(chunk);
+    }
+    blocks.push(0);
+    blocks
+}
+
+/// Builds a valid animated GIF89a image with `frame_count` frames and `delay_cs` (centiseconds).
+pub fn build_multi_frame_gif(width: u16, height: u16, frame_count: usize, delay_cs: u16) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.extend_from_slice(b"GIF89a");
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.push(0x80); // 2-color GCT
+    out.push(0);
+    out.push(0);
+    // Palette: idx 0 = red, idx 1 = blue
+    out.extend_from_slice(&[255, 0, 0, 0, 0, 255]);
+    // NETSCAPE2.0 looping
+    out.extend_from_slice(b"\x21\xFF\x0BNETSCAPE2.0\x03\x01\x00\x00\x00");
+
+    let px_count = (width as usize) * (height as usize);
+    for i in 0..frame_count {
+        out.extend_from_slice(&[0x21, 0xF9, 0x04, 0x00]);
+        out.extend_from_slice(&delay_cs.to_le_bytes());
+        out.extend_from_slice(&[0x00, 0x00]);
+        out.push(0x2C);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&width.to_le_bytes());
+        out.extend_from_slice(&height.to_le_bytes());
+        out.push(0x00);
+        let fill = if i % 2 == 0 { 0u8 } else { 1u8 };
+        let indices = vec![fill; px_count];
+        out.extend_from_slice(&encode_lzw_indices(2, &indices));
+    }
+    out.push(0x3B);
+    out
+}
+
+/// Ephemeral `127.0.0.1:0` Magic-Wormhole transit relay server for `RelayLink` tests.
+///
+/// Reads `"please relay <64hex> for side <16hex>\n"` unbuffered, pairs two connections with
+/// matching token and distinct side IDs, replies `"ok\n"` to both, and pipes bytes bidirectionally.
+pub struct LoopbackRelayServer {
+    port: u16,
+    handshakes: Arc<Mutex<Vec<(String, String)>>>,
+    shutdown: Arc<Notify>,
+    task: Option<JoinHandle<()>>,
+}
+
+impl LoopbackRelayServer {
+    pub async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind LoopbackRelayServer");
+        let port = listener.local_addr().unwrap().port();
+        let handshakes: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+        let waiting: Arc<Mutex<HashMap<String, (String, TcpStream)>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let shutdown = Arc::new(Notify::new());
+
+        let hs_cl = Arc::clone(&handshakes);
+        let wait_cl = Arc::clone(&waiting);
+        let sd_cl = Arc::clone(&shutdown);
+
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = sd_cl.notified() => break,
+                    res = listener.accept() => {
+                        let Ok((mut stream, _)) = res else { break; };
+                        let hs = Arc::clone(&hs_cl);
+                        let wait = Arc::clone(&wait_cl);
+                        tokio::spawn(async move {
+                            let mut line = Vec::with_capacity(96);
+                            let mut one = [0u8; 1];
+                            loop {
+                                match stream.read(&mut one).await {
+                                    Ok(0) | Err(_) => return,
+                                    Ok(_) => {
+                                        if one[0] == b'\n' {
+                                            break;
+                                        }
+                                        line.push(one[0]);
+                                        if line.len() > 256 {
+                                            let _ = stream.write_all(b"bad handshake\n").await;
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                            let text = String::from_utf8_lossy(&line);
+                            let parts: Vec<&str> = text.trim_end_matches('\r').split(' ').collect();
+                            if parts.len() != 6
+                                || parts[0] != "please"
+                                || parts[1] != "relay"
+                                || parts[3] != "for"
+                                || parts[4] != "side"
+                                || parts[2].len() != 64
+                                || !parts[2].bytes().all(|b| b.is_ascii_hexdigit())
+                                || parts[5].len() != 16
+                                || !parts[5].bytes().all(|b| b.is_ascii_hexdigit())
+                            {
+                                let _ = stream.write_all(b"bad handshake\n").await;
+                                return;
+                            }
+                            let token = parts[2].to_ascii_lowercase();
+                            let side = parts[5].to_ascii_lowercase();
+                            hs.lock().unwrap().push((token.clone(), side.clone()));
+
+                            let peer = {
+                                let mut map = wait.lock().unwrap();
+                                if let Some((peer_side, peer_stream)) = map.remove(&token) {
+                                    if peer_side == side {
+                                        Some(Err((peer_stream, stream)))
+                                    } else {
+                                        Some(Ok((peer_stream, stream)))
+                                    }
+                                } else {
+                                    map.insert(token, (side, stream));
+                                    None
+                                }
+                            };
+
+                            match peer {
+                                Some(Ok((mut a, mut b))) => {
+                                    if a.write_all(b"ok\n").await.is_err()
+                                        || b.write_all(b"ok\n").await.is_err()
+                                    {
+                                        return;
+                                    }
+                                    let _ = a.flush().await;
+                                    let _ = b.flush().await;
+                                    let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                                }
+                                Some(Err((mut a, mut b))) => {
+                                    let _ = a.write_all(b"bad side\n").await;
+                                    let _ = b.write_all(b"bad side\n").await;
+                                }
+                                None => {}
+                            }
+                        });
+                    }
+                }
+            }
+        });
+
+        Self {
+            port,
+            handshakes,
+            shutdown,
+            task: Some(task),
+        }
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    pub fn handshakes(&self) -> Vec<(String, String)> {
+        self.handshakes.lock().unwrap().clone()
+    }
+
+    pub fn shutdown(&mut self) {
+        self.shutdown.notify_waiters();
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+    }
+}
+
+impl Drop for LoopbackRelayServer {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+// ============================================================================
+// E2E-M5 Shared Mock Platform & Host Drivers
+// ============================================================================
+
+type MediaChangedListener = Arc<dyn Fn(bool) + Send + Sync>;
+
+#[derive(Default)]
+pub struct MockMediaPlatform {
+    pub state: Arc<Mutex<Option<MediaState>>>,
+    pub cover: Arc<Mutex<Option<Vec<u8>>>>,
+    listeners: Arc<Mutex<Vec<MediaChangedListener>>>,
+    pub play_pause_calls: Arc<AtomicUsize>,
+    pub play_calls: Arc<AtomicUsize>,
+    pub pause_calls: Arc<AtomicUsize>,
+    pub next_calls: Arc<AtomicUsize>,
+    pub previous_calls: Arc<AtomicUsize>,
+}
+
+impl MockMediaPlatform {
+    pub fn emit_changed(&self, full: bool) {
+        let cbs = self.listeners.lock().unwrap().clone();
+        for cb in cbs {
+            cb(full);
+        }
+    }
+}
+
+impl MediaPlatform for MockMediaPlatform {
+    fn subscribe_changed(&self, cb: Arc<dyn Fn(bool) + Send + Sync>) -> Subscription {
+        self.listeners.lock().unwrap().push(cb);
+        Subscription::empty()
+    }
+    fn start_async(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+    fn read_async(&self) -> BoxFuture<'_, Option<MediaState>> {
+        let s = self.state.lock().unwrap().clone();
+        Box::pin(std::future::ready(s))
+    }
+    fn read_timeline(&self) -> Option<MediaTimeline> {
+        self.state.lock().unwrap().as_ref().and_then(|s| s.timeline)
+    }
+    fn read_cover_async(&self) -> BoxFuture<'_, Option<Vec<u8>>> {
+        let c = self.cover.lock().unwrap().clone();
+        Box::pin(std::future::ready(c))
+    }
+    fn play_pause(&self) {
+        self.play_pause_calls.fetch_add(1, Ordering::Relaxed);
+        let mut g = self.state.lock().unwrap();
+        if let Some(s) = g.as_mut() {
+            s.is_playing = !s.is_playing;
+        }
+    }
+    fn play(&self) {
+        self.play_calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(s) = self.state.lock().unwrap().as_mut() {
+            s.is_playing = true;
+        }
+    }
+    fn pause(&self) {
+        self.pause_calls.fetch_add(1, Ordering::Relaxed);
+        if let Some(s) = self.state.lock().unwrap().as_mut() {
+            s.is_playing = false;
+        }
+    }
+    fn next(&self) {
+        self.next_calls.fetch_add(1, Ordering::Relaxed);
+    }
+    fn previous(&self) {
+        self.previous_calls.fetch_add(1, Ordering::Relaxed);
+    }
+    fn seek(&self, _position: jiff::SignedDuration) {}
+    fn set_shuffle(&self, _on: bool) {}
+    fn set_repeat(&self, _mode: i32) {}
+}
+
+pub struct MockAudioPlatform {
+    pub volume: Arc<Mutex<f32>>,
+    pub muted: Arc<Mutex<bool>>,
+    pub meter: Arc<Mutex<f32>>,
+    pub meter_working_flag: Arc<AtomicBool>,
+}
+
+impl Default for MockAudioPlatform {
+    fn default() -> Self {
+        Self {
+            volume: Arc::new(Mutex::new(0.5)),
+            muted: Arc::new(Mutex::new(false)),
+            meter: Arc::new(Mutex::new(0.0)),
+            meter_working_flag: Arc::new(AtomicBool::new(true)),
+        }
+    }
+}
+
+impl AudioPlatform for MockAudioPlatform {
+    fn subscribe_volume_changed(&self, _cb: Arc<dyn Fn(f32, bool) + Send + Sync>) -> Subscription {
+        Subscription::empty()
+    }
+    fn subscribe_default_device_changed(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+        Subscription::empty()
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn try_get_volume(&self) -> Option<(f32, bool)> {
+        Some((*self.volume.lock().unwrap(), *self.muted.lock().unwrap()))
+    }
+    fn set_volume(&self, level: f32) {
+        *self.volume.lock().unwrap() = level.clamp(0.0, 1.0);
+    }
+    fn set_mute(&self, mute: bool) {
+        *self.muted.lock().unwrap() = mute;
+    }
+    fn toggle_mute(&self) {
+        let mut m = self.muted.lock().unwrap();
+        *m = !*m;
+    }
+    fn start_meter(&self) {}
+    fn stop_meter(&self) {}
+    fn meter_working(&self) -> bool {
+        self.meter_working_flag.load(Ordering::Relaxed)
+    }
+    fn meter_bar(&self, _bar: usize, _bars: usize) -> f32 {
+        *self.meter.lock().unwrap()
+    }
+    fn outputs(&self) -> (Vec<AudioOutput>, Option<String>) {
+        (Vec::new(), None)
+    }
+    fn set_default_output(&self, _id: &str) -> bool {
+        false
+    }
+}
+
+#[derive(Default)]
+pub struct MockAppVolumePlatform {
+    pub entries: Arc<Mutex<Vec<AppVolumeEntry>>>,
+    pub volume_calls: Arc<Mutex<Vec<(String, f32)>>>,
+    pub mute_calls: Arc<Mutex<Vec<(String, bool)>>>,
+}
+
+impl AppVolumePlatform for MockAppVolumePlatform {
+    fn supported(&self) -> bool {
+        true
+    }
+    fn subscribe_changed(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+        Subscription::empty()
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn read(&self) -> Vec<AppVolumeEntry> {
+        self.entries.lock().unwrap().clone()
+    }
+    fn set_volume(&self, key: &str, level: f32) {
+        self.volume_calls.lock().unwrap().push((key.to_string(), level));
+    }
+    fn set_mute(&self, key: &str, mute: bool) {
+        self.mute_calls.lock().unwrap().push((key.to_string(), mute));
+    }
+    fn icon_of(&self, _key: &str) -> Option<AppIcon> {
+        None
+    }
+}
+
+#[derive(Default)]
+pub struct MockScreenPlatform {
+    pub shot: Arc<Mutex<Option<ScreenImage>>>,
+    pub ocr_text: Arc<Mutex<Option<String>>>,
+    pub hide_calls: Arc<Mutex<Vec<bool>>>,
+}
+
+impl ScreenPlatform for MockScreenPlatform {
+    fn capture_async(
+        &self,
+        _x: i32,
+        _y: i32,
+        _width: i32,
+        _height: i32,
+    ) -> BoxFuture<'_, Option<ScreenImage>> {
+        let s = self.shot.lock().unwrap().clone();
+        Box::pin(std::future::ready(s))
+    }
+    fn can_read_text(&self) -> bool {
+        self.ocr_text.lock().unwrap().is_some()
+    }
+    fn read_text_async(&self, _path: &Path) -> BoxFuture<'_, Option<String>> {
+        let t = self.ocr_text.lock().unwrap().clone();
+        Box::pin(std::future::ready(t))
+    }
+    fn open_grabber(
+        &self,
+        _x: i32,
+        _y: i32,
+        _area_width: i32,
+        _area_height: i32,
+        _width: i32,
+        _height: i32,
+    ) -> Option<Box<dyn ScreenGrabber>> {
+        None
+    }
+    fn hide_from_capture(&self, _window: NativeWindow, hide: bool) -> bool {
+        self.hide_calls.lock().unwrap().push(hide);
+        true
+    }
+}
+
+#[derive(Default)]
+pub struct MockForegroundPlatform {
+    pub window: Arc<Mutex<ForegroundWindow>>,
+}
+
+impl ForegroundPlatform for MockForegroundPlatform {
+    fn read(&self, _x: i32, _y: i32, _width: i32, _height: i32) -> ForegroundWindow {
+        self.window.lock().unwrap().clone()
+    }
+}
+
+#[derive(Default)]
+pub struct MockSensorPlatform {
+    pub activities: Arc<Mutex<Vec<SensorActivity>>>,
+    pub mic_muted: Arc<Mutex<Option<bool>>>,
+}
+
+impl SensorPlatform for MockSensorPlatform {
+    fn subscribe_changed(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+        Subscription::empty()
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn in_use(&self) -> Vec<SensorActivity> {
+        self.activities.lock().unwrap().clone()
+    }
+    fn try_get_microphone_mute(&self) -> Option<bool> {
+        *self.mic_muted.lock().unwrap()
+    }
+    fn set_microphone_mute(&self, mute: bool) {
+        *self.mic_muted.lock().unwrap() = Some(mute);
+    }
+}
+
+#[derive(Default)]
+pub struct MockSoundPlatform {
+    pub alarm_calls: Arc<AtomicUsize>,
+    pub wav_calls: Arc<AtomicUsize>,
+}
+
+impl SoundPlatform for MockSoundPlatform {
+    fn play_alarm(&self) {
+        self.alarm_calls.fetch_add(1, Ordering::Relaxed);
+    }
+    fn play_wav(&self, _wav: &[u8]) {
+        self.wav_calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[derive(Default)]
+pub struct MockClipboardPlatform {
+    pub owner: Arc<Mutex<Option<String>>>,
+}
+
+impl ClipboardPlatform for MockClipboardPlatform {
+    fn subscribe_changed(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+        Subscription::empty()
+    }
+    fn start(&self) {}
+    fn stop(&self) {}
+    fn owner_process(&self) -> Option<String> {
+        self.owner.lock().unwrap().clone()
+    }
+}
+
+pub struct MockHostClipboard {
+    text: Mutex<Option<String>>,
+    privacy: Mutex<ClipPrivacy>,
+    pub clear_calls: AtomicUsize,
+}
+
+impl Default for MockHostClipboard {
+    fn default() -> Self {
+        Self {
+            text: Mutex::new(None),
+            privacy: Mutex::new(ClipPrivacy::Keep),
+            clear_calls: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl MockHostClipboard {
+    pub fn set(&self, text: Option<String>, privacy: ClipPrivacy) {
+        *self.text.lock().unwrap() = text;
+        *self.privacy.lock().unwrap() = privacy;
+    }
+}
+
+impl HostClipboard for MockHostClipboard {
+    fn read_text(&self) -> Option<String> {
+        self.text.lock().unwrap().clone()
+    }
+    fn set_text(&self, text: &str) -> bool {
+        *self.text.lock().unwrap() = Some(text.to_string());
+        *self.privacy.lock().unwrap() = ClipPrivacy::Keep;
+        true
+    }
+    fn clear(&self) -> bool {
+        self.clear_calls.fetch_add(1, Ordering::Relaxed);
+        *self.text.lock().unwrap() = None;
+        true
+    }
+    fn read_privacy(&self) -> ClipPrivacy {
+        *self.privacy.lock().unwrap()
+    }
+    fn read_image_bgra(&self) -> Option<ScreenImage> {
+        None
+    }
+    fn set_image_bgra(&self, _img: &ScreenImage) -> bool {
+        false
+    }
+}
+
+struct MockHostSession {
+    inner: HeadlessSession,
+    clip: Arc<MockHostClipboard>,
+}
+
+impl HostSession for MockHostSession {
+    fn waker(&self) -> HostWaker {
+        self.inner.waker()
+    }
+    fn monitors(&self) -> Vec<ScreenMonitorInfo> {
+        self.inner.monitors()
+    }
+    fn create_window(&mut self, spec: HostWindowSpec) -> Result<NativeWindow, HostError> {
+        self.inner.create_window(spec)
+    }
+    fn window(&self, role: SurfaceRole) -> Option<&dyn HostWindow> {
+        self.inner.window(role)
+    }
+    fn window_mut(&mut self, role: SurfaceRole) -> Option<&mut dyn HostWindow> {
+        self.inner.window_mut(role)
+    }
+    fn close_window(&mut self, role: SurfaceRole) {
+        self.inner.close_window(role);
+    }
+    fn clipboard(&self) -> &dyn HostClipboard {
+        &*self.clip
+    }
+    fn show_context_menu(
+        &mut self,
+        role: SurfaceRole,
+        x: f64,
+        y: f64,
+        items: &[MenuItemSpec],
+    ) -> bool {
+        self.inner.show_context_menu(role, x, y, items)
+    }
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions) -> Vec<PathBuf> {
+        Vec::new()
+    }
+    fn quit(&mut self) {
+        self.inner.quit();
+    }
+}
+
+pub struct CustomClipboardDriver {
+    inner: HeadlessHostDriver,
+    session: MockHostSession,
+}
+
+impl CustomClipboardDriver {
+    pub fn new() -> (Self, Arc<MockHostClipboard>) {
+        let inner = HeadlessHostDriver::new();
+        let clip = Arc::new(MockHostClipboard::default());
+        let session = MockHostSession {
+            inner: HeadlessSession::new(inner.waker()),
+            clip: Arc::clone(&clip),
+        };
+        (Self { inner, session }, clip)
+    }
+}
+
+impl HostEventLoopDriver for CustomClipboardDriver {
+    fn backend_kind(&self) -> HostBackendKind {
+        HostBackendKind::Headless
+    }
+    fn session(&self) -> &dyn HostSession {
+        &self.session
+    }
+    fn session_mut(&mut self) -> &mut dyn HostSession {
+        &mut self.session
+    }
+    fn waker(&self) -> HostWaker {
+        self.inner.waker()
+    }
+    fn wait_and_drain(&mut self, timeout: Option<Duration>, out: &mut Vec<HostEvent>) {
+        self.inner.wait_and_drain(timeout, out);
+    }
+    fn should_quit(&self) -> bool {
+        self.inner.should_quit()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LoopbackInboxServer, ZipFixtureBuilder};
@@ -2842,5 +4082,31 @@ mod tests {
             rest.windows(4).any(|w| w == [0x88, 0x02, 0x03, 0xEA]),
             "expected WS 1002 close frame in {rest:?}"
         );
+    }
+
+    #[test]
+    fn png_roundtrip_and_jpeg_fixture_decode_work() {
+        let td = super::TempDir::new("lib-png-jpeg");
+        let p = td.join("rgba.png");
+        let px = vec![10u8, 20, 30, 255, 40, 50, 60, 0];
+        super::write_rgba_png(&p, 2, 1, &px);
+        let (w, h, out) = super::read_png_rgba(&p);
+        assert_eq!((w, h), (2, 1));
+        assert_eq!(out, px);
+
+        let decoded = holm_app::windows::overlays::decode_bounded_jpeg(&super::valid_1x1_jpeg())
+            .expect("valid_1x1_jpeg must decode");
+        assert_eq!((decoded.width, decoded.height), (1, 1));
+
+        let decoded_640 =
+            holm_app::windows::overlays::decode_bounded_jpeg(&super::valid_solid_jpeg(640, 360))
+                .expect("valid_solid_jpeg(640, 360) must decode");
+        assert_eq!((decoded_640.width, decoded_640.height), (640, 360));
+
+        let err = holm_app::windows::overlays::decode_bounded_jpeg(
+            &super::jpeg_with_sof0_dimensions(8193, 1),
+        )
+        .unwrap_err();
+        assert!(err.contains("exceed max side"), "unexpected err: {err}");
     }
 }

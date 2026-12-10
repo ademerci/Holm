@@ -1020,6 +1020,7 @@ dependencies = [
  "base64",
  "der",
  "hex",
+ "holm-app",
  "holm-core",
  "holm-gif",
  "holm-platform",

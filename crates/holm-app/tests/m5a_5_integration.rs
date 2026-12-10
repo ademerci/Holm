@@ -465,3 +465,371 @@ fn verity_lane_sits_inside_tool_row_top_and_obstacle_causes_invariant_error() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn instrument_design_selftest_and_verity_placement_pass() {
+    let _guard = SELFTEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let temp = TempDir::new().unwrap();
+    let out_dir = temp.path().join("selftest-instrument");
+
+    AppSettings::set_read_only(false);
+    let ev_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+    let dispatcher = Arc::new(AppUiDispatcher::new(
+        std::thread::current().id(),
+        ev_loop.wake_queue(),
+        ev_loop.waker(),
+    ));
+    let mut registry = WindowRegistry::new(
+        RenderBackend::ForceCpu,
+        PlatformServices::default(),
+        dispatcher,
+        AppSettings {
+            design: "instrument".to_string(),
+            ..Default::default()
+        },
+        0,
+    );
+    registry.set_backend_kind(HostBackendKind::Headless);
+    let mut ev_loop = ev_loop;
+    let report = selftest::run_with_result(&mut ev_loop, &mut registry, &out_dir, Some("general"))
+        .expect("selftest::run_with_result must succeed for Design: instrument");
+    assert!(report.report_path.is_file());
+    for name in [
+        "closed.png",
+        "open.png",
+        "verity-open.png",
+        "verity-open-music.png",
+    ] {
+        let p = out_dir.join(name);
+        assert!(p.is_file(), "missing {name}");
+        assert!(std::fs::metadata(&p).unwrap().len() > 0, "empty {name}");
+    }
+
+    let mut ev2 = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+    let disp2 = Arc::new(AppUiDispatcher::new(
+        std::thread::current().id(),
+        ev2.wake_queue(),
+        ev2.waker(),
+    ));
+    let mut reg2 = WindowRegistry::new(
+        RenderBackend::ForceCpu,
+        PlatformServices::default(),
+        disp2,
+        AppSettings {
+            design: "instrument".to_string(),
+            show_verity: true,
+            ..Default::default()
+        },
+        0,
+    );
+    reg2.set_backend_kind(HostBackendKind::Headless);
+    reg2.selftest_mode = true;
+    reg2.open_notch(ev2.session_mut()).unwrap();
+    let t = ev2.now_s();
+    {
+        let notch = reg2.notch.as_mut().unwrap();
+        notch.hovered = true;
+    }
+    reg2.apply_notch_state(Some(ev2.session_mut()), false, t);
+
+    invariants::check_open_notch_visibility(&reg2)
+        .expect("check_open_notch_visibility must pass for Design: instrument");
+    invariants::check_verity_placement(&mut reg2, ev2.session_mut(), t + 1.0, |_, _| Ok(()))
+        .expect("check_verity_placement must pass for Design: instrument");
+
+    // Check without music: tool_row_top height >= 32, lane inside tool_row_top, tool_bar_host right-aligned with >= 30px free stretch on left
+    {
+        let notch = reg2.notch.as_mut().unwrap();
+        notch.hovered = true;
+    }
+    reg2.apply_notch_state(Some(ev2.session_mut()), false, t + 40.0);
+    {
+        let surf = reg2
+            .engine
+            .surfaces
+            .get_mut(&SurfaceRole::OverlayNotch)
+            .unwrap();
+        let notch = reg2.notch.as_ref().unwrap();
+        surf.scene.layout(
+            notch.shape.window_width as f32,
+            notch.shape.window_height as f32,
+            &mut reg2.engine.text_engine,
+        );
+        assert!(!notch.verity.lane_in_media);
+        let row_rect = surf.scene.nodes.get(notch.home.tool_row_top).unwrap().window_rect;
+        let lane_rect = surf.scene.nodes.get(notch.verity.lane_node).unwrap().window_rect;
+        let host_rect = surf.scene.nodes.get(notch.home.tool_bar_host).unwrap().window_rect;
+        let right_rect = surf.scene.nodes.get(notch.home.tool_row_right).unwrap().window_rect;
+        assert!(row_rect.height >= 32.0 - 0.5, "tool_row_top height {} < 32", row_rect.height);
+        assert!(
+            lane_rect.x >= row_rect.x - 0.5
+                && lane_rect.y >= row_rect.y - 0.5
+                && lane_rect.right() <= row_rect.right() + 0.5
+                && lane_rect.bottom() <= row_rect.bottom() + 0.5,
+            "lane {lane_rect:?} must lie inside tool_row_top {row_rect:?}"
+        );
+        assert!(
+            (host_rect.right() - right_rect.x).abs() <= 1.0,
+            "tool_bar_host {host_rect:?} should be right-aligned beside tool_row_right {right_rect:?}"
+        );
+        let left_free = (host_rect.x - row_rect.x) as f64;
+        assert!(
+            left_free >= holm_ui::VerityLane::SIZE,
+            "expected >= {}px free stretch on left of tool_bar_host, got {left_free:.1}",
+            holm_ui::VerityLane::SIZE
+        );
+    }
+
+    // With music: lane_in_media == true, tool_bar moves to tool_row_instrument_slot with margin.top == 10.0
+    {
+        let surf = reg2
+            .engine
+            .surfaces
+            .get_mut(&SurfaceRole::OverlayNotch)
+            .unwrap();
+        let notch = reg2.notch.as_mut().unwrap();
+        notch.media_eq.apply_media_info(
+            &mut surf.scene,
+            &mut reg2.engine.textures,
+            &reg2.state.look,
+            &reg2.state.settings,
+            Some(Arc::new(holm_ui::media_service::MediaInfo {
+                title: "Instrument Song".into(),
+                is_playing: true,
+                ..Default::default()
+            })),
+            false,
+        );
+    }
+    reg2.apply_notch_state(Some(ev2.session_mut()), false, t + 41.0);
+    {
+        let surf = reg2
+            .engine
+            .surfaces
+            .get(&SurfaceRole::OverlayNotch)
+            .unwrap();
+        let notch = reg2.notch.as_ref().unwrap();
+        assert!(notch.verity.lane_in_media);
+        let bar_node = surf.scene.nodes.get(notch.tools.tool_bar).unwrap();
+        assert_eq!(bar_node.parent, Some(notch.home.tool_row_instrument_slot));
+        assert_eq!(bar_node.style.margin.top, length(10.0));
+        assert_eq!(bar_node.style.margin.left, length(-4.0));
+    }
+}
+
+#[test]
+fn instrument_all_caps_mono_design_keeps_verity_room_and_no_overflow() {
+    let _guard = SELFTEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    AppSettings::set_read_only(true);
+
+    let instrument_designs: Vec<String> = holm_core::design::Designs::built_in()
+        .iter()
+        .filter(|d| d.instrument)
+        .map(|d| d.id.clone())
+        .collect();
+    assert_eq!(
+        instrument_designs.len(),
+        10,
+        "expected 10 built-in Instrument designs"
+    );
+
+    for design_id in &instrument_designs {
+        let mut ev_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
+        let dispatcher = Arc::new(AppUiDispatcher::new(
+            std::thread::current().id(),
+            ev_loop.wake_queue(),
+            ev_loop.waker(),
+        ));
+        let settings = AppSettings {
+            design: design_id.clone(),
+            show_verity: true,
+            notes: true,
+            reminders: true,
+            calculator: true,
+            clipboard_history: true,
+            app_volume: true,
+            ai_usage: true,
+            color_picker: true,
+            beam: true,
+            ..Default::default()
+        };
+        let mut registry = WindowRegistry::new(
+            RenderBackend::ForceCpu,
+            PlatformServices::default(),
+            dispatcher,
+            settings,
+            0,
+        );
+        registry.set_backend_kind(HostBackendKind::Headless);
+        registry.selftest_mode = true;
+        registry.open_notch(ev_loop.session_mut()).unwrap();
+        let t = ev_loop.now_s();
+
+        {
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            let notch = registry.notch.as_mut().unwrap();
+            notch.hovered = true;
+            notch.ai_wings.set_snapshots(
+                &mut surf.scene,
+                &registry.state.look,
+                &registry.state.settings,
+                holm_app::windows::notch::ai_wings::AiSnapshotBundle {
+                    claude: Some(holm_core::system::ai_usage::AiUsageSnapshot {
+                        tool: holm_core::system::ai_usage::AiTool::ClaudeCode,
+                        percent: Some(25.0),
+                        label: "Claude".into(),
+                        resets_at: None,
+                        tokens_in_window: 100,
+                        active: Vec::new(),
+                        is_limit: false,
+                        limits: Vec::new(),
+                        reported_at: Some(Timestamp::now()),
+                        is_stale: false,
+                        week_percent: None,
+                        busiest_tokens: 0,
+                    }),
+                    codex: None,
+                },
+            );
+            let layout = holm_core::layout::HomeLayout::read(&registry.state.settings);
+            notch.tools.rebuild_toolbar(
+                &mut surf.scene,
+                &registry.state.look,
+                &registry.state.settings,
+                &layout,
+                true,
+            );
+            assert_eq!(
+                notch.tools.tool_buttons.len(),
+                9,
+                "[{design_id}] expected 9 enabled tool buttons"
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t);
+
+        // 1. Without music: check_verity_placement + free_stretches >= 30.0 + no toolbar overflow
+        invariants::check_verity_placement(&mut registry, ev_loop.session_mut(), t + 1.0, |_, _| Ok(()))
+            .unwrap_or_else(|e| {
+                panic!("[{design_id}] all-9-tool instrument without music must pass check_verity_placement: {e}")
+            });
+
+        {
+            let notch = registry.notch.as_mut().unwrap();
+            notch.hovered = true;
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 40.0);
+        {
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            let notch = registry.notch.as_ref().unwrap();
+            surf.scene.layout(
+                notch.shape.window_width as f32,
+                notch.shape.window_height as f32,
+                &mut registry.engine.text_engine,
+            );
+            assert!(!notch.verity.lane_in_media, "[{design_id}] expected lane_in_media == false");
+            let row_rect = surf.scene.nodes.get(notch.home.tool_row_top).unwrap().window_rect;
+            let bar_rect = surf.scene.nodes.get(notch.tools.tool_bar).unwrap().window_rect;
+            let right_rect = surf.scene.nodes.get(notch.home.tool_row_right).unwrap().window_rect;
+            let lane_rect = surf.scene.nodes.get(notch.verity.lane_node).unwrap().window_rect;
+            assert!(
+                bar_rect.x >= row_rect.x - 0.5 && bar_rect.right() <= right_rect.x + 0.5,
+                "[{design_id}] all-9-tool bar {bar_rect:?} overflowed row={row_rect:?} / right={right_rect:?}"
+            );
+            let sib_rects: Vec<holm_ui::Rect> = surf
+                .scene
+                .nodes
+                .get(notch.home.tool_row_top)
+                .map(|p| {
+                    p.children
+                        .iter()
+                        .copied()
+                        .filter(|&cid| cid != notch.verity.lane_node)
+                        .filter_map(|cid| surf.scene.nodes.get(cid))
+                        .filter(|n| n.visible && n.window_rect.width > 0.0)
+                        .map(|n| n.window_rect)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let free = holm_ui::VerityLane::free_stretches(lane_rect, &sib_rects);
+            let max_free = free.iter().map(|(a, b)| b - a).fold(0.0_f64, f64::max);
+            assert!(
+                max_free >= holm_ui::VerityLane::SIZE,
+                "[{design_id}] expected Verity free stretch >= {}px, got {max_free:.1} (free={free:?})",
+                holm_ui::VerityLane::SIZE
+            );
+        }
+
+        // 2. With music: own_row placement with margin.top == 10.0 and margin.left == -4.0
+        {
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            let notch = registry.notch.as_mut().unwrap();
+            notch.hovered = true;
+            notch.media_eq.apply_media_info(
+                &mut surf.scene,
+                &mut registry.engine.textures,
+                &registry.state.look,
+                &registry.state.settings,
+                Some(Arc::new(holm_ui::media_service::MediaInfo {
+                    title: "Instrument Song".into(),
+                    is_playing: true,
+                    ..Default::default()
+                })),
+                false,
+            );
+        }
+        registry.apply_notch_state(Some(ev_loop.session_mut()), false, t + 41.0);
+        {
+            let surf = registry
+                .engine
+                .surfaces
+                .get_mut(&SurfaceRole::OverlayNotch)
+                .unwrap();
+            let notch = registry.notch.as_ref().unwrap();
+            surf.scene.layout(
+                notch.shape.window_width as f32,
+                notch.shape.window_height as f32,
+                &mut registry.engine.text_engine,
+            );
+            assert!(notch.verity.lane_in_media, "[{design_id}] expected lane_in_media == true");
+            let bar_node = surf.scene.nodes.get(notch.tools.tool_bar).unwrap();
+            assert_eq!(
+                bar_node.parent,
+                Some(notch.home.tool_row_instrument_slot),
+                "[{design_id}] expected tool_bar in tool_row_instrument_slot when playing music"
+            );
+            assert_eq!(
+                bar_node.style.margin.top,
+                length(10.0),
+                "[{design_id}] own_row margin.top must be 10.0"
+            );
+            assert_eq!(
+                bar_node.style.margin.left,
+                length(-4.0),
+                "[{design_id}] own_row margin.left must be -4.0"
+            );
+            let slot_rect = surf
+                .scene
+                .nodes
+                .get(notch.home.tool_row_instrument_slot)
+                .unwrap()
+                .window_rect;
+            let bar_rect = bar_node.window_rect;
+            assert!(
+                bar_rect.right() <= slot_rect.right() + 0.5,
+                "[{design_id}] own_row bar {bar_rect:?} overflowed slot {slot_rect:?}"
+            );
+        }
+    }
+}

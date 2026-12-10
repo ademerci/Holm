@@ -205,7 +205,15 @@ fn f01_t2_05_shared_tools_scripts_preserved_for_dual_stack_comparison() {
     assert!(icons_txt.is_file(), "missing tools/icon-font/icons.txt");
     assert!(icon_build_py.is_file(), "missing tools/icon-font/build.py");
 
+    let pycache_dir = TempDir::new("f01-t2-05-pycache");
+    let selftest_pycache = root.join("tools/selftest/__pycache__");
+    let icon_pycache = root.join("tools/icon-font/__pycache__");
+    let selftest_before = fs::metadata(&selftest_pycache).and_then(|m| m.modified()).ok();
+    let icon_before = fs::metadata(&icon_pycache).and_then(|m| m.modified()).ok();
+
     let py_compile = Command::new("python3")
+        .env("PYTHONPYCACHEPREFIX", pycache_dir.path())
+        .env("PYTHONDONTWRITEBYTECODE", "1")
         .args([
             "-B",
             "-m",
@@ -220,6 +228,16 @@ fn f01_t2_05_shared_tools_scripts_preserved_for_dual_stack_comparison() {
         py_compile.status.success(),
         "py_compile failed: {}",
         String::from_utf8_lossy(&py_compile.stderr)
+    );
+    assert_eq!(
+        fs::metadata(&selftest_pycache).and_then(|m| m.modified()).ok(),
+        selftest_before,
+        "py_compile must not create or touch tools/selftest/__pycache__"
+    );
+    assert_eq!(
+        fs::metadata(&icon_pycache).and_then(|m| m.modified()).ok(),
+        icon_before,
+        "py_compile must not create or touch tools/icon-font/__pycache__"
     );
 
     let icons = fs::read_to_string(&icons_txt).expect("read icons.txt");

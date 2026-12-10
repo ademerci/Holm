@@ -417,7 +417,8 @@ measure_one() {
   local record_row="$7"
 
   local run_dir="$WORK_DIR/run_${variant_idx}_${round_tag}"
-  mkdir -p "$run_dir/data" "$run_dir/config"
+  mkdir -p "$run_dir/data" "$run_dir/config" "$run_dir/runtime"
+  chmod 700 "$run_dir/runtime"
 
   start_xvfb "$run_dir"
   local disp="$XVFB_DISP"
@@ -432,6 +433,7 @@ measure_one() {
     XDG_SESSION_TYPE=x11 \
     HOLM_DATA="$run_dir/data" \
     XDG_CONFIG_HOME="$run_dir/config" \
+    XDG_RUNTIME_DIR="$run_dir/runtime" \
     ${EXTRA_ENV[@]+"${EXTRA_ENV[@]}"} \
     "$bin_path" >"$run_dir/app.log" 2>&1 &
   APP_PID=$!
