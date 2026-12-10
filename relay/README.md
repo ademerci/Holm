@@ -73,7 +73,8 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   on, as a sound and a desktop notification. The trapped client is never told. The console's live line is a WebSocket
   (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
   country every 5 s (at most 15,000 a day; these messages are not stored). A console in a background tab keeps the
-  alerts but asks for no counts. `?demo` shows the console with made-up data.
+  alerts but asks for no counts. `?demo` shows the console with made-up data, on a development host only (localhost);
+  on the live relay there is no demo, so without the admin key only the login shows.
   The **Watch** view is a stage: every country on the map takes the colour of its status (steel for clean traffic,
   sand for flagged requests and watched clients, orange while a trap closes, red where trapped clients are held), with
   the numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix.
@@ -93,7 +94,9 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   in, 3D buildings. Every trapped client is on it, also the ones gone quiet: each place with trapped clients glows red
   (bigger where there are more), a client whose place isn't known (trapped before places were kept, or not seen
   since) stands as a ring in the middle of its country, and each draws its way to the relay; live lights run the
-  great circles. *Grid* shows the same: every country with trapped clients in red, with a line to the relay. A click
+  great circles. *Grid* shows the same: every country with trapped clients in red, with a line to the relay. The
+  trapped markers pulse like a beacon on both maps, so the quiet ones stay visible (a static glow with reduced
+  motion). A click
   on a place or ring lists who was trapped there; *Follow* (the crosshair)
   flies to every new trap, at most every 15 s, and rings 25 km around it, because a place is Cloudflare's estimate
   from the address: about the city, never the street. A trapped client's panel has *Show on Earth*. Places come only
