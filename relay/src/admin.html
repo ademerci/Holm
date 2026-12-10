@@ -131,6 +131,7 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .tip b { font-weight: 600; }
 .tip .row { display: flex; align-items: center; gap: 7px; color: var(--text2); }
 .stage .foot { position: absolute; z-index: 3; left: 20px; bottom: 14px; color: var(--muted); font-size: 12px; pointer-events: none; }
+.stage .foot #attrib { color: var(--text2); } .stage .foot #attrib a { color: var(--text2); pointer-events: auto; text-decoration-color: var(--muted); }
 
 /* The numbers float on the map */
 .kpis { position: absolute; z-index: 3; top: 22px; left: 20px; display: flex; flex-direction: column; gap: 15px; width: 210px; pointer-events: none; }
@@ -506,7 +507,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
       <button class="go">Open <span aria-hidden="true">↗</span></button>
     </form>
     <div class="err" id="error" role="alert"></div>
-    <a class="demo-link" href="?demo">Open with demo data</a>
+    <a class="demo-link" href="?demo" id="demoLink" hidden>Open with demo data</a>
   </div></div>
 </section>
 
@@ -564,7 +565,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
         <h2>Held clients <small id="heldCount"></small></h2>
         <ul id="heldList"></ul>
       </div>
-      <div class="foot"><span id="seaFoot">Waiting for the live line</span><span id="hudPos" class="num" hidden></span><span id="attrib" hidden><span class="sep"> · </span>Map: OpenFreeMap, OpenMapTiles, © OpenStreetMap contributors · night lights: NASA</span></div>
+      <div class="foot"><span id="seaFoot">Waiting for the live line</span><span id="hudPos" class="num" hidden></span><span id="attrib" hidden><span class="sep"> · </span>Map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener noreferrer">OpenStreetMap</a> contributors, via OpenFreeMap &amp; OpenMapTiles · night lights: NASA</span></div>
       <div class="ekey" id="ekey" hidden>
         <span><i class="dot"></i>Trapped clients by city, bigger where there are more</span>
         <span><i class="land"></i>Trapped clients whose city isn't known, by country</span>
@@ -755,7 +756,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
 "use strict";
 const $ = (id) => document.getElementById(id);
 const GEO = __GEO__;
-const demo = new URLSearchParams(location.search).has("demo");
+// The made-up demo only runs on a development host, never on the live relay: there, with no key, only the login shows.
+const localHost = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname) || location.hostname.endsWith(".localhost");
+const demo = localHost && new URLSearchParams(location.search).has("demo");
 const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
 const fmt = (v) => Number(v || 0).toLocaleString("en");
 const esc = (t) => String(t ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
@@ -899,7 +902,7 @@ function go(view, first) {
   }
   if (location.hash.slice(1) !== view) history.replaceState(null, "", "#" + view);
   if (view === "graph") requestAnimationFrame(() => { sizeGraph(); fit(); paintGraph(); });
-  if (view === "watch") requestAnimationFrame(() => { layoutMap(); E.map?.resize(); renderMatrix(); paintReplay(); drawChart(); });
+  if (view === "watch") requestAnimationFrame(() => { layoutMap(); E.map?.resize(); renderMatrix(); paintReplay(); drawChart(); kick(); startEarthBeacon(); });
   if (view === "packets") renderPackets();
 }
 function moveIndicator() {
@@ -937,6 +940,7 @@ function closeLive() { clearTimeout(wsTimer); clearInterval(pingTimer); if (ws) 
 // Since when this tab has had every count of the live line: null while it gets none (no line, or a background tab).
 function recording(on) { S.liveSince = on ? S.liveSince ?? nowS() : null; }
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && S.view === "watch") { kick(); startEarthBeacon(); } // the pulse stopped while hidden
   if (demo || !S.key) return;
   if (document.hidden) { recording(false); if (prefs.desk && ws?.readyState === 1) ws.send("pulses:off"); else closeLive(); }
   else {
@@ -1174,6 +1178,7 @@ function drawBase() {
     const k = Math.sqrt(l.n / most);
     c.strokeStyle = "rgba(217, 43, 49, " + (0.3 + 0.5 * k).toFixed(2) + ")"; c.lineWidth = 0.9 + 1.9 * k;
     c.beginPath(); c.moveTo(a[0], a[1]); c.quadraticCurveTo((a[0] + bx) / 2, Math.min(a[1], by) - len * 0.22, bx, by); c.stroke();
+    if (reduce) { c.globalAlpha = 0.28; c.fillStyle = COLOR.trapped; c.beginPath(); c.arc(a[0], a[1], 6 + 6 * k, 0, 6.2832); c.fill(); c.globalAlpha = 1; } // a static glow when motion is off
     c.fillStyle = RAMPS.trapped[4]; c.beginPath(); c.arc(a[0], a[1], 2 + 3 * k, 0, 6.2832); c.fill();
   }
   // The relay: one mark and one range ring.
@@ -1268,9 +1273,27 @@ function frame(now) {
     c.globalAlpha = Math.min(0.35, arrived * 0.08); c.fillStyle = COLOR.beam;
     c.beginPath(); c.arc(relay[0], relay[1], 9, 0, 6.2832); c.fill();
   }
+  if (gridBeacon()) beaconGrid(c, now); // every trapped country beats like a beacon, also the quiet ones
   c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
-  if ((M.parts.length || M.rings.length) && !document.hidden) requestAnimationFrame(frame);
+  if ((M.parts.length || M.rings.length || gridBeacon()) && !document.hidden) requestAnimationFrame(frame);
   else { M.running = false; c.clearRect(0, 0, M.w, M.h); }
+}
+// Grid keeps a steady pulse on every trapped country (a breathing core and a ring every cycle, countries out of sync).
+const gridBeacon = () => !reduce && !earthOn() && S.view === "watch" && !$("app").hidden && landsAt().length > 0;
+const beaconPhase = (code) => ((code.charCodeAt(0) * 7 + (code.charCodeAt(1) || 0) * 13) % 100) / 100;
+function beaconGrid(c, now) {
+  const lands = landsAt(), most = Math.max(1, ...lands.map((l) => l.n)), ph = (now % 1800) / 1800;
+  const breathe = 0.5 - 0.5 * Math.cos(ph * 6.2832);
+  for (const l of lands) {
+    const a = centre(l.country);
+    if (!a) continue;
+    const k = Math.sqrt(l.n / most), r = 3 + 3.5 * k;
+    c.fillStyle = COLOR.trapped; c.globalAlpha = 0.3 + 0.45 * breathe;
+    c.beginPath(); c.arc(a[0], a[1], r * (1 + 0.35 * breathe), 0, 6.2832); c.fill();
+    const rp = (ph + beaconPhase(l.country)) % 1;
+    c.globalAlpha = 0.55 * (1 - rp); c.strokeStyle = COLOR.trapped; c.lineWidth = 1.3;
+    c.beginPath(); c.arc(a[0], a[1], r + rp * (16 + 10 * k), 0, 6.2832); c.stroke();
+  }
 }
 
 $("fx").addEventListener("pointermove", (e) => {
@@ -1368,10 +1391,27 @@ function setMapMode(mode) {
   for (const id of ["follow", "ekey", "hudPos", "attrib"]) $(id).hidden = !earth;
   $("gkey").hidden = earth;
   $("follow").setAttribute("aria-pressed", String(E.follow));
-  if (!earth) { $("lock").hidden = true; $("placecard").hidden = true; M.parts = []; M.rings = []; layoutMap(); return; }
+  if (!earth) { $("lock").hidden = true; $("placecard").hidden = true; M.parts = []; M.rings = []; layoutMap(); kick(); return; }
   $("zIn").disabled = false; $("zOut").disabled = false; $("zoomPct").textContent = "Globe";
-  if (E.map) { E.map.resize(); paintEarth(true); renderLock(); hudPos(); } else loadEarth();
+  if (E.map) { E.map.resize(); paintEarth(true); renderLock(); hudPos(); startEarthBeacon(); } else loadEarth();
 }
+
+// Earth keeps the same steady pulse: the places' halo and ring breathe, so every trapped client stays visible, also
+// the quiet ones. One rAF while Earth is on screen; it stops itself when Earth is hidden or motion is off.
+let beaconReq = 0;
+function earthBeacon(now) {
+  beaconReq = 0;
+  if (reduce || document.hidden || !earthOn() || !E.ready || S.view !== "watch" || $("app").hidden) return;
+  const breathe = 0.5 - 0.5 * Math.cos((now % 1800) / 1800 * 6.2832), m = E.map;
+  try {
+    m.setPaintProperty("places-halo", "circle-opacity", 0.16 + 0.34 * breathe);
+    m.setPaintProperty("places", "circle-stroke-width", 1 + 2.4 * breathe);
+    m.setPaintProperty("lands", "circle-opacity", 0.1 + 0.2 * breathe);
+    m.setPaintProperty("lands", "circle-stroke-opacity", 0.45 + 0.55 * breathe);
+  } catch { return; } // a style still loading: the next entry starts it again
+  beaconReq = requestAnimationFrame(earthBeacon);
+}
+function startEarthBeacon() { if (!beaconReq && !reduce && earthOn()) beaconReq = requestAnimationFrame(earthBeacon); }
 
 function loadEarth() {
   if (E.loading) return;
@@ -1400,7 +1440,7 @@ function makeEarth() {
   });
   map.on("load", () => {
     E.ready = true;
-    paintEarth(true); hudPos();
+    paintEarth(true); hudPos(); startEarthBeacon();
     if (E.pending) { lockOn(E.pending); E.pending = null; }
   });
   map.on("move", () => { hudPos(); if (M.parts.length || M.rings.length) kick(); });
@@ -1957,6 +1997,7 @@ function renderTtc() {
   seedFeed(d.ledger);
   setGraph(d.graph);
   baseSoon(true);
+  if (S.view === "watch") { kick(); startEarthBeacon(); } // keep the trapped markers pulsing as the lists change
   if (S.picked && $("drawer").classList.contains("on")) openClient(S.picked, true);
   renderLive();
 }
@@ -2628,6 +2669,7 @@ setInterval(() => {
   if (tickN % 300 === 0) loadHistory(); // moves the seam on, so the tab's own record never has to reach far back
 }, 1000);
 renderFeed(); renderAlerts(); renderLive();
+if (localHost) $("demoLink").hidden = false; // the demo link only where the demo can run
 if (demo) { S.key = "demo"; login(); } else $("login").hidden = false;
 if (!demo) $("key").focus();
 </script>
