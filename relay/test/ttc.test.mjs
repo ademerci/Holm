@@ -138,7 +138,7 @@ const isTrapped = (d, tag) => d.trapped.some((c) => c.tag === tag);
 
 let state; // the relay's storage: kept across a restart (the last test)
 async function startDev() {
-  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0 --var TTC_TARPIT_MS:0`,
+  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0 --var TTC_TARPIT_MS:0 --var TTC_MAP_EVERY:0`,
               { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("wrangler dev didn't start")), 60_000);
@@ -322,6 +322,9 @@ test("a trapped client's place is kept for Earth, a watched one gets none, and l
   for (const key of ["city", "lat", "lon", "fp", "region", "tz", "colo", "http", "tls", "rtt", "net"]) assert.ok(key in c, key);
   assert.ok(Array.isArray(d.places) && Array.isArray(d.tools) && typeof d.kinds.hosting === "number" && typeof d.kinds.isp === "number");
   if (c.lat != null) assert.ok(d.places.some((p) => Math.abs(p.lat - c.lat) <= 0.051 && Math.abs(p.lon - c.lon) <= 0.051), "its place is on the map");
+  // Every trapped client is on the map by its country, with or without a place.
+  const land = d.lands.find((l) => l.country === c.country);
+  assert.ok(land && land.n >= 1 && land.placed <= land.n && Number.isFinite(d.mapAt), JSON.stringify(land));
 
   const old = net(); // an old Holm reading its own inbox without a token: watched, never placed
   await fetch(`${BASE}/${inbox()}/json?poll=1&since=all`, { headers: { "user-agent": "Holm-Friends/1", "cf-connecting-ip": old } });

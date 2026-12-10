@@ -712,15 +712,9 @@ export class Sentinel extends DurableObject {
       return m;
     }, {})).sort((a, b) => b.n - a.n).slice(0, 12);
 
-    // Earth and the origin cards: the trapped among the 2,000 clients seen last, by place (0.1°, about 10 km), by tool
-    // (TLS fingerprint) and by kind of network. Made from the rows already read: no extra rows read per refresh.
-    const held = all.filter((c) => c.trapped_at != null);
-    const places = Object.values(held.reduce((m, c) => {
-      if (c.lat == null || c.lon == null) return m;
-      const lat = Math.round(c.lat * 10) / 10, lon = Math.round(c.lon * 10) / 10, p = (m[`${lat},${lon}`] ??= { lat, lon, n: 0, first: c.trapped_at, last: c.last, city: c.city, country: c.country });
-      p.n++; p.first = Math.min(p.first, c.trapped_at); p.last = Math.max(p.last, c.last);
-      return m;
-    }, {})).sort((a, b) => b.n - a.n).slice(0, 400);
+    // The origin cards: the trapped among the 2,000 clients seen last, by tool (TLS fingerprint) and by kind of network,
+    // made from the rows already read. The maps get every trapped client, also the ones gone quiet (trappedMap).
+    const held = all.filter((c) => c.trapped_at != null), map = this.trappedMap(t);
     const tools = Object.values(held.reduce((m, c) => {
       if (!c.fp) return m;
       const k = (m[c.fp] ??= { fp: c.fp, apps: {}, nets: new Set(), lands: new Set(), n: 0 });
@@ -744,12 +738,31 @@ export class Sentinel extends DurableObject {
       },
       signals: this.sql.exec("SELECT signal, COUNT(*) AS n FROM ledger WHERE time > ? GROUP BY signal ORDER BY n DESC", since).toArray()
         .map((r) => ({ signal: r.signal, label: signalLabel(r.signal), n: r.n })),
-      trapped, watch, countries: tally("country"), networks, reasons: tally("reason"), places, tools, kinds,
+      trapped, watch, countries: tally("country"), networks, reasons: tally("reason"), tools, kinds,
+      places: map.places, lands: map.lands, mapAt: map.at,
       graph: { nodes, links },
       ledger: this.ledger(null, 60).rows,
       chain: { head: this.head, anchor: this.meta("anchor") ?? GENESIS },
       labels: Object.fromEntries(Object.entries(SIGNALS).map(([k, v]) => [k, v.label])),
     };
+  }
+
+  /**
+   * Every trapped client for the maps: by country (with how many of them have a place), and by place (0.1°, about
+   * 10 km) where the relay knows it. Read from all trapped rows at most every 5 minutes (TTC_MAP_EVERY, seconds; only
+   * the tests set it) and shared by every console, so a console left open doesn't use up the Free plan's rows read.
+   */
+  trappedMap(t) {
+    const every = Number(this.env.TTC_MAP_EVERY ?? 300);
+    if (this.map && t - this.map.at < every) return this.map;
+    const lands = this.sql.exec(`SELECT country, COUNT(*) AS n, COUNT(lat) AS placed, MIN(trapped_at) AS first, MAX(last) AS last
+                                 FROM clients WHERE trapped_at IS NOT NULL GROUP BY country ORDER BY n DESC LIMIT 250`).toArray();
+    const places = this.sql.exec(`SELECT ROUND(lat, 1) AS la, ROUND(lon, 1) AS lo, COUNT(*) AS n, MIN(trapped_at) AS first, MAX(last) AS last,
+                                  MAX(city) AS city, MAX(country) AS country FROM clients WHERE trapped_at IS NOT NULL AND lat IS NOT NULL
+                                  GROUP BY la, lo ORDER BY n DESC LIMIT 600`).toArray()
+      .map((p) => ({ lat: p.la, lon: p.lo, n: p.n, first: p.first, last: p.last, city: p.city, country: p.country }));
+    this.map = { at: t, lands, places };
+    return this.map;
   }
 
   /** Newest first: the newest rows, those before a row (the ledger view pages back), or the 60 up to a moment (Watch's replay). */

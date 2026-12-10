@@ -90,12 +90,16 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   served by the relay at `/admin/allo.woff2`, so no font host sees the console.
 
   **Earth** shows where trapped clients come from: a globe with NASA's night lights that turns into streets and, close
-  in, 3D buildings. Each place with trapped clients glows red (bigger where there are more) and draws its way to the
-  relay; live lights run the great circles. A click on a place lists who was trapped there; *Follow* (the crosshair)
+  in, 3D buildings. Every trapped client is on it, also the ones gone quiet: each place with trapped clients glows red
+  (bigger where there are more), a client whose place isn't known (trapped before places were kept, or not seen
+  since) stands as a ring in the middle of its country, and each draws its way to the relay; live lights run the
+  great circles. *Grid* shows the same: every country with trapped clients in red, with a line to the relay. A click
+  on a place or ring lists who was trapped there; *Follow* (the crosshair)
   flies to every new trap, at most every 15 s, and rings 25 km around it, because a place is Cloudflare's estimate
   from the address: about the city, never the street. A trapped client's panel has *Show on Earth*. Places come only
-  for trapped clients (never for watched ones, which can be a real Holm with a few points), from the 2,000 clients
-  seen last, 0.1° apart. Earth is picked by hand and remembered in the browser: only then the page loads MapLibre GL
+  for trapped clients (never for watched ones, which can be a real Holm with a few points), 0.1° apart; the counts
+  by country and place are read from all trapped clients at most every 5 minutes, and a new trap shows at once from
+  the live line. The console's clocks show the PC's own time. Earth is picked by hand and remembered in the browser: only then the page loads MapLibre GL
   5.24.1 (BSD-3-Clause) from jsDelivr, pinned by its SHA-256 and the page's nonce, vector tiles and fonts from
   OpenFreeMap (OpenStreetMap data, free, no key) and the night lights from NASA GIBS. Those three hosts see the
   admin's address and the part of the map on show; with *Grid*, nothing leaves the relay. If the map can't load
