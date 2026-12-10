@@ -422,7 +422,7 @@ export class Sentinel extends DurableObject {
       case "/release": return json(await this.serial(() => this.release(body.tag, "release")));
       case "/trap": return json(await this.serial(() => this.trapByHand(body.tag)));
       case "/data": return json(this.data());
-      case "/ledger": return json(this.ledger(Number(url.searchParams.get("before")) || null, 200));
+      case "/ledger": return json(this.ledger(Number(url.searchParams.get("before")) || null, 200, Number(url.searchParams.get("until")) || null));
       case "/verify": return json(await this.verify());
       default: return json({ error: "no such route" }, 404);
     }
@@ -660,7 +660,14 @@ export class Sentinel extends DurableObject {
     };
   }
 
-  ledger(before, limit) {
+  /** Newest first: the newest rows, those before a row (the ledger view pages back), or the 60 up to a moment (Watch's replay). */
+  ledger(before, limit, until) {
+    if (until) {
+      // That day's last row comes from the day index; from there back, only the day's later rows are passed over.
+      const top = this.sql.exec("SELECT seq FROM ledger WHERE day <= ? ORDER BY day DESC, seq DESC LIMIT 1", Math.floor(until / DAY)).toArray()[0];
+      if (!top) return { rows: [] };
+      return { rows: this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger WHERE seq <= ? AND time <= ? ORDER BY seq DESC LIMIT 60", top.seq, until).toArray() };
+    }
     const rows = before
       ? this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, limit).toArray()
       : this.sql.exec("SELECT seq, time, tag, signal, points, score, verdict, detail, prev, hash FROM ledger ORDER BY seq DESC LIMIT ?", limit).toArray();

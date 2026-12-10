@@ -164,7 +164,7 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .zoom .zbtn:disabled { opacity: .4; }
 
 /* Replay */
-.replay { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto; align-items: center; gap: 18px; margin-bottom: 14px; padding: 12px 16px; }
+.replay { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 18px; margin-bottom: 14px; padding: 12px 16px; }
 .rp-btns { display: flex; gap: 4px; }
 .rp-btns .ibtn svg { fill: currentColor; stroke: none; width: 14px; height: 14px; }
 #rpPlay { background: var(--text); color: var(--sea); border-color: var(--text); }
@@ -179,6 +179,9 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .rp-go { height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--hair2); background: none; color: var(--text2); font-weight: 500; white-space: nowrap; transition: color .15s ease, border-color .15s ease, opacity .2s ease; }
 .rp-go:disabled { opacity: .35; cursor: default; }
 @media (hover: hover) and (pointer: fine) { .rp-go:hover:not(:disabled) { color: var(--text); border-color: var(--muted); } }
+
+.part { margin: 28px 0 14px; font-size: 13px; font-weight: 500; color: var(--text); }
+.part small { margin-left: 8px; color: var(--muted); font-size: 12px; font-weight: 400; }
 
 /* Countries × time */
 .mx { display: grid; gap: 2px; }
@@ -276,6 +279,7 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .seg { display: flex; padding: 3px; border-radius: 8px; border: 1px solid var(--hair2); }
 .seg button { padding: 3px 11px; border: 0; border-radius: 5px; background: none; color: var(--text2); font-size: 12.5px; transition: background-color .2s ease, color .2s ease; }
 .seg button[aria-pressed="true"] { background: var(--text); color: var(--sea); }
+.rp-range button { white-space: nowrap; }
 table { width: 100%; border-collapse: collapse; font-size: 13px; }
 th { position: sticky; top: 0; padding: 7px 10px; background: var(--panel); color: var(--muted); font-weight: 400; font-size: 12px; text-align: left; border-bottom: 1px solid var(--hair2); white-space: nowrap; }
 td { padding: 8px 10px; border-bottom: 1px solid var(--hair); vertical-align: middle; }
@@ -410,6 +414,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .stage .foot { top: 392px; bottom: auto; left: 0; }
   .replay { grid-template-columns: auto minmax(0, 1fr) auto; }
   .rp-track { grid-column: 1 / -1; grid-row: 2; }
+  .rp-range { grid-column: 1 / 3; grid-row: 3; justify-self: start; }
+  .rp-speed { grid-row: 3; }
   .s3, .s4 { grid-column: span 6; }
   .s5, .s7, .s8, .s9 { grid-column: span 12; }
   .feed { height: 440px; }
@@ -435,6 +441,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .feed { height: 380px; }
   .live { padding: 0 10px; }
   .rp-speed { display: none; }
+  .rp-range { grid-column: 1 / -1; }
   .rp-time { min-width: 0; }
 }
 </style>
@@ -466,7 +473,6 @@ dd { margin: 0; overflow-wrap: anywhere; }
       <span class="ind" id="ind" aria-hidden="true"></span>
       <button role="tab" data-view="watch" aria-selected="true">Watch</button>
       <button role="tab" data-view="packets" aria-selected="false">Packets</button>
-      <button role="tab" data-view="relay" aria-selected="false">Relay</button>
       <button role="tab" data-view="clients" aria-selected="false">Clients<span class="n" id="navTrapped" hidden></span></button>
       <button role="tab" data-view="graph" aria-selected="false">Graph</button>
       <button role="tab" data-view="ledger" aria-selected="false">Ledger</button>
@@ -520,9 +526,12 @@ dd { margin: 0; overflow-wrap: anywhere; }
         <button class="ibtn" id="rpFwd" title="Forward 1 minute" aria-label="Forward 1 minute"><svg viewBox="0 0 24 24"><path d="M13 6v12l8-6zM3 6v12l8-6z"/></svg></button>
       </div>
       <div class="rp-time live" id="rpTimeBox"><b id="rpTime">–</b><span id="rpState">Live</span></div>
-      <div class="rp-track" id="rpTrack" role="slider" tabindex="0" aria-label="Replay position" aria-valuemin="-60" aria-valuemax="0" aria-valuenow="0">
+      <div class="rp-track" id="rpTrack" role="slider" tabindex="0" aria-label="Replay position" aria-valuemin="-360" aria-valuemax="0" aria-valuenow="0">
         <canvas id="rpCanvas" aria-hidden="true"></canvas>
-        <div class="ax"><span>60 min ago</span><span id="rpNote"></span><span>now</span></div>
+        <div class="ax"><span id="rpFrom"></span><span id="rpNote"></span><span>now</span></div>
+      </div>
+      <div class="seg rp-range" id="rpRange" role="group" aria-label="Time range">
+        <button data-r="3600" aria-pressed="true">1 h</button><button data-r="86400" aria-pressed="false">24 h</button><button data-r="604800" aria-pressed="false">7 d</button><button data-r="2592000" aria-pressed="false">30 d</button><button data-r="7776000" aria-pressed="false">90 d</button>
       </div>
       <div class="seg rp-speed" id="rpSpeed" role="group" aria-label="Replay speed">
         <button data-s="1" aria-pressed="true">1×</button><button data-s="4" aria-pressed="false">4×</button><button data-s="16" aria-pressed="false">16×</button>
@@ -532,11 +541,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
 
     <div class="grid">
       <div class="card s8">
-        <h2>Countries × time <small>last 60 minutes, one cell per minute. Click a cell to go there</small></h2>
+        <h2>Countries × time <small id="mxNote"></small></h2>
         <div class="mx" id="matrix"></div>
       </div>
       <div class="card feed s4">
-        <h2><span id="feedTitle">Live events</span> <small id="feedCount">0 this session</small></h2>
+        <h2><span id="feedTitle">Live events</span> <small id="feedCount"></small></h2>
         <div class="chips" role="group" aria-label="Filter events">
           <button class="chip" data-f="all" aria-pressed="true">All</button>
           <button class="chip" data-f="trap" aria-pressed="false">Traps</button>
@@ -551,10 +560,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
       <div class="card s4"><h2>Signals <small>last 24 h</small></h2><div class="bars" id="signals"></div></div>
       <div class="card s4"><h2>Networks behind traps <small>trapped clients</small></h2><div class="bars" id="networks"></div></div>
     </div>
-  </section>
 
-  <!-- Relay -->
-  <section class="view" id="v-relay" data-view="relay" hidden>
+    <!-- The relay's own counts: they were a view of their own before Watch could look back -->
+    <h2 class="part">Relay <small>connections, notes and the Free plan</small></h2>
     <div class="card" id="relayNotice" hidden style="margin-bottom:18px"><div class="notice"><i class="mk mk-flag"></i><span id="relayNoticeText"></span></div></div>
     <div id="relayBody">
       <div class="grid">
@@ -665,7 +673,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     </div>
   </section>
 
-  <div class="footer"><span>Clients are keyed hashes, never addresses. Live counts are not stored. Trapped clients get answers that look real and are never told</span><span><a href="#" id="logout2">Log out</a></span></div>
+  <div class="footer"><span>Clients are keyed hashes, never addresses. Counts by country are kept 3 months, without inbox or client. Trapped clients get answers that look real and are never told</span><span><a href="#" id="logout2">Log out</a></span></div>
 </div>
 
 <div class="statusbar" id="statusbar" hidden><span id="sbLive">offline</span><span id="sbRate"></span><span id="sbTtc"></span><span id="sbChain"></span><span class="sep"></span><span id="sbClock"></span></div>
@@ -709,11 +717,17 @@ try { localStorage.removeItem("holm-admin-key"); } catch {} // the key lives onl
 const prefs = (() => { try { return JSON.parse(localStorage.getItem("holm-watch") || "{}"); } catch { return {}; } })();
 const savePrefs = () => { try { localStorage.setItem("holm-watch", JSON.stringify(prefs)); } catch {} };
 
-const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], feed: [], alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
-const BUCKET = 10, BUCKETS = 30, HIST = 360; // 10 s buckets; the numbers look at 5 minutes, the tab remembers 60
+const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], liveSince: null, feed: [], past: null, alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
+const BUCKET = 10, BUCKETS = 30, HIST = 360; // this tab's own record of the live line: 10 s buckets, 60 minutes
+// Watch's range: the last hour up to the 90 days the relay keeps, always in 360 steps; the numbers look at the last 30.
+// hist holds the relay's kept counts for the range (loadHistory), null while they load or can't be read.
+const Z = { span: 3600, step: BUCKET, hist: null, error: "", ver: 0, cache: null };
 const R = { at: null, playing: false, speed: 1 }; // replay: the moment on show, null while live
 const nowS = () => Date.now() / 1000;
 const viewT = () => R.at ?? nowS();
+const dur = (s) => (s < 60 ? Math.round(s) + " s" : s < 5400 ? Math.round(s / 60) + " min" : s < 129600 ? +(s / 3600).toFixed(1) + " h" : +(s / 86400).toFixed(1) + " d");
+const stamp = (t, seconds) => (Z.span > 86400 ? when(t) : seconds ? clock(t) : hm(t)); // a moment, as exact as the range shows it
+const winText = () => (R.at == null ? "last " + dur(Z.step * BUCKETS) : dur(Z.step * BUCKETS) + " before " + stamp(R.at, true));
 
 // ───────────── Talking to the relay ─────────────
 
@@ -731,7 +745,8 @@ async function loadTtc() {
     renderTtc();
     return true;
   } catch (e) {
-    if (e.status === 401 || e.status === 429) { logout(e.status === 401 ? "Wrong key" : e.message); return false; }
+    // Too many requests while the console is open is no reason to throw the admin out: the next round reads it again.
+    if (e.status === 401 || (e.status === 429 && $("app").hidden)) { logout(e.status === 401 ? "Wrong key" : e.message); return false; }
     toast("seen", "TTC data unavailable", e.message);
     return !!S.ttc;
   }
@@ -741,6 +756,40 @@ async function loadStats() {
   try { S.stats = await call("/admin/stats"); S.statsError = ""; }
   catch (e) { S.statsError = e.status === 503 ? "The relay counts need the Cloudflare API token (CF_API_TOKEN). TTC and the live view work without it." : e.message; }
   renderStats();
+}
+
+// Watch's past: the relay's kept counts for the range on show. They stand up to a seam; from there on this tab's own
+// record of the live line counts (shown). With 10 s steps the seam lies 90 s back while the tab has recorded that
+// long, because the newest counts reach the relay's store a little late.
+let histAsk = 0;
+async function loadHistory() {
+  const my = ++histAsk, span = Z.span;
+  let h = null, error = "";
+  try { h = await call("/admin/ttc/history?span=" + span); }
+  catch (e) { error = e.status === 503 ? "Live only: the kept counts need the Cloudflare API token (CF_API_TOKEN)" : "Live only: the kept counts can't be read right now"; }
+  if (my !== histAsk || !S.key) return;
+  const n = nowS(), seam = Math.floor(Math.max(Z.step === BUCKET ? n - 90 : n, Math.min(n, S.liveSince ?? n)) / BUCKET) * BUCKET;
+  Z.hist = h && {
+    at: n, seam,
+    buckets: h.buckets.filter((b) => b.t < seam).map((b) => {
+      const v = [0, 0, 0, 0];
+      for (const c of Object.values(b.countries)) c.forEach((k, i) => { v[i] += k; });
+      return { ...b, v, flags: 0, traps: v[2] };
+    }),
+  };
+  Z.error = error; Z.ver++;
+  renderLive(true); paintReplay();
+}
+
+function setRange(span) {
+  Z.span = span; Z.step = span / HIST; Z.hist = null; Z.error = ""; Z.ver++;
+  S.past = null;
+  for (const b of $("rpRange").children) b.setAttribute("aria-pressed", String(Number(b.dataset.r) === span));
+  $("rpFrom").textContent = dur(span) + " ago";
+  $("mxNote").textContent = "last " + dur(span) + ", one cell is " + dur(span / 60) + ". Click a cell to go there";
+  for (const [id, way] of [["rpBack", "Back "], ["rpFwd", "Forward "]]) { $(id).title = way + dur(Z.step * 6); $(id).setAttribute("aria-label", $(id).title); }
+  if (R.at != null) R.at = Math.max(R.at, nowS() - span);
+  if (S.key) { replayChanged(); loadHistory(); }
 }
 
 let loading = false;
@@ -757,6 +806,7 @@ async function login() {
   document.fonts?.ready.then(() => { moveIndicator(); baseSoon(true); });
   loadStats();
   connect();
+  loadHistory();
 }
 
 function logout(message) {
@@ -768,7 +818,7 @@ function logout(message) {
 
 // ───────────── Views ─────────────
 
-const VIEWS = ["watch", "packets", "relay", "clients", "graph", "ledger"];
+const VIEWS = ["watch", "packets", "clients", "graph", "ledger"];
 function go(view, first) {
   if (!VIEWS.includes(view)) view = "watch";
   const prev = S.view;
@@ -784,8 +834,7 @@ function go(view, first) {
   }
   if (location.hash.slice(1) !== view) history.replaceState(null, "", "#" + view);
   if (view === "graph") requestAnimationFrame(() => { sizeGraph(); fit(); paintGraph(); });
-  if (view === "watch") requestAnimationFrame(() => { layoutMap(); renderMatrix(); paintReplay(); });
-  if (view === "relay" && S.stats) requestAnimationFrame(drawChart);
+  if (view === "watch") requestAnimationFrame(() => { layoutMap(); renderMatrix(); paintReplay(); drawChart(); });
   if (view === "packets") renderPackets();
 }
 function moveIndicator() {
@@ -802,6 +851,7 @@ let ws = null, wsTry = 0, wsTimer = 0, pingTimer = 0;
 function setLive(state) {
   const el = $("live");
   el.classList.toggle("on", state === "live");
+  recording(state === "live" && !document.hidden);
   $("liveText").textContent = demo ? "Demo stream" : state === "live" ? "Live" : state === "connecting" ? "Connecting" : "Polling";
   $("seaFoot").textContent = state === "live" ? "Live: counts from every copy of the relay, every 5 s" : demo ? "Demo: a made-up stream" : "Live line closed: lists still update every 30 s";
 }
@@ -819,10 +869,16 @@ function connect() {
 }
 function retry() { clearTimeout(wsTimer); if (!S.key || demo) return; wsTimer = setTimeout(connect, Math.min(30000, 1000 * 2 ** wsTry++)); }
 function closeLive() { clearTimeout(wsTimer); clearInterval(pingTimer); if (ws) { ws.onclose = null; ws.close(); ws = null; } setLive("off"); }
+// Since when this tab has had every count of the live line: null while it gets none (no line, or a background tab).
+function recording(on) { S.liveSince = on ? S.liveSince ?? nowS() : null; }
 document.addEventListener("visibilitychange", () => {
   if (demo || !S.key) return;
-  if (document.hidden) { if (prefs.desk && ws?.readyState === 1) ws.send("pulses:off"); else closeLive(); }
-  else { if (ws?.readyState === 1) ws.send("pulses:on"); else connect(); loadTtc(); }
+  if (document.hidden) { recording(false); if (prefs.desk && ws?.readyState === 1) ws.send("pulses:off"); else closeLive(); }
+  else {
+    if (ws?.readyState === 1) { ws.send("pulses:on"); recording(true); } else connect();
+    loadTtc();
+    if (nowS() - (Z.hist?.at ?? 0) > 60) loadHistory(); // what the tab missed in the background
+  }
 });
 
 let refreshSoon = 0;
@@ -831,14 +887,14 @@ function onLive(m) {
   else if (m.type === "events") { for (const ev of m.items ?? []) event(ev); refresh(1500); }
   else if (m.type === "alert") alarm("trapped", m.title, m.text);
   else if (m.type === "release") {
-    addFeed({ t: m.t, tag: m.tag, verdict: "release", label: m.why === "trust" ? "Trusted: admin signed in" : "Let out by the admin", country: "", where: "" });
+    addFeed({ t: m.t, tag: m.tag, signal: m.why, verdict: "release", label: m.why === "trust" ? "Trusted: admin signed in" : "Let out by the admin", country: "", where: "" });
     refresh(800);
   }
 }
 // The lists follow the live line, at most every few seconds however much happens.
 function refresh(ms) { if (refreshSoon) return; refreshSoon = setTimeout(() => { refreshSoon = 0; loadTtc(); }, ms); }
 
-// ───────────── Rolling 5 minutes ─────────────
+// ───────────── Buckets: this tab's record, and what Watch shows ─────────────
 
 function bucket() {
   const t = Math.floor(Date.now() / 1000 / BUCKET) * BUCKET;
@@ -848,13 +904,41 @@ function bucket() {
     S.buckets.push(b);
     while (S.buckets.length > HIST) S.buckets.shift();
   }
+  Z.ver++; // whoever asks for a bucket is about to count into it
   return b;
 }
-const recent = () => { const T = viewT(), since = Math.floor(T) - BUCKET * BUCKETS; return S.buckets.filter((b) => b.t > since && b.t <= T); };
-function series(pick) {
-  const now = Math.floor(viewT() / BUCKET) * BUCKET, byT = new Map(S.buckets.map((b) => [b.t, b]));
-  return Array.from({ length: BUCKETS }, (_, i) => { const b = byT.get(now - (BUCKETS - 1 - i) * BUCKET); return b ? pick(b) : 0; });
+
+// What Watch shows, in steps of the range: the relay's kept counts up to their seam, this tab's own record after it.
+function shown() {
+  const tick = Math.floor(nowS() / BUCKET);
+  if (Z.cache?.ver === Z.ver && Z.cache.tick === tick) return Z.cache.list;
+  const step = Z.step, seam = Z.hist?.seam ?? 0, from = nowS() - Z.span - step, by = new Map();
+  for (const b of Z.hist?.buckets ?? []) if (b.t > from) by.set(b.t, b);
+  for (const l of S.buckets) {
+    if (l.t < seam || l.t <= from) continue;
+    const t = Math.floor(l.t / step) * step;
+    let b = by.get(t);
+    if (!b?.own) { // a copy, so the kept counts stay as they were fetched
+      b = { t, v: [...(b?.v ?? [0, 0, 0, 0])], holm: b?.holm ?? 0, flags: 0, traps: b?.traps ?? 0, own: true,
+        countries: Object.fromEntries(Object.entries(b?.countries ?? {}).map(([code, c]) => [code, [...c]])) };
+      by.set(t, b);
+    }
+    for (const [code, c] of Object.entries(l.countries)) { const x = (b.countries[code] ??= [0, 0, 0, 0]); c.forEach((n, i) => { x[i] += n; b.v[i] += n; }); }
+    b.holm += l.holm; b.flags += l.flags; b.traps += l.traps;
+    for (const [code, level] of Object.entries(l.hot ?? {})) (b.hot ??= {})[code] = Math.max(b.hot[code] ?? 0, level);
+  }
+  const list = [...by.values()].sort((a, b) => a.t - b.t);
+  Z.cache = { ver: Z.ver, tick, list };
+  return list;
 }
+const recent = () => { const T = viewT(), since = Math.floor(T) - Z.step * BUCKETS; return shown().filter((b) => b.t > since && b.t <= T); };
+function series(pick) {
+  const now = Math.floor(viewT() / Z.step) * Z.step, byT = new Map(shown().map((b) => [b.t, b]));
+  return Array.from({ length: BUCKETS }, (_, i) => { const b = byT.get(now - (BUCKETS - 1 - i) * Z.step); return b ? pick(b) : 0; });
+}
+// Who is held and watched at the moment on show: replay leaves out the clients trapped or first seen after it.
+const heldAt = () => (S.ttc?.trapped ?? []).filter((c) => R.at == null || c.trappedAt <= R.at);
+const watchedAt = () => (S.ttc?.watch ?? []).filter((c) => R.at == null || c.first <= R.at);
 
 function pulse(m) {
   const b = bucket();
@@ -955,8 +1039,9 @@ function resetView() { M.z = 1; M.tx = 0; M.ty = 0; applyView(); }
 // Every country takes the colour of its status: trapped clients held there (red), a trap closing (orange),
 // watched clients or flagged requests (sand), clean traffic (steel, brighter with more of it), else unlit.
 function countryTones() {
-  const held = Object.fromEntries((S.ttc?.countries ?? []).map((x) => [x.name, x.n])), watched = {}, seen = {};
-  for (const c of S.ttc?.watch ?? []) watched[c.country] = (watched[c.country] ?? 0) + 1;
+  const held = {}, watched = {}, seen = {};
+  for (const c of heldAt()) held[c.country] = (held[c.country] ?? 0) + 1;
+  for (const c of watchedAt()) watched[c.country] = (watched[c.country] ?? 0) + 1;
   let top = 1;
   for (const b of recent()) {
     for (const [code, v] of Object.entries(b.countries)) { const t = (seen[code] ??= [0, 0, 0, 0]); v.forEach((n, i) => { t[i] += n; }); top = Math.max(top, t[0]); }
@@ -1080,8 +1165,8 @@ $("fx").addEventListener("pointermove", (e) => {
   const code = GEO.codes[ch.charCodeAt(0) - 48];
   const sum = [0, 0, 0, 0];
   for (const b of recent()) (b.countries[code] ?? [0, 0, 0, 0]).forEach((n, i) => { sum[i] += n; });
-  const trappedHere = (S.ttc?.countries ?? []).find((x) => x.name === code)?.n ?? 0;
-  const watchedHere = (S.ttc?.watch ?? []).filter((x) => x.country === code).length;
+  const trappedHere = heldAt().filter((x) => x.country === code).length;
+  const watchedHere = watchedAt().filter((x) => x.country === code).length;
   tip.innerHTML = "<b>" + esc(countryName(code)) + "</b>" + VI.map((v, i) => '<div class="row">' + mk(v) + " " + fmt(sum[i]) + " " + VNAME[v].toLowerCase() + "</div>").join("") +
     '<div class="row">' + fmt(trappedHere) + " trapped, " + fmt(watchedHere) + " watched clients</div>";
   tip.style.left = Math.min(r.width - 190, x + 14) + "px"; tip.style.top = Math.min(r.height - 150, y + 14) + "px";
@@ -1117,16 +1202,19 @@ $("zReset")?.addEventListener("click", resetView);
 
 // ───────────── Watch: numbers, feed ─────────────
 
+// The numbers on the map. Live, three of them are the present state; in replay they say what the moment on show knows.
 const KPI = [
-  { id: "req", label: "Requests", mark: "clean", hint: "last 5 min, live", value: () => sumV(0) + sumV(1) + sumV(2) + sumV(3), spark: (b) => b.v[0] + b.v[1] + b.v[2] + b.v[3], color: COLOR.clean },
-  { id: "holm", label: "From Holm apps", mark: "clean", hint: "share of clean requests", value: () => { const c = sumV(0); return c ? Math.round(recent().reduce((s, b) => s + b.holm, 0) / c * 100) : 0; }, unit: "%", spark: (b) => b.holm, color: COLOR.clean },
-  { id: "flag", label: "Flagged", mark: "flag", hint: "last 5 min", value: () => recent().reduce((s, b) => s + Math.max(b.v[1], b.flags), 0), spark: (b) => Math.max(b.v[1], b.flags), color: COLOR.flag },
-  { id: "traps", label: "Traps", mark: "trap", hint: "last 24 h", value: () => S.ttc?.totals.traps24h ?? 0, spark: (b) => b.traps, color: COLOR.trap },
-  { id: "trapped", label: "Trapped clients", mark: "trapped", hint: "held until let out", value: () => S.ttc?.totals.trapped ?? 0, spark: (b) => b.v[3], color: COLOR.trapped },
-  { id: "online", label: "Holms online", mark: "good", hint: "open connections", value: () => S.stats?.online ?? null, spark: null, color: COLOR.good },
+  { id: "req", label: "Requests", mark: "clean", hint: () => winText() + (R.at == null ? ", live" : oldWin() ? ", connections only" : ""), value: () => sumV(0) + sumV(1) + sumV(2) + sumV(3), spark: (b) => b.v[0] + b.v[1] + b.v[2] + b.v[3], color: COLOR.clean },
+  // Steps from before requests were counted hold connections only: who sent them is not known, so they stay out of the share.
+  { id: "holm", label: "From Holm apps", mark: "clean", hint: () => "share of clean requests", value: () => { const c = recent().reduce((s, b) => s + (b.old ? 0 : b.v[0]), 0); return c ? Math.round(recent().reduce((s, b) => s + b.holm, 0) / c * 100) : oldWin() ? null : 0; }, unit: "%", spark: (b) => b.holm, color: COLOR.clean },
+  { id: "flag", label: "Flagged", mark: "flag", hint: winText, value: () => recent().reduce((s, b) => s + Math.max(b.v[1], b.flags), 0), spark: (b) => Math.max(b.v[1], b.flags), color: COLOR.flag },
+  { id: "traps", label: "Traps", mark: "trap", hint: () => (R.at == null ? "last 24 h" : winText()), value: () => (R.at == null ? S.ttc?.totals.traps24h ?? 0 : recent().reduce((s, b) => s + Math.max(b.v[2], b.traps), 0)), spark: (b) => Math.max(b.v[2], b.traps), color: COLOR.trap },
+  { id: "trapped", label: "Trapped clients", mark: "trapped", hint: () => (R.at == null ? "held until let out" : "held then and still held"), value: () => (R.at == null ? S.ttc?.totals.trapped ?? 0 : heldAt().length), spark: (b) => b.v[3], color: COLOR.trapped },
+  { id: "online", label: "Holms online", mark: "good", hint: () => (R.at == null ? "open connections" : "known for now only"), value: () => (R.at == null ? S.stats?.online ?? null : null), spark: null, color: COLOR.good },
 ];
 const sumV = (i) => recent().reduce((s, b) => s + b.v[i], 0);
-$("kpis").innerHTML = KPI.map((k) => '<div class="kpi" title="' + esc(k.label + ": " + k.hint) + '"><div class="label">' + mk(k.mark) + k.label + '</div><div class="row"><div class="big" id="k-' + k.id + '">–</div><svg id="ks-' + k.id + '" viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"></svg></div><div class="hint">' + k.hint + "</div></div>").join("");
+const oldWin = () => recent().some((b) => b.old);
+$("kpis").innerHTML = KPI.map((k) => '<div class="kpi" id="kt-' + k.id + '"><div class="label">' + mk(k.mark) + k.label + '</div><div class="row"><div class="big" id="k-' + k.id + '">–</div><svg id="ks-' + k.id + '" viewBox="0 0 120 30" preserveAspectRatio="none" aria-hidden="true"></svg></div><div class="hint" id="kh-' + k.id + '"></div></div>').join("");
 
 function tween(el, to, unit = "") {
   if (to == null) { el.textContent = "–"; el.dataset.v = ""; return; }
@@ -1152,6 +1240,8 @@ function renderLive(force) {
   for (const k of KPI) {
     tween($("k-" + k.id), k.value(), k.unit);
     if (k.spark) $("ks-" + k.id).innerHTML = sparkline(series(k.spark), k.color);
+    $("kh-" + k.id).textContent = k.hint();
+    $("kt-" + k.id).title = k.label + ": " + k.hint();
   }
   // countries now
   const tot = {};
@@ -1160,14 +1250,17 @@ function renderLive(force) {
   const top = Math.max(1, ...rows.map((r) => r.n));
   $("nowCountries").innerHTML = rows.length ? rows.map((r) => '<div class="br"><div class="top"><span>' + esc(countryName(r.code)) + '</span><span class="v">' + fmt(r.n) + '</span></div><div class="track">' +
     r.v.map((n, i) => (n ? '<i style="width:' + (n / top * 100) + "%;background:" + COLOR[VI[i]] + '"></i>' : "")).join("") + "</div></div>").join("")
-    : '<div class="empty">Live counts start when the console is connected and requests come in</div>';
+    : '<div class="empty">No requests in this time</div>';
   threat();
   baseSoon(force);
   renderMatrix();
 }
 
+// The threat level is always about now, whatever range or moment Watch shows: the last 5 minutes, from the kept
+// counts too when the range has 10 s steps, else from this tab's own record.
 function threat() {
-  const r = recent(), flags = r.reduce((s, b) => s + Math.max(b.v[1], b.flags), 0), traps = r.reduce((s, b) => s + b.traps, 0), visits = r.reduce((s, b) => s + b.v[3], 0);
+  const since = nowS() - BUCKET * BUCKETS, r = (Z.step === BUCKET ? shown() : S.buckets).filter((b) => b.t > since);
+  const flags = r.reduce((s, b) => s + Math.max(b.v[1], b.flags), 0), traps = r.reduce((s, b) => s + Math.max(b.v[2], b.traps), 0), visits = r.reduce((s, b) => s + b.v[3], 0);
   const level = traps >= 3 || flags >= 40 ? 2 : traps >= 1 || flags >= 8 ? 1 : 0;
   $("threat").dataset.level = level;
   $("threatName").textContent = ["Calm", "Elevated", "High"][level];
@@ -1181,7 +1274,7 @@ function addFeed(ev) {
   ev.t = ev.t || Math.floor(Date.now() / 1000);
   S.feed.unshift(ev);
   if (S.feed.length > 600) S.feed.pop();
-  $("feedCount").textContent = fmt(S.feed.length) + " this session";
+  if (R.at == null || R.at >= feedFloor()) $("feedCount").textContent = "newest " + fmt(S.feed.length);
   if (!shows(ev) || R.at != null) return;
   const ol = $("feed");
   ol.querySelector(".empty")?.remove();
@@ -1200,10 +1293,53 @@ function feedHtml(ev) {
   return mk(ev.verdict) + '<span class="what"><b>' + esc(VNAME[ev.verdict] ?? ev.verdict) + "</b> " + esc(ev.label || ev.signal || "") + esc(where) + "</span><time>" + clock(ev.t) + "</time>" +
     '<span class="who">' + (ev.tag ? '<span class="hash">' + esc(ev.tag.slice(0, 8)) + "</span> " : "") + esc(who) + (ev.score != null && ev.verdict !== "release" ? " · " + ev.score + " points" : "") + "</span>";
 }
+// A ledger row as a feed event. Its detail reads "GET inbox 1a2b3c4d5e6f 401 CH AS3303 cli"; a let-out has only words.
+function fromLedger(r) {
+  const m = /^(?:([A-Z]{3,8}) )?(.*?) ?(\d{3})? ([A-Z][A-Z0-9]) AS(\d+) ?(\S*)$/.exec(r.detail) ?? [];
+  return { t: r.time, tag: r.tag, signal: r.signal, verdict: r.verdict, points: r.points, score: r.score, where: m[2] ?? "", country: m[4] ?? "", asn: Number(m[5]) || 0, uaClass: m[6] ?? "",
+    label: r.verdict === "release" ? (r.signal === "trust" ? "Trusted: admin signed in" : "Let out by the admin") : label(r.signal) };
+}
+// The ledger's newest rows join the feed, so it shows what was flagged before this tab was open. An event that came
+// over the live line is the same row again: per moment, client, signal and verdict only the missing ones are added.
+const feedKey = (ev) => ev.t + "|" + ev.tag + "|" + ev.signal + "|" + ev.verdict;
+function seedFeed(rows) {
+  const have = new Map();
+  for (const ev of S.feed) have.set(feedKey(ev), (have.get(feedKey(ev)) ?? 0) + 1);
+  let added = false;
+  for (const ev of rows.map(fromLedger)) {
+    const n = have.get(feedKey(ev)) ?? 0;
+    if (n) have.set(feedKey(ev), n - 1); else { S.feed.push(ev); added = true; }
+  }
+  if (!added) return;
+  S.feed.sort((a, b) => b.t - a.t);
+  S.feed.length = Math.min(S.feed.length, 600);
+  renderFeed();
+}
+// How far back the feed's own list reaches without a gap: all the way when the ledger has no more rows than it holds.
+const feedFloor = () => (S.ttc && S.ttc.ledger.length < 60 ? 0 : S.feed.at(-1)?.t ?? Infinity);
+
 function renderFeed() {
-  const T = R.at, items = S.feed.filter((ev) => shows(ev) && (T == null || ev.t <= T)).slice(0, 60);
+  const T = R.at, far = T != null && T < feedFloor();
+  const items = (far ? S.past?.items ?? [] : S.feed).filter((ev) => shows(ev) && (T == null || ev.t <= T)).slice(0, 60);
+  $("feedCount").textContent = far ? "from the ledger" : "newest " + fmt(S.feed.length);
   $("feed").innerHTML = items.length ? items.map((ev) => '<li class="ev' + (ev.verdict === "trap" ? " trap" : "") + '" data-tag="' + esc(ev.tag || "") + '">' + feedHtml(ev) + "</li>").join("")
-    : '<li class="empty">' + (T == null ? "Waiting for traffic. New flags and traps show here the moment they happen" : "Nothing was flagged up to this moment") + "</li>";
+    : '<li class="empty">' + (T == null ? "Waiting for traffic. New flags and traps show here the moment they happen" : far && !S.past ? "Reading the ledger up to this moment" : "Nothing was flagged up to this moment") + "</li>";
+  if (far) pastSoon();
+}
+// Replay further back than the feed's own list: the ledger's rows up to the moment on show. One read once the
+// playhead rests, and at most every 10 s while it moves, so scrubbing never runs into the admin routes' rate limit.
+let pastTimer = 0, pastAt = 0;
+function pastSoon() {
+  if (pastTimer || S.past?.t === R.at) return;
+  pastTimer = setTimeout(async () => {
+    pastTimer = 0;
+    const T = R.at;
+    if (T == null || T >= feedFloor()) return;
+    pastAt = Date.now();
+    try { S.past = { t: T, items: (await call("/admin/ttc/ledger?until=" + Math.floor(T))).rows.map(fromLedger) }; }
+    catch { return; } // the next move of the playhead asks again
+    renderFeed();
+  }, Math.max(600, 10000 - (Date.now() - pastAt)));
 }
 document.querySelector(".chips").addEventListener("click", (e) => {
   const b = e.target.closest(".chip");
@@ -1217,8 +1353,8 @@ $("feed").addEventListener("click", (e) => { const li = e.target.closest(".ev");
 // ───────────── Watch: held clients, countries × time, replay ─────────────
 
 function renderHeld() {
-  const list = S.ttc?.trapped ?? [];
-  $("heldCount").textContent = list.length ? fmt(list.length) + " trapped" : "";
+  const list = heldAt();
+  $("heldCount").textContent = list.length ? fmt(list.length) + (R.at == null ? " trapped" : " held then") : "";
   $("heldList").innerHTML = list.length
     ? list.slice(0, 4).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + '<span class="hash">' + esc(c.tag.slice(0, 10)) + "</span><small>" + esc(countryName(c.country)) + " · " + esc(reason(c.reason)) + '</small><button class="mini">Open</button></li>').join("") +
       (list.length > 4 ? '<li class="all" data-all="1"><span></span><small>' + fmt(list.length - 4) + ' more in Clients</small><button class="mini">All</button></li>' : "")
@@ -1241,13 +1377,13 @@ function tone(v, top) {
 function renderMatrix() {
   const el = $("matrix");
   if (S.view !== "watch" || $("app").hidden) return;
-  const end = Math.floor(nowS() / 60) * 60 + 60, start = end - 3600, T = viewT();
+  const cell = Z.span / 60, end = Math.floor(nowS() / cell) * cell + cell, start = end - Z.span, T = viewT(); // 60 cells of 6 steps
   const rows = new Map();
   let top = 1;
   const row = (code) => { let r = rows.get(code); if (!r) rows.set(code, (r = { code, n: 0, heat: 0, cells: Array.from({ length: 60 }, () => [0, 0, 0, 0]) })); return r; };
-  for (const b of S.buckets) {
+  for (const b of shown()) {
     if (b.t < start) continue;
-    const m = Math.min(59, Math.floor((b.t - start) / 60));
+    const m = Math.min(59, Math.floor((b.t - start) / cell));
     for (const [code, v] of Object.entries(b.countries)) {
       const r = row(code), c = r.cells[m];
       v.forEach((k, i) => { c[i] += k; });
@@ -1260,47 +1396,47 @@ function renderMatrix() {
     }
   }
   const list = [...rows.values()].sort((a, b) => b.heat * 5 + b.n - (a.heat * 5 + a.n)).slice(0, 12);
-  if (!list.length) { el.innerHTML = '<div class="empty">The matrix fills while the console is connected and requests come in. The relay stores no live counts, so it starts empty</div>'; return; }
+  if (!list.length) { el.innerHTML = '<div class="empty">' + esc(Z.error || "No requests in this time") + "</div>"; return; }
   el.innerHTML = list.map((r) => '<div class="r"><span title="' + esc(countryName(r.code)) + '">' + esc(countryName(r.code)) + "</span>" + r.cells.map((c, m) => {
-    const t = start + m * 60, bg = tone(c, top), sum = c[0] + c[1] + c[2] + c[3];
-    return '<i data-t="' + t + '" class="' + (t > T ? "later" : T < t + 60 ? "at" : "") + '"' + (bg ? ' style="background:' + bg + '"' : "") + ' title="' + esc(countryName(r.code) + " " + hm(t) + ": " + (sum ? fmt(c[0]) + " clean, " + fmt(c[1]) + " flagged, " + fmt(c[2]) + " traps, " + fmt(c[3]) + " trapped visits" : "nothing")) + '"></i>';
+    const t = start + m * cell, bg = tone(c, top), sum = c[0] + c[1] + c[2] + c[3];
+    return '<i data-t="' + t + '" class="' + (t > T ? "later" : T < t + cell ? "at" : "") + '"' + (bg ? ' style="background:' + bg + '"' : "") + ' title="' + esc(countryName(r.code) + " " + stamp(t) + ": " + (sum ? fmt(c[0]) + " clean, " + fmt(c[1]) + " flagged, " + fmt(c[2]) + " traps, " + fmt(c[3]) + " trapped visits" : "nothing")) + '"></i>';
   }).join("") + "</div>").join("") +
-    '<div class="axr"><span></span><div><span>' + hm(start) + "</span><span>" + hm(start + 1200) + "</span><span>" + hm(start + 2400) + "</span><span>now</span></div></div>";
+    '<div class="axr"><span></span><div><span>' + stamp(start) + "</span><span>" + stamp(start + Z.span / 3) + "</span><span>" + stamp(start + Z.span * 2 / 3) + "</span><span>now</span></div></div>";
 }
-$("matrix").addEventListener("click", (e) => { const i = e.target.closest("i[data-t]"); if (i) seek(Number(i.dataset.t) + 59, false); });
+$("matrix").addEventListener("click", (e) => { const i = e.target.closest("i[data-t]"); if (i) seek(Number(i.dataset.t) + Z.span / 60 - 1, false); });
 
-// Replay runs on what this tab recorded while the console was open (up to 60 minutes): the relay stores no live
-// counts. R.at is the moment on show, null while live. Lists of trapped and watched clients stay at the present.
+// Replay runs over the whole range: on the relay's kept counts, and on this tab's own record for what is newer.
+// R.at is the moment on show, null while live. Held and watched clients are those the moment already knew.
 let replayQueued = 0;
 function replayChanged() {
   if (replayQueued) return;
-  replayQueued = requestAnimationFrame(() => { replayQueued = 0; renderFeed(); renderLive(true); paintReplay(); });
+  replayQueued = requestAnimationFrame(() => { replayQueued = 0; renderFeed(); renderHeld(); renderLive(true); paintReplay(); });
 }
 function goLive() { R.at = null; R.playing = false; replayChanged(); }
 function seek(t, play) {
-  const first = S.buckets[0]?.t ?? nowS();
   if (t >= nowS() - 2) return goLive();
-  R.at = Math.max(first, t); R.playing = !!play;
+  R.at = Math.max(nowS() - Z.span, t); R.playing = !!play;
   M.parts = []; M.rings = [];
   replayChanged();
 }
 
 function paintReplay() {
   if (S.view !== "watch" || $("app").hidden) return;
-  const n = nowS(), T = viewT(), live = R.at == null, behind = Math.max(0, Math.round(n - T));
-  $("rpTime").textContent = clock(T);
-  $("rpState").textContent = live ? "Live" : (R.playing ? "Replay " + R.speed + "×" : "Paused") + " · " + (behind < 60 ? behind + " s" : Math.floor(behind / 60) + " min " + (behind % 60) + " s") + " behind";
+  const n = nowS(), T = viewT(), live = R.at == null, behind = Math.max(0, Math.round(n - T)), list = shown();
+  $("rpTime").textContent = stamp(T, true);
+  $("rpState").textContent = live ? "Live" : (R.playing ? "Replay " + R.speed + "×" : "Paused") + " · " + dur(behind) + " behind";
   $("rpTimeBox").classList.toggle("live", live);
   $("rpLive").disabled = live;
   const play = $("rpPlay"), paused = !live && !R.playing;
   play.classList.toggle("paused", paused); play.title = paused ? "Play" : "Pause"; play.setAttribute("aria-label", play.title);
-  $("rpTrack").setAttribute("aria-valuenow", String(-Math.round(behind / 60)));
+  $("rpTrack").setAttribute("aria-valuenow", String(-Math.round(behind / Z.step)));
   $("rpTrack").setAttribute("aria-valuetext", live ? "Live" : $("rpState").textContent);
-  const first = S.buckets[0]?.t;
-  $("rpNote").textContent = first ? "recorded in this tab since " + hm(first) : "recording starts with the live line";
-  $("feedTitle").textContent = live ? "Live events" : "Events up to " + clock(T);
-  $("nowSpan").textContent = live ? "last 5 min" : "5 min before " + clock(T);
-  $("seaNote").textContent = live ? "from every country to the relay" : "replay, as it was at " + clock(T);
+  // Steps from before requests were counted by country hold connections only: the track shows them darker and says so.
+  const old = list.findLast((b) => b.old);
+  $("rpNote").textContent = Z.error || (!Z.hist ? "reading the relay's kept counts" : old ? "connections only up to " + stamp(old.t + Z.step) : "");
+  $("feedTitle").textContent = live ? "Live events" : "Events up to " + stamp(T, true);
+  $("nowSpan").textContent = winText();
+  $("seaNote").textContent = live ? "from every country to the relay" : "replay, as it was at " + stamp(T, true);
 
   const cv = $("rpCanvas"), w = cv.clientWidth, h = 40;
   if (!w) return;
@@ -1309,15 +1445,15 @@ function paintReplay() {
   const c = cv.getContext("2d");
   c.setTransform(dpr, 0, 0, dpr, 0, 0);
   c.clearRect(0, 0, w, h);
-  const span = HIST * BUCKET, t0 = n - span, x = (t) => (t - t0) / span * w, bw = Math.max(1, w / HIST - 1);
+  const span = Z.span, t0 = n - span, x = (t) => (t - t0) / span * w, bw = Math.max(1, w / HIST - 1);
   c.fillStyle = "#1F1F23"; c.fillRect(0, h - 1, w, 1);
   let top = 1;
-  for (const b of S.buckets) top = Math.max(top, b.v[0] + b.v[1] + b.v[2] + b.v[3]);
-  for (const b of S.buckets) {
+  for (const b of list) top = Math.max(top, b.v[0] + b.v[1] + b.v[2] + b.v[3]);
+  for (const b of list) {
     if (b.t < t0) continue;
     const tot = b.v[0] + b.v[1] + b.v[2] + b.v[3], bh = tot ? Math.max(2, Math.sqrt(tot / top) * (h - 8)) : 0;
     c.globalAlpha = b.t > T ? 0.28 : 1;
-    c.fillStyle = "#4B5560"; c.fillRect(x(b.t), h - 1 - bh, bw, bh);
+    c.fillStyle = b.old ? "#2F343A" : "#4B5560"; c.fillRect(x(b.t), h - 1 - bh, bw, bh);
     if (b.traps || b.v[2]) { c.fillStyle = COLOR.trap; c.fillRect(x(b.t) - 0.5, 6, bw + 1, h - 7); }
   }
   c.globalAlpha = 1;
@@ -1328,19 +1464,21 @@ function paintReplay() {
 {
   const track = $("rpTrack");
   let scrub = false;
-  const to = (e) => { const r = track.getBoundingClientRect(), span = HIST * BUCKET; seek(nowS() - span + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * span, false); };
+  const to = (e) => { const r = track.getBoundingClientRect(); seek(nowS() - Z.span + Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * Z.span, false); };
   track.addEventListener("pointerdown", (e) => { if (e.button !== 0) return; scrub = true; track.setPointerCapture(e.pointerId); to(e); });
   track.addEventListener("pointermove", (e) => { if (scrub) to(e); });
   const stop = () => { scrub = false; };
   track.addEventListener("pointerup", stop); track.addEventListener("pointercancel", stop);
   track.addEventListener("keydown", (e) => {
-    const step = { ArrowLeft: -10, ArrowRight: 10, PageDown: -60, PageUp: 60 }[e.key];
-    if (step) { e.preventDefault(); seek(viewT() + step, false); }
+    const steps = { ArrowLeft: -1, ArrowRight: 1, PageDown: -6, PageUp: 6 }[e.key];
+    if (steps) { e.preventDefault(); seek(viewT() + steps * Z.step, false); }
     else if (e.key === "Home") { e.preventDefault(); seek(0, false); }
     else if (e.key === "End") { e.preventDefault(); goLive(); }
   });
-  $("rpBack").addEventListener("click", () => seek(viewT() - 60, R.at == null ? true : R.playing));
-  $("rpFwd").addEventListener("click", () => seek(viewT() + 60, R.playing));
+  $("rpBack").addEventListener("click", () => seek(viewT() - Z.step * 6, R.at == null ? true : R.playing));
+  $("rpFwd").addEventListener("click", () => seek(viewT() + Z.step * 6, R.playing));
+  $("rpRange").addEventListener("click", (e) => { const b = e.target.closest("button[data-r]"); if (b && Number(b.dataset.r) !== Z.span) setRange(Number(b.dataset.r)); });
+  setRange(Z.span);
   $("rpPlay").addEventListener("click", () => {
     if (R.at == null) { R.at = nowS(); R.playing = false; } // freeze the present; the tab keeps recording
     else R.playing = !R.playing;
@@ -1359,13 +1497,14 @@ function paintReplay() {
 setInterval(() => {
   if ($("app").hidden || document.hidden) return;
   if (R.at != null && R.playing) {
-    const before = Math.floor(R.at / BUCKET);
-    R.at += 0.2 * R.speed;
+    // At 1× the playhead takes 10 s per step, whatever the range: real time over an hour, 6 hours a step over 90 days.
+    const before = Math.floor(R.at / Z.step);
+    R.at += 0.2 * R.speed * Z.step / BUCKET;
     if (R.at >= nowS() - 1) { goLive(); return; }
-    const after = Math.floor(R.at / BUCKET);
+    const after = Math.floor(R.at / Z.step);
     if (after !== before) {
-      for (const b of S.buckets) if (b.t > before * BUCKET && b.t <= after * BUCKET) for (const [code, counts] of Object.entries(b.countries)) spawnFrom(code, counts);
-      renderFeed(); renderLive(true);
+      for (const b of shown()) if (b.t > before * Z.step && b.t <= after * Z.step) for (const [code, counts] of Object.entries(b.countries)) spawnFrom(code, counts);
+      renderFeed(); renderHeld(); renderLive(true);
     }
   }
   paintReplay();
@@ -1430,6 +1569,7 @@ function renderTtc() {
   renderClients();
   renderLedger();
   renderHeld();
+  seedFeed(d.ledger);
   setGraph(d.graph);
   baseSoon(true);
   if (S.picked && $("drawer").classList.contains("on")) openClient(S.picked, true);
@@ -1449,11 +1589,11 @@ function renderClients() {
   }).join("") : '<tr><td colspan="7" class="empty">' + (q ? "No client matches" : S.list === "trapped" ? "No client is trapped. Traps close by themselves when a client does what no Holm does" : "No client has points right now") + "</td></tr>");
 }
 $("search").addEventListener("input", renderClients);
-document.querySelector(".seg").addEventListener("click", (e) => {
+document.querySelector('.seg[aria-label="List"]').addEventListener("click", (e) => { // the first .seg on the page is Watch's range
   const b = e.target.closest("button[data-list]");
   if (!b) return;
   S.list = b.dataset.list;
-  for (const x of document.querySelectorAll(".seg button")) x.setAttribute("aria-pressed", String(x === b));
+  for (const x of b.parentElement.children) x.setAttribute("aria-pressed", String(x === b));
   renderClients();
 });
 document.addEventListener("click", (e) => { const row = e.target.closest("tr.pick"); if (row?.dataset.tag) openClient(row.dataset.tag); });
@@ -1664,7 +1804,7 @@ $("graph").addEventListener("pointermove", (e) => {
 $("graph").addEventListener("pointerleave", () => { ghover = null; $("gtip").classList.remove("on"); paintGraph(); });
 $("graph").addEventListener("wheel", (e) => { e.preventDefault(); gv.k = Math.max(0.3, Math.min(4, gv.k * (e.deltaY < 0 ? 1.1 : 0.9))); paintGraph(); }, { passive: false });
 
-// ───────────── Relay view (the relay's own counts) ─────────────
+// ───────────── Watch: the relay's own counts (once a view of their own) ─────────────
 
 const KINDS = [["note", "Kept notes"], ["live", "Online checks"], ["open", "Connections"], ["invite", "Invite codes"], ["poll", "Code lookups"], ["refused", "Refused"], ["trapped", "Trapped (TTC)"]];
 const QUOTA = [["workerRequests", "Worker requests"], ["objectRequests", "Durable Object requests"], ["rowsWritten", "Rows written"], ["storage", "Storage"]];
@@ -1697,7 +1837,7 @@ function renderStats() {
   $("countries").innerHTML = place.countries.filter((c) => c.country !== "~").slice(0, 9).concat(place.countries.filter((c) => c.country === "~")).map((c) =>
     "<span>" + esc(countryName(c.country)) + '</span><span class="v">' + fmt(c.n) + '</span><div class="bar"><i style="width:' + (c.n / topC * 100) + "%;background:" + (c.country === "~" ? "#4A4A50" : shade(c.n)) + '"></i></div>').join("") || '<span class="muted">No connections counted yet</span>';
   $("scale").innerHTML = RAMP.map((b) => '<b style="background:' + b + '"></b>').join("");
-  if (S.view === "relay") drawChart();
+  if (S.view === "watch") drawChart();
   $("quota").innerHTML = QUOTA.map(([k, name]) => {
     const q = s.quota[k];
     if (!q) return "";
@@ -1954,6 +2094,8 @@ async function demoCall(path, init) {
   demoState ??= demoData();
   if (path === "/admin/ttc/data") return demoState;
   if (path === "/admin/stats") return demoStats();
+  if (path.startsWith("/admin/ttc/history")) return demoHistory(Number(path.split("=")[1]));
+  if (path.startsWith("/admin/ttc/ledger?until=")) return { rows: demoState.ledger.map((r, i) => ({ ...r, time: Number(path.split("=")[1]) - 60 - i * 900 })) };
   if (path.startsWith("/admin/ttc/ledger")) return { rows: [] };
   if (path === "/admin/ttc/verify") return { ok: true, checked: 299 };
   const tag = JSON.parse(init.body).tag, c = demoState.trapped.find((x) => x.tag === tag) || demoState.watch.find((x) => x.tag === tag);
@@ -1962,29 +2104,24 @@ async function demoCall(path, init) {
   demoState.totals.trapped = demoState.trapped.length;
   return { ok: true };
 }
-function seedDemo() {
-  const n = Math.floor(nowS() / BUCKET) * BUCKET, bad = DEMO_BAD.map((x) => [x, x[1]]);
-  for (let i = HIST - 1; i >= 1; i--) {
-    const t = n - i * BUCKET, b = { t, v: [0, 0, 0, 0], holm: 0, countries: {}, flags: 0, traps: 0 };
-    const wave = 0.55 + 0.45 * Math.sin(i / 38) ** 2, add = (code, k, amount) => { (b.countries[code] ??= [0, 0, 0, 0])[k] += amount; b.v[k] += amount; };
+// The kept counts, made up: 360 steps of the range, the amounts growing with the length of a step.
+function demoHistory(span) {
+  const step = span / HIST, k = step / BUCKET, n = Math.floor(nowS() / step) * step, bad = DEMO_BAD.map((x) => [x, x[1]]), buckets = [];
+  for (let i = HIST; i >= 0; i--) {
+    const b = { t: n - i * step, holm: 0, countries: {} }, wave = 0.55 + 0.45 * Math.sin(i / 38) ** 2;
+    const add = (code, v, amount) => { (b.countries[code] ??= [0, 0, 0, 0])[v] += Math.max(1, Math.round(amount * k)); };
     for (let j = 0; j < Math.round((22 + rnd(22)) * wave); j++) add(pickW(DEMO_CLEAN), 0, 1 + rnd(5));
     for (let j = 0; j < rnd(5); j++) add(pickW(bad)[0], 1, 1 + rnd(3));
     if (Math.random() < 0.5) add(pickW(bad)[0], 3, 1 + rnd(2));
-    b.holm = Math.round(b.v[0] * 0.8);
-    S.buckets.push(b);
-    if (Math.random() < 0.55) {
-      const [country, , asn, org] = pickW(bad), sig = pickW(DEMO_SIG.map((x) => [x, x[1]])), trap = ["bait", "decoy"].includes(sig[0]) && Math.random() < 0.3;
-      if (trap) { b.traps++; (b.hot ??= {})[country] = 2; } else { b.flags++; (b.hot ??= {})[country] ??= 1; }
-      S.feed.unshift({ t: t + rnd(BUCKET), tag: hex(24), signal: sig[0], label: demoState.labels[sig[0]], verdict: trap ? "trap" : "flag", points: trap ? 100 : 5, score: trap ? 100 : 5 + rnd(60), where: sig[3] === "inbox" ? "inbox " + hex(12) : sig[3], country, asn, org, uaClass: pickW([["cli", 1], ["python", 1], ["scanner", 1]]) });
-    }
+    if (Math.random() < 0.05) add(pickW(bad)[0], 2, 0);
+    b.holm = Math.round(Object.values(b.countries).reduce((s, v) => s + v[0], 0) * 0.8);
+    buckets.push(b);
   }
-  $("feedCount").textContent = fmt(S.feed.length) + " this session";
-  renderFeed(); renderLive(true);
+  return { span, step, buckets };
 }
 let demoTimer = 0;
 function startDemo() {
   if (demoTimer) return;
-  if (!S.buckets.length) seedDemo();
   demoTimer = setInterval(() => {
     if (document.hidden) return;
     const countries = {};
@@ -2017,7 +2154,7 @@ $("form").addEventListener("submit", (e) => { e.preventDefault(); S.key = $("key
 $("logout").addEventListener("click", () => logout());
 $("logout2").addEventListener("click", (e) => { e.preventDefault(); logout(); });
 let resizeTimer = 0;
-addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { moveIndicator(); layoutMap(); renderMatrix(); if (S.view === "relay") drawChart(); if (S.view === "graph") { sizeGraph(); paintGraph(); } }, 120); });
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { moveIndicator(); layoutMap(); renderMatrix(); if (S.view === "watch") drawChart(); if (S.view === "graph") { sizeGraph(); paintGraph(); } }, 120); });
 let tickN = 0;
 setInterval(() => {
   $("clock").textContent = new Date().toISOString().slice(11, 19) + " UTC";
@@ -2034,9 +2171,10 @@ setInterval(() => {
     $("sbChain").innerHTML = "chain <b>#" + S.ttc.chain.head.seq + "</b> " + esc(S.ttc.chain.head.hash.slice(0, 12));
   }
   $("sbClock").textContent = new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
-  if (tickN % 10 === 0) renderLive(); // the 5-minute window moves on
+  if (tickN % 10 === 0) renderLive(); // the window the numbers look at moves on
   if (tickN % 30 === 0) loadTtc();
   if (tickN % 60 === 0) loadStats();
+  if (tickN % 300 === 0) loadHistory(); // moves the seam on, so the tab's own record never has to reach far back
 }, 1000);
 renderFeed(); renderAlerts(); renderLive();
 if (demo) { S.key = "demo"; login(); } else $("login").hidden = false;

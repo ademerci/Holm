@@ -33,6 +33,29 @@ export function flowsAboveFloor(rows, shown, floor = PRIVACY_FLOOR) {
     .slice(0, 40);
 }
 
+/**
+ * Watch's past from the kept counts (stats.js history): one bucket per step, requests by country as
+ * [clean, flagged, trap, trapped] and how many of the clean ones came from a Holm. Rows: { t, country, clean, holm,
+ * flag, trap, trapped, opens }. A step from before requests were counted by country has connections only: they stand
+ * in as clean and the bucket is marked old. Clean counts of a country under the floor over the whole range go to
+ * Other ("~"), as on the map of connections; what was flagged keeps its country.
+ */
+export function historyBuckets(rows, floor = PRIVACY_FLOOR) {
+  const kept = new Set(), total = {}, buckets = new Map();
+  for (const r of rows) if (r.clean + r.holm + r.flag + r.trap + r.trapped > 0) kept.add(r.t);
+  const clean = (r) => (kept.has(r.t) ? r.clean + r.holm : r.opens);
+  for (const r of rows) total[r.country] = (total[r.country] ?? 0) + clean(r);
+  for (const r of rows) {
+    let b = buckets.get(r.t);
+    if (!b) buckets.set(r.t, (b = { t: r.t, holm: 0, countries: {}, ...(kept.has(r.t) ? {} : { old: true }) }));
+    const add = (code, i, n) => { if (n > 0) (b.countries[code] ??= [0, 0, 0, 0])[i] += n; };
+    add(r.country !== "XX" && total[r.country] >= floor ? r.country : "~", 0, clean(r));
+    add(r.country, 1, r.flag); add(r.country, 2, r.trap); add(r.country, 3, r.trapped);
+    if (!b.old) b.holm += r.holm;
+  }
+  return [...buckets.values()].filter((b) => Object.keys(b.countries).length).sort((a, b) => a.t - b.t);
+}
+
 const KIND_NAMES = {
   note: "Kept notes", live: "Online checks", open: "Connections", refused: "Refused requests", invite: "Invite codes", poll: "Code lookups",
 };

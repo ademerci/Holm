@@ -47,7 +47,8 @@ name = "ADMIN_LIMIT"
 namespace_id = "4713"
 simple = { limit = 10, period = 60 }
 
-# Anonymous counts for /admin (src/stats.js): kind of request and a short inbox hash, kept 3 months.
+# Anonymous counts for /admin (src/stats.js): kind of request and a short inbox hash, and apart from any inbox
+# the country and verdict of each request (Watch's past), kept 3 months.
 [[analytics_engine_datasets]]
 binding = "STATS"
 dataset = "holm_relay"
