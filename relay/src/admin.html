@@ -197,8 +197,9 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .ekey { position: absolute; z-index: 3; right: 20px; bottom: 16px; display: grid; gap: 6px; max-width: 290px; padding: 10px 12px; border-radius: 8px; background: rgba(17, 17, 19, .9); border: 1px solid var(--hair); color: var(--text2); font-size: 11.5px; }
 .ekey span { display: flex; align-items: center; gap: 9px; }
 .ekey i { flex: none; width: 14px; }
-.ekey .dot { width: 9px; height: 9px; margin: 0 2.5px; border-radius: 50%; background: #E8454B; box-shadow: 0 0 0 3px rgba(217, 43, 49, .25); }
-.ekey .line { height: 2px; background: var(--trapped); opacity: .75; }
+.ekey .dot { width: 10px; height: 10px; margin: 0 2px; border-radius: 50%; background: #FF3B42; box-shadow: 0 0 0 1.5px #FFE3E4, 0 0 8px 3px rgba(255, 59, 66, .45); }
+.ekey .line { height: 3px; border-radius: 2px; background: #FF4D53; box-shadow: 0 0 6px rgba(255, 59, 66, .6); }
+.ekey .land { width: 12px; height: 12px; margin: 0 1px; border: 2px solid #FF3B42; border-radius: 50%; background: rgba(255, 59, 66, .16); }
 .ekey .ring { height: 10px; border: 1px dashed var(--trap); border-radius: 50%; }
 .ekey small, .ekey small a { color: var(--muted); font-size: 10.5px; }
 .linkish { padding: 0; border: 0; background: none; color: var(--text2); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
@@ -565,8 +566,9 @@ dd { margin: 0; overflow-wrap: anywhere; }
       </div>
       <div class="foot"><span id="seaFoot">Waiting for the live line</span><span id="hudPos" class="num" hidden></span><span id="attrib" hidden><span class="sep"> · </span>Map: OpenFreeMap, OpenMapTiles, © OpenStreetMap contributors · night lights: NASA</span></div>
       <div class="ekey" id="ekey" hidden>
-        <span><i class="dot"></i>Trapped clients by place, bigger where there are more</span>
-        <span><i class="line"></i>Their way to the relay</span>
+        <span><i class="dot"></i>Trapped clients by city, bigger where there are more</span>
+        <span><i class="land"></i>Trapped clients whose city isn't known, by country</span>
+        <span><i class="line"></i>Their way to the relay, also of clients gone quiet</span>
         <span><i class="ring"></i>Followed trap: the place is a city-level estimate</span>
       </div>
       <div class="key" id="gkey" aria-label="Country status">
@@ -1001,6 +1003,18 @@ function series(pick) {
 }
 // Who is held and watched at the moment on show: replay leaves out the clients trapped or first seen after it.
 const heldAt = () => (S.ttc?.trapped ?? []).filter((c) => R.at == null || c.trappedAt <= R.at);
+// Every trapped client by country (sentinel.js trappedMap), also the ones gone quiet; in replay, the countries that
+// had a trap by then. Traps newer than the relay's last count come from the live line (E.fresh).
+function landsAt() {
+  const by = new Map((S.ttc?.lands ?? []).filter((l) => R.at == null || l.first <= R.at).map((l) => [l.country, { ...l }]));
+  for (const f of R.at == null ? freshTraps() : []) {
+    const l = by.get(f.country) ?? { country: f.country, n: 0, placed: 0, first: f.t, last: f.t };
+    l.n++; if (f.lat != null) l.placed++;
+    by.set(f.country, l);
+  }
+  return [...by.values()].filter((l) => l.country && l.country !== "XX");
+}
+const freshTraps = () => E.fresh.filter((f) => f.t > (S.ttc?.mapAt ?? 0));
 const watchedAt = () => (S.ttc?.watch ?? []).filter((c) => R.at == null || c.first <= R.at);
 
 function pulse(m) {
@@ -1028,6 +1042,8 @@ function event(ev) {
   if (R.at == null) ripple(ev.country, ev.verdict, ev.lat != null ? [ev.lon, ev.lat] : null);
   flashNode(ev.tag);
   if (ev.verdict === "trap") {
+    E.fresh.push({ t: ev.t, tag: ev.tag, country: ev.country, city: ev.city, lat: ev.lat ?? null, lon: ev.lon ?? null }); // on the maps until the relay counts it
+    if (E.fresh.length > 300) E.fresh.shift();
     earthTrap(ev);
     const from = (ev.city ? ev.city + ", " : "") + countryName(ev.country) + (ev.org ? " · " + ev.org : ev.asn ? " · AS" + ev.asn : "");
     alarm("trap", "Trapped " + ev.tag.slice(0, 8) + " from " + countryName(ev.country), ev.label + " · " + from + (ev.where && ev.where !== "-" ? " · " + ev.where : ""), ev.tag);
@@ -1113,7 +1129,7 @@ function seenAt() {
 // watched clients or flagged requests (sand), clean traffic (steel, brighter with more of it), else unlit.
 function countryTones() {
   const held = {}, watched = {}, seen = seenAt();
-  for (const c of heldAt()) held[c.country] = (held[c.country] ?? 0) + 1;
+  for (const l of landsAt()) held[l.country] = l.n; // every trapped client, also the ones gone quiet
   for (const c of watchedAt()) watched[c.country] = (watched[c.country] ?? 0) + 1;
   let top = 1;
   for (const [code, v] of Object.entries(seen)) if (code !== "~") top = Math.max(top, v[0]); // "~" is Other, no country
@@ -1149,6 +1165,16 @@ function drawBase() {
       c.fillStyle = tones[GEO.codes[line.charCodeAt(col) - 48]] || "#1C1C1F";
       c.fillRect(M.ox + col * M.cell + off, M.oy + row * M.cell + off, size, size);
     }
+  }
+  // Every trapped client's way to the relay, also of the ones gone quiet: one line per country, bolder where more.
+  const lands = landsAt(), most = Math.max(1, ...lands.map((l) => l.n));
+  for (const l of lands) {
+    const a = centre(l.country), [bx, by] = M.relay, len = a ? Math.hypot(bx - a[0], by - a[1]) : 0;
+    if (len < 6) continue;
+    const k = Math.sqrt(l.n / most);
+    c.strokeStyle = "rgba(217, 43, 49, " + (0.3 + 0.5 * k).toFixed(2) + ")"; c.lineWidth = 0.9 + 1.9 * k;
+    c.beginPath(); c.moveTo(a[0], a[1]); c.quadraticCurveTo((a[0] + bx) / 2, Math.min(a[1], by) - len * 0.22, bx, by); c.stroke();
+    c.fillStyle = RAMPS.trapped[4]; c.beginPath(); c.arc(a[0], a[1], 2 + 3 * k, 0, 6.2832); c.fill();
   }
   // The relay: one mark and one range ring.
   const [x, y] = M.relay;
@@ -1255,7 +1281,7 @@ $("fx").addEventListener("pointermove", (e) => {
   if (!ch || ch === " ") { tip.classList.remove("on"); return; }
   const code = GEO.codes[ch.charCodeAt(0) - 48];
   const sum = seenAt()[code] ?? [0, 0, 0, 0];
-  const trappedHere = heldAt().filter((x) => x.country === code).length;
+  const trappedHere = landsAt().find((l) => l.country === code)?.n ?? 0;
   const watchedHere = watchedAt().filter((x) => x.country === code).length;
   tip.innerHTML = "<b>" + esc(countryName(code)) + "</b>" + VI.map((v, i) => '<div class="row">' + mk(v) + " " + fmt(sum[i]) + " " + VNAME[v].toLowerCase() + "</div>").join("") +
     '<div class="row">' + fmt(trappedHere) + " trapped, " + fmt(watchedHere) + " watched clients</div>";
@@ -1298,7 +1324,7 @@ $("zReset")?.addEventListener("click", () => (earthOn() ? earthHome() : resetVie
 // estimate from an address, about the city: the map shows it as such and never flies to street level by itself.
 const MAPLIBRE = { src: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js", integrity: "sha256-qcniqjbU1bY7Ex8nwScvGiiIPu7MDt3R4Nv65AM7x8k=" };
 const NONCE = document.currentScript?.nonce ?? "";
-const E = { map: null, loading: false, ready: false, sig: "", target: null, pending: null, flewAt: 0, follow: !!prefs.follow, lockHtml: "" };
+const E = { map: null, loading: false, ready: false, sig: "", target: null, pending: null, flewAt: 0, follow: !!prefs.follow, lockHtml: "", fresh: [] };
 const HOME = { center: [16, 30], zoom: 1.6, pitch: 0, bearing: 0 };
 const NONE = { type: "FeatureCollection", features: [] };
 const NETKIND = { hosting: "hosting or cloud", isp: "internet provider" };
@@ -1379,11 +1405,13 @@ function makeEarth() {
   });
   map.on("move", () => { hudPos(); if (M.parts.length || M.rings.length) kick(); });
   map.on("click", (e) => {
-    const hit = map.queryRenderedFeatures(e.point, { layers: ["places"] })[0];
+    const hit = map.queryRenderedFeatures(e.point, { layers: ["places", "lands"] })[0];
     if (hit) placeCard(hit.properties, e.point); else $("placecard").hidden = true;
   });
-  map.on("mouseenter", "places", () => { map.getCanvas().style.cursor = "pointer"; });
-  map.on("mouseleave", "places", () => { map.getCanvas().style.cursor = ""; });
+  for (const layer of ["places", "lands"]) {
+    map.on("mouseenter", layer, () => { map.getCanvas().style.cursor = "pointer"; });
+    map.on("mouseleave", layer, () => { map.getCanvas().style.cursor = ""; });
+  }
   map.on("error", (e) => console.warn("Earth:", e.error?.message ?? e)); // a tile that didn't come: the map goes on
   setMapMode(prefs.map); // Grid may have been picked again while the map loaded
 }
@@ -1406,6 +1434,7 @@ function earthStyle() {
       omt: { type: "vector", url: "https://tiles.openfreemap.org/planet" },
       night: { type: "raster", tiles: ["https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png"], tileSize: 256, maxzoom: 8 },
       places: { type: "geojson", data: NONE },
+      lands: { type: "geojson", data: NONE },
       arcs: { type: "geojson", data: NONE },
       lock: { type: "geojson", data: NONE },
       relay: { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: RELAY() } } },
@@ -1424,11 +1453,15 @@ function earthStyle() {
       label("countries", "country", 1, 6, ["interpolate", ["linear"], ["zoom"], 1, 9, 5, 12], "#5F6B75", 0.2),
       label("cities", "city", 3, 14, ["interpolate", ["linear"], ["zoom"], 3, 9, 10, 13], "#77838D"),
       label("towns", "town", 8, 15, 10, "#5B6670"),
-      // The traps: their ways to the relay, where they come from (bigger where there are more), the followed one.
-      { id: "arcs", type: "line", source: "arcs", layout: { "line-cap": "round" }, paint: { "line-color": "#D92B31", "line-opacity": ["interpolate", ["linear"], ["get", "w"], 0, 0.16, 1, 0.6], "line-width": ["interpolate", ["linear"], ["get", "w"], 0, 0.6, 1, 2], "line-blur": 0.5 } },
-      { id: "places-halo", type: "circle", source: "places", paint: { "circle-color": "#D92B31", "circle-opacity": 0.2, "circle-blur": 0.7, "circle-radius": size(9, 34) } },
-      { id: "places", type: "circle", source: "places", paint: { "circle-color": "#E8454B", "circle-radius": size(3, 10), "circle-stroke-color": "rgba(255, 226, 226, .55)", "circle-stroke-width": 0.8 } },
-      { id: "places-n", type: "symbol", source: "places", minzoom: 2, filter: [">", ["get", "n"], 1], layout: { "text-field": ["to-string", ["get", "n"]], "text-font": ["Noto Sans Bold"], "text-size": 10, "text-allow-overlap": true }, paint: { "text-color": "#FFF1F1" } },
+      // Every trapped client, also the ones gone quiet: its way to the relay (with a glow), its city where the relay
+      // knows it (bigger where there are more), else its country (a ring), and the followed one.
+      { id: "arcs-glow", type: "line", source: "arcs", layout: { "line-cap": "round" }, paint: { "line-color": "#FF3B42", "line-opacity": 0.22, "line-width": ["interpolate", ["linear"], ["get", "w"], 0, 4, 1, 10], "line-blur": 4 } },
+      { id: "arcs", type: "line", source: "arcs", layout: { "line-cap": "round" }, paint: { "line-color": "#FF4D53", "line-opacity": ["interpolate", ["linear"], ["get", "w"], 0, 0.5, 1, 0.95], "line-width": ["interpolate", ["linear"], ["get", "w"], 0, 1.3, 1, 3.4] } },
+      { id: "lands", type: "circle", source: "lands", paint: { "circle-color": "rgba(255, 59, 66, .16)", "circle-radius": size(8, 26), "circle-stroke-color": "#FF3B42", "circle-stroke-width": 2.4 } },
+      { id: "lands-n", type: "symbol", source: "lands", layout: { "text-field": ["to-string", ["get", "n"]], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-allow-overlap": true }, paint: { "text-color": "#FFE3E4", "text-halo-color": "#05070A", "text-halo-width": 1.2 } },
+      { id: "places-halo", type: "circle", source: "places", paint: { "circle-color": "#FF3B42", "circle-opacity": 0.3, "circle-blur": 0.6, "circle-radius": size(14, 46) } },
+      { id: "places", type: "circle", source: "places", paint: { "circle-color": "#FF3B42", "circle-radius": size(5, 15), "circle-stroke-color": "#FFE3E4", "circle-stroke-width": 1.4 } },
+      { id: "places-n", type: "symbol", source: "places", filter: [">", ["get", "n"], 1], layout: { "text-field": ["to-string", ["get", "n"]], "text-font": ["Noto Sans Bold"], "text-size": 11, "text-allow-overlap": true }, paint: { "text-color": "#FFFFFF", "text-halo-color": "#7A0E12", "text-halo-width": 1 } },
       { id: "lock-area", type: "line", source: "lock", paint: { "line-color": "#E07B32", "line-width": 1.3, "line-dasharray": [3, 2] } },
       { id: "relay-halo", type: "circle", source: "relay", paint: { "circle-color": "#ECE9E2", "circle-opacity": 0.14, "circle-radius": 14, "circle-blur": 0.6 } },
       { id: "relay", type: "circle", source: "relay", paint: { "circle-color": "#ECE9E2", "circle-radius": 3.5, "circle-stroke-color": "#05070A", "circle-stroke-width": 1.5 } },
@@ -1437,18 +1470,25 @@ function earthStyle() {
   };
 }
 
-// The trapped clients' places (from the relay, 0.1° apart) and their ways to the relay; in replay, the places that
-// had a trap by then. Sent to the map only when they changed.
+// Every trapped client on Earth: by place (from the relay, 0.1° apart) where it is known, else by country (those
+// trapped before places were kept, or never seen again since), each with its way to the relay; in replay, what had
+// a trap by then; new traps from the live line until the relay counts them. Sent to the map only when it changed.
 function paintEarth(force) {
   const places = E.ready && E.map.getSource("places");
   if (!places) return;
-  const T = R.at, list = (S.ttc?.places ?? []).filter((p) => T == null || p.first <= T);
-  const sig = list.length + "|" + list.reduce((s, p) => s + p.n, 0) + "|" + (T == null ? "live" : Math.floor(T / 600));
+  const T = R.at, fresh = T == null ? freshTraps() : [];
+  const list = [...(S.ttc?.places ?? []).filter((p) => T == null || p.first <= T),
+    ...fresh.filter((f) => f.lat != null).map((f) => ({ lat: f.lat, lon: f.lon, n: 1, first: f.t, last: f.t, city: f.city, country: f.country }))];
+  const lands = landsAt().filter((l) => l.n > l.placed && GEO.centres[l.country])
+    .map((l) => ({ kind: "land", country: l.country, n: l.n - l.placed, first: l.first, last: l.last, lon: GEO.centres[l.country][0], lat: GEO.centres[l.country][1] }));
+  const sig = [list.length, list.reduce((s, p) => s + p.n, 0), lands.reduce((s, l) => s + l.n, 0), T == null ? "live" : Math.floor(T / 600)].join("|");
   if (!force && sig === E.sig) return;
   E.sig = sig;
-  const top = Math.max(1, ...list.map((p) => p.n));
-  places.setData({ type: "FeatureCollection", features: list.map((p) => ({ type: "Feature", properties: p, geometry: { type: "Point", coordinates: [p.lon, p.lat] } })) });
-  E.map.getSource("arcs").setData({ type: "FeatureCollection", features: list.slice(0, 80).map((p) => ({ type: "Feature", properties: { w: Math.sqrt(p.n / top) }, geometry: { type: "LineString", coordinates: arc([p.lon, p.lat], RELAY()) } })) });
+  const all = [...list, ...lands].sort((a, b) => b.n - a.n), top = Math.max(1, ...all.map((p) => p.n));
+  const points = (rows) => ({ type: "FeatureCollection", features: rows.map((p) => ({ type: "Feature", properties: p, geometry: { type: "Point", coordinates: [p.lon, p.lat] } })) });
+  places.setData(points(list));
+  E.map.getSource("lands").setData(points(lands));
+  E.map.getSource("arcs").setData({ type: "FeatureCollection", features: all.slice(0, 160).map((p) => ({ type: "Feature", properties: { w: Math.sqrt(p.n / top) }, geometry: { type: "LineString", coordinates: arc([p.lon, p.lat], RELAY()) } })) });
 }
 
 function hudPos() {
@@ -1510,11 +1550,14 @@ $("mapMode").addEventListener("click", (e) => { const b = e.target.closest("butt
 
 // A place on Earth: who was trapped there (of the clients the page knows), from which networks.
 function placeCard(p, point) {
-  const here = (S.ttc?.trapped ?? []).filter((c) => c.lat != null && Math.abs(c.lat - p.lat) <= 0.051 && Math.abs(c.lon - p.lon) <= 0.051);
+  const land = p.kind === "land"; // a country's trapped clients without a known place
+  if (land) p = { ...p, city: countryName(p.country) };
+  const here = (S.ttc?.trapped ?? []).filter((c) => land ? c.country === p.country && c.lat == null : c.lat != null && Math.abs(c.lat - p.lat) <= 0.051 && Math.abs(c.lon - p.lon) <= 0.051);
   const nets = Object.entries(here.reduce((m, c) => { const k = c.org || "AS" + c.asn; m[k] = (m[k] ?? 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 3);
   const box = $("placecard"), w = $("seabox").clientWidth, h = $("seabox").clientHeight;
   box.innerHTML = '<div class="lk-h">' + mk("trapped") + "<b>" + esc(p.city || "Unknown place") + "</b>" + (p.city !== countryName(p.country) ? '<span class="muted">' + esc(countryName(p.country)) + "</span>" : "") + '<button class="x" data-close="1" aria-label="Close">×</button></div>' +
-    '<div class="lk-row">' + fmt(p.n) + (p.n === 1 ? " trapped client" : " trapped clients") + " · first " + when(p.first) + " · last seen " + ago(p.last) + " ago</div>" +
+    '<div class="lk-row">' + fmt(p.n) + (p.n === 1 ? " trapped client" : " trapped clients") + (land ? " without a known place" : "") + " · first " + when(p.first) + " · last seen " + ago(p.last) + " ago</div>" +
+    (land ? '<div class="lk-row muted">Trapped before places were kept, or not seen since: shown at the middle of the country</div>' : "") +
     (nets.length ? '<div class="lk-row muted">' + nets.map(([k, n]) => esc(k) + " " + n).join(" · ") + "</div>" : "") +
     (here.length ? "<ul>" + here.slice(0, 6).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + "<span>" + esc(reason(c.reason)) + '</span><small class="hash">' + esc(c.tag.slice(0, 8)) + "</small></li>").join("") + "</ul>" : "");
   box.style.left = Math.max(8, Math.min(w - 310, point.x + 16)) + "px";
@@ -2422,8 +2465,8 @@ function demoClient(trapped, i, t = Math.floor(Date.now() / 1000)) {
   const r = pickW([["bait", 5], ["decoy", 2], ["score:probe", 3], ["fork", 1]]), uaClass = pickW([["cli", 3], ["python", 3], ["scanner", 2], ["library", 2]]);
   const [net, ...spots] = DEMO_WHERE[asn], [city, region, lat, lon, tz, colo] = spots[rnd(spots.length)];
   const c = { tag: hex(24), family: "other", first: t - rnd(86400 * 6), last: t - rnd(7200), score: trapped ? 100 + rnd(80) : 4 + rnd(80), trappedAt: trapped ? t - rnd(86400 * 4) - i : null, reason: trapped ? r : null, trusted: false, country, asn, org, ua: DEMO_TOOL[uaClass][0], uaClass, events: 1 + rnd(40), net };
-  // As on the relay: a place only for trapped clients.
-  if (trapped) Object.assign(c, { city, region, lat: +(lat + (Math.random() - 0.5) * 0.08).toFixed(2), lon: +(lon + (Math.random() - 0.5) * 0.08).toFixed(2), tz, colo, http: pickW([["HTTP/1.1", 3], ["HTTP/2", 2]]), tls: pickW([["TLSv1.3", 4], ["TLSv1.2", 1]]), cipher: "AEAD-AES128-GCM-SHA256", rtt: 6 + rnd(230), fp: DEMO_TOOL[uaClass][1] });
+  // As on the relay: a place only for trapped clients, and not for those trapped before places were kept.
+  if (trapped && Math.random() > 0.35) Object.assign(c, { city, region, lat: +(lat + (Math.random() - 0.5) * 0.08).toFixed(2), lon: +(lon + (Math.random() - 0.5) * 0.08).toFixed(2), tz, colo, http: pickW([["HTTP/1.1", 3], ["HTTP/2", 2]]), tls: pickW([["TLSv1.3", 4], ["TLSv1.2", 1]]), cipher: "AEAD-AES128-GCM-SHA256", rtt: 6 + rnd(230), fp: DEMO_TOOL[uaClass][1] });
   return c;
 }
 // As the relay makes them (sentinel.js data): trapped clients by place, by tool and by kind of network.
@@ -2435,6 +2478,8 @@ function demoOrigins(d) {
   d.tools = group(d.trapped.filter((c) => c.fp), (c) => c.fp)
     .map((g) => ({ fp: g[0].fp, app: g[0].uaClass, n: g.length, nets: new Set(g.map((c) => c.asn)).size, lands: new Set(g.map((c) => c.country)).size })).sort((a, b) => b.n - a.n);
   d.kinds = { hosting: d.trapped.filter((c) => c.net === "hosting").length, isp: d.trapped.filter((c) => c.net === "isp").length };
+  d.lands = group(d.trapped, (c) => c.country).map((g) => ({ country: g[0].country, n: g.length, placed: g.filter((c) => c.lat != null).length, first: Math.min(...g.map((c) => c.trappedAt)), last: Math.max(...g.map((c) => c.last)) }));
+  d.mapAt = Math.floor(Date.now() / 1000);
   d.networks = group(d.trapped, (c) => c.asn).map((g) => ({ asn: g[0].asn, org: g[0].org, kind: g[0].net, n: g.length })).sort((a, b) => b.n - a.n);
   d.totals.trapped = d.trapped.length;
 }
@@ -2563,7 +2608,7 @@ let resizeTimer = 0;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(() => { moveIndicator(); layoutMap(); renderMatrix(); if (S.view === "watch") drawChart(); if (S.view === "graph") { sizeGraph(); paintGraph(); } }, 120); });
 let tickN = 0;
 setInterval(() => {
-  $("clock").textContent = new Date().toISOString().slice(11, 19) + " UTC";
+  $("clock").textContent = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZoneName: "short" }); // this PC's own time
   if ($("app").hidden || document.hidden) return;
   tickN++;
   if (S.view === "packets" && S.pktDirty) renderPackets();
@@ -2576,7 +2621,7 @@ setInterval(() => {
     $("sbTtc").innerHTML = "trapped <b>" + fmt(S.ttc.totals.trapped) + "</b> · watched <b>" + fmt(S.ttc.totals.watched) + "</b> · budget <b>" + Math.round(S.ttc.budget.used / cap * 100) + "%</b>";
     $("sbChain").innerHTML = "chain <b>#" + S.ttc.chain.head.seq + "</b> " + esc(S.ttc.chain.head.hash.slice(0, 12));
   }
-  $("sbClock").textContent = new Date().toISOString().slice(0, 19).replace("T", " ") + " UTC";
+  $("sbClock").textContent = new Date().toLocaleString([], { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZoneName: "short" });
   if (tickN % 10 === 0) renderLive(); // the window the numbers look at moves on
   if (tickN % 30 === 0) loadTtc();
   if (tickN % 60 === 0) loadStats();
