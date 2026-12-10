@@ -162,6 +162,49 @@ a { color: var(--text); text-underline-offset: 3px; text-decoration-color: var(-
 .zoom .zbtn:last-child { font-size: 11px; min-width: 46px; }
 @media (hover: hover) and (pointer: fine) { .zoom .zbtn:hover:not(:disabled) { color: var(--text); border-color: var(--muted); } }
 .zoom .zbtn:disabled { opacity: .4; }
+.zoom .seg { padding: 2px; margin-right: 4px; background: rgba(17, 17, 19, .9); }
+.zoom .seg button { padding: 3px 10px; font-size: 12px; }
+.zoom .zbtn svg { width: 15px; height: 15px; stroke: currentColor; stroke-width: 1.5; fill: none; }
+.zoom .zbtn[aria-pressed="true"] { background: var(--trap); border-color: var(--trap); color: var(--sea); }
+
+/* Earth: the real map, a globe that turns into streets (MapLibre GL, loaded only once Earth is picked) */
+.earth { position: absolute; inset: 0; z-index: 1; display: none; background: #05070A; }
+.seabox.is-earth .earth, .seabox.is-earth .reticle { display: block; }
+.earth:empty::before { content: "Loading the map"; position: absolute; inset: 0; display: grid; place-items: center; color: var(--muted); font-size: 12.5px; }
+.seabox.is-earth #base { display: none; }
+.seabox.is-earth .fx { pointer-events: none; }
+.maplibregl-map { overflow: hidden; -webkit-tap-highlight-color: transparent; } /* the container stays absolute, filling the stage */
+.maplibregl-canvas { position: absolute; left: 0; top: 0; }
+.maplibregl-canvas-container.maplibregl-interactive { cursor: grab; }
+.maplibregl-canvas-container.maplibregl-interactive:active { cursor: grabbing; }
+.maplibregl-canary { background-color: salmon; }
+.reticle { position: absolute; z-index: 3; left: 50%; top: 50%; width: 34px; height: 34px; margin: -17px 0 0 -17px; display: none; pointer-events: none; opacity: .4;
+  background: linear-gradient(var(--text2), var(--text2)) 50% 0 / 1px 10px no-repeat, linear-gradient(var(--text2), var(--text2)) 50% 100% / 1px 10px no-repeat,
+              linear-gradient(var(--text2), var(--text2)) 0 50% / 10px 1px no-repeat, linear-gradient(var(--text2), var(--text2)) 100% 50% / 10px 1px no-repeat; }
+.lock, .placecard { position: absolute; z-index: 6; padding: 12px 14px; border-radius: var(--r); background: rgba(13, 13, 15, .95); border: 1px solid var(--hair2); box-shadow: 0 18px 40px rgba(0, 0, 0, .5); font-size: 12.5px; cursor: default; }
+.lock { left: 50%; bottom: 84px; width: min(430px, calc(100% - 28px)); transform: translateX(-50%); border-top: 2px solid var(--trap); }
+.lk-h { display: flex; align-items: center; gap: 9px; margin-bottom: 6px; }
+.lk-h b { font-size: 11px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase; }
+.lk-h .x { margin-left: auto; padding: 0 2px; border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; }
+.lk-place { font-size: 15px; font-weight: 500; }
+.lk-row { margin-top: 3px; color: var(--text2); }
+.lock .mini { margin-top: 10px; }
+.placecard { width: 300px; }
+.placecard ul { margin: 8px 0 0; padding: 0; list-style: none; }
+.placecard li { display: grid; grid-template-columns: 9px minmax(0, 1fr) auto; gap: 9px; align-items: center; padding: 6px 0; border-top: 1px solid var(--hair); cursor: pointer; }
+.placecard li span:not(.hash) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text2); }
+.placecard li small { color: var(--muted); }
+.ekey { position: absolute; z-index: 3; right: 20px; bottom: 16px; display: grid; gap: 6px; max-width: 290px; padding: 10px 12px; border-radius: 8px; background: rgba(17, 17, 19, .9); border: 1px solid var(--hair); color: var(--text2); font-size: 11.5px; }
+.ekey span { display: flex; align-items: center; gap: 9px; }
+.ekey i { flex: none; width: 14px; }
+.ekey .dot { width: 9px; height: 9px; margin: 0 2.5px; border-radius: 50%; background: #E8454B; box-shadow: 0 0 0 3px rgba(217, 43, 49, .25); }
+.ekey .line { height: 2px; background: var(--trapped); opacity: .75; }
+.ekey .ring { height: 10px; border: 1px dashed var(--trap); border-radius: 50%; }
+.ekey small, .ekey small a { color: var(--muted); font-size: 10.5px; }
+.linkish { padding: 0; border: 0; background: none; color: var(--text2); text-decoration: underline; text-decoration-color: var(--muted); text-underline-offset: 3px; }
+.drawer .dh { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; margin: 26px 0 12px; font-size: 14px; font-weight: 500; }
+.drawer .dh small { color: var(--muted); font-size: 11.5px; font-weight: 400; text-align: right; }
+.drawer .act { flex-wrap: wrap; }
 
 /* Replay */
 .replay { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto auto auto; align-items: center; gap: 18px; margin-bottom: 14px; padding: 12px 16px; }
@@ -409,7 +452,8 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .seabox { position: relative; inset: auto; height: 420px; order: 0; margin: 0 -20px; }
   .kpis { position: static; order: 1; width: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; pointer-events: auto; }
   .held { position: static; order: 2; width: auto; }
-  .key { top: 362px; bottom: auto; right: 0; }
+  .key, .ekey { top: 362px; bottom: auto; right: 0; }
+  .lock { bottom: 20px; }
   .zoom { right: 0; top: 14px; }
   .stage .foot { top: 392px; bottom: auto; left: 0; }
   .replay { grid-template-columns: auto minmax(0, 1fr) auto; }
@@ -437,7 +481,10 @@ dd { margin: 0; overflow-wrap: anywhere; }
   .s3, .s4 { grid-column: span 12; }
   .nav button { padding: 6px 11px; }
   .seabox { height: 240px; margin: 0 -14px; }
-  .key, .stage .title, .stage .foot, #liveText, .threat { display: none; }
+  .key, .ekey, .stage .title, .stage .foot, #liveText, .threat { display: none; }
+  .zoom .seg button { padding: 3px 8px; }
+  .seabox.is-earth ~ .foot { display: block; top: 224px; left: 4px; font-size: 10px; } /* the map's credits stay */
+  .seabox.is-earth ~ .foot #seaFoot, .seabox.is-earth ~ .foot .sep { display: none; }
   .feed { height: 380px; }
   .live { padding: 0 10px; }
   .rp-speed { display: none; }
@@ -495,13 +542,19 @@ dd { margin: 0; overflow-wrap: anywhere; }
     <div class="stage">
       <div class="seabox" id="seabox">
         <canvas id="base" aria-hidden="true"></canvas>
+        <div class="earth" id="earth" role="region" aria-label="Earth: where trapped clients come from, and their way to the relay"></div>
         <div class="beam" id="beam" aria-hidden="true"></div>
         <canvas class="fx" id="fx" role="img" aria-label="World map: every country takes the colour of its status, each request comes in as a light from its country to the relay"></canvas>
+        <div class="reticle" aria-hidden="true"></div>
         <div class="tip" id="seatip"></div>
+        <div class="lock" id="lock" role="status" hidden></div>
+        <div class="placecard" id="placecard" hidden></div>
       </div>
       <h2 class="title">Live traffic <small id="seaNote">from every country to the relay</small></h2>
       <div class="kpis" id="kpis"></div>
       <div class="zoom">
+        <div class="seg" id="mapMode" role="group" aria-label="Map"><button data-m="grid" aria-pressed="true" title="The dot map: countries by status, nothing leaves the relay">Grid</button><button data-m="earth" aria-pressed="false" title="The real map: loads map tiles from OpenFreeMap and NASA">Earth</button></div>
+        <button id="follow" class="zbtn" title="Follow new traps" aria-label="Follow new traps" aria-pressed="false" hidden><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6"/><path d="M12 2v5M12 17v5M2 12h5M17 12h5"/></svg></button>
         <button id="zOut" class="zbtn" title="Zoom out" aria-label="Zoom out" disabled>&minus;</button>
         <button id="zIn" class="zbtn" title="Zoom in" aria-label="Zoom in">+</button>
         <button id="zReset" class="zbtn" title="Reset view" aria-label="Reset view"><span id="zoomPct">100%</span></button>
@@ -510,8 +563,13 @@ dd { margin: 0; overflow-wrap: anywhere; }
         <h2>Held clients <small id="heldCount"></small></h2>
         <ul id="heldList"></ul>
       </div>
-      <div class="foot"><span id="seaFoot">Waiting for the live line</span></div>
-      <div class="key" aria-label="Country status">
+      <div class="foot"><span id="seaFoot">Waiting for the live line</span><span id="hudPos" class="num" hidden></span><span id="attrib" hidden><span class="sep"> · </span>Map: OpenFreeMap, OpenMapTiles, © OpenStreetMap contributors · night lights: NASA</span></div>
+      <div class="ekey" id="ekey" hidden>
+        <span><i class="dot"></i>Trapped clients by place, bigger where there are more</span>
+        <span><i class="line"></i>Their way to the relay</span>
+        <span><i class="ring"></i>Followed trap: the place is a city-level estimate</span>
+      </div>
+      <div class="key" id="gkey" aria-label="Country status">
         <span><i class="mk mk-clean"></i>Clean</span><span class="ramp" id="keyClean"></span>
         <span><i class="mk mk-flag"></i>Flagged, watched</span><span class="ramp" id="keyFlag"></span>
         <span><i class="mk mk-trap"></i>Trap closing</span><span class="ramp" id="keyTrap"></span>
@@ -558,7 +616,11 @@ dd { margin: 0; overflow-wrap: anywhere; }
       <div class="card s4"><h2>By country <small id="nowSpan">last 5 min</small></h2><div class="bars" id="nowCountries"></div>
         <div class="stackleg"><span><i class="mk mk-clean"></i>Clean</span><span><i class="mk mk-flag"></i>Flagged</span><span><i class="mk mk-trap"></i>Trap</span><span><i class="mk mk-trapped"></i>Trapped</span></div></div>
       <div class="card s4"><h2>Signals <small>last 24 h</small></h2><div class="bars" id="signals"></div></div>
-      <div class="card s4"><h2>Networks behind traps <small>trapped clients</small></h2><div class="bars" id="networks"></div></div>
+      <div class="card s4"><h2>Networks behind traps <small id="netNote">trapped clients</small></h2><div class="bars" id="networks"></div></div>
+    </div>
+    <div class="grid">
+      <div class="card s6"><h2>Where traps come from <small>trapped clients by place, a city-level estimate</small></h2><div class="bars" id="placesBars"></div></div>
+      <div class="card s6"><h2>Tools behind traps <small>trapped clients by TLS fingerprint: one tool, any address</small></h2><div class="bars" id="toolsBars"></div></div>
     </div>
 
     <!-- The relay's own counts: they were a view of their own before Watch could look back -->
@@ -673,7 +735,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
     </div>
   </section>
 
-  <div class="footer"><span>Clients are keyed hashes, never addresses. Counts by country are kept 3 months, without inbox or client. Trapped clients get answers that look real and are never told</span><span><a href="#" id="logout2">Log out</a></span></div>
+  <div class="footer"><span>Clients are keyed hashes, never addresses. Counts by country are kept 3 months, without inbox or client. A trapped client's place, a city-level estimate, goes 30 days after its last visit. Trapped clients get answers that look real and are never told</span><span><a href="#" id="logout2">Log out</a></span></div>
 </div>
 
 <div class="statusbar" id="statusbar" hidden><span id="sbLive">offline</span><span id="sbRate"></span><span id="sbTtc"></span><span id="sbChain"></span><span class="sep"></span><span id="sbClock"></span></div>
@@ -803,6 +865,7 @@ async function login() {
   $("login").hidden = true; $("app").hidden = false; $("statusbar").hidden = false; $("demoPill").hidden = !demo;
   go(location.hash.slice(1) || "watch", true);
   layoutMap();
+  if (prefs.map === "earth") setMapMode("earth"); // picked before: Earth loads again
   document.fonts?.ready.then(() => { moveIndicator(); baseSoon(true); });
   loadStats();
   connect();
@@ -834,7 +897,7 @@ function go(view, first) {
   }
   if (location.hash.slice(1) !== view) history.replaceState(null, "", "#" + view);
   if (view === "graph") requestAnimationFrame(() => { sizeGraph(); fit(); paintGraph(); });
-  if (view === "watch") requestAnimationFrame(() => { layoutMap(); renderMatrix(); paintReplay(); drawChart(); });
+  if (view === "watch") requestAnimationFrame(() => { layoutMap(); E.map?.resize(); renderMatrix(); paintReplay(); drawChart(); });
   if (view === "packets") renderPackets();
 }
 function moveIndicator() {
@@ -962,10 +1025,11 @@ function event(ev) {
   if (ev.verdict === "trap") b.traps++; else if (ev.verdict === "flag") b.flags++;
   if (ev.country && ev.country !== "XX") { const hot = (b.hot ??= {}); if (ev.verdict === "trap") hot[ev.country] = 2; else hot[ev.country] ??= 1; }
   addFeed(ev);
-  if (R.at == null) ripple(ev.country, ev.verdict);
+  if (R.at == null) ripple(ev.country, ev.verdict, ev.lat != null ? [ev.lon, ev.lat] : null);
   flashNode(ev.tag);
   if (ev.verdict === "trap") {
-    const from = countryName(ev.country) + (ev.org ? " · " + ev.org : ev.asn ? " · AS" + ev.asn : "");
+    earthTrap(ev);
+    const from = (ev.city ? ev.city + ", " : "") + countryName(ev.country) + (ev.org ? " · " + ev.org : ev.asn ? " · AS" + ev.asn : "");
     alarm("trap", "Trapped " + ev.tag.slice(0, 8) + " from " + countryName(ev.country), ev.label + " · " + from + (ev.where && ev.where !== "-" ? " · " + ev.where : ""), ev.tag);
   }
   const flagsMinute = S.buckets.filter((x) => x.t > Date.now() / 1000 - 60).reduce((s, x) => s + x.flags + x.traps, 0);
@@ -1019,6 +1083,7 @@ function applyView() {
   M.relay = centre("CH") || [M.w / 2, M.h / 2];
   const beam = $("beam");
   if (beam) { beam.style.left = M.relay[0] + "px"; beam.style.top = M.relay[1] + "px"; }
+  if (earthOn()) return; // Earth has its own zoom
   const z = $("zoomPct"); if (z) z.textContent = Math.round(M.z * 100) + "%";
   const out = $("zOut"); if (out) out.disabled = M.z <= 1;
   const inb = $("zIn"); if (inb) inb.disabled = M.z >= ZMAX;
@@ -1067,6 +1132,7 @@ let baseAt = 0;
 function baseSoon(force) {
   const n = performance.now();
   if ((!force && n - baseAt < 900) || !M.w || S.view !== "watch" || $("app").hidden) return;
+  if (earthOn()) { baseAt = n; paintEarth(force); renderLock(); return; }
   drawBase();
 }
 function drawBase() {
@@ -1095,30 +1161,40 @@ function drawBase() {
 }
 
 const VI = ["clean", "flag", "trap", "trapped"];
+// On Earth, lights start somewhere in their country ([lon, lat]) and run the great circle to the relay.
 function spawnFrom(code, counts) {
   if (reduce || document.hidden || S.view !== "watch") return;
-  const from = centre(code);
+  const geo = earthOn(), from = geo ? GEO.centres[code]?.slice(0, 2) : centre(code);
   if (!from) return;
   counts.forEach((n, i) => {
     const k = Math.min(n, i === 0 ? 4 : 3);
-    for (let j = 0; j < k && M.parts.length < 260; j++) addPart(from, VI[i], Math.random() * 4500, i === 0 ? 1.6 : 2.4);
+    for (let j = 0; j < k && M.parts.length < 260; j++) {
+      addPart(geo ? [from[0] + (Math.random() - 0.5) * 4, from[1] + (Math.random() - 0.5) * 2.5] : from, VI[i], Math.random() * 4500, i === 0 ? 1.6 : 2.4, geo);
+    }
   });
   kick();
 }
-function addPart(from, v, delay, size) {
+function addPart(from, v, delay, size, geo) {
+  if (geo) {
+    const deg = gcDeg(from, RELAY());
+    if (deg < 0.8) M.rings.push({ g: true, ll: from, t0: performance.now() + delay, dur: 1400, color: COLOR[v], max: 14 });
+    else M.parts.push({ g: true, a: from, b: RELAY(), t0: performance.now() + delay, dur: 1300 + deg * 14, color: COLOR[v], size, v });
+    return;
+  }
   const to = M.relay, len = Math.hypot(to[0] - from[0], to[1] - from[1]);
   if (len < 6) { M.rings.push({ x: from[0], y: from[1], t0: performance.now() + delay, dur: 1400, color: COLOR[v], max: 14 }); return; }
   const jitter = (Math.random() - 0.5) * len * 0.12;
   M.parts.push({ a: from, b: to, c: [(from[0] + to[0]) / 2 + jitter, Math.min(from[1], to[1]) - len * 0.22], t0: performance.now() + delay, dur: 1100 + len * 2.2, color: COLOR[v], size, v });
 }
-function ripple(code, v) {
+// A flag or trap where it happened: on Earth at the client's own place when the relay knows it (ll: [lon, lat]).
+function ripple(code, v, ll) {
   if (reduce || document.hidden || S.view !== "watch") return;
-  const p = centre(code);
+  const geo = earthOn(), p = geo ? ll ?? GEO.centres[code]?.slice(0, 2) : centre(code);
   if (!p) return;
-  const now = performance.now();
-  M.rings.push({ x: p[0], y: p[1], t0: now, dur: v === "trap" ? 1800 : 1300, color: COLOR[v] || COLOR.seen, max: v === "trap" ? 46 : 22 });
-  if (v === "trap") M.rings.push({ x: p[0], y: p[1], t0: now + 220, dur: 1800, color: COLOR.trap, max: 30 });
-  addPart(p, COLOR[v] ? v : "flag", 0, v === "trap" ? 3.4 : 2.6);
+  const now = performance.now(), at = geo ? { g: true, ll: p } : { x: p[0], y: p[1] };
+  M.rings.push({ ...at, t0: now, dur: v === "trap" ? 1800 : 1300, color: COLOR[v] || COLOR.seen, max: v === "trap" ? 46 : 22 });
+  if (v === "trap") M.rings.push({ ...at, t0: now + 220, dur: 1800, color: COLOR.trap, max: 30 });
+  addPart(p, COLOR[v] ? v : "flag", 0, v === "trap" ? 3.4 : 2.6, geo);
   kick();
 }
 function kick() { if (!M.running && !document.hidden) { M.running = true; requestAnimationFrame(frame); } }
@@ -1131,31 +1207,40 @@ function frame(now) {
   c.globalCompositeOperation = "lighter";
   M.parts = M.parts.filter((p) => now < p.t0 + p.dur);
   M.rings = M.rings.filter((r) => now < r.t0 + r.dur);
+  // Earth: a place on the screen, or null on the far side of the globe. Grid lights keep their laid-out points.
+  const geo = earthOn(), cen = geo ? E.map.getCenter() : null;
+  const xy = (ll) => { if (gcDeg(ll, [cen.lng, cen.lat]) > 86) return null; const q = E.map.project(ll); return [q.x, q.y]; };
   let arrived = 0;
   for (const p of M.parts) {
     const t = (now - p.t0) / p.dur;
-    if (t < 0) continue;
-    const e = ease(t);
+    if (t < 0 || !p.g !== !geo) continue;
+    const e = ease(t), at = p.g ? (k) => xy(slerp(p.a, p.b, k)) : (k) => qpt(p, k);
     // a faint wake behind the light
     c.strokeStyle = p.color; c.lineWidth = 1; c.globalAlpha = 0.22 * (1 - t);
     c.beginPath();
-    for (let s = 0; s <= 10; s++) { const q = qpt(p, Math.max(0, e - 0.28 + s * 0.028)); s ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); }
+    let on = false;
+    for (let s = 0; s <= 10; s++) { const q = at(Math.max(0, e - 0.28 + s * 0.028)); if (!q) { on = false; continue; } on ? c.lineTo(q[0], q[1]) : c.moveTo(q[0], q[1]); on = true; }
     c.stroke();
-    const [x, y] = qpt(p, e);
-    c.globalAlpha = 0.9; c.fillStyle = p.color;
-    c.beginPath(); c.arc(x, y, p.size, 0, 6.2832); c.fill();
-    c.globalAlpha = 0.18; c.beginPath(); c.arc(x, y, p.size * 3, 0, 6.2832); c.fill();
+    const head = at(e);
+    if (head) {
+      c.globalAlpha = 0.9; c.fillStyle = p.color;
+      c.beginPath(); c.arc(head[0], head[1], p.size, 0, 6.2832); c.fill();
+      c.globalAlpha = 0.18; c.beginPath(); c.arc(head[0], head[1], p.size * 3, 0, 6.2832); c.fill();
+    }
     if (t > 0.97) arrived++;
   }
   for (const r of M.rings) {
     const t = (now - r.t0) / r.dur;
-    if (t < 0) continue;
+    if (t < 0 || !r.g !== !geo) continue;
+    const q = r.g ? xy(r.ll) : [r.x, r.y];
+    if (!q) continue;
     c.globalAlpha = 0.8 * (1 - t); c.strokeStyle = r.color; c.lineWidth = 1.5;
-    c.beginPath(); c.arc(r.x, r.y, 2 + r.max * (1 - Math.pow(1 - t, 3)), 0, 6.2832); c.stroke();
+    c.beginPath(); c.arc(q[0], q[1], 2 + r.max * (1 - Math.pow(1 - t, 3)), 0, 6.2832); c.stroke();
   }
-  if (arrived) { // the relay flares a little when lights arrive
+  const relay = geo ? xy(RELAY()) : M.relay;
+  if (arrived && relay) { // the relay flares a little when lights arrive
     c.globalAlpha = Math.min(0.35, arrived * 0.08); c.fillStyle = COLOR.beam;
-    c.beginPath(); c.arc(M.relay[0], M.relay[1], 9, 0, 6.2832); c.fill();
+    c.beginPath(); c.arc(relay[0], relay[1], 9, 0, 6.2832); c.fill();
   }
   c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
   if ((M.parts.length || M.rings.length) && !document.hidden) requestAnimationFrame(frame);
@@ -1181,6 +1266,7 @@ $("fx").addEventListener("pointerleave", () => { if (!M.drag) $("seatip").classL
 
 // ── Zoom and pan ──
 $("seabox").addEventListener("wheel", (e) => {
+  if (earthOn()) return; // MapLibre zooms Earth itself
   e.preventDefault();
   const r = $("seabox").getBoundingClientRect();
   zoomAt(e.clientX - r.left, e.clientY - r.top, e.deltaY < 0 ? 1.18 : 1 / 1.18);
@@ -1201,9 +1287,253 @@ const endDrag = (e) => { if (M.drag) { try { $("fx").releasePointerCapture(e.poi
 $("fx").addEventListener("pointerup", endDrag);
 $("fx").addEventListener("pointercancel", endDrag);
 $("fx").addEventListener("dblclick", resetView);
-$("zIn")?.addEventListener("click", () => zoomAt(M.w / 2, M.h / 2, 1.5));
-$("zOut")?.addEventListener("click", () => zoomAt(M.w / 2, M.h / 2, 1 / 1.5));
-$("zReset")?.addEventListener("click", resetView);
+$("zIn")?.addEventListener("click", () => (earthOn() ? E.map.zoomIn() : zoomAt(M.w / 2, M.h / 2, 1.5)));
+$("zOut")?.addEventListener("click", () => (earthOn() ? E.map.zoomOut() : zoomAt(M.w / 2, M.h / 2, 1 / 1.5)));
+$("zReset")?.addEventListener("click", () => (earthOn() ? earthHome() : resetView()));
+
+// ───────────── Watch: Earth, the real map ─────────────
+// Only once Earth is picked does the page load MapLibre GL (BSD-3-Clause) from jsDelivr, one version pinned by its
+// hash, vector tiles and fonts from OpenFreeMap (OpenStreetMap data) and NASA's night lights. Those hosts see this
+// browser's address and which part of the map it shows; with Grid, nothing leaves the relay. A place is Cloudflare's
+// estimate from an address, about the city: the map shows it as such and never flies to street level by itself.
+const MAPLIBRE = { src: "https://cdn.jsdelivr.net/npm/maplibre-gl@5.24.1/dist/maplibre-gl.js", integrity: "sha256-qcniqjbU1bY7Ex8nwScvGiiIPu7MDt3R4Nv65AM7x8k=" };
+const NONCE = document.currentScript?.nonce ?? "";
+const E = { map: null, loading: false, ready: false, sig: "", target: null, pending: null, flewAt: 0, follow: !!prefs.follow, lockHtml: "" };
+const HOME = { center: [16, 30], zoom: 1.6, pitch: 0, bearing: 0 };
+const NONE = { type: "FeatureCollection", features: [] };
+const NETKIND = { hosting: "hosting or cloud", isp: "internet provider" };
+const earthOn = () => prefs.map === "earth" && !!E.map;
+const RELAY = () => GEO.centres.CH.slice(0, 2); // where the relay stands on both maps
+
+// Great circles: the way a light, and an attack, takes between two places ([lon, lat]).
+const RAD = Math.PI / 180;
+const vec = ([lon, lat]) => [Math.cos(lat * RAD) * Math.cos(lon * RAD), Math.cos(lat * RAD) * Math.sin(lon * RAD), Math.sin(lat * RAD)];
+const gcRad = (u, v) => Math.acos(Math.max(-1, Math.min(1, u[0] * v[0] + u[1] * v[1] + u[2] * v[2])));
+const gcDeg = (a, b) => gcRad(vec(a), vec(b)) / RAD;
+function slerp(a, b, t) {
+  const u = vec(a), v = vec(b), d = gcRad(u, v);
+  if (d < 1e-6) return a;
+  const k1 = Math.sin((1 - t) * d) / Math.sin(d), k2 = Math.sin(t * d) / Math.sin(d);
+  const x = k1 * u[0] + k2 * v[0], y = k1 * u[1] + k2 * v[1], z = k1 * u[2] + k2 * v[2];
+  return [Math.atan2(y, x) / RAD, Math.atan2(z, Math.hypot(x, y)) / RAD];
+}
+function arc(a, b, n = 48) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const p = slerp(a, b, i / n), prev = out.at(-1)?.[0];
+    if (prev != null) { while (p[0] - prev > 180) p[0] -= 360; while (p[0] - prev < -180) p[0] += 360; } // no jump at the date line
+    out.push(p);
+  }
+  return out;
+}
+// The area an address can stand for: a ring of km around a place.
+function ringAround([lon, lat], km, n = 72) {
+  const r = km / 111.32, k = Math.cos(lat * RAD) || 1e-6;
+  return { type: "Feature", properties: {}, geometry: { type: "LineString", coordinates: Array.from({ length: n + 1 }, (_, i) => [lon + r * Math.cos(i / n * 2 * Math.PI) / k, lat + r * Math.sin(i / n * 2 * Math.PI)]) } };
+}
+const coords = (c) => Math.abs(c.lat).toFixed(2) + "° " + (c.lat >= 0 ? "N" : "S") + ", " + Math.abs(c.lon).toFixed(2) + "° " + (c.lon >= 0 ? "E" : "W");
+const localTime = (tz) => { try { return new Date().toLocaleTimeString([], { timeZone: tz, hour: "2-digit", minute: "2-digit" }); } catch { return ""; } };
+
+function setMapMode(mode) {
+  const earth = mode === "earth";
+  prefs.map = earth ? "earth" : "grid"; savePrefs();
+  for (const b of $("mapMode").children) b.setAttribute("aria-pressed", String(b.dataset.m === prefs.map));
+  $("seabox").classList.toggle("is-earth", earth);
+  for (const id of ["follow", "ekey", "hudPos", "attrib"]) $(id).hidden = !earth;
+  $("gkey").hidden = earth;
+  $("follow").setAttribute("aria-pressed", String(E.follow));
+  if (!earth) { $("lock").hidden = true; $("placecard").hidden = true; M.parts = []; M.rings = []; layoutMap(); return; }
+  $("zIn").disabled = false; $("zOut").disabled = false; $("zoomPct").textContent = "Globe";
+  if (E.map) { E.map.resize(); paintEarth(true); renderLock(); hudPos(); } else loadEarth();
+}
+
+function loadEarth() {
+  if (E.loading) return;
+  E.loading = true;
+  new Promise((resolve, reject) => {
+    if (window.maplibregl) return resolve();
+    const s = Object.assign(document.createElement("script"), { src: MAPLIBRE.src, integrity: MAPLIBRE.integrity, crossOrigin: "anonymous", nonce: NONCE });
+    s.onload = resolve;
+    s.onerror = () => reject(new Error("MapLibre GL didn't load: blocked, offline or not the pinned version"));
+    document.head.append(s);
+  }).then(makeEarth).catch((e) => {
+    E.loading = false; E.map = null;
+    setMapMode("grid");
+    toast("flag", "Earth isn't available", e.message + ". The grid map stays on.");
+  });
+}
+
+function makeEarth() {
+  const probe = document.createElement("canvas");
+  if (!(probe.getContext("webgl2") || probe.getContext("webgl"))) throw new Error("This browser has no WebGL");
+  const map = new maplibregl.Map({ container: "earth", style: earthStyle(), ...HOME, minZoom: 0.6, maxZoom: 15.5, maxPitch: 70, attributionControl: false, fadeDuration: 0 });
+  E.map = map;
+  map.on("style.load", () => {
+    try { map.setProjection({ type: "globe" }); } catch { /* a MapLibre without the globe: flat */ }
+    try { map.setSky({ "sky-color": "#0A1622", "horizon-color": "#14293A", "fog-color": "#05070A", "sky-horizon-blend": 0.5, "horizon-fog-blend": 0.6, "fog-ground-blend": 0.85, "atmosphere-blend": ["interpolate", ["linear"], ["zoom"], 0, 0.85, 5, 0.6, 8, 0] }); } catch { /* no sky: a plain dark globe */ }
+  });
+  map.on("load", () => {
+    E.ready = true;
+    paintEarth(true); hudPos();
+    if (E.pending) { lockOn(E.pending); E.pending = null; }
+  });
+  map.on("move", () => { hudPos(); if (M.parts.length || M.rings.length) kick(); });
+  map.on("click", (e) => {
+    const hit = map.queryRenderedFeatures(e.point, { layers: ["places"] })[0];
+    if (hit) placeCard(hit.properties, e.point); else $("placecard").hidden = true;
+  });
+  map.on("mouseenter", "places", () => { map.getCanvas().style.cursor = "pointer"; });
+  map.on("mouseleave", "places", () => { map.getCanvas().style.cursor = ""; });
+  map.on("error", (e) => console.warn("Earth:", e.error?.message ?? e)); // a tile that didn't come: the map goes on
+  setMapMode(prefs.map); // Grid may have been picked again while the map loaded
+}
+
+// The map's look: night lights on a dark globe, then borders, roads and buildings as one zooms in; then the traps.
+function earthStyle() {
+  const name = ["coalesce", ["get", "name:en"], ["get", "name_en"], ["get", "name"]];
+  const label = (id, cls, minzoom, maxzoom, size, color, spacing = 0.1) => ({ id, type: "symbol", source: "omt", "source-layer": "place", minzoom, maxzoom,
+    filter: ["==", ["get", "class"], cls],
+    layout: { "text-field": name, "text-font": ["Noto Sans Regular"], "text-size": size, "text-transform": "uppercase", "text-letter-spacing": spacing, "text-max-width": 8 },
+    paint: { "text-color": color, "text-halo-color": "rgba(5, 7, 10, .9)", "text-halo-width": 1.2 } });
+  const road = (id, classes, minzoom, color, w0, w1) => ({ id, type: "line", source: "omt", "source-layer": "transportation", minzoom,
+    filter: ["match", ["get", "class"], classes, true, false], layout: { "line-cap": "round", "line-join": "round" },
+    paint: { "line-color": color, "line-width": ["interpolate", ["exponential", 1.5], ["zoom"], minzoom, w0, 16, w1] } });
+  const size = (a, b) => ["interpolate", ["linear"], ["sqrt", ["get", "n"]], 1, a, 12, b];
+  return {
+    version: 8,
+    glyphs: "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf",
+    sources: {
+      omt: { type: "vector", url: "https://tiles.openfreemap.org/planet" },
+      night: { type: "raster", tiles: ["https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_Black_Marble/default/2016-01-01/GoogleMapsCompatible_Level8/{z}/{y}/{x}.png"], tileSize: 256, maxzoom: 8 },
+      places: { type: "geojson", data: NONE },
+      arcs: { type: "geojson", data: NONE },
+      lock: { type: "geojson", data: NONE },
+      relay: { type: "geojson", data: { type: "Feature", properties: {}, geometry: { type: "Point", coordinates: RELAY() } } },
+    },
+    layers: [
+      { id: "land", type: "background", paint: { "background-color": "#0A0D11" } },
+      { id: "night", type: "raster", source: "night", maxzoom: 8.5, paint: { "raster-opacity": ["interpolate", ["linear"], ["zoom"], 0, 1, 5, 0.65, 8, 0], "raster-saturation": -0.3, "raster-contrast": 0.25, "raster-fade-duration": 0 } },
+      { id: "water", type: "fill", source: "omt", "source-layer": "water", paint: { "fill-color": "#04070B", "fill-opacity": ["interpolate", ["linear"], ["zoom"], 0, 0.55, 6, 1] } },
+      { id: "state", type: "line", source: "omt", "source-layer": "boundary", minzoom: 3, filter: ["==", ["get", "admin_level"], 4], paint: { "line-color": "#1A2129", "line-width": 0.6, "line-dasharray": [2, 2] } },
+      { id: "border", type: "line", source: "omt", "source-layer": "boundary", filter: ["all", ["==", ["get", "admin_level"], 2], ["!=", ["get", "maritime"], 1]], paint: { "line-color": "#2C3843", "line-width": ["interpolate", ["linear"], ["zoom"], 0, 0.5, 6, 1.2] } },
+      road("roads-minor", ["minor", "service"], 12, "#11171D", 0.4, 6),
+      road("roads-major", ["primary", "secondary", "tertiary", "trunk"], 7, "#19232C", 0.5, 9),
+      road("roads-motorway", ["motorway"], 5, "#22323E", 0.6, 11),
+      { id: "buildings", type: "fill-extrusion", source: "omt", "source-layer": "building", minzoom: 13.5,
+        paint: { "fill-extrusion-color": "#131A21", "fill-extrusion-height": ["coalesce", ["get", "render_height"], 6], "fill-extrusion-base": ["coalesce", ["get", "render_min_height"], 0], "fill-extrusion-opacity": 0.85 } },
+      label("countries", "country", 1, 6, ["interpolate", ["linear"], ["zoom"], 1, 9, 5, 12], "#5F6B75", 0.2),
+      label("cities", "city", 3, 14, ["interpolate", ["linear"], ["zoom"], 3, 9, 10, 13], "#77838D"),
+      label("towns", "town", 8, 15, 10, "#5B6670"),
+      // The traps: their ways to the relay, where they come from (bigger where there are more), the followed one.
+      { id: "arcs", type: "line", source: "arcs", layout: { "line-cap": "round" }, paint: { "line-color": "#D92B31", "line-opacity": ["interpolate", ["linear"], ["get", "w"], 0, 0.16, 1, 0.6], "line-width": ["interpolate", ["linear"], ["get", "w"], 0, 0.6, 1, 2], "line-blur": 0.5 } },
+      { id: "places-halo", type: "circle", source: "places", paint: { "circle-color": "#D92B31", "circle-opacity": 0.2, "circle-blur": 0.7, "circle-radius": size(9, 34) } },
+      { id: "places", type: "circle", source: "places", paint: { "circle-color": "#E8454B", "circle-radius": size(3, 10), "circle-stroke-color": "rgba(255, 226, 226, .55)", "circle-stroke-width": 0.8 } },
+      { id: "places-n", type: "symbol", source: "places", minzoom: 2, filter: [">", ["get", "n"], 1], layout: { "text-field": ["to-string", ["get", "n"]], "text-font": ["Noto Sans Bold"], "text-size": 10, "text-allow-overlap": true }, paint: { "text-color": "#FFF1F1" } },
+      { id: "lock-area", type: "line", source: "lock", paint: { "line-color": "#E07B32", "line-width": 1.3, "line-dasharray": [3, 2] } },
+      { id: "relay-halo", type: "circle", source: "relay", paint: { "circle-color": "#ECE9E2", "circle-opacity": 0.14, "circle-radius": 14, "circle-blur": 0.6 } },
+      { id: "relay", type: "circle", source: "relay", paint: { "circle-color": "#ECE9E2", "circle-radius": 3.5, "circle-stroke-color": "#05070A", "circle-stroke-width": 1.5 } },
+      { id: "relay-name", type: "symbol", source: "relay", layout: { "text-field": "RELAY", "text-font": ["Noto Sans Bold"], "text-size": 10, "text-letter-spacing": 0.2, "text-offset": [0, -1.5] }, paint: { "text-color": "#ECE9E2", "text-halo-color": "#05070A", "text-halo-width": 1.2 } },
+    ],
+  };
+}
+
+// The trapped clients' places (from the relay, 0.1° apart) and their ways to the relay; in replay, the places that
+// had a trap by then. Sent to the map only when they changed.
+function paintEarth(force) {
+  const places = E.ready && E.map.getSource("places");
+  if (!places) return;
+  const T = R.at, list = (S.ttc?.places ?? []).filter((p) => T == null || p.first <= T);
+  const sig = list.length + "|" + list.reduce((s, p) => s + p.n, 0) + "|" + (T == null ? "live" : Math.floor(T / 600));
+  if (!force && sig === E.sig) return;
+  E.sig = sig;
+  const top = Math.max(1, ...list.map((p) => p.n));
+  places.setData({ type: "FeatureCollection", features: list.map((p) => ({ type: "Feature", properties: p, geometry: { type: "Point", coordinates: [p.lon, p.lat] } })) });
+  E.map.getSource("arcs").setData({ type: "FeatureCollection", features: list.slice(0, 80).map((p) => ({ type: "Feature", properties: { w: Math.sqrt(p.n / top) }, geometry: { type: "LineString", coordinates: arc([p.lon, p.lat], RELAY()) } })) });
+}
+
+function hudPos() {
+  if (!earthOn()) return;
+  const c = E.map.getCenter();
+  $("hudPos").textContent = " · " + coords({ lat: c.lat, lon: c.lng }) + " · zoom " + E.map.getZoom().toFixed(1);
+}
+
+function earthHome() {
+  clearLock();
+  if (reduce) E.map.jumpTo(HOME); else E.map.flyTo({ ...HOME, duration: 2200 });
+}
+
+// Lock on: fly to a trapped client's place, ring the area an address can stand for, say what is known.
+function lockOn(c) {
+  if (c?.lat == null || !E.map) return;
+  E.target = c;
+  const to = { center: [c.lon, c.lat], zoom: 9.4, pitch: 48, bearing: -16 };
+  if (reduce) E.map.jumpTo(to); else E.map.flyTo({ ...to, offset: [0, -70], duration: 4200 }); // above the lock box
+  E.map.getSource("lock")?.setData(ringAround([c.lon, c.lat], 25));
+  renderLock();
+}
+function clearLock() {
+  E.target = null; E.lockHtml = "";
+  E.map?.getSource("lock")?.setData(NONE);
+  $("lock").hidden = true;
+}
+function renderLock() {
+  const c = E.target, box = $("lock");
+  if (!c || !earthOn() || R.at != null) { box.hidden = true; return; }
+  const x = { ...findClient(c.tag), ...Object.fromEntries(Object.entries(c).filter(([, v]) => v != null && v !== "")) };
+  const html = '<div class="lk-h">' + mk("trap") + "<b>Locked on</b>" + '<span class="hash">' + esc((x.tag ?? "").slice(0, 12)) + '</span><button class="x" data-unlock="1" aria-label="Close">×</button></div>' +
+    '<div class="lk-place">' + esc([...new Set([x.city, x.region, countryName(x.country)].filter(Boolean))].join(", ")) + "</div>" +
+    '<div class="lk-row">' + esc([x.org || (x.asn ? "AS" + x.asn : ""), x.asn ? "AS" + x.asn : "", NETKIND[x.net] ?? "", x.colo ? "edge " + x.colo : "", x.tz ? "local time " + localTime(x.tz) : ""].filter((s, i, a) => s && a.indexOf(s) === i).join(" · ")) + "</div>" +
+    '<div class="lk-row muted">≈ ' + esc(coords(x)) + ", an estimate from the address: about the city, never the street</div>" +
+    (x.tag ? '<button class="mini" data-open="' + esc(x.tag) + '">Open dossier</button>' : "");
+  if (html !== E.lockHtml) { E.lockHtml = html; box.innerHTML = html; }
+  box.hidden = false;
+}
+$("lock").addEventListener("click", (e) => {
+  if (e.target.closest("[data-unlock]")) clearLock();
+  else if (e.target.closest("[data-open]")) openClient(e.target.closest("[data-open]").dataset.open);
+});
+
+// A new trap with a place: with Follow on, Earth flies there (at most every 15 s, never in replay).
+function earthTrap(ev) {
+  if (!earthOn() || !E.follow || R.at != null || ev.lat == null || document.hidden || Date.now() - E.flewAt < 15000) return;
+  E.flewAt = Date.now();
+  lockOn(ev);
+}
+const newestPlaced = () => (S.ttc?.trapped ?? []).filter((c) => c.lat != null).sort((a, b) => b.trappedAt - a.trappedAt)[0];
+$("follow").addEventListener("click", () => {
+  E.follow = !E.follow; prefs.follow = E.follow; savePrefs();
+  $("follow").setAttribute("aria-pressed", String(E.follow));
+  const c = E.follow && newestPlaced();
+  if (c) { E.flewAt = Date.now(); lockOn(c); }
+});
+$("mapMode").addEventListener("click", (e) => { const b = e.target.closest("button[data-m]"); if (b) setMapMode(b.dataset.m); });
+
+// A place on Earth: who was trapped there (of the clients the page knows), from which networks.
+function placeCard(p, point) {
+  const here = (S.ttc?.trapped ?? []).filter((c) => c.lat != null && Math.abs(c.lat - p.lat) <= 0.051 && Math.abs(c.lon - p.lon) <= 0.051);
+  const nets = Object.entries(here.reduce((m, c) => { const k = c.org || "AS" + c.asn; m[k] = (m[k] ?? 0) + 1; return m; }, {})).sort((a, b) => b[1] - a[1]).slice(0, 3);
+  const box = $("placecard"), w = $("seabox").clientWidth, h = $("seabox").clientHeight;
+  box.innerHTML = '<div class="lk-h">' + mk("trapped") + "<b>" + esc(p.city || "Unknown place") + "</b>" + (p.city !== countryName(p.country) ? '<span class="muted">' + esc(countryName(p.country)) + "</span>" : "") + '<button class="x" data-close="1" aria-label="Close">×</button></div>' +
+    '<div class="lk-row">' + fmt(p.n) + (p.n === 1 ? " trapped client" : " trapped clients") + " · first " + when(p.first) + " · last seen " + ago(p.last) + " ago</div>" +
+    (nets.length ? '<div class="lk-row muted">' + nets.map(([k, n]) => esc(k) + " " + n).join(" · ") + "</div>" : "") +
+    (here.length ? "<ul>" + here.slice(0, 6).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + "<span>" + esc(reason(c.reason)) + '</span><small class="hash">' + esc(c.tag.slice(0, 8)) + "</small></li>").join("") + "</ul>" : "");
+  box.style.left = Math.max(8, Math.min(w - 310, point.x + 16)) + "px";
+  box.style.top = Math.max(8, Math.min(h - 250, point.y - 24)) + "px";
+  box.hidden = false;
+}
+$("placecard").addEventListener("click", (e) => {
+  if (e.target.closest("[data-close]")) { $("placecard").hidden = true; return; }
+  const li = e.target.closest("li[data-tag]");
+  if (li) openClient(li.dataset.tag);
+});
+
+// From a dossier: Watch, on Earth, locked on this client.
+function showOnEarth(c) {
+  closeDrawer();
+  go("watch");
+  if (prefs.map !== "earth" || !E.map) setMapMode("earth");
+  if (E.ready) requestAnimationFrame(() => { E.map.resize(); lockOn(c); }); else E.pending = c;
+}
 
 // ───────────── Watch: numbers, feed ─────────────
 
@@ -1361,7 +1691,7 @@ function renderHeld() {
   const list = heldAt();
   $("heldCount").textContent = list.length ? fmt(list.length) + (R.at == null ? " trapped" : " held then") : "";
   $("heldList").innerHTML = list.length
-    ? list.slice(0, 4).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + '<span class="hash">' + esc(c.tag.slice(0, 10)) + "</span><small>" + esc(countryName(c.country)) + " · " + esc(reason(c.reason)) + '</small><button class="mini">Open</button></li>').join("") +
+    ? list.slice(0, 4).map((c) => '<li data-tag="' + esc(c.tag) + '">' + mk("trapped") + '<span class="hash">' + esc(c.tag.slice(0, 10)) + "</span><small>" + esc(c.city || countryName(c.country)) + " · " + esc(reason(c.reason)) + '</small><button class="mini">Open</button></li>').join("") +
       (list.length > 4 ? '<li class="all" data-all="1"><span></span><small>' + fmt(list.length - 4) + ' more in Clients</small><button class="mini">All</button></li>' : "")
     : '<li class="empty" style="cursor:default;display:block">No client is trapped</li>';
 }
@@ -1520,13 +1850,13 @@ function renderPackets() {
   S.pktDirty = false;
   const q = $("pktSearch").value.trim().toLowerCase();
   const list = S.packets.filter((p) => (S.pktFilter === "all" || p.v === S.pktFilter) &&
-    (!q || [p.c, countryName(p.c), "as" + p.a, p.g, p.p, p.m, p.s, p.u, KIND[p.k] ?? p.k, p.sig].join(" ").toLowerCase().includes(q)));
+    (!q || [p.c, countryName(p.c), p.ci, "as" + p.a, p.g, p.p, p.m, p.s, p.u, KIND[p.k] ?? p.k, p.sig].join(" ").toLowerCase().includes(q)));
   $("packets").innerHTML = "<tr><th>Time</th><th></th><th>Method</th><th>Kind</th><th>Status</th><th>From</th><th>Network</th><th>Client</th><th>App</th><th>Target or signal</th></tr>" +
     (list.length ? list.slice(0, 300).map((p) => {
       const d = new Date(p.t), time = d.toLocaleTimeString([], { hour12: false }) + "." + String(d.getMilliseconds()).padStart(3, "0");
       const full = p.g.length === 24;
       return '<tr class="v-' + esc(p.v) + (full ? " pick" : "") + '"' + (full ? ' data-tag="' + esc(p.g) + '"' : "") + '><td class="dim">' + time + "</td><td>" + mk(p.v) + "</td><td>" + esc(p.m) + "</td><td>" + esc(KIND[p.k] ?? p.k) +
-        '</td><td class="' + (p.s >= 400 ? "" : "dim") + '">' + p.s + "</td><td>" + esc(p.c) + '</td><td class="dim">AS' + p.a + "</td><td>" + esc(p.g.slice(0, 8)) + '</td><td class="dim">' + esc(p.u) +
+        '</td><td class="' + (p.s >= 400 ? "" : "dim") + '">' + p.s + "</td><td>" + esc(p.c) + (p.ci ? ' <span class="dim">' + esc(p.ci) + "</span>" : "") + '</td><td class="dim">AS' + p.a + "</td><td>" + esc(p.g.slice(0, 8)) + '</td><td class="dim">' + esc(p.u) +
         "</td><td>" + esc(p.p || "") + (p.sig ? ' <span class="dim">' + esc(label(p.sig)) + "</span>" : "") + "</td></tr>";
     }).join("") : '<tr><td colspan="10" class="empty">' + (S.packets.length ? "No packet matches the filter" : "No packets yet. They show here while the live line is open and requests come in") + "</td></tr>");
   const tally = (key, name) => { const m = new Map(); for (const p of S.packets) { const k = key(p); m.set(k, (m.get(k) ?? 0) + 1); } return [...m].map(([k, n]) => ({ name: name ? name(k) : String(k), n })).sort((a, b) => b.n - a.n).slice(0, 7); };
@@ -1562,7 +1892,16 @@ function renderTtc() {
   const nav = $("navTrapped");
   nav.hidden = !t.trapped; nav.textContent = fmt(t.trapped);
   $("signals").innerHTML = bars(d.signals.slice(0, 8).map((s) => ({ name: s.label, n: s.n, color: ["bait", "decoy", "fork", "manual", "probe"].includes(s.signal) ? COLOR.trap : COLOR.flag })), COLOR.flag);
-  $("networks").innerHTML = bars(d.networks.slice(0, 8).map((n) => ({ name: (n.org || "Unknown") + " · AS" + n.asn, n: n.n })), COLOR.trapped);
+  $("networks").innerHTML = bars(d.networks.slice(0, 8).map((n) => ({ name: (n.org || "Unknown") + " · AS" + n.asn + (n.kind === "hosting" ? " · hosting" : ""), n: n.n })), COLOR.trapped);
+  const k = d.kinds ?? {}, kinds = (k.hosting ?? 0) + (k.isp ?? 0);
+  $("netNote").textContent = kinds ? Math.round(k.hosting / kinds * 100) + "% from hosting or cloud" : "trapped clients";
+  const towns = Object.values((d.places ?? []).reduce((m, p) => { // a city can span two 0.1° cells: one row per name
+    const name = [...new Set([p.city || "Unknown place", countryName(p.country)])].join(", ");
+    (m[name] ??= { name, n: 0 }).n += p.n;
+    return m;
+  }, {})).sort((a, b) => b.n - a.n);
+  $("placesBars").innerHTML = bars(towns.slice(0, 8), COLOR.trapped);
+  $("toolsBars").innerHTML = bars((d.tools ?? []).slice(0, 8).map((t) => ({ name: t.fp.slice(0, 8) + " · " + t.app + " · " + t.nets + (t.nets === 1 ? " network, " : " networks, ") + t.lands + (t.lands === 1 ? " country" : " countries"), n: t.n })), COLOR.trap);
   tween($("cTrapped"), t.trapped); tween($("cWatched"), t.watched); tween($("cTraps"), t.traps24h);
   $("cTrappedHint").textContent = t.memoryOnly ? fmt(t.memoryOnly) + " held in memory only (budget used up)" : "until you let them out";
   $("cTrusted").textContent = fmt(t.trusted) + " addresses trusted after an admin sign-in";
@@ -1581,14 +1920,14 @@ function renderTtc() {
 
 function renderClients() {
   const d = S.ttc, q = $("search").value.trim().toLowerCase();
-  const list = (S.list === "trapped" ? d.trapped : d.watch).filter((c) => !q || [c.tag, c.country, countryName(c.country), c.org, "as" + c.asn, c.uaClass, c.ua, reason(c.reason)].join(" ").toLowerCase().includes(q));
+  const list = (S.list === "trapped" ? d.trapped : d.watch).filter((c) => !q || [c.tag, c.country, countryName(c.country), c.org, "as" + c.asn, c.uaClass, c.ua, reason(c.reason), c.city, c.region, c.fp, c.colo, c.tz, NETKIND[c.net]].join(" ").toLowerCase().includes(q));
   $("listNote").textContent = fmt(list.length) + (S.list === "trapped" ? " trapped" : " watched") + (q ? " found" : "");
   const head = S.list === "trapped" ? "<tr><th></th><th>Client</th><th>Why</th><th>From</th><th>App</th><th>Since</th><th>Last</th></tr>" : "<tr><th></th><th>Client</th><th>Points</th><th>From</th><th>App</th><th>First</th><th>Last</th></tr>";
   $("clients").innerHTML = head + (list.length ? list.slice(0, 300).map((c) => {
     const trapped = c.trappedAt != null;
     return '<tr class="pick' + (c.tag === S.picked ? " sel" : "") + '" data-tag="' + esc(c.tag) + '"><td>' + mk(trapped ? "trapped" : "flag") + '</td><td class="hash">' + esc(c.tag.slice(0, 12)) + "</td><td>" +
       (trapped ? esc(reason(c.reason)) : '<span class="pts"><span class="m"><i style="transform:scaleX(' + Math.min(1, c.score / d.trapScore) + ')"></i></span><span class="num">' + c.score.toFixed(1) + "</span></span>") +
-      "</td><td>" + esc(countryName(c.country)) + ' <span class="muted">' + esc(c.org || "AS" + c.asn) + "</span></td><td>" + esc(c.uaClass || "") + "</td><td>" + ago(trapped ? c.trappedAt : c.first) + "</td><td>" + ago(c.last) + "</td></tr>";
+      "</td><td>" + esc((c.city ? c.city + ", " : "") + countryName(c.country)) + ' <span class="muted">' + esc(c.org || "AS" + c.asn) + "</span></td><td>" + esc(c.uaClass || "") + "</td><td>" + ago(trapped ? c.trappedAt : c.first) + "</td><td>" + ago(c.last) + "</td></tr>";
   }).join("") : '<tr><td colspan="7" class="empty">' + (q ? "No client matches" : S.list === "trapped" ? "No client is trapped. Traps close by themselves when a client does what no Holm does" : "No client has points right now") + "</td></tr>");
 }
 $("search").addEventListener("input", renderClients);
@@ -1617,13 +1956,14 @@ function openClient(tag, keep) {
       "<dt>Says it is</dt><dd>" + (c.family === "holm" ? "Holm" : "Not Holm") + " · " + esc(c.uaClass) + "</dd>" +
       '<dt>User agent</dt><dd class="hash">' + esc(c.ua || "none") + "</dd>" +
       "<dt>Country</dt><dd>" + esc(countryName(c.country)) + "</dd>" +
-      "<dt>Network</dt><dd>" + esc(c.org || "Unknown") + " · AS" + c.asn + "</dd>" +
+      "<dt>Network</dt><dd>" + esc(c.org || "Unknown") + " · AS" + c.asn + (NETKIND[c.net] ? ' <span class="muted">· ' + NETKIND[c.net] + "</span>" : "") + "</dd>" +
       "<dt>First seen</dt><dd>" + when(c.first) + "</dd>" +
       "<dt>Last seen</dt><dd>" + when(c.last) + " (" + ago(c.last) + " ago)</dd>" +
       '<dt>Events</dt><dd class="num">' + fmt(c.events) + "</dd></dl>"
       : '<p class="muted">This client is not in the lists any more. It may have been let out or its points faded.</p>') +
     '<div class="act">' + (trapped ? '<button class="btn ok" id="dAct" data-act="release">Let out</button>' : '<button class="btn danger" id="dAct" data-act="trap">Trap</button>') + "</div>" +
     '<p class="muted" style="font-size:12px;margin:10px 0 0">' + (trapped ? "While trapped it is fed decoy notes it can never read and every answer is slowed, so its script keeps working for nothing. Let out, it gets real answers again within a few minutes." : "It gets answers that look real from now on, without being told.") + "</p>" +
+    (c && trapped ? originHtml(c) : "") +
     (rows.length || live.length ? '<h3 style="font-size:14px;margin:26px 0 0">What it did</h3><ul class="timeline">' +
       (live.length ? live : rows).map((r) => "<li>" + mk(r.verdict) + "<div>" + esc(label(r.signal) || r.label) + (r.points ? ' <span class="muted">+' + r.points + "</span>" : "") + "<small>" + clock(r.time ?? r.t) + " · " + esc(r.detail ?? r.where ?? "") + "</small></div></li>").join("") + "</ul>" : "");
   $("drawer").classList.add("on"); $("drawer").setAttribute("aria-hidden", "false"); $("scrim").classList.add("on");
@@ -1631,12 +1971,40 @@ function openClient(tag, keep) {
   if (!keep) $("dClose").focus();
   renderClients(); paintGraph();
 }
+// What a trapped client's connection tells: where Cloudflare places it, its edge, its handshake, its neighbours.
+// Only trapped clients have it (sentinel.js); the address itself is never kept, so nothing here can look it up.
+function originHtml(c) {
+  const d = S.ttc, where = [c.city, c.region].filter(Boolean).join(", ");
+  const tool = c.fp ? d.tools?.find((t) => t.fp === c.fp) : null, sameNet = d.trapped.filter((x) => x.asn && x.asn === c.asn && x.tag !== c.tag).length;
+  return '<h3 class="dh">Origin <small>Cloudflare\'s estimate from the address</small></h3><dl>' +
+    "<dt>Place</dt><dd>" + esc((where ? where + ", " : "") + countryName(c.country)) + "</dd>" +
+    (c.lat != null ? '<dt>Coordinates</dt><dd><span class="hash">≈ ' + esc(coords(c)) + '</span> <span class="muted">about the city</span></dd>' : "") +
+    (c.tz ? "<dt>Local time</dt><dd>" + esc(localTime(c.tz)) + ' <span class="muted">' + esc(c.tz) + "</span></dd>" : "") +
+    (c.colo ? "<dt>Cloudflare edge</dt><dd>" + esc(c.colo) + ' <span class="muted">the data centre it reached</span></dd>' : "") +
+    (c.http || c.tls ? "<dt>Connection</dt><dd>" + esc([c.http, c.tls, c.cipher, c.rtt != null ? c.rtt + " ms round trip" : ""].filter(Boolean).join(" · ")) + "</dd>" : "") +
+    (c.fp ? '<dt>TLS fingerprint</dt><dd><span class="hash">' + esc(c.fp) + "</span>" + (tool?.n > 1 ? ' · <button class="linkish" data-find="' + esc(c.fp) + '">' + fmt(tool.n - 1) + " more trapped with this tool</button>" : "") + "</dd>" : "") +
+    (sameNet ? '<dt>Same network</dt><dd><button class="linkish" data-find="as' + c.asn + '">' + fmt(sameNet) + " more trapped from AS" + c.asn + "</button></dd>" : "") +
+    "</dl>" +
+    (c.lat == null && !c.city ? '<p class="muted" style="font-size:12px;margin:10px 0 0">No place yet: the relay keeps it from this client\'s next visit on.</p>' : "") +
+    '<div class="act">' + (c.lat != null ? '<button class="btn" data-earth="' + esc(c.tag) + '">Show on Earth</button>' : "") +
+    (c.asn ? '<a class="btn" href="https://bgp.he.net/AS' + c.asn + '" target="_blank" rel="noopener noreferrer" title="The network\'s routes and peers">bgp.he.net ↗</a>' +
+      '<a class="btn" href="https://stat.ripe.net/AS' + c.asn + '" target="_blank" rel="noopener noreferrer" title="The network\'s owner and abuse contact">RIPEstat ↗</a>' : "") + "</div>";
+}
+function findClients(q) {
+  closeDrawer();
+  $("search").value = q; S.list = "trapped";
+  for (const x of document.querySelector('.seg[aria-label="List"]').children) x.setAttribute("aria-pressed", String(x.dataset.list === "trapped"));
+  go("clients"); renderClients();
+}
 function closeDrawer() { $("drawer").classList.remove("on"); $("drawer").setAttribute("aria-hidden", "true"); $("scrim").classList.remove("on"); S.picked = null; renderClients(); paintGraph(); }
 $("scrim").addEventListener("click", closeDrawer);
 addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("pop").classList.contains("on")) togglePop(false); else if ($("drawer").classList.contains("on")) closeDrawer(); } });
 let armTimer = 0;
 $("drawer").addEventListener("click", async (e) => {
   if (e.target.closest("#dClose")) return closeDrawer();
+  const earth = e.target.closest("[data-earth]"), find = e.target.closest("[data-find]");
+  if (earth) { const c = findClient(earth.dataset.earth); if (c) showOnEarth(c); return; }
+  if (find) return findClients(find.dataset.find);
   const b = e.target.closest("#dAct");
   if (!b) return;
   const act = b.dataset.act;
@@ -2037,15 +2405,43 @@ const pickW = (list) => { let r = Math.random() * list.reduce((s, x) => s + x[1]
 const DEMO_CLEAN = [["CH", 40], ["DE", 22], ["AT", 8], ["US", 6], ["GB", 5], ["FR", 5], ["NL", 3], ["PL", 3], ["IT", 2], ["SE", 1]];
 const DEMO_BAD = [["RU", 9, 12389, "Rostelecom"], ["CN", 7, 4134, "Chinanet"], ["US", 5, 14061, "DigitalOcean"], ["NL", 4, 9009, "M247"], ["JP", 3, 2516, "KDDI"], ["VE", 2, 8048, "CANTV"], ["DE", 3, 24940, "Hetzner"], ["SG", 2, 16509, "Amazon"]];
 const DEMO_SIG = [["stray", 8, "GET", "/api/v1/status", 404], ["bait", 3, "GET", "/.env", 404], ["unauth", 4, "GET", "inbox", 401], ["probe", 2, "GET", "inbox", 401], ["foreign", 3, "POST", "inbox", 403], ["method", 2, "PUT", "/", 405], ["oversize", 1, "POST", "inbox", 413], ["decoy", 1, "GET", "inbox", 200]];
+// Per network: its kind, then places [city, region, lat, lon, time zone, Cloudflare edge]. One tool, one handshake.
+const DEMO_WHERE = {
+  12389: ["isp", ["Moscow", "Moscow", 55.75, 37.62, "Europe/Moscow", "DME"], ["Saint Petersburg", "St.-Petersburg", 59.94, 30.31, "Europe/Moscow", "LED"]],
+  4134: ["isp", ["Shanghai", "Shanghai", 31.23, 121.47, "Asia/Shanghai", "HKG"], ["Guangzhou", "Guangdong", 23.13, 113.26, "Asia/Shanghai", "CAN"]],
+  14061: ["hosting", ["North Bergen", "New Jersey", 40.79, -74.03, "America/New_York", "EWR"], ["Santa Clara", "California", 37.35, -121.95, "America/Los_Angeles", "SJC"]],
+  9009: ["hosting", ["Amsterdam", "North Holland", 52.37, 4.9, "Europe/Amsterdam", "AMS"]],
+  2516: ["isp", ["Tokyo", "Tokyo", 35.69, 139.69, "Asia/Tokyo", "NRT"]],
+  8048: ["isp", ["Caracas", "Capital District", 10.49, -66.88, "America/Caracas", "MIA"]],
+  24940: ["hosting", ["Falkenstein", "Saxony", 50.48, 12.37, "Europe/Berlin", "FRA"], ["Nuremberg", "Bavaria", 49.45, 11.08, "Europe/Berlin", "MUC"]],
+  16509: ["hosting", ["Singapore", "", 1.29, 103.85, "Asia/Singapore", "SIN"]],
+};
+const DEMO_TOOL = { cli: ["curl/8.4.0", "1f8a3c9e2b40"], python: ["python-requests/2.31", "7c21d0e9aa13"], scanner: ["Mozilla/5.0 zgrab/0.x", "c93e55f0b812"], library: ["Go-http-client/1.1", "4be07d6a19f2"] };
+function demoClient(trapped, i, t = Math.floor(Date.now() / 1000)) {
+  const [country, , asn, org] = pickW(DEMO_BAD.map((b) => [b, b[1]]));
+  const r = pickW([["bait", 5], ["decoy", 2], ["score:probe", 3], ["fork", 1]]), uaClass = pickW([["cli", 3], ["python", 3], ["scanner", 2], ["library", 2]]);
+  const [net, ...spots] = DEMO_WHERE[asn], [city, region, lat, lon, tz, colo] = spots[rnd(spots.length)];
+  const c = { tag: hex(24), family: "other", first: t - rnd(86400 * 6), last: t - rnd(7200), score: trapped ? 100 + rnd(80) : 4 + rnd(80), trappedAt: trapped ? t - rnd(86400 * 4) - i : null, reason: trapped ? r : null, trusted: false, country, asn, org, ua: DEMO_TOOL[uaClass][0], uaClass, events: 1 + rnd(40), net };
+  // As on the relay: a place only for trapped clients.
+  if (trapped) Object.assign(c, { city, region, lat: +(lat + (Math.random() - 0.5) * 0.08).toFixed(2), lon: +(lon + (Math.random() - 0.5) * 0.08).toFixed(2), tz, colo, http: pickW([["HTTP/1.1", 3], ["HTTP/2", 2]]), tls: pickW([["TLSv1.3", 4], ["TLSv1.2", 1]]), cipher: "AEAD-AES128-GCM-SHA256", rtt: 6 + rnd(230), fp: DEMO_TOOL[uaClass][1] });
+  return c;
+}
+// As the relay makes them (sentinel.js data): trapped clients by place, by tool and by kind of network.
+function demoOrigins(d) {
+  const group = (list, key) => Object.values(list.reduce((m, c) => ((m[key(c)] ??= []).push(c), m), {}));
+  const r1 = (v) => Math.round(v * 10) / 10;
+  d.places = group(d.trapped.filter((c) => c.lat != null), (c) => r1(c.lat) + "," + r1(c.lon))
+    .map((g) => ({ lat: r1(g[0].lat), lon: r1(g[0].lon), n: g.length, first: Math.min(...g.map((c) => c.trappedAt)), last: Math.max(...g.map((c) => c.last)), city: g[0].city, country: g[0].country })).sort((a, b) => b.n - a.n);
+  d.tools = group(d.trapped.filter((c) => c.fp), (c) => c.fp)
+    .map((g) => ({ fp: g[0].fp, app: g[0].uaClass, n: g.length, nets: new Set(g.map((c) => c.asn)).size, lands: new Set(g.map((c) => c.country)).size })).sort((a, b) => b.n - a.n);
+  d.kinds = { hosting: d.trapped.filter((c) => c.net === "hosting").length, isp: d.trapped.filter((c) => c.net === "isp").length };
+  d.networks = group(d.trapped, (c) => c.asn).map((g) => ({ asn: g[0].asn, org: g[0].org, kind: g[0].net, n: g.length })).sort((a, b) => b.n - a.n);
+  d.totals.trapped = d.trapped.length;
+}
 function demoData() {
   const t = Math.floor(Date.now() / 1000), labels = { bait: "Scanner bait path", decoy: "Decoy from robots.txt", fork: "Fork or bridge client", manual: "Trapped by the admin", probe: "Read token tried on a second inbox", unauth: "Read without a valid token", foreign: "Not a Holm client on an inbox", forged: "Malformed note", long: "Note too long", oversize: "Body over 8 KB", method: "Wrong method or not a WebSocket", flood: "Rate limit hit", stray: "Unknown path", adminkey: "Wrong admin key", chatter: "Sent data on a listen-only socket", trapped: "Trapped client came back" };
-  const mkClient = (trapped, i) => {
-    const [country, , asn, org] = pickW(DEMO_BAD.map((b) => [b, b[1]]));
-    const r = pickW([["bait", 5], ["decoy", 2], ["score:probe", 3], ["fork", 1]]);
-    return { tag: hex(24), family: "other", first: t - rnd(86400 * 6), last: t - rnd(7200), score: trapped ? 100 + rnd(80) : 4 + rnd(80), trappedAt: trapped ? t - rnd(86400 * 4) - i : null, reason: trapped ? r : null, trusted: false, country, asn, org, ua: pickW([["curl/8.4.0", 3], ["python-requests/2.31", 3], ["Mozilla/5.0 zgrab/0.x", 2], ["Go-http-client/1.1", 2]]), uaClass: pickW([["cli", 3], ["python", 3], ["scanner", 2], ["library", 2]]), events: 1 + rnd(40) };
-  };
-  const trapped = Array.from({ length: 17 }, (_, i) => mkClient(true, i)).sort((a, b) => b.trappedAt - a.trappedAt);
-  const watch = Array.from({ length: 23 }, (_, i) => mkClient(false, i)).sort((a, b) => b.score - a.score);
+  const trapped = Array.from({ length: 46 }, (_, i) => demoClient(true, i, t)).sort((a, b) => b.trappedAt - a.trappedAt);
+  const watch = Array.from({ length: 23 }, (_, i) => demoClient(false, i, t)).sort((a, b) => b.score - a.score);
   let prev = hex(64);
   const ledger = Array.from({ length: 60 }, (_, i) => {
     const c = i % 3 ? watch[i % watch.length] : trapped[i % trapped.length], sig = DEMO_SIG[i % DEMO_SIG.length];
@@ -2066,14 +2462,15 @@ function demoData() {
       links.push({ source: c.tag, target: p, kind: p.startsWith("i:") ? "probe" : "bait", n: 1 + rnd(9) });
     }
   }
-  return {
+  const d = {
     now: t, trapScore: 100, budget: { used: 612, full: 2000, hard: 3000 },
     totals: { trapped: trapped.length, watched: watch.length, trusted: 2, events24h: 431, traps24h: 9, memoryOnly: 0 },
     signals: DEMO_SIG.map(([signal, n]) => ({ signal, label: labels[signal], n: n * 13 })).sort((a, b) => b.n - a.n),
     trapped, watch, countries: tally(trapped, "country"), reasons: tally(trapped, "reason"),
-    networks: Object.values(trapped.reduce((m, c) => ((m[c.asn] ??= { asn: c.asn, org: c.org, n: 0 }).n++, m), {})).sort((a, b) => b.n - a.n),
     graph: { nodes, links }, ledger, chain: { head: { seq: 299, hash: ledger[0].hash }, anchor: "0".repeat(64) }, labels,
   };
+  demoOrigins(d);
+  return d;
 }
 function demoStats() {
   const today = Math.floor(Date.now() / 86400000) * 86400;
@@ -2095,7 +2492,7 @@ function demoStats() {
 }
 async function demoCall(path, init) {
   demoState ??= demoData();
-  if (path === "/admin/ttc/data") return demoState;
+  if (path === "/admin/ttc/data") { demoOrigins(demoState); return demoState; }
   if (path === "/admin/stats") return demoStats();
   if (path.startsWith("/admin/ttc/history")) return demoHistory(Number(path.split("=")[1]));
   if (path.startsWith("/admin/ttc/ledger?until=")) return { rows: demoState.ledger.map((r, i) => ({ ...r, time: Number(path.split("=")[1]) - 60 - i * 900 })) };
@@ -2103,7 +2500,7 @@ async function demoCall(path, init) {
   if (path === "/admin/ttc/verify") return { ok: true, checked: 299 };
   const tag = JSON.parse(init.body).tag, c = demoState.trapped.find((x) => x.tag === tag) || demoState.watch.find((x) => x.tag === tag);
   if (c && path.endsWith("/trap")) { c.trappedAt = Math.floor(Date.now() / 1000); c.reason = "manual"; demoState.watch = demoState.watch.filter((x) => x !== c); demoState.trapped.unshift(c); }
-  if (c && path.endsWith("/release")) { c.trappedAt = null; c.reason = null; c.score = 0; demoState.trapped = demoState.trapped.filter((x) => x !== c); }
+  if (c && path.endsWith("/release")) { Object.assign(c, { trappedAt: null, reason: null, score: 0, city: null, region: "", lat: null, lon: null, tz: "", colo: "", fp: null }); demoState.trapped = demoState.trapped.filter((x) => x !== c); }
   demoState.totals.trapped = demoState.trapped.length;
   return { ok: true };
 }
@@ -2143,10 +2540,16 @@ function startDemo() {
     onLive({ type: "pulse", countries, holm: Math.round(n * 0.8), n, packets });
     if (Math.random() < 0.35) {
       const [country, , asn, org] = pickW(DEMO_BAD.map((b) => [b, b[1]])), sig = pickW(DEMO_SIG.map((s) => [s, s[1]]));
-      const trap = ["bait", "decoy"].includes(sig[0]) && Math.random() < 0.4;
-      const tag = trap && Math.random() < 0.5 ? demoState.watch[rnd(demoState.watch.length)]?.tag ?? hex(24) : hex(24);
-      if (trap) { countries[country] = [0, 0, 1, 0]; }
-      onLive({ type: "events", items: [{ t: Math.floor(Date.now() / 1000), tag, signal: sig[0], label: demoState.labels[sig[0]], verdict: trap ? "trap" : "flag", points: trap ? 100 : 5, score: trap ? 100 : 5 + rnd(60), method: sig[2], where: sig[3] === "inbox" ? "inbox " + hex(12) : sig[3], status: sig[4], country, asn, org, uaClass: pickW([["cli", 1], ["python", 1], ["scanner", 1]]) }] });
+      const trap = ["bait", "decoy"].includes(sig[0]) && Math.random() < 0.4, t = Math.floor(Date.now() / 1000);
+      const base = { t, signal: sig[0], label: demoState.labels[sig[0]], method: sig[2], where: sig[3] === "inbox" ? "inbox " + hex(12) : sig[3], status: sig[4] };
+      if (trap) { // a new trapped client, with its place, as the relay would report it
+        const c = Object.assign(demoClient(true, 0, t), { trappedAt: t, last: t, reason: sig[0] });
+        demoState.trapped.unshift(c);
+        demoState.trapped.length = Math.min(demoState.trapped.length, 400);
+        onLive({ type: "events", items: [{ ...base, tag: c.tag, verdict: "trap", points: 100, score: 100, country: c.country, asn: c.asn, org: c.org, uaClass: c.uaClass, city: c.city, lat: c.lat, lon: c.lon }] });
+      } else {
+        onLive({ type: "events", items: [{ ...base, tag: hex(24), verdict: "flag", points: 5, score: 5 + rnd(60), country, asn, org, uaClass: pickW([["cli", 1], ["python", 1], ["scanner", 1]]) }] });
+      }
     }
   }, 1100);
 }

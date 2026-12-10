@@ -56,13 +56,16 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   - **Watch**: a live world map (every request comes in as a light from its country to the relay, by verdict: clean,
     flagged, trap, trapped visit), an event feed, a threat level and counts with sparklines, all of it also for the
     past (see below). The map zooms (mouse wheel or the `+`/`-` buttons) and pans (drag); a double click resets it.
-    Under it, the relay's own counts, which were a view of their own (*Relay*) before: world map of connections,
-    notes, Free plan, versions, refusals.
+    *Grid* is the dot map; *Earth* is a real map (see below). Under it, the places and tools behind traps, and the
+    relay's own counts, which were a view of their own (*Relay*) before: world map of connections, notes, Free plan,
+    versions, refusals.
   - **Packets**: every request as one row while the console is open (time, verdict, method, kind, status, country,
     network, client, app, target), with filter, pause, kinds, top talkers and status codes. At most 40 rows per
     Worker copy every 5 s, never stored. A clean request shows a tag that changes daily and never its inbox.
   - **Clients**: trapped and watched clients with search; each opens a panel with its details and what it did, and
-    can be trapped or let out by hand.
+    can be trapped or let out by hand. A trapped client's panel also shows its origin (place, local time, Cloudflare
+    edge, HTTP and TLS, round trip, TLS fingerprint), how many other trapped clients share its network or tool, and
+    links to the network at bgp.he.net and RIPEstat.
   - **Graph**: what flagged clients touched (inboxes as hashes, paths, networks), lit up when they act.
   - **Ledger**: the hash chain of every event, checked from its anchor to its head.
   
@@ -85,6 +88,18 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   more; from before requests were counted by country (10 December 2026) only connections have a country; a country with fewer than 5 clean requests in the range is summed in Other, as
   on the map of connections, while a flagged country keeps its name. The typeface is Allo by Josh Puckett (SIL Open Font License 1.1, `src/allo-OFL.txt`), a Latin subset
   served by the relay at `/admin/allo.woff2`, so no font host sees the console.
+
+  **Earth** shows where trapped clients come from: a globe with NASA's night lights that turns into streets and, close
+  in, 3D buildings. Each place with trapped clients glows red (bigger where there are more) and draws its way to the
+  relay; live lights run the great circles. A click on a place lists who was trapped there; *Follow* (the crosshair)
+  flies to every new trap, at most every 15 s, and rings 25 km around it, because a place is Cloudflare's estimate
+  from the address: about the city, never the street. A trapped client's panel has *Show on Earth*. Places come only
+  for trapped clients (never for watched ones, which can be a real Holm with a few points), from the 2,000 clients
+  seen last, 0.1° apart. Earth is picked by hand and remembered in the browser: only then the page loads MapLibre GL
+  5.24.1 (BSD-3-Clause) from jsDelivr, pinned by its SHA-256 and the page's nonce, vector tiles and fonts from
+  OpenFreeMap (OpenStreetMap data, free, no key) and the night lights from NASA GIBS. Those three hosts see the
+  admin's address and the part of the map on show; with *Grid*, nothing leaves the relay. If the map can't load
+  (blocked, offline, no WebGL), the console says so and stays on Grid.
 
 More traps:
 - **Spoof.** Holm is a desktop app and never sends what only a browser sends (`Origin`, `Referer`, `Cookie`,
@@ -115,8 +130,12 @@ Safety, so the traps never hit real users and the relay never goes down for them
 
 What is kept: no address, ever. For every request, apart from any inbox or client: its country and verdict, as a
 count (3 months, Analytics Engine). For flagged clients only: the tag, country, network (AS number and name), user agent,
-points, and the inbox hashes and paths they touched. Watched clients and graph lines go after 30 days, ledger rows after
-90 days (the chain stays checkable from an anchor), traps when let out (at most 50,000 kept).
+points, and the inbox hashes and paths they touched. For trapped clients only, from Cloudflare's view of the request:
+the place (city, region, coordinates to 0.01°, all a city-level estimate), time zone, Cloudflare edge, HTTP and TLS
+version, cipher, round trip and a 12-hex fingerprint of the TLS handshake. That goes when the client is let out, and
+the place 30 days after its last visit. Watched clients and graph lines go after 30 days, ledger rows after 90 days
+(the chain stays checkable from an anchor), traps when let out (at most 50,000 kept). A client trapped before the
+place was kept gets one at its next visit (at most 2,000 such writes a day while the budget keeps traps only).
 
 One more secret, once, in your own terminal (`relay/`): `npx wrangler secret put TTC_KEY` (a long random value). It
 keys the client tags and the decoy inbox. Without it the admin key stands in. Changing it later gives every client a

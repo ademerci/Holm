@@ -248,6 +248,10 @@ export async function authorize(request, env, probe = {}) {
   return null;
 }
 
+// Watch's Earth view is picked by hand. Only then the page loads MapLibre GL from jsDelivr (with the nonce, pinned by
+// its hash), vector tiles and fonts from OpenFreeMap and night lights from NASA; MapLibre draws in a blob: worker.
+const MAP_HOSTS = "https://tiles.openfreemap.org https://gibs.earthdata.nasa.gov";
+
 /** An admin page with its own script nonce. */
 export function adminPage(html) {
   const nonce = randomNonce();
@@ -256,7 +260,7 @@ export function adminPage(html) {
       ...ADMIN_HEADERS,
       "content-type": "text/html; charset=utf-8",
       "content-security-policy":
-        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; img-src 'none'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
+        `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self' ${MAP_HOSTS}; img-src data: blob: ${MAP_HOSTS}; worker-src blob:; child-src blob:; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'`,
     },
   });
 }

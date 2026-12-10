@@ -109,6 +109,15 @@ export function clean(text, max = 80) {
   return String(text ?? "").replace(/[^\x20-\x7e]/g, "?").slice(0, max);
 }
 
+/** A place name as Cloudflare gives it (Zürich, São Paulo): letters of any script stay, control characters go. */
+export const cleanName = (text, max = 40) => String(text ?? "").normalize("NFC").replace(/[\p{C}<>]/gu, "").trim().slice(0, max);
+
+// Networks that rent out machines (cloud, hosting, VPN and proxy exits): where scanners run, rarely where people live.
+const HOSTING = /\b(amazon|aws|google llc|google cloud|microsoft|azure|digitalocean|linode|akamai|ovh|hetzner|vultr|choopa|contabo|alibaba|aliyun|tencent|oracle|scaleway|online s\.?a\.?s|m247|leaseweb|hostinger|ionos|kamatera|psychz|colocrossing|frantech|buyvm|datacamp|cdn77|g-core|gcore|selectel|timeweb|aeza|stark industries|pq hosting|hostroyale|worldstream|nforce|hostwinds|interserver|quadranet|zenlayer|ucloud|dreamhost|godaddy|liquid web|rackspace|equinix|cloudflare|fastly|censys|shodan|driftnet|internet measurement|hosting|datacenter|data center|servers?|cloud|vps|colocation)\b/i;
+
+/** "hosting" for a network that rents out machines, "isp" for any other, "" when the network is unknown. */
+export const networkKind = (org) => (!org ? "" : HOSTING.test(org) ? "hosting" : "isp");
+
 /**
  * The signal a finished request gives, or null. probe holds what the route learned: reason ("long" for a note that
  * is only too long), whether a token was sent. Statuses from the admin pages are judged apart (adminSignal).
