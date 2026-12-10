@@ -11,7 +11,7 @@
 import { DurableObject } from "cloudflare:workers";
 import {
   BLOOM_BITS, DAY, FINGERPRINT_SIZE, GENESIS, SIEGE_SIZE, SIGNALS, SWARM_SIZE, TRAP_SCORE,
-  blockText, bloomAdd, bloomHas, clean, decay, escalate, isTag, pointsFor, sha256Hex, signalLabel, uaClass, verifyChain,
+  blockText, bloomAdd, bloomHas, clean, cleanName, decay, escalate, isTag, networkKind, pointsFor, sha256Hex, signalLabel, uaClass, verifyChain,
 } from "./ttc-rules.js";
 import { requestIp } from "./security.js";
 
@@ -29,6 +29,11 @@ const MAX_EVENTS = 20, MAX_ISOLATE_KEYS = 10_000;
 const TAP_EVERY = 5_000, TAPS_PER_DAY = 15_000;
 const VERDICTS = { clean: 0, flag: 1, trap: 2, trapped: 3 };
 const MAX_PACKETS = 40;
+// Where a trapped client comes from and how it connects, kept for trapped clients only (not for watched ones, which
+// can be a real Holm with a few points). Columns added after the table existed; the place goes 30 days after a visit.
+const LATER_COLUMNS = ["city TEXT", "lat REAL", "lon REAL", "fp TEXT", "origin TEXT"];
+const NO_PLACE = { city: null, lat: null, lon: null, fp: null, origin: null };
+const PLACES_PER_DAY = 2_000; // places written for trapped clients that come back while the budget keeps traps only
 
 const now = () => Math.floor(Date.now() / 1000);
 const sentinel = (env) => env.SENTINEL?.get(env.SENTINEL.idFromName(SENTINEL_NAME));
@@ -49,11 +54,18 @@ async function hmacHex(env, text) {
 }
 
 const familyOf = (ua) => (/^Holm-Friends\//.test(ua) ? "holm" : "other");
+/** A coordinate as Cloudflare gives it (a string), to 0.01° (about 1 km): its estimate is city-level anyway. */
+const degrees = (value, max) => {
+  const x = parseFloat(value);
+  return Number.isFinite(x) && Math.abs(x) <= max ? Math.round(x * 100) / 100 : null;
+};
 const tagOf = async (env, family, ip) => (await hmacHex(env, `client|${family}|${ip}`)).slice(0, 24);
 
 /**
  * Who is asking, as TTC knows them: tag (stable, 24 hex), day (changes every day, 12 hex: counts clients per day
- * without following them), and for flagged clients only: country, network (AS number and name), user agent.
+ * without following them), and for flagged clients only: country, network (AS number and name), user agent. origin:
+ * where Cloudflare places the address (a city-level estimate) and how the client connects; the Sentinel keeps it for
+ * trapped clients only.
  */
 export async function clientOf(request, env) {
   const ip = requestIp(request);
@@ -69,6 +81,37 @@ export async function clientOf(request, env) {
     org: clean(cf.asOrganization ?? "", 60),
     ua: clean(ua, 120),
     uaClass: uaClass(ua),
+    origin: {
+      city: cleanName(cf.city), region: cleanName(cf.region), lat: degrees(cf.latitude, 90), lon: degrees(cf.longitude, 180),
+      tz: clean(cf.timezone ?? "", 40), colo: clean(cf.colo ?? "", 4), http: clean(cf.httpProtocol ?? "", 10),
+      tls: clean(cf.tlsVersion ?? "", 10), cipher: clean(cf.tlsCipher ?? "", 40), rtt: [cf.clientTcpRtt, cf.clientQuicRtt].find(Number.isFinite) ?? null,
+      // The TLS handshake's version, cipher list and extensions: the Sentinel turns them into the tool's fingerprint.
+      hello: [cf.tlsVersion, cf.tlsClientCiphersSha1, cf.tlsClientExtensionsSha1Le ?? cf.tlsClientExtensionsSha1].map((s) => clean(s ?? "", 44)).join("|"),
+    },
+  };
+}
+
+/** The origin column for the admin page: region, time zone, Cloudflare edge, HTTP and TLS, round trip in ms. */
+function originView(text) {
+  let o = {};
+  try { o = JSON.parse(text ?? "{}") ?? {}; } catch { /* an unreadable row shows no details */ }
+  return { region: o.region ?? "", tz: o.tz ?? "", colo: o.colo ?? "", http: o.http ?? "", tls: o.tls ?? "", cipher: o.cipher ?? "", rtt: o.rtt ?? null };
+}
+
+/** A trapped client's place and connection (clientOf's origin), cleaned for the clients table; nulls when unknown. */
+async function placeOf(o) {
+  if (!o || typeof o !== "object") return NO_PLACE;
+  const lat = degrees(o.lat, 90), lon = degrees(o.lon, 180), both = lat != null && lon != null, hello = clean(o.hello ?? "", 140);
+  const ciphers = hello.split("|")[1]; // without the cipher list a handshake names no tool, only its TLS version
+  const more = {
+    region: cleanName(o.region), tz: clean(o.tz ?? "", 40), colo: clean(o.colo ?? "", 4), http: clean(o.http ?? "", 10),
+    tls: clean(o.tls ?? "", 10), cipher: clean(o.cipher ?? "", 40), rtt: Number.isFinite(o.rtt) ? Math.max(0, Math.min(60_000, Math.round(o.rtt))) : null,
+  };
+  return {
+    city: cleanName(o.city) || null, lat: both ? lat : null, lon: both ? lon : null,
+    // One tool shows the same handshake from any address: 12 hex of its SHA-256 name it.
+    fp: ciphers ? (await sha256Hex(hello)).slice(0, 12) : null,
+    origin: Object.values(more).some((v) => v != null && v !== "") ? JSON.stringify(more) : null,
   };
 }
 
@@ -212,11 +255,12 @@ export function tap(env, ctx, client, verdict, info = {}) {
   if (client.family === "holm" && verdict === "clean") iso.tap.holm++;
   iso.tap.n++;
   // Packet tracking: the newest requests one by one (at most 40 per 5 s and copy; the counts above stay exact).
-  // A clean request shows only its day tag, which changes every day, and never its inbox.
+  // A clean request shows only its day tag, which changes every day, and never its inbox; only a trap names a city.
   if (iso.tap.packets.length < MAX_PACKETS) {
     iso.tap.packets.push({
       t: Date.now(), v: verdict, m: info.m ?? "", k: info.k ?? "", s: info.s ?? 0, c: client.country, a: client.asn, u: client.uaClass,
       g: verdict === "clean" ? client.day.slice(0, 8) : client.tag, p: info.p ?? "", sig: info.sig ?? "",
+      ci: verdict === "trap" || verdict === "trapped" ? client.origin?.city ?? "" : "",
     });
   }
   const wait = TAP_EVERY - (Date.now() - iso.tapAt);
@@ -296,6 +340,10 @@ export class Sentinel extends DurableObject {
     this.queue = Promise.resolve();
     ctx.blockConcurrencyWhile(async () => {
       for (const statement of SCHEMA) this.sql.exec(statement);
+      for (const column of LATER_COLUMNS) {
+        try { this.sql.exec(`ALTER TABLE clients ADD COLUMN ${column}`); }
+        catch (e) { if (!/duplicate column/i.test(String(e?.message ?? e))) throw e; } // there since an earlier start
+      }
       this.rebuild();
       const head = this.sql.exec("SELECT seq, hash FROM ledger ORDER BY seq DESC LIMIT 1").toArray()[0];
       this.head = head ? { seq: head.seq, hash: head.hash } : { seq: 0, hash: this.meta("anchor") ?? GENESIS };
@@ -395,6 +443,7 @@ export class Sentinel extends DurableObject {
     const packets = (Array.isArray(input.packets) ? input.packets : []).slice(0, MAX_PACKETS).map((p) => ({
       t: Number(p.t) || Date.now(), v: VERDICTS[p.v] != null ? p.v : "clean", m: clean(p.m, 8), k: clean(p.k, 10), s: Number(p.s) || 0,
       c: clean(p.c, 2), a: Number(p.a) || 0, u: clean(p.u, 12), g: clean(p.g, 24), p: clean(p.p, 80), sig: clean(p.sig, 12),
+      ci: p.v === "trap" || p.v === "trapped" ? cleanName(p.ci) : "",
     }));
     this.broadcast({ type: "pulse", now: now(), countries, holm: Math.max(0, Number(input.holm) || 0), n: Math.max(0, Number(input.n) || 0), packets });
     return { watch: this.watching() };
@@ -457,6 +506,8 @@ export class Sentinel extends DurableObject {
     let mode = this.budget(day);
     let wrote = false, processed = false;
     const live = [];
+    let place = null; // worked out once, and only for a client that is or becomes trapped
+    const placed = async () => (place ??= await placeOf(input.origin));
 
     for (const ev of input.events.slice(0, MAX_EVENTS)) {
       let signal = ev.signal;
@@ -509,10 +560,13 @@ export class Sentinel extends DurableObject {
         if (mode === "none") this.volatile.add(tag);
         this.added(tag);
       }
+      // A trap and a trapped client's visit carry their place, so Earth can show where they come from.
+      const here = verdict === "trap" || verdict === "trapped" ? await placed() : NO_PLACE;
       live.push({
         t, tag, signal, label: signalLabel(signal), verdict, points: Math.round(add * 10) / 10, score: Math.round(score * 10) / 10,
         method: clean(ev.method ?? "", 8), where: inbox ? `inbox ${inbox}` : path || "-", status: Number(ev.status) || 0,
         country: clean(input.country ?? "XX", 2), asn: Number(input.asn) || 0, org: clean(input.org ?? "", 60), uaClass: clean(input.uaClass ?? "", 12),
+        ...(here.city || here.lat != null ? { city: here.city, lat: here.lat, lon: here.lon } : {}),
       });
       if (mode === "full" && subject) {
         this.sql.exec(`INSERT INTO edges (src, dst, kind, n, first, last) VALUES (?, ?, ?, 1, ?, ?)
@@ -526,16 +580,32 @@ export class Sentinel extends DurableObject {
     }
 
     if (processed && (mode !== "none" || wrote)) {
-      this.sql.exec(`INSERT INTO clients (tag, family, first, last, score, scored_at, trapped_at, trap_reason, country, asn, org, ua, ua_class, events)
-                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      // A report without details (a trap by hand, an inbox's report) keeps what the client row already knows.
+      const p = trapped ? await placed() : NO_PLACE;
+      this.sql.exec(`INSERT INTO clients (tag, family, first, last, score, scored_at, trapped_at, trap_reason, country, asn, org, ua, ua_class, events, city, lat, lon, fp, origin)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                      ON CONFLICT (tag) DO UPDATE SET last = excluded.last, score = excluded.score, scored_at = excluded.scored_at,
-                       trapped_at = excluded.trapped_at, trap_reason = excluded.trap_reason, country = excluded.country, asn = excluded.asn,
-                       org = excluded.org, ua = excluded.ua, ua_class = excluded.ua_class, events = excluded.events`,
+                       trapped_at = excluded.trapped_at, trap_reason = excluded.trap_reason, country = COALESCE(NULLIF(excluded.country, 'XX'), clients.country),
+                       asn = COALESCE(NULLIF(excluded.asn, 0), clients.asn), org = COALESCE(NULLIF(excluded.org, ''), clients.org),
+                       ua = COALESCE(NULLIF(excluded.ua, ''), clients.ua), ua_class = COALESCE(NULLIF(excluded.ua_class, ''), clients.ua_class), events = excluded.events,
+                       city = COALESCE(excluded.city, clients.city), lat = COALESCE(excluded.lat, clients.lat), lon = COALESCE(excluded.lon, clients.lon),
+                       fp = COALESCE(excluded.fp, clients.fp), origin = COALESCE(excluded.origin, clients.origin)`,
                     tag, input.family === "holm" ? "holm" : "other", row?.first ?? t, t, score, t, trappedAt, reason,
-                    clean(input.country ?? "XX", 2), Number(input.asn) || 0, clean(input.org ?? "", 60), clean(input.ua ?? "", 120), clean(input.uaClass ?? "", 12), events);
+                    clean(input.country ?? "XX", 2), Number(input.asn) || 0, clean(input.org ?? "", 60), clean(input.ua ?? "", 120), clean(input.uaClass ?? "", 12), events,
+                    p.city, p.lat, p.lon, p.fp, p.origin);
+    } else if (trapped && row && row.lat == null && mode === "hard" && this.placesLeft(day)) {
+      // A trapped client that comes back while today's budget keeps traps only: its place is written once, if it has none.
+      const p = await placed();
+      if (p.lat != null) this.sql.exec("UPDATE clients SET city = ?, lat = ?, lon = ?, fp = ?, origin = ? WHERE tag = ? AND lat IS NULL", p.city, p.lat, p.lon, p.fp, p.origin, tag);
     }
     if (live.length) this.broadcast({ type: "events", items: live });
     return { trapped };
+  }
+
+  /** Whether one more place may be written today for a trapped client the budget would otherwise skip. */
+  placesLeft(day) {
+    if (this.placesDay !== day) { this.placesDay = day; this.placesWritten = 0; }
+    return this.placesWritten++ < PLACES_PER_DAY;
   }
 
   /** Whether a network has SWARM_SIZE or more clients trapped in the last day. */
@@ -580,7 +650,9 @@ export class Sentinel extends DurableObject {
     const row = this.sql.exec("SELECT trapped_at, score FROM clients WHERE tag = ?", tag).toArray()[0];
     const was = row?.trapped_at != null || this.volatile.has(tag);
     this.volatile.delete(tag);
-    if (row) this.sql.exec("UPDATE clients SET trapped_at = NULL, trap_reason = NULL, score = 0, scored_at = ?, released_at = ? WHERE tag = ?", t, t, tag);
+    // Let out, it is no attacker of ours any more: where it comes from goes with the trap.
+    if (row) this.sql.exec(`UPDATE clients SET trapped_at = NULL, trap_reason = NULL, score = 0, scored_at = ?, released_at = ?,
+                              city = NULL, lat = NULL, lon = NULL, fp = NULL, origin = NULL WHERE tag = ?`, t, t, tag);
     this.budget(Math.floor(t / DAY));
     await this.append(t, tag, why, 0, 0, "release", why === "trust" ? "the admin signed in from this address" : "let out by the admin");
     if (was) this.rebuild();
@@ -599,7 +671,8 @@ export class Sentinel extends DurableObject {
     const view = (c) => ({
       tag: c.tag, family: c.family, first: c.first, last: c.last, score: Math.round(decay(c.score, c.scored_at, t) * 10) / 10,
       trappedAt: c.trapped_at, reason: c.trap_reason, trusted: c.trusted_until > t, country: c.country, asn: c.asn, org: c.org,
-      ua: c.ua, uaClass: c.ua_class, events: c.events,
+      ua: c.ua, uaClass: c.ua_class, events: c.events, net: networkKind(c.org),
+      ...(c.trapped_at != null ? { city: c.city, lat: c.lat, lon: c.lon, fp: c.fp, ...originView(c.origin) } : {}),
     });
     const clients = all.map(view);
     const trapped = clients.filter((c) => c.trappedAt != null).slice(0, 400);
@@ -635,9 +708,28 @@ export class Sentinel extends DurableObject {
       .map(([name, n]) => ({ name, n })).sort((a, b) => b.n - a.n).slice(0, 12);
     const networks = Object.values(trapped.reduce((m, c) => {
       const k = c.asn || 0;
-      (m[k] ??= { asn: k, org: c.org, n: 0 }).n++;
+      (m[k] ??= { asn: k, org: c.org, kind: c.net, n: 0 }).n++;
       return m;
     }, {})).sort((a, b) => b.n - a.n).slice(0, 12);
+
+    // Earth and the origin cards: the trapped among the 2,000 clients seen last, by place (0.1°, about 10 km), by tool
+    // (TLS fingerprint) and by kind of network. Made from the rows already read: no extra rows read per refresh.
+    const held = all.filter((c) => c.trapped_at != null);
+    const places = Object.values(held.reduce((m, c) => {
+      if (c.lat == null || c.lon == null) return m;
+      const lat = Math.round(c.lat * 10) / 10, lon = Math.round(c.lon * 10) / 10, p = (m[`${lat},${lon}`] ??= { lat, lon, n: 0, first: c.trapped_at, last: c.last, city: c.city, country: c.country });
+      p.n++; p.first = Math.min(p.first, c.trapped_at); p.last = Math.max(p.last, c.last);
+      return m;
+    }, {})).sort((a, b) => b.n - a.n).slice(0, 400);
+    const tools = Object.values(held.reduce((m, c) => {
+      if (!c.fp) return m;
+      const k = (m[c.fp] ??= { fp: c.fp, apps: {}, nets: new Set(), lands: new Set(), n: 0 });
+      k.n++; k.apps[c.ua_class] = (k.apps[c.ua_class] ?? 0) + 1; k.nets.add(c.asn); k.lands.add(c.country);
+      return m;
+    }, {})).sort((a, b) => b.n - a.n).slice(0, 12)
+      .map((k) => ({ fp: k.fp, app: Object.entries(k.apps).sort((a, b) => b[1] - a[1])[0][0], n: k.n, nets: k.nets.size, lands: k.lands.size }));
+    const kinds = { hosting: 0, isp: 0 };
+    for (const c of held) if (c.org) kinds[networkKind(c.org)]++;
 
     return {
       now: t, trapScore: TRAP_SCORE,
@@ -652,7 +744,7 @@ export class Sentinel extends DurableObject {
       },
       signals: this.sql.exec("SELECT signal, COUNT(*) AS n FROM ledger WHERE time > ? GROUP BY signal ORDER BY n DESC", since).toArray()
         .map((r) => ({ signal: r.signal, label: signalLabel(r.signal), n: r.n })),
-      trapped, watch, countries: tally("country"), networks, reasons: tally("reason"),
+      trapped, watch, countries: tally("country"), networks, reasons: tally("reason"), places, tools, kinds,
       graph: { nodes, links },
       ledger: this.ledger(null, 60).rows,
       chain: { head: this.head, anchor: this.meta("anchor") ?? GENESIS },
@@ -688,6 +780,8 @@ export class Sentinel extends DurableObject {
       this.sql.exec("DELETE FROM hits WHERE day < ?", day - 1);
       this.sql.exec(`DELETE FROM edges WHERE last < ? OR (last < ? AND src NOT IN (SELECT tag FROM clients WHERE trapped_at IS NOT NULL))`, t - LEDGER_DAYS * DAY, t - CLIENT_DAYS * DAY);
       this.sql.exec("DELETE FROM clients WHERE trapped_at IS NULL AND last < ? AND (trusted_until IS NULL OR trusted_until < ?)", t - CLIENT_DAYS * DAY, t);
+      // A trapped client stays trapped, but its place goes 30 days after its last visit.
+      this.sql.exec("UPDATE clients SET city = NULL, lat = NULL, lon = NULL, origin = NULL WHERE last < ? AND (city IS NOT NULL OR lat IS NOT NULL OR origin IS NOT NULL)", t - CLIENT_DAYS * DAY);
       const cut = this.sql.exec("SELECT seq, hash FROM ledger WHERE time < ? ORDER BY seq DESC LIMIT 1", t - LEDGER_DAYS * DAY).toArray()[0];
       if (cut) {
         this.sql.exec("DELETE FROM ledger WHERE seq <= ?", cut.seq);

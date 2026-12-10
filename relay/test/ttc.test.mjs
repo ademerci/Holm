@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  BLOOM_BITS, GENESIS, SIGNALS, TRAP_SCORE, blockText, bloomAdd, bloomHas, decay, escalate, isBait, pointsFor, robotsTxt,
+  BLOOM_BITS, GENESIS, SIGNALS, TRAP_SCORE, blockText, bloomAdd, bloomHas, cleanName, decay, escalate, isBait, networkKind, pointsFor, robotsTxt,
   hasBrowserMarks, sha256Hex, signalFor, uaClass, verifyChain,
 } from "../src/ttc-rules.js";
 
@@ -72,6 +72,15 @@ test("user agents become classes", () => {
   assert.equal(uaClass(""), "none");
 });
 
+test("networks that rent out machines are told from the ones people live on, and place names keep their letters", () => {
+  for (const org of ["DigitalOcean, LLC", "Hetzner Online GmbH", "Amazon.com, Inc.", "OVH SAS", "Google LLC", "Censys, Inc.", "Contabo GmbH"]) assert.equal(networkKind(org), "hosting", org);
+  for (const org of ["Deutsche Telekom AG", "Swisscom (Schweiz) AG", "Colombia Movil", "Rostelecom", "Comcast Cable Communications, LLC"]) assert.equal(networkKind(org), "isp", org);
+  assert.equal(networkKind(""), "");
+  assert.equal(cleanName("Zürich"), "Zürich");
+  assert.equal(cleanName("São Paulo\u0000‮<b>"), "São Paulob");
+  assert.equal(cleanName(null), "");
+});
+
 test("the Bloom filter never misses a trapped client and rarely names an innocent one", () => {
   const bits = new Uint8Array(BLOOM_BITS / 8);
   const hex = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
@@ -127,8 +136,8 @@ const data = async (ip = net()) => {
 const settle = () => new Promise((r) => setTimeout(r, 300)); // reports go in the background (waitUntil)
 const isTrapped = (d, tag) => d.trapped.some((c) => c.tag === tag);
 
-before(async () => {
-  const state = mkdtempSync(join(tmpdir(), "holm-ttc-"));
+let state; // the relay's storage: kept across a restart (the last test)
+async function startDev() {
   dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:${KEY} --var TTC_SEND_EVERY:0 --var TTC_TARPIT_MS:0`,
               { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   await new Promise((resolve, reject) => {
@@ -137,12 +146,22 @@ before(async () => {
     dev.stdout.on("data", look);
     dev.stderr.on("data", look);
   });
+}
+function stopDev() {
+  return new Promise((resolve) => {
+    if (dev.exitCode != null || dev.signalCode != null) return resolve();
+    dev.once("exit", () => setTimeout(resolve, 500)); // and the port is free again
+    if (process.platform === "win32") spawn("taskkill", ["/pid", String(dev.pid), "/t", "/f"]);
+    else process.kill(-dev.pid, "SIGTERM");
+  });
+}
+
+before(async () => {
+  state = mkdtempSync(join(tmpdir(), "holm-ttc-"));
+  await startDev();
 });
 
-after(() => {
-  if (process.platform === "win32") spawn("taskkill", ["/pid", String(dev.pid), "/t", "/f"]);
-  else process.kill(-dev.pid, "SIGTERM");
-});
+after(() => stopDev());
 
 test("a scanner walks into bait unnoticed, and a real Holm behind the same address is untouched", async () => {
   const ip = net();
@@ -280,6 +299,8 @@ test("the TTC page is locked down like the relay page, and its data needs the ke
   const nonce = /script-src 'nonce-([A-Za-z0-9_-]+)'/.exec(csp)?.[1];
   assert.ok(nonce);
   assert.ok((await page.text()).includes(`<script nonce="${nonce}">`));
+  assert.match(csp, /connect-src 'self' https:\/\/tiles\.openfreemap\.org https:\/\/gibs\.earthdata\.nasa\.gov;/, "Earth's map hosts, and no others");
+  assert.match(csp, /worker-src blob:/);
   const ip = net();
   assert.equal((await fetch(`${BASE}/admin/ttc/data`, { headers: { "cf-connecting-ip": ip } })).status, 401);
   assert.equal((await fetch(`${BASE}/admin/ttc/data`, { headers: { authorization: "Bearer wrong", "cf-connecting-ip": ip } })).status, 401);
@@ -288,6 +309,35 @@ test("the TTC page is locked down like the relay page, and its data needs the ke
   assert.ok(d.graph.nodes.some((n) => n.type === "trapped"));
   assert.ok(d.graph.links.length > 0);
   assert.ok(!JSON.stringify(d).includes(ip), "no address in the admin data");
+});
+
+test("a trapped client's place is kept for Earth, a watched one gets none, and letting out takes it away", async () => {
+  const ip = net(), tag = tagOf("other", ip);
+  assert.equal((await fetch(`${BASE}/.aws/credentials`, { headers: { "user-agent": "curl/8.5.0", "cf-connecting-ip": ip } })).status, 404);
+  await settle();
+  let d = await data();
+  const c = d.trapped.find((x) => x.tag === tag);
+  assert.ok(c, "trapped");
+  // wrangler dev may know no place for a test address: the fields are there, their values may be null.
+  for (const key of ["city", "lat", "lon", "fp", "region", "tz", "colo", "http", "tls", "rtt", "net"]) assert.ok(key in c, key);
+  assert.ok(Array.isArray(d.places) && Array.isArray(d.tools) && typeof d.kinds.hosting === "number" && typeof d.kinds.isp === "number");
+  if (c.lat != null) assert.ok(d.places.some((p) => Math.abs(p.lat - c.lat) <= 0.051 && Math.abs(p.lon - c.lon) <= 0.051), "its place is on the map");
+
+  const old = net(); // an old Holm reading its own inbox without a token: watched, never placed
+  await fetch(`${BASE}/${inbox()}/json?poll=1&since=all`, { headers: { "user-agent": "Holm-Friends/1", "cf-connecting-ip": old } });
+  await settle();
+  const w = (await data()).watch.find((x) => x.tag === tagOf("holm", old));
+  assert.ok(w, "watched");
+  assert.ok(w.lat == null && w.city == null && w.fp == null && w.tz == null, "no place for a client that isn't trapped");
+
+  // Let out, then trapped again by hand (a report without details): the old place must not come back.
+  const act = (what) => fetch(`${BASE}/admin/ttc/${what}`, { method: "POST", body: JSON.stringify({ tag }), headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } });
+  assert.equal((await act("release")).status, 200);
+  assert.equal((await act("trap")).status, 200);
+  d = await data();
+  const again = d.trapped.find((x) => x.tag === tag);
+  assert.ok(again && again.lat == null && again.city == null && again.fp == null, "letting out cleared the place");
+  assert.equal(again.uaClass, "cli", "a trap by hand keeps what the client row knew");
 });
 
 test("Watch's past needs the key and a range it offers; the ledger answers up to a moment", async () => {
@@ -397,4 +447,18 @@ test("a known script is caught on its first probe from a new address; a real Hol
   const good = net(), own = inbox();
   for (let i = 0; i < 2; i++) { await fetch(`${BASE}/${own}/json?poll=1&since=all`, { headers: { ...HOLM, "cf-connecting-ip": good } }); await settle(); }
   assert.ok(!isTrapped(await data(), tagOf("holm", good)), "one inbox, no token: unauth only, never fingerprinted");
+});
+
+// Last, because it restarts the relay: the Sentinel opens storage it made before. Its later columns are already
+// there (ALTER TABLE answers "duplicate column", which must not stop it), and nothing it kept is lost.
+test("the Sentinel starts again on its own storage, with every trap still in place", async () => {
+  const ip = net(), tag = tagOf("other", ip);
+  assert.equal((await fetch(`${BASE}/.git/HEAD`, { headers: { "user-agent": "curl/8.5.0", "cf-connecting-ip": ip } })).status, 404);
+  await settle();
+  assert.ok(isTrapped(await data(), tag));
+  await stopDev();
+  await startDev();
+  const d = await data();
+  assert.ok(isTrapped(d, tag), "still trapped after a restart");
+  assert.ok("lat" in d.trapped.find((c) => c.tag === tag), "the place columns answer");
 });
