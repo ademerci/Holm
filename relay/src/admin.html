@@ -1036,17 +1036,23 @@ function zoomAt(sx, sy, factor) {
 }
 function resetView() { M.z = 1; M.tx = 0; M.ty = 0; applyView(); }
 
+// Per country [clean, flagged, trap, trapped] up to the moment on show. Clean traffic counts over the whole range, so
+// a country stays lit once it was seen; flags and traps count for the last steps only: a threat colours it while fresh.
+function seenAt() {
+  const T = viewT(), seen = {};
+  for (const b of shown()) if (b.t <= T) for (const [code, v] of Object.entries(b.countries)) (seen[code] ??= [0, 0, 0, 0])[0] += v[0];
+  for (const b of recent()) for (const [code, v] of Object.entries(b.countries)) { const t = (seen[code] ??= [0, 0, 0, 0]); for (let i = 1; i < 4; i++) t[i] += v[i]; }
+  return seen;
+}
 // Every country takes the colour of its status: trapped clients held there (red), a trap closing (orange),
 // watched clients or flagged requests (sand), clean traffic (steel, brighter with more of it), else unlit.
 function countryTones() {
-  const held = {}, watched = {}, seen = {};
+  const held = {}, watched = {}, seen = seenAt();
   for (const c of heldAt()) held[c.country] = (held[c.country] ?? 0) + 1;
   for (const c of watchedAt()) watched[c.country] = (watched[c.country] ?? 0) + 1;
   let top = 1;
-  for (const b of recent()) {
-    for (const [code, v] of Object.entries(b.countries)) { const t = (seen[code] ??= [0, 0, 0, 0]); v.forEach((n, i) => { t[i] += n; }); top = Math.max(top, t[0]); }
-    for (const [code, level] of Object.entries(b.hot ?? {})) { const t = (seen[code] ??= [0, 0, 0, 0]); if (level === 2) t[2] ||= 1; else t[1] ||= 1; }
-  }
+  for (const [code, v] of Object.entries(seen)) if (code !== "~") top = Math.max(top, v[0]); // "~" is Other, no country
+  for (const b of recent()) for (const [code, level] of Object.entries(b.hot ?? {})) { const t = (seen[code] ??= [0, 0, 0, 0]); if (level === 2) t[2] ||= 1; else t[1] ||= 1; }
   const tones = {};
   for (const code of new Set([...Object.keys(held), ...Object.keys(watched), ...Object.keys(seen)])) {
     const v = seen[code] ?? [0, 0, 0, 0], h = held[code] ?? 0, w = watched[code] ?? 0;
@@ -1163,8 +1169,7 @@ $("fx").addEventListener("pointermove", (e) => {
   const ch = GEO.grid[row]?.[col], tip = $("seatip");
   if (!ch || ch === " ") { tip.classList.remove("on"); return; }
   const code = GEO.codes[ch.charCodeAt(0) - 48];
-  const sum = [0, 0, 0, 0];
-  for (const b of recent()) (b.countries[code] ?? [0, 0, 0, 0]).forEach((n, i) => { sum[i] += n; });
+  const sum = seenAt()[code] ?? [0, 0, 0, 0];
   const trappedHere = heldAt().filter((x) => x.country === code).length;
   const watchedHere = watchedAt().filter((x) => x.country === code).length;
   tip.innerHTML = "<b>" + esc(countryName(code)) + "</b>" + VI.map((v, i) => '<div class="row">' + mk(v) + " " + fmt(sum[i]) + " " + VNAME[v].toLowerCase() + "</div>").join("") +
@@ -1431,9 +1436,7 @@ function paintReplay() {
   play.classList.toggle("paused", paused); play.title = paused ? "Play" : "Pause"; play.setAttribute("aria-label", play.title);
   $("rpTrack").setAttribute("aria-valuenow", String(-Math.round(behind / Z.step)));
   $("rpTrack").setAttribute("aria-valuetext", live ? "Live" : $("rpState").textContent);
-  // Steps from before requests were counted by country hold connections only: the track shows them darker and says so.
-  const old = list.findLast((b) => b.old);
-  $("rpNote").textContent = Z.error || (!Z.hist ? "reading the relay's kept counts" : old ? "connections only up to " + stamp(old.t + Z.step) : "");
+  $("rpNote").textContent = Z.error || (Z.hist ? "" : "reading the relay's kept counts");
   $("feedTitle").textContent = live ? "Live events" : "Events up to " + stamp(T, true);
   $("nowSpan").textContent = winText();
   $("seaNote").textContent = live ? "from every country to the relay" : "replay, as it was at " + stamp(T, true);
@@ -1453,7 +1456,7 @@ function paintReplay() {
     if (b.t < t0) continue;
     const tot = b.v[0] + b.v[1] + b.v[2] + b.v[3], bh = tot ? Math.max(2, Math.sqrt(tot / top) * (h - 8)) : 0;
     c.globalAlpha = b.t > T ? 0.28 : 1;
-    c.fillStyle = b.old ? "#2F343A" : "#4B5560"; c.fillRect(x(b.t), h - 1 - bh, bw, bh);
+    c.fillStyle = "#4B5560"; c.fillRect(x(b.t), h - 1 - bh, bw, bh);
     if (b.traps || b.v[2]) { c.fillStyle = COLOR.trap; c.fillRect(x(b.t) - 0.5, 6, bw + 1, h - 7); }
   }
   c.globalAlpha = 1;
