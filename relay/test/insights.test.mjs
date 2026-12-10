@@ -1,7 +1,20 @@
 // The admin page's privacy floor and spike finder (src/insights.js).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { countriesAboveFloor, findSpikes, flowsAboveFloor } from "../src/insights.js";
+import { countriesAboveFloor, findSpikes, flowsAboveFloor, historyBuckets } from "../src/insights.js";
+
+test("Watch's past: buckets by country, small countries in Other, connections stand in before requests were counted", () => {
+  const row = (t, country, o = {}) => ({ t, country, clean: 0, holm: 0, flag: 0, trap: 0, trapped: 0, opens: 0, ...o });
+  const out = historyBuckets([
+    row(20, "CH", { clean: 2, holm: 6, opens: 3 }), row(20, "LI", { clean: 1 }), row(20, "RU", { flag: 2, trap: 1, trapped: 4 }),
+    row(10, "CH", { opens: 7 }), row(10, "XX", { opens: 9 }),
+    row(30, "DE", {}),
+  ]);
+  assert.deepEqual(out, [
+    { t: 10, holm: 0, old: true, countries: { CH: [7, 0, 0, 0], "~": [9, 0, 0, 0] } },
+    { t: 20, holm: 6, countries: { CH: [8, 0, 0, 0], "~": [1, 0, 0, 0], RU: [0, 2, 1, 4] } },
+  ], "oldest first; a step with nothing in it is left out; a flagged country keeps its name");
+});
 
 test("small countries and unknown places go to Other", () => {
   const out = countriesAboveFloor([{ country: "CH", n: 40 }, { country: "LI", n: 2 }, { country: "XX", n: 3 }, { country: "DE", n: 9 }]);

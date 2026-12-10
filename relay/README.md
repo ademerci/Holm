@@ -20,7 +20,8 @@ free tier allows about 250 notes a day per address, which Holm outgrew (`ntfy.sh
 
 `https://relay.holmnotch.ch/admin` shows anonymous counts: about how many Holms are online, active inboxes per day,
 week and month, notes per day and how much of the Free plan's daily quota is used. Each request writes one Analytics
-Engine data point (its kind and 12 hex characters of the inbox's SHA-256; no address, no note, kept 3 months).
+Engine data point (its kind and 12 hex characters of the inbox's SHA-256; no address, no note, kept 3 months), and a
+second one with nothing but its country and verdict (no inbox, no client): that is what *Watch* looks back on.
 
 Two secrets, set once in your own terminal (`relay/`), each asks for the value:
 - `npx wrangler secret put ADMIN_KEY`: a long password of your choice; the page asks for it.
@@ -53,12 +54,13 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
 - **Catch.** *Holm Watch*, the operations console at `https://relay.holmnotch.ch/admin` (also `/admin/ttc`, same
   admin key), has five views:
   - **Watch**: a live world map (every request comes in as a light from its country to the relay, by verdict: clean,
-    flagged, trap, trapped visit), a live event feed, a threat level and live counts with sparklines. The map zooms
-    (mouse wheel or the `+`/`-` buttons) and pans (drag); a double click resets it.
+    flagged, trap, trapped visit), an event feed, a threat level and counts with sparklines, all of it also for the
+    past (see below). The map zooms (mouse wheel or the `+`/`-` buttons) and pans (drag); a double click resets it.
+    Under it, the relay's own counts, which were a view of their own (*Relay*) before: world map of connections,
+    notes, Free plan, versions, refusals.
   - **Packets**: every request as one row while the console is open (time, verdict, method, kind, status, country,
     network, client, app, target), with filter, pause, kinds, top talkers and status codes. At most 40 rows per
     Worker copy every 5 s, never stored. A clean request shows a tag that changes daily and never its inbox.
-  - **Relay**: the relay's own counts as before (world map of connections, notes, Free plan, versions, refusals).
   - **Clients**: trapped and watched clients with search; each opens a panel with its details and what it did, and
     can be trapped or let out by hand.
   - **Graph**: what flagged clients touched (inboxes as hashes, paths, networks), lit up when they act.
@@ -67,14 +69,21 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   Alerts for the operators: a trap or a spike shows as a message on the console, in its alert list and, when switched
   on, as a sound and a desktop notification. The trapped client is never told. The console's live line is a WebSocket
   (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
-  country every 5 s (at most 15,000 a day, never stored). A console in a background tab keeps the alerts but asks for
-  no counts. `?demo` shows the console with made-up data.
+  country every 5 s (at most 15,000 a day; these messages are not stored). A console in a background tab keeps the
+  alerts but asks for no counts. `?demo` shows the console with made-up data.
   The **Watch** view is a stage: every country on the map takes the colour of its status (steel for clean traffic,
   sand for flagged requests and watched clients, orange while a trap closes, red where trapped clients are held), with
-  the live numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix (one
-  cell per minute, 60 minutes). Replay runs on what the open tab recorded itself, up to 60 minutes: the relay still
-  stores no live counts, so a fresh tab starts empty, and the lists of trapped and watched clients always show the
-  present. The typeface is Allo by Josh Puckett (SIL Open Font License 1.1, `src/allo-OFL.txt`), a Latin subset
+  the numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix.
+  Watch looks back as far as the relay keeps its counts: the range is the last hour, 24 hours, 7, 30 or 90 days,
+  always in 360 steps (10 s to 6 h), and the replay bar, the matrix, the map's colours, the numbers and the feed all
+  follow the moment on show. A fresh tab is filled at once: `/admin/ttc/history` reads the counts by country and
+  verdict from Analytics Engine, and the feed starts with the ledger's newest rows; further back it reads the ledger
+  up to the moment on show (`/admin/ttc/ledger?until=`). What is newer than the last read comes from the live line.
+  In replay, held and watched clients are those the moment already knew (of the clients on the lists today; one let
+  out since is not shown), and the threat level stays about now. Limits: 3 months, because Analytics Engine keeps no
+  more; from before requests were counted by country (this version's deploy) only connections have a country, the
+  replay bar shows that span darker; a country with fewer than 5 clean requests in the range is summed in Other, as
+  on the map of connections, while a flagged country keeps its name. The typeface is Allo by Josh Puckett (SIL Open Font License 1.1, `src/allo-OFL.txt`), a Latin subset
   served by the relay at `/admin/allo.woff2`, so no font host sees the console.
 
 More traps:
@@ -104,7 +113,8 @@ Safety, so the traps never hit real users and the relay never goes down for them
 - Every check fails open: if the Sentinel doesn't answer, requests go through as before.
 - Trapped clients reach every Worker copy within a minute as a 128 KB Bloom filter; a "maybe" is checked exactly.
 
-What is kept: no address, ever. For flagged clients only: the tag, country, network (AS number and name), user agent,
+What is kept: no address, ever. For every request, apart from any inbox or client: its country and verdict, as a
+count (3 months, Analytics Engine). For flagged clients only: the tag, country, network (AS number and name), user agent,
 points, and the inbox hashes and paths they touched. Watched clients and graph lines go after 30 days, ledger rows after
 90 days (the chain stays checkable from an anchor), traps when let out (at most 50,000 kept).
 
@@ -162,5 +172,6 @@ A bad deploy is taken back with `npx wrangler rollback` (or *Deployments › Rol
 | DO rows written | 100,000 | 2 per kept note (insert, later delete); 0 for presence |
 | DO rows read | 5,000,000 | up to 300 per inbox connection (catching up) |
 | DO storage | 5 GB | at most ~1.2 MB per inbox (300 × 4 KB), mostly far less |
+| Analytics Engine data points | 100,000 | 2 per request (its kind; its country and verdict), 1 more per connection and per country a note reaches |
 
 Over any limit the Free plan doesn't charge, it fails: Holm then sends to ntfy as before.

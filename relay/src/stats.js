@@ -8,7 +8,7 @@
 import PAGE from "./admin.html"; // wrangler bundles .html as text
 import ALLO from "./allo.woff2"; // the console's typeface, bundled as bytes (wrangler.toml rules); licence in allo-OFL.txt
 import { ADMIN_HEADERS, createLimiter, requestIp, sameAdminKey } from "./security.js";
-import { countriesAboveFloor, findSpikes, flowsAboveFloor } from "./insights.js";
+import { countriesAboveFloor, findSpikes, flowsAboveFloor, historyBuckets } from "./insights.js";
 import { GEO } from "./geo.js";
 
 const DATASET = "holm_relay";
@@ -29,8 +29,9 @@ export async function inboxHash(topic) {
 /**
  * Counts one request. Kinds: note (kept), live (presence, not kept), invite (a card), poll (an invite lookup),
  * open and close (an inbox's WebSocket), refused (anything turned away; a = its status), trapped (TTC: a trapped
- * client, or the request that trapped it; a = its status). Two kinds carry no inbox:
- * client (a = country, b = Holm version, one per connection) and flow (a = from country, b = to country, per note).
+ * client, or the request that trapped it; a = its status). Three kinds carry no inbox and no client:
+ * client (a = country, b = Holm version, one per connection), flow (a = from country, b = to country, per note) and
+ * geo (a = country, b = clean, holm (clean, from a Holm), flag, trap or trapped; one per request: Watch's past).
  */
 export async function track(env, kind, topic, a = "", b = "", ttc = {}) {
   if (!env.STATS) return;
@@ -171,6 +172,31 @@ export async function stats(env) {
     reasons: Object.entries(reasons).map(([reason, n]) => ({ reason, n })).sort((a, b) => b.n - a.n),
     quality: { opensPerInbox: active.day ? +(count("open") / active.day).toFixed(1) : null },
     countries, flows, versions, spikes,
+  };
+}
+
+/** The ranges Watch can show, in seconds, as Analytics Engine intervals: the last hour up to the 3 months kept. */
+const SPANS = { 3600: "'1' HOUR", 86400: "'1' DAY", 604800: "'7' DAY", 2592000: "'30' DAY", 7776000: "'90' DAY" };
+export const isSpan = (span) => Object.hasOwn(SPANS, span);
+
+/**
+ * Watch's past: requests by country and verdict (the geo points) over one of the ranges, in 360 steps. From before
+ * geo points were written only connections (client points) have a country (insights.js historyBuckets).
+ */
+export async function history(env, span) {
+  const step = span / 360;
+  const rows = await query(env, `SELECT intDiv(toUInt32(timestamp), ${step}) * ${step} AS t, blob3 AS country,
+    sumIf(_sample_interval, blob4 = 'clean') AS clean, sumIf(_sample_interval, blob4 = 'holm') AS holm,
+    sumIf(_sample_interval, blob4 = 'flag') AS flag, sumIf(_sample_interval, blob4 = 'trap') AS trap,
+    sumIf(_sample_interval, blob4 = 'trapped') AS trapped, sumIf(_sample_interval, blob1 = 'client') AS opens
+    FROM ${DATASET} WHERE timestamp > NOW() - INTERVAL ${SPANS[span]} AND blob1 IN ('geo', 'client')
+    GROUP BY t, country ORDER BY t DESC LIMIT 20000`);
+  return {
+    span, step,
+    buckets: historyBuckets(rows.map((r) => ({
+      t: n(r.t), country: /^[A-Z][A-Z0-9]$/.test(r.country) ? r.country : "XX",
+      clean: n(r.clean), holm: n(r.holm), flag: n(r.flag), trap: n(r.trap), trapped: n(r.trapped), opens: n(r.opens),
+    }))),
   };
 }
 

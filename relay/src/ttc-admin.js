@@ -3,19 +3,20 @@
 // GET  /admin/ttc          the operations console (admin.html, the same page as /admin)
 // GET  /admin/ttc/live     WebSocket for the console: every TTC event and, while watched, request counts by country
 // GET  /admin/ttc/data     clients, traps, graph, ledger; plus 24 h of tracked traffic by verdict when analytics is set up
-// GET  /admin/ttc/ledger   older ledger rows (?before=<seq>)
+// GET  /admin/ttc/history  Watch's past: requests by country and verdict in 360 steps (?span=<seconds>, an hour to 90 days)
+// GET  /admin/ttc/ledger   older ledger rows (?before=<seq>), or the rows up to a moment (?until=<time>)
 // GET  /admin/ttc/verify   checks the ledger's hash chain from its anchor to its head
 // POST /admin/ttc/release  {"tag": "<24 hex>"} lets a client out of its trap
 // POST /admin/ttc/trap     {"tag": "<24 hex>"} traps a client by hand
 
-import { adminJson, authorize, consolePage, query } from "./stats.js";
+import { adminJson, authorize, consolePage, history, isSpan, query } from "./stats.js";
 import { adminChanged, ask, startWatching } from "./sentinel.js";
 import { isTag } from "./ttc-rules.js";
 
 /** 24 hours of every request by verdict, and how many different clients a day: from Analytics Engine. */
 async function tracked(env) {
   if (!env.CF_API_TOKEN || !env.ACCOUNT_ID) return null;
-  const t = "FROM holm_relay WHERE timestamp > NOW() - INTERVAL '1' DAY";
+  const t = "FROM holm_relay WHERE timestamp > NOW() - INTERVAL '1' DAY AND blob1 != 'geo'"; // geo counts each request a second time
   try {
     const [verdicts, clients, kinds] = await Promise.all([
       query(env, `SELECT blob6 AS verdict, SUM(_sample_interval) AS n ${t} GROUP BY verdict`),
@@ -34,11 +35,22 @@ async function tracked(env) {
 export async function ttcAdmin(request, env, path, probe = {}) {
   if (path === "/admin/ttc" || path === "/admin/ttc/") return consolePage();
   if (path === "/admin/ttc/live") return live(request, env, probe);
-  const routes = { "/admin/ttc/data": "GET", "/admin/ttc/ledger": "GET", "/admin/ttc/verify": "GET", "/admin/ttc/release": "POST", "/admin/ttc/trap": "POST" };
+  const routes = { "/admin/ttc/data": "GET", "/admin/ttc/history": "GET", "/admin/ttc/ledger": "GET", "/admin/ttc/verify": "GET", "/admin/ttc/release": "POST", "/admin/ttc/trap": "POST" };
   if (!routes[path]) return null;
   if (request.method !== routes[path]) return adminJson(405, { error: "wrong method" });
   const denied = await authorize(request, env, probe);
   if (denied) return denied;
+  const asked = new URL(request.url).searchParams;
+  if (path === "/admin/ttc/history") {
+    const span = Number(asked.get("span"));
+    if (!isSpan(span)) return adminJson(400, { error: "no such range" });
+    if (!env.CF_API_TOKEN || !env.ACCOUNT_ID) return adminJson(503, { error: "analytics not configured" });
+    try { return adminJson(200, await history(env, span)); }
+    catch (e) {
+      console.error(`ttc history failed (${e?.status ?? "network"})`);
+      return adminJson(502, { error: "analytics unavailable" });
+    }
+  }
   if (!env.SENTINEL) return adminJson(503, { error: "TTC not set up" });
   try {
     if (path === "/admin/ttc/data") {
@@ -46,8 +58,8 @@ export async function ttcAdmin(request, env, path, probe = {}) {
       return adminJson(200, { ...data, traffic });
     }
     if (path === "/admin/ttc/ledger") {
-      const before = Number(new URL(request.url).searchParams.get("before")) || "";
-      return adminJson(200, await (await ask(env, `/ledger?before=${before}`)).json());
+      const before = Number(asked.get("before")) || "", until = Number(asked.get("until")) || "";
+      return adminJson(200, await (await ask(env, `/ledger?before=${before}&until=${until}`)).json());
     }
     if (path === "/admin/ttc/verify") return adminJson(200, await (await ask(env, "/verify")).json());
     const body = await request.json().catch(() => ({}));

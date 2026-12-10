@@ -290,6 +290,28 @@ test("the TTC page is locked down like the relay page, and its data needs the ke
   assert.ok(!JSON.stringify(d).includes(ip), "no address in the admin data");
 });
 
+test("Watch's past needs the key and a range it offers; the ledger answers up to a moment", async () => {
+  const get = (path, key = KEY) => fetch(`${BASE}/admin/ttc/${path}`, { headers: { authorization: `Bearer ${key}`, "cf-connecting-ip": net() } });
+  assert.equal((await get("history?span=3600", "wrong")).status, 401);
+  assert.equal((await get("history?span=1234")).status, 400, "only the ranges the console has");
+  assert.equal((await get("history")).status, 400);
+  // Locally there is no API token to read the counts with, as for /admin/stats: the console then shows the live line only.
+  const past = await get("history?span=3600");
+  assert.equal(past.status, 503);
+  assert.equal((await past.json()).error, "analytics not configured");
+  assert.equal((await fetch(`${BASE}/admin/ttc/history?span=3600`, { method: "POST", headers: { authorization: `Bearer ${KEY}`, "cf-connecting-ip": net() } })).status, 405);
+
+  const ip = net();
+  await fetch(`${BASE}/.env`, { headers: { "user-agent": "curl/8", "cf-connecting-ip": ip } });
+  await settle();
+  const now = Math.floor(Date.now() / 1000);
+  const upToNow = (await (await get(`ledger?until=${now + 5}`)).json()).rows;
+  assert.ok(upToNow.length > 0 && upToNow.length <= 60);
+  assert.ok(upToNow.some((r) => r.tag === tagOf("other", ip) && r.verdict === "trap"), "the trap that just closed");
+  assert.ok(upToNow.every((r, i) => i === 0 || r.seq < upToNow[i - 1].seq), "newest first");
+  assert.deepEqual((await (await get(`ledger?until=${now - 86_400 * 3}`)).json()).rows, [], "nothing was flagged before the relay started");
+});
+
 test("the console's live line needs the key, then shows traps and counts as they happen", async () => {
   const b64 = (s) => Buffer.from(s).toString("base64url");
   const open = (key) => new WebSocket(`ws://127.0.0.1:${PORT}/admin/ttc/live`, { protocols: ["holm-admin", "k." + b64(key)], headers: { "cf-connecting-ip": net() } });

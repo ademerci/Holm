@@ -190,7 +190,7 @@ export default {
         const response = hard === "decoy" ? await shadow(request, url, true) : await route(request, env, url, ip, probe, client);
         report(env, ctx, client, event(hard, response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trap", signal: hard });
-        tap(env, ctx, client, "trap", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: hard });
+        await seen(env, ctx, client, "trap", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: hard });
         return response;
       }
       if (await isTrapped(env, ctx, client)) {
@@ -202,7 +202,7 @@ export default {
         const response = await shadow(request, url, true);
         report(env, ctx, client, event("trapped", response.status));
         await track(env, "trapped", topic, String(response.status), "", { client: client.day, verdict: "trapped" });
-        tap(env, ctx, client, "trapped", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: "trapped" });
+        await seen(env, ctx, client, "trapped", { m: request.method, k: "trapped", s: response.status, p: inbox ? `inbox ${inbox}` : path, sig: "trapped" });
         return response;
       }
 
@@ -222,7 +222,7 @@ export default {
       if (kind) await track(env, kind, topic, kind === "refused" ? String(response.status) : "", "", { client: client.day, verdict: signal ? "flag" : "", signal: signal ?? "" });
       // Where and which Holm connects, counted apart from any inbox so it can't be tied to one.
       if (kind === "open") await track(env, "client", "", countryOf(request), versionOf(request));
-      tap(env, ctx, client, signal ? "flag" : "clean", { m: request.method, k: kind ?? "", s: response.status, p: signal ? (inbox ? `inbox ${inbox}` : path) : "", sig: signal ?? "" });
+      await seen(env, ctx, client, signal ? "flag" : "clean", { m: request.method, k: kind ?? "", s: response.status, p: signal ? (inbox ? `inbox ${inbox}` : path) : "", sig: signal ?? "" });
       return response;
     } catch (e) {
       console.error(`relay request failed (${e?.status ?? "internal"})`);
@@ -230,6 +230,15 @@ export default {
     }
   },
 };
+
+/**
+ * One finished request, for Watch: counted by country and verdict, without its inbox or client, so the console can
+ * show the past (stats.js history), and sent to the live view while an admin watches (sentinel.js tap).
+ */
+async function seen(env, ctx, client, verdict, info) {
+  await track(env, "geo", "", client.country, verdict === "clean" && client.family === "holm" ? "holm" : verdict);
+  tap(env, ctx, client, verdict, info);
+}
 
 /**
  * What a trapped client gets: the very answers it got before, but nothing reaches an inbox and nothing comes out of
