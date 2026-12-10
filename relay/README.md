@@ -76,13 +76,13 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   the numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix.
   Watch looks back as far as the relay keeps its counts: the range is the last hour, 24 hours, 7, 30 or 90 days,
   always in 360 steps (10 s to 6 h), and the replay bar, the matrix, the map's colours, the numbers and the feed all
-  follow the moment on show. A fresh tab is filled at once: `/admin/ttc/history` reads the counts by country and
+  follow the moment on show. A country with clean traffic stays lit for the whole range; flags and traps colour it
+  only while they are fresh (the last 30 steps). A fresh tab is filled at once: `/admin/ttc/history` reads the counts by country and
   verdict from Analytics Engine, and the feed starts with the ledger's newest rows; further back it reads the ledger
   up to the moment on show (`/admin/ttc/ledger?until=`). What is newer than the last read comes from the live line.
   In replay, held and watched clients are those the moment already knew (of the clients on the lists today; one let
   out since is not shown), and the threat level stays about now. Limits: 3 months, because Analytics Engine keeps no
-  more; from before requests were counted by country (this version's deploy) only connections have a country, the
-  replay bar shows that span darker; a country with fewer than 5 clean requests in the range is summed in Other, as
+  more; from before requests were counted by country (10 December 2026) only connections have a country; a country with fewer than 5 clean requests in the range is summed in Other, as
   on the map of connections, while a flagged country keeps its name. The typeface is Allo by Josh Puckett (SIL Open Font License 1.1, `src/allo-OFL.txt`), a Latin subset
   served by the relay at `/admin/allo.woff2`, so no font host sees the console.
 
