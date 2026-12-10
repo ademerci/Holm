@@ -1,0 +1,11 @@
+// holmnotch.ch is the Cloudflare Worker holm-website: static assets only (website/dist, a copy of site/), no code.
+// The Website workflow publishes each tested build of main here (.github/workflows/website.yml, job "worker").
+{
+  "name": "holm-website",
+  "account_id": "da003fbb12066f6b085ccf1b73ad4433",
+  "compatibility_date": "2026-12-01",
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page"
+  }
+}
