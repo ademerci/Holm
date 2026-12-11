@@ -1,0 +1,216 @@
+# Builds, lints and tests the Rust port (crates/) on Windows and Linux, runs its self-test on each and lays both
+# systems' pictures over each other. Standalone and non-blocking: the C# workflows (cross-platform.yml, release.yml,
+# dev-release.yml) stay the gate for releases.
+name: Rust CI
+
+on:
+  pull_request:
+    paths:
+      - Cargo.toml
+      - Cargo.lock
+      - "crates/**"
+      - tools/measure-footprint.sh
+      - .github/workflows/rust-ci.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: rust-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  # aws-lc-sys on Windows: use its prebuilt NASM objects instead of needing nasm on PATH.
+  AWS_LC_SYS_PREBUILT_NASM: "1"
+
+jobs:
+  test:
+    name: Clippy and tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # Both systems, always (AGENTS.md): never drop one of the two.
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Some tests compare the port against the C# reference on origin/main.
+          fetch-depth: 0
+
+      - name: Install Rust (stable + clippy)
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --component clippy
+          rustup default stable
+          rustc --version
+          cargo clippy --version
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev \
+            libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdrm-dev libpulse0 libdbus-1-3 \
+            mesa-vulkan-drivers xvfb xauth
+
+      - name: Cache cargo
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-ci-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-ci-${{ runner.os }}-
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      # holm-tests starts the real holm-app binary (self-test, single-instance lock, ...): build it first so the
+      # tests find it in target/debug instead of compiling it a second time (when holm-app exists in the PR).
+      - name: Build holm-app
+        shell: bash
+        run: |
+          if [ -f crates/holm-app/Cargo.toml ]; then
+            cargo build -p holm-app --bin holm-app --locked
+          fi
+
+      # On Windows this also runs the UpdateInstaller helper through powershell.exe (and pwsh when present).
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        run: cargo test --workspace --locked --no-fail-fast
+
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" cargo test --workspace --locked --no-fail-fast
+
+  selftest:
+    name: Self-test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    outputs:
+      has_app: ${{ steps.check_app.outputs.has_app }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check holm-app presence
+        id: check_app
+        shell: bash
+        run: |
+          if [ -f crates/holm-app/Cargo.toml ]; then
+            echo "has_app=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_app=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Install Rust (stable)
+        if: steps.check_app.outputs.has_app == 'true'
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - name: Install Linux packages
+        if: runner.os == 'Linux' && steps.check_app.outputs.has_app == 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config libfontconfig1-dev libfreetype-dev libx11-dev libx11-xcb-dev libxext-dev libxfixes-dev \
+            libxrandr-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libdrm-dev libpulse0 libdbus-1-3 \
+            mesa-vulkan-drivers xvfb xauth
+
+      - name: Cache cargo
+        if: steps.check_app.outputs.has_app == 'true'
+        uses: actions/cache@0400d5f644dc74513175e3cd8d07132dd4860809 # v4.2.4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: rust-selftest-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: rust-selftest-${{ runner.os }}-
+
+      - name: Build holm-app (release)
+        if: steps.check_app.outputs.has_app == 'true'
+        run: cargo build -p holm-app --bin holm-app --release --locked
+
+      # The app started without a person, with its own settings folder: it opens the notch, checks the 2.9.1
+      # invariants (winter, calculator keypad, AI usage, Hub pages), saves closed.png, open.png and report.txt and quits.
+      - name: Self-test (Linux)
+        if: runner.os == 'Linux' && steps.check_app.outputs.has_app == 'true'
+        timeout-minutes: 5
+        run: |
+          mkdir -p "$RUNNER_TEMP/holm-data"
+          HOLM_SELFTEST="$PWD/selftest" HOLM_DATA="$RUNNER_TEMP/holm-data" \
+            xvfb-run -a -s "-screen 0 1920x1080x24" target/release/holm-app
+
+      - name: Self-test (Windows)
+        if: runner.os == 'Windows' && steps.check_app.outputs.has_app == 'true'
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/holm-data"
+          HOLM_SELFTEST="$PWD/selftest" HOLM_DATA="$RUNNER_TEMP/holm-data" target/release/holm-app.exe
+
+      - name: Upload self-test
+        if: always() && steps.check_app.outputs.has_app == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-selftest-${{ runner.os }}
+          path: selftest/
+          retention-days: 7
+          if-no-files-found: warn
+
+  # Both systems' self-test pictures laid over each other: the notch must look the same on each.
+  compare:
+    name: Compare self-test pictures
+    needs: selftest
+    if: needs.selftest.outputs.has_app == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: rust-selftest-*
+          path: downloaded
+
+      # compare.py looks for selftest-<system> folders.
+      - name: Arrange folders
+        run: |
+          mkdir -p selftest
+          for dir in downloaded/rust-selftest-*; do
+            mv "$dir" "selftest/selftest-${dir#downloaded/rust-selftest-}"
+          done
+          ls selftest
+
+      - name: Compare
+        run: |
+          pip install --quiet --only-binary=:all: --require-hashes -r tools/selftest/requirements.txt
+          python3 tools/selftest/compare.py selftest compare
+
+      - name: Upload differences
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rust-selftest-differences
+          path: compare/
+          retention-days: 7
+          if-no-files-found: ignore
