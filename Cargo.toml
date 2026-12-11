@@ -1,0 +1,33 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/holm-core",
+    "crates/holm-gif",
+    "crates/holm-platform",
+    "crates/holm-platform-linux",
+    "crates/holm-platform-windows",
+    "crates/holm-ui",
+    "crates/holm-app",
+    "crates/holm-tests",
+]
+
+[workspace.package]
+version = "2.9.1"
+edition = "2024"
+license = "Apache-2.0"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.holm-core]
+opt-level = 3

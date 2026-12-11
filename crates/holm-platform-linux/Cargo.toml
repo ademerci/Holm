@@ -1,0 +1,30 @@
+[package]
+name = "holm-platform-linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+holm-core = { path = "../holm-core" }
+holm-platform = { path = "../holm-platform" }
+
+base64 = "0.23.1"
+jiff = "0.2.41"
+libc = "0.2.191"
+libloading = "0.8.9"
+png = "0.18.1"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "http2"] }
+rustix = { version = "1.1.6", features = ["fs", "event", "process"] }
+thiserror = "2.0.21"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "sync", "time", "process", "io-util", "fs", "net"] }
+tracing = "0.1.44"
+url = "2.5.9"
+wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
+wayland-protocols = { version = "0.32.11", features = ["client", "staging", "unstable"] }
+wayland-protocols-wlr = { version = "0.3.11", features = ["client"] }
+x11rb = { version = "0.13.2", default-features = false, features = ["shape", "xfixes", "randr", "xkb", "xinput"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
+tokio = { version = "1.54.1", features = ["macros", "rt-multi-thread", "test-util"] }
