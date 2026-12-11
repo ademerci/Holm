@@ -6,6 +6,7 @@ members = [
     "crates/holm-platform",
     "crates/holm-platform-linux",
     "crates/holm-platform-windows",
+    "crates/holm-ui",
 ]
 
 [workspace.package]
@@ -19,6 +20,12 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
 
 [profile.release.package.holm-core]
 opt-level = 3

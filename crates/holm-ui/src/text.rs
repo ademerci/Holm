@@ -1,0 +1,360 @@
+//! Cross-OS identical unhinted text shaping & layout over `parley` + `fontique`,
+//! supporting design font stacks (`sans`, `plex`, `spectral`, `mono`, `serif`, `icons`),
+//! `CharacterEllipsis` trimming, and cluster hit-testing.
+
+use std::borrow::Cow;
+
+use parley::style::{FontFamily, FontFamilyName, FontStyle as ParleyFontStyle, FontWeight};
+use parley::{
+    Alignment, AlignmentOptions, Cluster, ClusterSide, Layout, LayoutContext,
+    PositionedLayoutItem, StyleProperty,
+};
+
+use crate::display_list::{Color32, GlyphCacheKey, PositionedGlyph};
+use crate::fonts::{FontRegistry, GlyphAtlas};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextAlign {
+    #[default]
+    Start,
+    Center,
+    End,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum TextTrimming {
+    #[default]
+    None,
+    CharacterEllipsis,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextStyle {
+    pub font_family: String,
+    pub font_size: f32,
+    pub weight: u16,
+    pub italic: bool,
+    pub line_height: Option<f32>,
+    pub color: Color32,
+    pub align: TextAlign,
+    pub max_lines: Option<usize>,
+    pub trimming: TextTrimming,
+    pub letter_spacing: f32,
+}
+
+impl Default for TextStyle {
+    fn default() -> Self {
+        Self {
+            font_family: "sans".to_string(),
+            font_size: 13.0,
+            weight: 400,
+            italic: false,
+            line_height: None,
+            color: Color32::WHITE,
+            align: TextAlign::Start,
+            max_lines: None,
+            trimming: TextTrimming::None,
+            letter_spacing: 0.0,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GlyphRunBatch {
+    pub color: Color32,
+    pub glyphs: Vec<PositionedGlyph>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextHitResult {
+    pub byte_index: usize,
+    pub trailing: bool,
+}
+
+/// Shaped and laid-out text paragraph with unaligned baseline coordinates and cached glyph keys.
+#[derive(Clone, Debug)]
+pub struct TextLayout {
+    pub text: String,
+    pub width: f32,
+    pub height: f32,
+    pub line_count: usize,
+    pub trimmed: bool,
+    pub runs: Vec<GlyphRunBatch>,
+    parley_layout: Layout<Color32>,
+}
+
+impl TextLayout {
+    pub fn hit_test_point(&self, x: f32, y: f32) -> Option<TextHitResult> {
+        let (cluster, side) = Cluster::from_point(&self.parley_layout, x, y)?;
+        let range = cluster.text_range();
+        let (byte_index, trailing) = match side {
+            ClusterSide::Left => (range.start, false),
+            ClusterSide::Right => (range.end, true),
+        };
+        Some(TextHitResult {
+            byte_index: byte_index.min(self.text.len()),
+            trailing,
+        })
+    }
+
+    pub fn hit_test_exact(&self, x: f32, y: f32) -> Option<TextHitResult> {
+        let (cluster, side) = Cluster::from_point_exact(&self.parley_layout, x, y)?;
+        let range = cluster.text_range();
+        let (byte_index, trailing) = match side {
+            ClusterSide::Left => (range.start, false),
+            ClusterSide::Right => (range.end, true),
+        };
+        Some(TextHitResult {
+            byte_index: byte_index.min(self.text.len()),
+            trailing,
+        })
+    }
+}
+
+/// Resolves a design font key (`Look.cs:58-65`) to a prioritized family list.
+pub fn resolve_font_families(key: &str) -> Vec<&str> {
+    match key {
+        "plex" | "IBM Plex Mono" => vec!["IBM Plex Mono", "Inter"],
+        "spectral" | "Spectral" => vec!["Spectral", "Inter"],
+        "mono" => vec![
+            "Cascadia Mono",
+            "Consolas",
+            "Menlo",
+            "DejaVu Sans Mono",
+            "Liberation Mono",
+            "IBM Plex Mono",
+            "Inter",
+        ],
+        "serif" => vec![
+            "Georgia",
+            "Cambria",
+            "DejaVu Serif",
+            "Liberation Serif",
+            "Spectral",
+            "Inter",
+        ],
+        "icons" | "Holm Icons" => vec!["Holm Icons"],
+        "sans" | "Inter" | "" => vec!["Inter"],
+        custom => vec![custom, "Inter"],
+    }
+}
+
+pub struct TextEngine {
+    pub registry: FontRegistry,
+    pub atlas: GlyphAtlas,
+    layout_cx: LayoutContext<Color32>,
+}
+
+impl Default for TextEngine {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
+impl TextEngine {
+    pub fn new(load_system_fonts: bool) -> Self {
+        Self {
+            registry: FontRegistry::new(load_system_fonts),
+            atlas: GlyphAtlas::default(),
+            layout_cx: LayoutContext::new(),
+        }
+    }
+
+    pub fn layout_text(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> TextLayout {
+        let max_advance = max_width.filter(|w| w.is_finite() && *w >= 0.0);
+        let mut layout = self.build_parley_layout(text, style, max_advance);
+        let mut final_text = text.to_string();
+        let mut trimmed = false;
+
+        if style.trimming == TextTrimming::CharacterEllipsis {
+            if let Some(limit_w) = max_advance {
+                let max_lines = style.max_lines.unwrap_or(usize::MAX);
+                let needs_trim =
+                    layout.len() > max_lines || (layout.width() > limit_w + 0.01 && !text.is_empty());
+
+                if needs_trim {
+                    final_text = self.trim_with_ellipsis(text, style, limit_w, max_lines);
+                    layout = self.build_parley_layout(&final_text, style, Some(limit_w));
+                    trimmed = final_text != text;
+                }
+            }
+        } else if let Some(max_lines) = style.max_lines
+            && layout.len() > max_lines
+        {
+            let cutoff = layout
+                .get(max_lines.saturating_sub(1))
+                .map(|l| l.text_range().end)
+                .unwrap_or(0);
+            final_text = text[..cutoff.min(text.len())].to_string();
+            layout = self.build_parley_layout(&final_text, style, max_advance);
+            trimmed = final_text != text;
+        }
+
+        let runs = self.extract_and_rasterize_runs(&layout);
+
+        TextLayout {
+            text: final_text,
+            width: layout.width(),
+            height: layout.height(),
+            line_count: layout.len(),
+            trimmed,
+            runs,
+            parley_layout: layout,
+        }
+    }
+
+    pub fn measure_text(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
+        let max_advance = max_width.filter(|w| w.is_finite() && *w >= 0.0);
+        let layout = self.build_parley_layout(text, style, max_advance);
+        let height = if let Some(max_lines) = style.max_lines {
+            layout
+                .lines()
+                .take(max_lines)
+                .map(|l| l.metrics().line_height)
+                .sum::<f32>()
+                .max(0.0)
+        } else {
+            layout.height()
+        };
+        (layout.width(), height)
+    }
+
+    fn build_parley_layout(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_advance: Option<f32>,
+    ) -> Layout<Color32> {
+        // `quantize = false` enforces `BaselinePixelAlignment.Unaligned` across Windows & Linux.
+        let mut builder =
+            self.layout_cx
+                .ranged_builder(&mut self.registry.font_cx, text, 1.0, false);
+
+        let families: Vec<FontFamilyName<'_>> = resolve_font_families(&style.font_family)
+            .into_iter()
+            .map(FontFamilyName::named)
+            .collect();
+        builder.push_default(StyleProperty::FontFamily(FontFamily::List(Cow::Owned(
+            families,
+        ))));
+        builder.push_default(StyleProperty::FontSize(style.font_size.max(1.0)));
+        builder.push_default(StyleProperty::FontWeight(FontWeight::new(
+            style.weight as f32,
+        )));
+        if style.italic {
+            builder.push_default(StyleProperty::FontStyle(ParleyFontStyle::Italic));
+        }
+        if let Some(lh) = style.line_height {
+            builder.push_default(StyleProperty::LineHeight(parley::LineHeight::Absolute(lh)));
+        }
+        if style.letter_spacing != 0.0 {
+            builder.push_default(StyleProperty::LetterSpacing(style.letter_spacing));
+        }
+        builder.push_default(StyleProperty::Brush(style.color));
+
+        let mut layout = builder.build(text);
+        let parley_align = match style.align {
+            TextAlign::Start => Alignment::Start,
+            TextAlign::Center => Alignment::Center,
+            TextAlign::End => Alignment::End,
+        };
+        layout.set_alignment(parley_align, AlignmentOptions::default());
+        layout.break_all_lines(max_advance);
+        layout
+    }
+
+    fn trim_with_ellipsis(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        limit_w: f32,
+        max_lines: usize,
+    ) -> String {
+        if max_lines == 0 {
+            return String::new();
+        }
+        let boundaries: Vec<usize> = text.char_indices().map(|(i, _)| i).chain(std::iter::once(text.len())).collect();
+        if boundaries.len() <= 1 {
+            return String::new();
+        }
+
+        let mut lo = 0usize;
+        let mut hi = boundaries.len() - 1;
+        let mut best = String::from("…");
+
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            let byte_end = boundaries[mid];
+            let candidate = if byte_end == text.len() {
+                text.to_string()
+            } else {
+                let mut s = text[..byte_end].trim_end().to_string();
+                s.push('…');
+                s
+            };
+            let probed = self.build_parley_layout(&candidate, style, Some(limit_w));
+            let fits = probed.len() <= max_lines && probed.width() <= limit_w + 0.01;
+            if fits {
+                best = candidate;
+                lo = mid + 1;
+            } else if mid == 0 {
+                break;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        best
+    }
+
+    fn extract_and_rasterize_runs(&mut self, layout: &Layout<Color32>) -> Vec<GlyphRunBatch> {
+        let mut batches: Vec<GlyphRunBatch> = Vec::new();
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(glyph_run) = item else {
+                    continue;
+                };
+                let color = glyph_run.style().brush;
+                let run = glyph_run.run();
+                let font_id = self.registry.intern_font_data(run.font());
+                let size_q4 = GlyphAtlas::quantize_size_q4(run.font_size());
+
+                let mut glyphs = Vec::new();
+                for g in glyph_run.positioned_glyphs() {
+                    let gid = u16::try_from(g.id).unwrap_or(0);
+                    let subpixel_x_q2 = GlyphAtlas::quantize_subpixel_x_q2(g.x);
+                    let glyph_key = GlyphCacheKey {
+                        font_id,
+                        glyph_id: gid,
+                        size_q4,
+                        subpixel_x_q2,
+                    };
+                    let _ = self.atlas.get_or_rasterize(&self.registry, glyph_key);
+                    glyphs.push(PositionedGlyph {
+                        glyph_key,
+                        x: g.x,
+                        y: g.y,
+                    });
+                }
+
+                if !glyphs.is_empty() {
+                    if let Some(last) = batches.last_mut().filter(|b| b.color == color) {
+                        last.glyphs.extend(glyphs);
+                    } else {
+                        batches.push(GlyphRunBatch { color, glyphs });
+                    }
+                }
+            }
+        }
+        batches
+    }
+}
