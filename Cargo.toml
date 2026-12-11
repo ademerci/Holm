@@ -3,6 +3,9 @@ resolver = "3"
 members = [
     "crates/holm-core",
     "crates/holm-gif",
+    "crates/holm-platform",
+    "crates/holm-platform-linux",
+    "crates/holm-platform-windows",
 ]
 
 [workspace.package]
