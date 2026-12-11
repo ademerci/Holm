@@ -875,6 +875,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "holm-app"
+version = "2.9.1"
+dependencies = [
+ "base64",
+ "holm-core",
+ "holm-gif",
+ "holm-platform",
+ "holm-platform-linux",
+ "holm-platform-windows",
+ "holm-ui",
+ "image",
+ "jiff",
+ "libc",
+ "png",
+ "raw-window-handle",
+ "reqwest",
+ "rustc-hash 2.1.3",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "taffy",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winresource",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "holm-core"
 version = "2.9.1"
 dependencies = [
@@ -973,6 +1010,41 @@ dependencies = [
  "url",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "holm-tests"
+version = "2.9.1"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "der",
+ "hex",
+ "holm-app",
+ "holm-core",
+ "holm-gif",
+ "holm-platform",
+ "holm-platform-linux",
+ "holm-platform-windows",
+ "holm-ui",
+ "http",
+ "httparse",
+ "jiff",
+ "png",
+ "rand",
+ "raw-window-handle",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spki",
+ "taffy",
+ "tokio",
+ "url",
+ "weezl",
+ "wgpu",
+ "zbus",
+ "zip",
 ]
 
 [[package]]
@@ -3630,6 +3702,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0986a8b1d586b7d3e4fe3d9ea39fb451ae22869dcea4aa109d287a374d866087"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]
