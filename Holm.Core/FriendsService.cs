@@ -1308,9 +1308,9 @@ internal sealed partial class FriendsService : IDisposable
     internal void MoveToRelay()
     {
         if (_settings.FriendsRelay || _settings.FriendsServer != null || Me is not { } me) return;
+        _me = new FriendIdentity(me.Name, me.Topic, FriendIdentity.RelayServer, me.Key);
         _settings.FriendsRelay = true;
         SaveSettingsNow();
-        _me = new FriendIdentity(me.Name, me.Topic, FriendIdentity.RelayServer, me.Key);
         if (!_settings.AllowLegacyNtfy)
         {
             try { _ntfyFollow?.Cancel(); } catch (ObjectDisposedException) { }
