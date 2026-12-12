@@ -5,7 +5,8 @@ import {
   assetLabel,
   dateLabel,
   sizeLabel,
-  releaseHtml,
+  officialUrl,
+  renderReleaseElement,
   downloadTotal,
   combinedDownloads,
 } from './releases.mjs';
@@ -67,7 +68,10 @@ function selectCapture(tab) {
     t.tabIndex = t === tab ? 0 : -1;
   });
   const capture = document.querySelector('#showcase-image');
-  capture.src = `${base}assets/${tab.dataset.showcase}.png`;
+  const slug = tab.dataset.showcase;
+  if (typeof slug === 'string' && /^[a-z0-9-]+$/i.test(slug)) {
+    capture.src = `${base}assets/${slug}.png`;
+  }
   capture.alt = tab.dataset.alt;
   document.querySelector('#showcase-panel').setAttribute('aria-labelledby', tab.id);
   document.querySelector('[data-showcase-caption]').textContent = tab.dataset.caption;
@@ -165,7 +169,9 @@ function renderDownloadCount() {
 if (document.querySelector('[data-releases]')) void updateReleases();
 async function updateReleases() {
   const status = document.querySelector('[data-release-status]');
-  const initialStatus = status?.innerHTML;
+  const initialStatusNodes = status
+    ? [...status.childNodes].map((node) => node.cloneNode(true))
+    : [];
   if (status) status.textContent = 'Checking the latest release information…';
   const result = await loadReleaseFeed({
     readCache: () => JSON.parse(localStorage.getItem('holm-releases-v2')),
@@ -182,8 +188,10 @@ async function updateReleases() {
   else if (result.source === 'stale')
     status.textContent = `GitHub is unavailable. Showing saved release information from ${dateLabel(new Date(result.checkedAt).toISOString())}. Verify the latest release on GitHub.`;
   else {
-    status.innerHTML = initialStatus;
-    status.prepend('Live check unavailable. ');
+    status.replaceChildren(
+      'Live check unavailable. ',
+      ...initialStatusNodes.map((node) => node.cloneNode(true)),
+    );
   }
 }
 function render(releases) {
@@ -191,7 +199,7 @@ function render(releases) {
   renderDownloadCount();
   const list = document.querySelector('[data-release-list]');
   if (list) {
-    list.innerHTML = releases.map(releaseHtml).join('');
+    list.replaceChildren(...releases.map((r, index) => renderReleaseElement(r, index)));
     applyReleaseFilter();
   }
   const latest = latestRelease(releases);
@@ -199,18 +207,21 @@ function render(releases) {
   document.querySelectorAll('[data-version]').forEach((el) => (el.textContent = latest.tag_name));
   const date = document.querySelector('[data-release-date]');
   if (date) date.textContent = dateLabel(latest.published_at);
+  const mainAsset = releaseAsset(latest);
   const size = document.querySelector('[data-release-size]');
-  if (size) size.textContent = `${sizeLabel(releaseAsset(latest).size)} · Holm.exe`;
-  document
-    .querySelector('[data-download]')
-    ?.setAttribute('href', releaseAsset(latest).browser_download_url);
-  document.querySelector('[data-release-notes]')?.setAttribute('href', latest.html_url);
+  if (size && mainAsset) size.textContent = `${sizeLabel(mainAsset.size)} · Holm.exe`;
+  const mainUrl = mainAsset ? officialUrl(mainAsset.browser_download_url, true) : null;
+  if (mainUrl) document.querySelector('[data-download]')?.setAttribute('href', mainUrl);
+  const notesUrl = officialUrl(latest.html_url);
+  if (notesUrl) document.querySelector('[data-release-notes]')?.setAttribute('href', notesUrl);
   const assets = document.querySelector('[data-release-assets]');
   if (assets) {
     assets.replaceChildren();
     for (const a of latest.assets.filter((a) => assetLabel(a.name))) {
+      const assetUrl = officialUrl(a.browser_download_url, true);
+      if (!assetUrl) continue;
       const anchor = document.createElement('a');
-      anchor.href = a.browser_download_url;
+      anchor.href = assetUrl;
       anchor.textContent = `${assetLabel(a.name)} · ${sizeLabel(a.size)} ↓`;
       assets.append(anchor);
     }
