@@ -19,7 +19,7 @@ namespace WinNotch.Account;
 // The flip side: a forgotten password can't be reset. The data in the account is then lost; the data on each PC stays.
 
 /// <summary>The keys made from an account's email and password.</summary>
-public sealed class AccountKeys
+public sealed class AccountKeys : IDisposable
 {
     const int Rounds = 600_000;
     const string Salt = "holm-account-v1:";
@@ -35,22 +35,31 @@ public sealed class AccountKeys
         VaultKey = vaultKey;
     }
 
+    public void Dispose() => CryptographicOperations.ZeroMemory(VaultKey);
+
     public static string NormalizeEmail(string email) => email.Trim().Normalize(NormalizationForm.FormC).ToLowerInvariant();
 
     /// <summary>Slow on purpose (about half a second): run it off the UI thread.</summary>
     public static AccountKeys Derive(string email, string password)
     {
         // NFC: "ä" typed on one system may arrive as a + combining dots on another; both must make the same keys.
-        byte[] master = Rfc2898DeriveBytes.Pbkdf2(Encoding.UTF8.GetBytes(password.Normalize(NormalizationForm.FormC)),
-                                                  Encoding.UTF8.GetBytes(Salt + NormalizeEmail(email)),
-                                                  Rounds, HashAlgorithmName.SHA256, 32);
+        byte[] passwordBytes = Encoding.UTF8.GetBytes(password.Normalize(NormalizationForm.FormC));
+        byte[] saltBytes = Encoding.UTF8.GetBytes(Salt + NormalizeEmail(email));
+        byte[]? master = null;
+        byte[]? signIn = null;
         try
         {
-            byte[] signIn = HKDF.Expand(HashAlgorithmName.SHA256, master, 32, "holm sign-in"u8.ToArray());
+            master = Rfc2898DeriveBytes.Pbkdf2(passwordBytes, saltBytes, Rounds, HashAlgorithmName.SHA256, 32);
+            signIn = HKDF.Expand(HashAlgorithmName.SHA256, master, 32, "holm sign-in"u8.ToArray());
             byte[] vault = HKDF.Expand(HashAlgorithmName.SHA256, master, 32, "holm vault"u8.ToArray());
             return new AccountKeys(FriendIdentity.Base64Url(signIn), vault);
         }
-        finally { CryptographicOperations.ZeroMemory(master); }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(passwordBytes);
+            if (master != null) CryptographicOperations.ZeroMemory(master);
+            if (signIn != null) CryptographicOperations.ZeroMemory(signIn);
+        }
     }
 }
 

@@ -20,7 +20,7 @@ namespace Holm.App;
 /// </summary>
 public sealed partial class NotchWindow
 {
-    static readonly HttpClient SpriteHttp = new() { Timeout = TimeSpan.FromSeconds(8) };
+    static readonly HttpClient SpriteHttp = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false)) { Timeout = TimeSpan.FromSeconds(8) };
     const long MaxSpriteBytes = 512 * 1024;
 
     FocumonLink? _focumonLink;
@@ -185,11 +185,11 @@ public sealed partial class NotchWindow
     {
         _spriteUrl = url;
         _spriteBrush = null;
+        if (Focumon.SafeImage(url) is not { } safeUrl) return;
         try
         {
-            using var response = await SpriteHttp.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+            using var response = await SpriteHttp.GetAsync(safeUrl, HttpCompletionOption.ResponseHeadersRead);
             if (!response.IsSuccessStatusCode || response.Content.Headers.ContentLength > MaxSpriteBytes) return;
-            // Redirects must stay on Focumon too.
             if (Focumon.SafeImage(response.RequestMessage?.RequestUri?.AbsoluteUri) == null) return;
             await using var body = await response.Content.ReadAsStreamAsync();
             using var memory = new MemoryStream();
@@ -200,8 +200,9 @@ public sealed partial class NotchWindow
                 if (memory.Length + read > MaxSpriteBytes) return;
                 memory.Write(buffer, 0, read);
             }
-            memory.Position = 0;
-            var brush = new ImageBrush(Bitmap.DecodeToHeight(memory, 96, BitmapInterpolationMode.None)) { Stretch = Stretch.Uniform };
+            using var decoded = ImageSecurity.DecodeScaled(memory.ToArray(), 1024, 1024 * 1024, 96);
+            if (decoded == null) return;
+            var brush = new ImageBrush(ImageSecurity.ToWriteable(decoded)) { Stretch = Stretch.Uniform };
             if (_spriteUrl != url) return; // another monster meanwhile
             _spriteBrush = brush;
             RefreshFocumon();

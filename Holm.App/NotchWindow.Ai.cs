@@ -78,10 +78,15 @@ public sealed partial class NotchWindow
         {
             if (_settings.Ai == AiCustom && OperatingSystem.IsLinux() && target.EndsWith(".desktop", StringComparison.Ordinal))
             {
-                if (!_shell.OpenApp(System.IO.Path.GetFileNameWithoutExtension(target))) throw new IOException();
+                string entry = System.IO.Path.GetFileNameWithoutExtension(target);
+                if (!SecurityGuards.IsSafeLinuxAppId(entry) || !_shell.OpenApp(entry)) throw new IOException();
             }
-            else if (_settings.Ai == AiCustom && OperatingSystem.IsLinux() && File.Exists(target))
-                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = false })?.Dispose();
+            else if (_settings.Ai == AiCustom && OperatingSystem.IsLinux() && System.IO.Path.IsPathFullyQualified(target) && File.Exists(target))
+            {
+                string full = System.IO.Path.GetFullPath(target);
+                if (SecurityGuards.IsLink(full)) throw new InvalidOperationException("Refused to launch symlinked custom app.");
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(full) { UseShellExecute = false })?.Dispose();
+            }
             else _shell.Open(target);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)

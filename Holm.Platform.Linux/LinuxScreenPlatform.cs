@@ -9,6 +9,7 @@ using System.Threading.Tasks;
 using Holm.Platform;
 using SkiaSharp;
 using Tmds.DBus.Protocol;
+using WinNotch;
 
 namespace Holm.Platform.Linux;
 
@@ -22,6 +23,11 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
 {
     const string X11 = "libX11.so.6";
     const int ZPixmap = 2;
+    internal const int MaxScreenshotBytes = 32 * 1024 * 1024;
+    internal const int MaxScreenshotSide = 16384;
+    internal const long MaxScreenshotPixels = 64L * 1024 * 1024;
+    internal const int MaxOcrOutputBytes = 1024 * 1024;
+    internal const int MaxOcrInputBytes = 32 * 1024 * 1024;
 
     static bool IsWayland =>
         !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ||
@@ -64,18 +70,22 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
             psi.ArgumentList.Add("-");
             using var proc = Process.Start(psi);
             if (proc == null) return null;
-            using var ms = new MemoryStream();
-            var copy = proc.StandardOutput.BaseStream.CopyToAsync(ms);
-            _ = proc.StandardError.ReadToEndAsync();
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(3));
-            try { await Task.WhenAll(copy, proc.WaitForExitAsync(cts.Token)).ConfigureAwait(false); }
-            catch (OperationCanceledException)
+            var readOut = BoundedIo.ReadAllBytesAsync(proc.StandardOutput.BaseStream, MaxScreenshotBytes, cts.Token);
+            var drainErr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, cts.Token);
+            byte[] bytes;
+            try
             {
-                try { proc.Kill(); } catch (InvalidOperationException) { } // a grim that hangs mustn't stay behind
+                await Task.WhenAll(readOut, drainErr, proc.WaitForExitAsync(cts.Token)).ConfigureAwait(false);
+                bytes = await readOut.ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is OperationCanceledException or IOException)
+            {
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { } // a grim that hangs or floods mustn't stay behind
                 return null;
             }
-            if (proc.ExitCode != 0 || ms.Length == 0) return null;
-            return DecodeImage(ms.ToArray(), 0, 0, width, height, allowScaledWhole: true);
+            if (proc.ExitCode != 0 || bytes.Length == 0) return null;
+            return DecodeImage(bytes, 0, 0, width, height, allowScaledWhole: true);
         }
         catch { return null; }
     }
@@ -142,13 +152,26 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
             var (responseCode, uri) = await tcs.Task.ConfigureAwait(false);
             if (responseCode != 0 || string.IsNullOrEmpty(uri)) return null;
 
-            string localPath = new Uri(uri).LocalPath;
-            if (!File.Exists(localPath)) return null;
-            byte[] bytes = await File.ReadAllBytesAsync(localPath, cts.Token).ConfigureAwait(false);
-            try { File.Delete(localPath); } catch { }
+            string? localPath = ValidatePortalFileUri(uri);
+            if (localPath == null) return null;
+            byte[]? bytes = await LinuxFileChecks.ReadBoundedFileAsync(localPath, MaxScreenshotBytes, TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+            try { if (LinuxFileChecks.IsRegularFile(localPath, MaxScreenshotBytes)) File.Delete(localPath); } catch { }
+            if (bytes == null) return null;
             return DecodeImage(bytes, x, y, width, height, allowScaledWhole: true);
         }
         catch { return null; }
+    }
+
+    internal static string? ValidatePortalFileUri(string? uri)
+    {
+        if (string.IsNullOrWhiteSpace(uri) || uri.Length > 4096) return null;
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var parsed) || !parsed.IsFile
+            || !string.Equals(parsed.Scheme, Uri.UriSchemeFile, StringComparison.OrdinalIgnoreCase)
+            || parsed.Host.Length != 0 || !string.IsNullOrEmpty(parsed.Query) || !string.IsNullOrEmpty(parsed.Fragment))
+            return null;
+        string localPath = parsed.LocalPath;
+        if (string.IsNullOrWhiteSpace(localPath) || !Path.IsPathFullyQualified(localPath)) return null;
+        return LinuxFileChecks.IsRegularFile(localPath, MaxScreenshotBytes) ? localPath : null;
     }
 
     static (string Path, uint Code, string? Uri) ReadPortalResponse(Message m)
@@ -163,36 +186,44 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
     static async Task<ScreenImage?> CaptureCliFileAsync(string exeName, string[] argsBeforePath, int x, int y, int width, int height)
     {
         if (FindExe(exeName) is not { } exe) return null;
-        string path = Path.Combine(Path.GetTempPath(), $"holm-pick-{Guid.NewGuid():N}.png");
+        string? path = null;
         try
         {
+            string dir = SecurityGuards.GetPrivateTempDirectory("Screen");
+            using (SecurityGuards.CreatePrivateTempFile(dir, ".png", out path, prefix: "pick-")) { }
+
             var psi = new ProcessStartInfo(exe) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
             foreach (string arg in argsBeforePath) psi.ArgumentList.Add(arg);
             psi.ArgumentList.Add(path);
             using var proc = Process.Start(psi);
             if (proc == null) return null;
-            _ = proc.StandardOutput.ReadToEndAsync();
-            _ = proc.StandardError.ReadToEndAsync();
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(4));
-            try { await proc.WaitForExitAsync(cts.Token).ConfigureAwait(false); }
+            var drainOut = proc.StandardOutput.BaseStream.CopyToAsync(Stream.Null, cts.Token);
+            var drainErr = proc.StandardError.BaseStream.CopyToAsync(Stream.Null, cts.Token);
+            try { await Task.WhenAll(drainOut, drainErr, proc.WaitForExitAsync(cts.Token)).ConfigureAwait(false); }
             catch (OperationCanceledException)
             {
-                try { proc.Kill(); } catch (InvalidOperationException) { } // one that hangs mustn't stay behind
+                try { proc.Kill(entireProcessTree: true); } catch (Exception) { } // one that hangs mustn't stay behind
                 return null;
             }
-            if (proc.ExitCode != 0 || !File.Exists(path)) return null;
-            byte[] bytes = await File.ReadAllBytesAsync(path, cts.Token).ConfigureAwait(false);
+            if (proc.ExitCode != 0) return null;
+            byte[]? bytes = await LinuxFileChecks.ReadBoundedFileAsync(path, MaxScreenshotBytes, TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+            if (bytes == null) return null;
             return DecodeImage(bytes, x, y, width, height, allowScaledWhole: true);
         }
         catch { return null; }
-        finally { try { if (File.Exists(path)) File.Delete(path); } catch { } }
+        finally { try { if (path != null && File.Exists(path) && !SecurityGuards.IsLink(path)) File.Delete(path); } catch { } }
     }
 
-    static string? FindExe(string name)
+    static string? FindExe(string name) => FindExecutableInPath(name, Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin");
+
+    internal static string? FindExecutableInPath(string name, string? pathEnv)
     {
-        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin").Split(':'))
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Contains("..", StringComparison.Ordinal))
+            return null;
+        foreach (string folder in (pathEnv ?? "").Split(Path.PathSeparator))
         {
-            if (folder.Length == 0) continue;
+            if (folder.Length == 0 || !Path.IsPathFullyQualified(folder)) continue;
             string candidate = Path.Combine(folder, name);
             if (File.Exists(candidate)) return candidate;
         }
@@ -201,14 +232,21 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
 
     internal static ScreenImage? DecodeImage(byte[] encoded, int x, int y, int width, int height, bool allowScaledWhole)
     {
-        if (encoded.Length == 0) return null;
+        if (encoded.Length == 0 || encoded.Length > MaxScreenshotBytes) return null;
         try
         {
             using var skData = SKData.CreateCopy(encoded);
             using var codec = SKCodec.Create(skData);
             if (codec == null) return null;
+            var info = codec.Info;
+            if (info.Width <= 0 || info.Height <= 0 || info.Width > MaxScreenshotSide || info.Height > MaxScreenshotSide
+                || (long)info.Width * info.Height > MaxScreenshotPixels)
+                return null;
             using var decoded = SKBitmap.Decode(codec);
-            if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0) return null;
+            if (decoded == null || decoded.Width <= 0 || decoded.Height <= 0
+                || decoded.Width > MaxScreenshotSide || decoded.Height > MaxScreenshotSide
+                || (long)decoded.Width * decoded.Height > MaxScreenshotPixels)
+                return null;
 
             int sx = 0, sy = 0, sw = decoded.Width, sh = decoded.Height;
             if (decoded.Width == width && decoded.Height == height)
@@ -346,26 +384,47 @@ public sealed class LinuxScreenPlatform : IScreenPlatform
     /// <summary>Tesseract, when it is installed: the common OCR on Linux, run on this computer.</summary>
     public bool CanReadText => _tesseract.Value != null;
 
-    static readonly Lazy<string?> _tesseract = new(() =>
+    static readonly Lazy<string?> _tesseract = new(() => FindExecutableInPath("tesseract", Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin"));
+
+    internal static string? ValidateOcrPath(string? path)
     {
-        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin").Split(':'))
-            if (folder.Length > 0 && Path.Exists(Path.Combine(folder, "tesseract"))) return Path.Combine(folder, "tesseract");
-        return null;
-    });
+        if (string.IsNullOrWhiteSpace(path) || path.Length > 4096) return null;
+        string trimmed = path.Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '-' || trimmed.Any(char.IsControl)) return null;
+        if (!Path.IsPathFullyQualified(trimmed)) return null;
+        string full;
+        try { full = Path.GetFullPath(trimmed); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        if (full.Length == 0 || full[0] == '-') return null;
+        return LinuxFileChecks.IsRegularFile(full, MaxOcrInputBytes) ? full : null;
+    }
 
     public async Task<string?> ReadTextAsync(string path)
     {
         if (_tesseract.Value is not { } tesseract) return null;
+        if (ValidateOcrPath(path) is not { } safePath) return null;
         var start = new ProcessStartInfo(tesseract) { RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false };
-        start.ArgumentList.Add(path);
+        start.ArgumentList.Add(safePath);
         start.ArgumentList.Add("stdout");
         using var process = Process.Start(start);
         if (process == null) return null;
-        var output = process.StandardOutput.ReadToEndAsync();
-        _ = process.StandardError.ReadToEndAsync();
-        await process.WaitForExitAsync();
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        var readOut = BoundedIo.ReadAllBytesAsync(process.StandardOutput.BaseStream, MaxOcrOutputBytes, cts.Token);
+        var drainErr = process.StandardError.BaseStream.CopyToAsync(Stream.Null, cts.Token);
+        byte[] raw;
+        try
+        {
+            await Task.WhenAll(readOut, drainErr, process.WaitForExitAsync(cts.Token)).ConfigureAwait(false);
+            raw = await readOut.ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or IOException)
+        {
+            try { process.Kill(entireProcessTree: true); } catch (Exception) { }
+            return null;
+        }
         if (process.ExitCode != 0) return null;
-        return string.Join(Environment.NewLine, (await output).Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0));
+        string text = System.Text.Encoding.UTF8.GetString(raw);
+        return string.Join(Environment.NewLine, text.Split('\n').Select(l => l.Trim()).Where(l => l.Length > 0));
     }
 
     public IScreenGrabber? OpenGrabber(int x, int y, int areaWidth, int areaHeight, int width, int height)

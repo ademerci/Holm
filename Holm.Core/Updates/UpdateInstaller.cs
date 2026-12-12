@@ -42,8 +42,8 @@ internal static class UpdateInstaller
         if (Normalize(expectedVersion) <= Normalize(Assembly.GetExecutingAssembly().GetName().Version ?? new Version(0, 0)))
             throw new InvalidOperationException("The update must be newer than the running version.");
 
-        string work = Path.Combine(Path.GetTempPath(), "Holm", "Updates", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(work);
+        string work = Path.Combine(SecurityGuards.GetPrivateTempDirectory("Updates"), Guid.NewGuid().ToString("N"));
+        SecurityGuards.EnsurePrivateDirectory(work);
         using var parent = Process.GetCurrentProcess();
         InstallPlan plan;
         try
@@ -94,6 +94,8 @@ internal static class UpdateInstaller
             throw new InvalidDataException("The downloaded executable does not match the release version.");
 
         string directory = Path.GetDirectoryName(target)!;
+        if (SecurityGuards.IsLink(directory))
+            throw new InvalidOperationException("Automatic updates cannot replace an executable inside a linked directory.");
         // Check permission before the app exits. The helper performs the real copy before acknowledging readiness.
         string probe = Path.Combine(directory, ".winnotch-write-" + Guid.NewGuid().ToString("N"));
         try
@@ -127,9 +129,13 @@ internal static class UpdateInstaller
 
     internal static Process StartHelper(InstallPlan plan)
     {
-        Directory.CreateDirectory(plan.WorkDirectory);
+        SecurityGuards.EnsurePrivateDirectory(plan.WorkDirectory);
         string scriptPath = Path.Combine(plan.WorkDirectory, "install.ps1");
-        File.WriteAllText(scriptPath, HelperScript, new UTF8Encoding(false));
+        using (var scriptStream = SecurityGuards.OpenNewPrivateFile(scriptPath))
+        {
+            byte[] scriptBytes = new UTF8Encoding(false).GetBytes(HelperScript);
+            scriptStream.Write(scriptBytes, 0, scriptBytes.Length);
+        }
         string payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(plan)));
         var start = new ProcessStartInfo(PowerShellPath)
         {
@@ -236,6 +242,13 @@ internal static class UpdateInstaller
         function Check-Cancel {
             if ([IO.File]::Exists($plan.CancelPath)) { throw 'The update was cancelled. The original app was kept.' }
         }
+        function Assert-NotLink([string]$path) {
+            if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) {
+                if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                    throw 'The update paths are not safe to use.'
+                }
+            }
+        }
         function Start-App {
             $start = New-Object Diagnostics.ProcessStartInfo
             $start.FileName = $plan.TargetPath
@@ -246,7 +259,11 @@ internal static class UpdateInstaller
         }
         try {
             $targetDirectory = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($plan.TargetPath))
+            Assert-NotLink $targetDirectory
+            Assert-NotLink $plan.TargetPath
+            Assert-NotLink $plan.SourcePath
             foreach ($path in @($plan.PendingPath, $plan.BackupPath, $plan.FailedPath)) {
+                Assert-NotLink $path
                 if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($path)) -ne $targetDirectory -or [IO.File]::Exists($path)) {
                     throw 'The update paths are not safe to use.'
                 }
@@ -286,6 +303,10 @@ internal static class UpdateInstaller
             $retry = [Diagnostics.Stopwatch]::StartNew()
             while (-not $replaced) {
                 Check-Cancel
+                Assert-NotLink $targetDirectory
+                Assert-NotLink $plan.TargetPath
+                Assert-NotLink $plan.PendingPath
+                Assert-NotLink $plan.BackupPath
                 try {
                     [IO.File]::Replace($plan.PendingPath, $plan.TargetPath, $plan.BackupPath, $true)
                     $replaced = $true
@@ -307,6 +328,9 @@ internal static class UpdateInstaller
             $message = $_.Exception.Message
             if ($replaced -and [IO.File]::Exists($plan.BackupPath)) {
                 try {
+                    Assert-NotLink $plan.TargetPath
+                    Assert-NotLink $plan.BackupPath
+                    Assert-NotLink $plan.FailedPath
                     [IO.File]::Replace($plan.BackupPath, $plan.TargetPath, $plan.FailedPath, $true)
                     $replaced = $false
                     $message += ' The previous version was restored.'

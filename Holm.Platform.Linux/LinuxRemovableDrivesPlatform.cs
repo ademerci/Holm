@@ -97,8 +97,10 @@ public sealed class LinuxRemovableDrivesPlatform : IRemovableDrivesPlatform
 
     static async Task<string?> EjectAsync(string id)
     {
+        if (string.IsNullOrWhiteSpace(id) || id.Any(char.IsControl) || !Path.IsPathFullyQualified(id) || id[0] == '-')
+            return "Invalid drive path";
         // gio does what the file manager's Eject does (unmount, then power off); udisksctl where there's no gio.
-        if (await RunAsync("gio", ["mount", "-e", id]).ConfigureAwait(false) is null) return null;
+        if (await RunAsync("gio", ["mount", "-e", "--", id]).ConfigureAwait(false) is null) return null;
         string? device = DeviceOf(id);
         if (device == null) return "It's no longer mounted";
         if (await RunAsync("udisksctl", ["unmount", "-b", device]).ConfigureAwait(false) is { } problem) return problem;
@@ -107,19 +109,27 @@ public sealed class LinuxRemovableDrivesPlatform : IRemovableDrivesPlatform
         return null;
     }
 
-    static string? DeviceOf(string path)
+    internal static string? DeviceOf(string path, string mounts = "/proc/self/mounts")
     {
         try
         {
-            foreach (string line in File.ReadLines("/proc/self/mounts"))
+            foreach (string line in File.ReadLines(mounts))
             {
                 var fields = line.Split(' ');
-                if (fields.Length > 1 && fields[1].Replace("\\040", " ") == path) return fields[0];
+                if (fields.Length > 1 && fields[1].Replace("\\040", " ") == path)
+                    return IsSafeBlockDevice(fields[0]) ? fields[0] : null;
             }
         }
         catch (IOException) { }
         return null;
     }
+
+    internal static bool IsSafeBlockDevice(string? device)
+        => !string.IsNullOrWhiteSpace(device)
+           && device.StartsWith("/dev/", StringComparison.Ordinal)
+           && device.Length > 5
+           && !device.Contains("..", StringComparison.Ordinal)
+           && !device.Any(c => char.IsControl(c) || char.IsWhiteSpace(c));
 
     /// <summary>Null when it worked, else what the tool said (or that it's missing).</summary>
     internal static async Task<string?> RunAsync(string tool, string[] args, TimeSpan? timeLimit = null)

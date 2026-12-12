@@ -1,6 +1,7 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Threading.Tasks;
 using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
@@ -56,6 +57,8 @@ sealed partial class SettingsWindow : Window
         OnAccent = HubTheme.OnAccent;
 
     readonly List<(SettingsSwitch Setting, ToggleSwitch Toggle)> _rows = new();
+    static int _unlockFailures;
+    static DateTimeOffset _unlockLockedUntil = DateTimeOffset.MinValue;
     readonly SantaHat _brandHat = new()
     {
         Width = 38, Height = 25, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top,
@@ -378,10 +381,40 @@ sealed partial class SettingsWindow : Window
             pwBox.PasswordChar = '•';
             pwBox.Width = 280;
             var pwError = new TextBlock { FontSize = 12, Foreground = HubTheme.Red, HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false };
-            void TryUnlock()
+            var unlockBtn = Action(L10n.T("Unlock"), primary: true);
+            unlockBtn.Padding = new Thickness(24, 7, 24, 7);
+            bool verifying = false;
+            async Task TryUnlockAsync()
             {
-                if (verifyPassword(pwBox.Text ?? ""))
+                if (verifying) return;
+                var now = DateTimeOffset.UtcNow;
+                if (now < _unlockLockedUntil)
                 {
+                    int waitSeconds = Math.Max(1, (int)Math.Ceiling((_unlockLockedUntil - now).TotalSeconds));
+                    pwError.Text = L10n.Format("Too many attempts. Try again in {0}s.", waitSeconds);
+                    pwError.IsVisible = true;
+                    return;
+                }
+                string candidate = pwBox.Text ?? "";
+                verifying = true;
+                pwBox.IsEnabled = false;
+                unlockBtn.IsEnabled = false;
+                bool ok = false;
+                try
+                {
+                    ok = await Task.Run(() => verifyPassword(candidate));
+                }
+                finally
+                {
+                    verifying = false;
+                    pwBox.IsEnabled = true;
+                    unlockBtn.IsEnabled = true;
+                }
+                if (!IsVisible) return;
+                if (ok)
+                {
+                    _unlockFailures = 0;
+                    _unlockLockedUntil = DateTimeOffset.MinValue;
                     _lockOverlay!.IsVisible = false;
                     _surface.IsVisible = true;
                     pwBox.Text = "";
@@ -396,16 +429,24 @@ sealed partial class SettingsWindow : Window
                 }
                 else
                 {
-                    pwError.Text = L10n.T("Incorrect password.");
+                    _unlockFailures++;
+                    var delay = WinNotch.SecurityGuards.ProgressiveLockoutDelay(_unlockFailures);
+                    if (delay > TimeSpan.Zero)
+                    {
+                        _unlockLockedUntil = DateTimeOffset.UtcNow + delay;
+                        pwError.Text = L10n.Format("Too many attempts. Try again in {0}s.", (int)delay.TotalSeconds);
+                    }
+                    else
+                    {
+                        pwError.Text = L10n.T("Incorrect password.");
+                    }
                     pwError.IsVisible = true;
                     pwBox.SelectAll();
                     pwBox.Focus();
                 }
             }
-            pwBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; TryUnlock(); } };
-            var unlockBtn = Action(L10n.T("Unlock"), primary: true);
-            unlockBtn.Padding = new Thickness(24, 7, 24, 7);
-            unlockBtn.Click += (_, _) => TryUnlock();
+            pwBox.KeyDown += (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; _ = TryUnlockAsync(); } };
+            unlockBtn.Click += (_, _) => _ = TryUnlockAsync();
             var cancelBtn = Action(L10n.T("Close"));
             cancelBtn.Click += (_, _) => Close();
             var btnRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10, HorizontalAlignment = HorizontalAlignment.Center };

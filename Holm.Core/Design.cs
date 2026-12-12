@@ -83,6 +83,7 @@ internal static class Designs
 {
     public static readonly string Folder = Path.Combine(Diag.Folder, "designs");
     const int MaxFileBytes = 64 * 1024;
+    internal const int MaxImportedFiles = 64;
 
     public static readonly IReadOnlyList<Design> BuiltIn = new Design[]
     {
@@ -261,16 +262,23 @@ internal static class Designs
         return TryColor(settings.AccentColor, out uint accent) ? design with { Accent = accent | 0xFF000000, Toggle = null } : design;
     }
 
-    /// <summary>The designs imported into the designs folder; a broken file is skipped.</summary>
-    public static IReadOnlyList<Design> LoadImported()
+    /// <summary>The designs imported into the designs folder; a broken or symlinked file is skipped.</summary>
+    public static IReadOnlyList<Design> LoadImported() => LoadImported(Folder);
+
+    internal static IReadOnlyList<Design> LoadImported(string folder)
     {
         var list = new List<Design>();
         try
         {
-            if (!Directory.Exists(Folder)) return list;
-            foreach (string file in Directory.EnumerateFiles(Folder, "*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
+            if (!Directory.Exists(folder) || SecurityGuards.IsLink(folder)) return list;
+            int inspected = 0;
+            foreach (string file in Directory.EnumerateFiles(folder, "*.json").OrderBy(f => f, StringComparer.OrdinalIgnoreCase))
             {
-                if (new FileInfo(file).Length > MaxFileBytes) continue;
+                if (list.Count >= MaxImportedFiles || inspected >= MaxImportedFiles * 2) break;
+                inspected++;
+                if (SecurityGuards.IsLink(file)) continue;
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length > MaxFileBytes) continue;
                 if (Parse(File.ReadAllText(file), out var design, out _) && design != null) list.Add(design with { Source = file });
             }
         }
@@ -283,12 +291,14 @@ internal static class Designs
     {
         try
         {
+            if (string.IsNullOrWhiteSpace(path) || SecurityGuards.IsLink(path) || !File.Exists(path))
+                return (null, "Holm couldn't read the file.");
             if (new FileInfo(path).Length > MaxFileBytes) return (null, "The file is too big for a design (64 KB at most).");
             string json = File.ReadAllText(path);
             if (!Parse(json, out var design, out string? error) || design == null) return (null, error);
-            Directory.CreateDirectory(Folder);
+            SecurityGuards.EnsurePrivateDirectory(Folder);
             string target = Path.Combine(Folder, design.Id + ".json");
-            File.WriteAllText(target, json);
+            SecurityGuards.WritePrivateFile(target, json);
             return (design with { Source = target }, null);
         }
         catch (Exception ex) { return (null, "Holm couldn't read the file: " + ex.Message); }
@@ -307,15 +317,13 @@ internal static class Designs
             using var doc = JsonDocument.Parse(json, new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip, MaxDepth = 8 });
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) { error = "A design is a JSON object: { \"name\": \"…\", … }."; return false; }
-            string? name = Str(root, "name");
+            string? name = CleanLabel(Str(root, "name"), 40);
             if (string.IsNullOrWhiteSpace(name)) { error = "The design needs a \"name\"."; return false; }
-            name = name.Trim();
-            if (name.Length > 40) name = name[..40];
             string? baseId = Str(root, "base");
             if (baseId != null && !BuiltIn.Any(d => d.Id == baseId)) { error = $"\"base\" must be one of: {string.Join(", ", BuiltIn.Select(d => d.Id))}."; return false; }
             var d = Find(baseId ?? "classic");
             string slug = new string(name.ToLowerInvariant().Select(c => c is >= 'a' and <= 'z' or >= '0' and <= '9' ? c : '-').ToArray()).Trim('-');
-            d = d with { Id = "custom-" + (slug.Length > 0 ? slug : "design"), Name = name, Description = Clip(Str(root, "description"), 80) ?? "Imported" };
+            d = d with { Id = "custom-" + (slug.Length > 0 ? slug : "design"), Name = name, Description = CleanLabel(Str(root, "description"), 80) ?? "Imported" };
 
             string? bad = null;
             uint C(string key, uint fallback)
@@ -378,6 +386,9 @@ internal static class Designs
                 Shade = Num("coverShade", d.Shade, 0.2, 1.5),
             };
             if (bad != null) { error = $"\"{bad}\" isn't valid. Colours look like \"#1E1E20\" or \"#CC1E1E20\"."; return false; }
+            if ((d.Ink >> 24) < 0xCC) { error = "\"ink\" is too transparent to read."; return false; }
+            if ((!d.Glass && (d.Panel >> 24) < 0x80) || (d.Glass && (d.Panel >> 24) < 0x40)) { error = "\"panel\" is too transparent to read."; return false; }
+            if (d.Fill.Any(c => (c >> 24) < 0x80)) { error = "\"fill\" is too transparent to read."; return false; }
             if (Contrast(d.Ink, d.Panel) < 2.5) { error = "\"ink\" and \"panel\" are too alike to read."; return false; }
             design = d;
             error = null;
@@ -421,5 +432,18 @@ internal static class Designs
     public static uint OnColor(uint argb) => Contrast(argb, 0xFFFFFFFF) >= 3 ? 0xFFFFFFFF : 0xFF0B0B0C; // white unless it can't be read, as on Classic's blue
 
     static string? Str(JsonElement root, string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
-    static string? Clip(string? s, int max) => s == null ? null : s.Length > max ? s[..max] : s;
+
+    static string? CleanLabel(string? s, int max)
+    {
+        if (string.IsNullOrWhiteSpace(s)) return null;
+        var sb = new System.Text.StringBuilder(Math.Min(s.Length, max));
+        foreach (char c in s)
+        {
+            if (char.IsControl(c) || CharUnicodeInfo.GetUnicodeCategory(c) == UnicodeCategory.Format) continue;
+            sb.Append(c);
+            if (sb.Length >= max) break;
+        }
+        string clean = sb.ToString().Trim();
+        return clean.Length > 0 ? clean : null;
+    }
 }

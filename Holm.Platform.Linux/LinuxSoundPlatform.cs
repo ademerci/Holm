@@ -131,10 +131,18 @@ public sealed class LinuxSoundPlatform : ISoundPlatform
         return false;
     }
 
-    static string? Find(string name)
+    static string? Find(string name) => FindInPath(name, Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin");
+
+    internal static string? FindInPath(string name, string? pathEnv)
     {
-        foreach (string folder in (Environment.GetEnvironmentVariable("PATH") ?? "/usr/bin:/bin").Split(':'))
-            if (folder.Length > 0 && File.Exists(Path.Combine(folder, name))) return Path.Combine(folder, name);
+        if (string.IsNullOrWhiteSpace(name) || name.Contains('/') || name.Contains('\\') || name.Contains("..", StringComparison.Ordinal))
+            return null;
+        foreach (string folder in (pathEnv ?? "").Split(Path.PathSeparator))
+        {
+            if (folder.Length == 0 || !Path.IsPathFullyQualified(folder)) continue;
+            string candidate = Path.Combine(folder, name);
+            if (File.Exists(candidate)) return candidate;
+        }
         return null;
     }
 }

@@ -28,8 +28,13 @@ public sealed class WindowsNotificationsPlatform : INotificationsPlatform
     string? _stamp, _toastPrint;
     bool _running;
     int _generation;
+    const int MaxLogos = 128;
+    const int MaxLogoTried = 256;
+    readonly object _logoGate = new();
     readonly ConcurrentDictionary<string, byte[]> _logos = new(StringComparer.OrdinalIgnoreCase);
+    readonly Queue<string> _logoOrder = new();
     readonly HashSet<string> _logoTried = new(StringComparer.OrdinalIgnoreCase);
+    readonly Queue<string> _logoTriedOrder = new();
 
     public event Action? Changed;
 
@@ -125,6 +130,13 @@ public sealed class WindowsNotificationsPlatform : INotificationsPlatform
             try { _listener.NotificationChanged -= OnNotificationChanged; } catch { }
         }
         _listener = null;
+        lock (_logoGate)
+        {
+            _logos.Clear();
+            _logoOrder.Clear();
+            _logoTried.Clear();
+            _logoTriedOrder.Clear();
+        }
         Access = NotificationAccess.Off;
         _stamp = _toastPrint = null;
     }
@@ -153,7 +165,7 @@ public sealed class WindowsNotificationsPlatform : INotificationsPlatform
                     {
                         if (Convert(notification) is not { } toast) continue;
                         toasts.Add(toast);
-                        if (toast.AppId is { } id && _logoTried.Add(id)) await LoadLogoAsync(notification, id);
+                        if (toast.AppId is { } id && TryReserveLogoLoad(id)) await LoadLogoAsync(notification, id);
                     }
                     _toastPrint = toastPrint;
                 }
@@ -209,9 +221,36 @@ public sealed class WindowsNotificationsPlatform : INotificationsPlatform
                 if (total > MaxLogoBytes) return;
                 copy.Write(buffer, 0, read);
             }
-            if (total > 0) _logos[appId] = copy.ToArray();
+            if (total > 0) StoreLogo(appId, copy.ToArray());
         }
         catch (Exception ex) { Diag.Log("Logo unavailable: " + ex.Message); }
+    }
+
+    bool TryReserveLogoLoad(string appId)
+    {
+        lock (_logoGate)
+        {
+            if (!_logoTried.Add(appId)) return false;
+            _logoTriedOrder.Enqueue(appId);
+            while (_logoTriedOrder.Count > MaxLogoTried)
+                _logoTried.Remove(_logoTriedOrder.Dequeue());
+            return true;
+        }
+    }
+
+    void StoreLogo(string appId, byte[] bytes)
+    {
+        lock (_logoGate)
+        {
+            if (!_running) return;
+            if (!_logos.ContainsKey(appId))
+            {
+                while (_logos.Count >= MaxLogos && _logoOrder.Count > 0)
+                    _logos.TryRemove(_logoOrder.Dequeue(), out _);
+                _logoOrder.Enqueue(appId);
+            }
+            _logos[appId] = bytes;
+        }
     }
 
     public byte[]? LogoOf(string appId) => _logos.TryGetValue(appId, out var logo) ? logo : null;

@@ -199,11 +199,11 @@ internal sealed partial class HandyBridge : IDisposable
         {
             using var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Uninstall\Handy");
             string? path = ParseInstallLocation(key?.GetValue("InstallLocation") as string, key?.GetValue("DisplayIcon") as string);
-            if (path != null && File.Exists(path)) return path;
+            if (path != null && File.Exists(path) && !SecurityGuards.IsLink(path)) return path;
         }
         catch { } // a locked-down registry just means: look in the usual place
         string fallback = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Handy", "handy.exe");
-        return File.Exists(fallback) ? fallback : null;
+        return File.Exists(fallback) && !SecurityGuards.IsLink(fallback) ? fallback : null;
     }
 
     /// <summary>handy.exe from the uninstall entry's values (either may be quoted; DisplayIcon may end with ",0").</summary>
@@ -224,8 +224,7 @@ internal sealed partial class HandyBridge : IDisposable
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        using var request = Request(LatestReleaseUrl);
-        using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        using var response = await SecurityGuards.SendWithGitHubRedirectsAsync(http, u => Request(u.AbsoluteUri), new Uri(LatestReleaseUrl), timeout.Token).ConfigureAwait(false);
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false);
         using var metadata = new MemoryStream();
@@ -288,8 +287,7 @@ internal sealed partial class HandyBridge : IDisposable
         timeout.CancelAfter(TimeSpan.FromMinutes(15));
         try
         {
-            using var request = Request(url);
-            using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+            using var response = await SecurityGuards.SendWithGitHubRedirectsAsync(http, u => DownloadRequest(u.AbsoluteUri), new Uri(url), timeout.Token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength > MaxInstallerBytes) throw new InvalidDataException("The Handy installer is too large.");
             await using (var input = await response.Content.ReadAsStreamAsync(timeout.Token).ConfigureAwait(false))
@@ -358,6 +356,7 @@ internal sealed partial class HandyBridge : IDisposable
                 fdwRevocationChecks = 0, // WTD_REVOKE_NONE: installation must also work offline
                 dwUnionChoice = 1, // WTD_CHOICE_FILE
                 pFile = filePointer,
+                dwStateAction = 1, // WTD_STATEACTION_VERIFY
                 dwUIContext = 1, // WTD_UICONTEXT_EXECUTE
             };
             int result = WinVerifyTrust(IntPtr.Zero, ref action, ref data);
@@ -372,7 +371,7 @@ internal sealed partial class HandyBridge : IDisposable
         {
             if (data.hWVTStateData != IntPtr.Zero)
             {
-                data.dwStateAction = 1; // WTD_STATEACTION_CLOSE
+                data.dwStateAction = 2; // WTD_STATEACTION_CLOSE
                 try { WinVerifyTrust(IntPtr.Zero, ref action, ref data); } catch { }
             }
             if (filePointer != IntPtr.Zero) Marshal.FreeHGlobal(filePointer);
@@ -388,6 +387,13 @@ internal sealed partial class HandyBridge : IDisposable
         request.Headers.UserAgent.ParseAdd("Holm/1.0");
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
         request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        return request;
+    }
+
+    static HttpRequestMessage DownloadRequest(string url)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, url);
+        request.Headers.UserAgent.ParseAdd("Holm/1.0");
         return request;
     }
 

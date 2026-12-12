@@ -65,7 +65,19 @@ public class AccountVaultTests
 
 public class AccountSyncTests
 {
-    static Friend F(string key, string name = "Friend") => new() { Key = key, Topic = "t-" + key, Name = name };
+    static readonly string LenaKey = MakeP256Key();
+    static readonly string MaxKey = MakeP256Key();
+    static readonly string SamKey = MakeP256Key();
+    // Valid 1x1 PNG (67 bytes)
+    const string TinyPngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    static string MakeP256Key()
+    {
+        using var ecdh = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        return FriendIdentity.Base64Url(ecdh.ExportSubjectPublicKeyInfo());
+    }
+
+    static Friend F(string key, string name = "Friend") => new() { Key = key, Topic = "t-" + key[..8], Name = name };
 
     [Fact]
     public void A_new_pc_takes_the_accounts_settings_then_newer_changes_win()
@@ -159,41 +171,41 @@ public class AccountSyncTests
     {
         // PC A has Lena and Max and syncs first.
         var stateA = new SyncState();
-        var (listA, account, _) = FriendsSync.Merge(new List<Friend> { F("lena"), F("max") }, stateA, null, 100);
+        var (listA, account, _) = FriendsSync.Merge(new List<Friend> { F(LenaKey, "Lena"), F(MaxKey, "Max") }, stateA, null, 100);
         Assert.Equal(2, account.Friends.Count);
 
         // PC B has Sam: after its sync it has all three, and so has the account.
         var stateB = new SyncState();
-        var (listB, account2, changedB) = FriendsSync.Merge(new List<Friend> { F("sam") }, stateB, account, 200);
+        var (listB, account2, changedB) = FriendsSync.Merge(new List<Friend> { F(SamKey, "Sam") }, stateB, account, 200);
         Assert.True(changedB);
-        Assert.Equal(new[] { "sam", "lena", "max" }, listB.Select(f => f.Key));
+        Assert.Equal(new[] { SamKey, LenaKey, MaxKey }, listB.Select(f => f.Key));
 
         // PC A removes Max, then syncs: Sam arrives, Max is gone from the account.
-        listA.RemoveAll(f => f.Key == "max");
+        listA.RemoveAll(f => f.Key == MaxKey);
         var (listA2, account3, _) = FriendsSync.Merge(listA, stateA, account2, 300);
-        Assert.Equal(new[] { "lena", "sam" }, listA2.Select(f => f.Key));
-        Assert.True(account3.Removed.ContainsKey("max"));
+        Assert.Equal(new[] { LenaKey, SamKey }, listA2.Select(f => f.Key));
+        Assert.True(account3.Removed.ContainsKey(MaxKey));
 
         // PC B syncs again: Max goes there too.
         var (listB2, _, _) = FriendsSync.Merge(listB, stateB, account3, 400);
-        Assert.DoesNotContain(listB2, f => f.Key == "max");
+        Assert.DoesNotContain(listB2, f => f.Key == MaxKey);
 
         // Max added again later on PC B counts again everywhere.
-        listB2.Add(F("max"));
+        listB2.Add(F(MaxKey, "Max"));
         var (_, account4, _) = FriendsSync.Merge(listB2, stateB, account3, 500);
-        Assert.Contains(account4.Friends, f => f.Key == "max");
-        Assert.False(account4.Removed.ContainsKey("max"));
+        Assert.Contains(account4.Friends, f => f.Key == MaxKey);
+        Assert.False(account4.Removed.ContainsKey(MaxKey));
         var (listA3, _, _) = FriendsSync.Merge(listA2, stateA, account4, 600);
-        Assert.Contains(listA3, f => f.Key == "max");
+        Assert.Contains(listA3, f => f.Key == MaxKey);
     }
 
     [Fact]
     public void A_friends_picture_from_the_other_pc_fills_in()
     {
         var state = new SyncState();
-        var remote = new FriendsPayload { Friends = { new SyncedFriend { Key = "lena", Topic = "t", Name = "Lena", Picture = "abc", Added = 5 } } };
-        var (list, _, _) = FriendsSync.Merge(new List<Friend> { F("lena", "Lena") }, state, remote, 10);
-        Assert.Equal("abc", Assert.Single(list).Picture);
+        var remote = new FriendsPayload { Friends = { new SyncedFriend { Key = LenaKey, Topic = "t", Name = "Lena", Picture = TinyPngBase64, Added = 5 } } };
+        var (list, _, _) = FriendsSync.Merge(new List<Friend> { F(LenaKey, "Lena") }, state, remote, 10);
+        Assert.Equal(TinyPngBase64, Assert.Single(list).Picture);
     }
 
     [Fact]

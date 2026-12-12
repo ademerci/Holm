@@ -37,10 +37,18 @@ internal sealed record WeatherNow(double Temperature, int Code, bool IsDay, int?
 internal static class Weather
 {
     public static readonly TimeSpan Every = TimeSpan.FromMinutes(30);
+    const int MaxResponseBytes = 512 * 1024;
 
-    static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(15) };
+    static readonly HttpClient Http = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false)) { Timeout = TimeSpan.FromSeconds(15) };
 
     static Weather() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Holm (+https://github.com/ademerci/Holm)");
+
+    static async Task<string> GetBoundedAsync(string url, CancellationToken cancel)
+    {
+        using var response = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
+        response.EnsureSuccessStatusCode();
+        return await BoundedIo.ReadStringAsync(response.Content, MaxResponseBytes, cancel).ConfigureAwait(false);
+    }
 
     public static string GeocodeUrl(string name) => GeocodeUrl(name, 1);
 
@@ -53,13 +61,13 @@ internal static class Weather
            + "&current=temperature_2m,weather_code,is_day&minutely_15=precipitation&forecast_minutely_15=6&timezone=GMT";
 
     public static async Task<WeatherPlace?> FindAsync(string name, CancellationToken cancel)
-        => ParsePlace(await Http.GetStringAsync(GeocodeUrl(name), cancel));
+        => ParsePlace(await GetBoundedAsync(GeocodeUrl(name), cancel).ConfigureAwait(false));
 
     public static async Task<IReadOnlyList<WeatherPlace>> SuggestAsync(string name, CancellationToken cancel, int count = 5)
-        => ParsePlaces(await Http.GetStringAsync(GeocodeUrl(name, count), cancel));
+        => ParsePlaces(await GetBoundedAsync(GeocodeUrl(name, count), cancel).ConfigureAwait(false));
 
     public static async Task<WeatherNow?> NowAsync(double latitude, double longitude, CancellationToken cancel)
-        => ParseForecast(await Http.GetStringAsync(ForecastUrl(latitude, longitude), cancel), DateTime.UtcNow);
+        => ParseForecast(await GetBoundedAsync(ForecastUrl(latitude, longitude), cancel).ConfigureAwait(false), DateTime.UtcNow);
 
     /// <summary>The first match of a geocoding answer, or null when the name matched nothing.</summary>
     public static WeatherPlace? ParsePlace(string json) => ParsePlaces(json).FirstOrDefault();

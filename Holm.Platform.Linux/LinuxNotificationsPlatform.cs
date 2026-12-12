@@ -24,6 +24,7 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
     const int MaxLogoBytes = 1024 * 1024;
     const int MaxDesktopFileBytes = 64 * 1024;
     const int MaxLogos = 128;
+    const int MaxBadges = 256;
     const int MaxText = 4096;
 
     static readonly Regex Value = new(@"^(\s+)(string|int16|uint16|int32|uint32|int64|uint64|double|byte|boolean|variant|array \[|dict entry\(|object path|signature|struct \{|\]|\)|\}|file descriptor|unix fd)",
@@ -246,14 +247,14 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
     internal static string Plain(string text) => System.Net.WebUtility.HtmlDecode(Markup.Replace(text, ""));
 
     internal static bool IsSafeDesktopEntry(string? desktopEntry)
-        => !string.IsNullOrWhiteSpace(desktopEntry) && desktopEntry.Length <= 128
-            && desktopEntry is not ("." or "..") && !desktopEntry.Contains("..", StringComparison.Ordinal)
-            && !desktopEntry.Contains('/') && !desktopEntry.Contains('\\') && !Path.IsPathRooted(desktopEntry)
-            && desktopEntry.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '@');
+        => WinNotch.SecurityGuards.IsSafeLinuxAppId(desktopEntry);
 
     internal static string SafeAppId(string app)
-        => app.Length is > 0 and <= 256 && !app.Contains("..", StringComparison.Ordinal)
-            && !app.Any(c => char.IsControl(c) || c is '/' or '\\') ? app : "";
+        => app.Length is > 0 and <= 256
+           && app[0] != '-'
+           && !app.Contains("..", StringComparison.Ordinal)
+           && !app.Any(c => char.IsControl(c) || c is '/' or '\\' or '=')
+           ? app : "";
 
     /// <summary>The app's icon bytes (bounded regular PNG), or null.</summary>
     internal static byte[]? IconBytes(string icon, string desktopEntry)
@@ -315,7 +316,12 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
                 (Notification<(string App, int Count, bool Visible)?> update) =>
                 {
                     if (!update.HasValue || update.Value is not { } badge) return;
-                    lock (_gate) _badges[badge.App] = (badge.Visible ? badge.Count : 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    lock (_gate)
+                    {
+                        if (!_badges.ContainsKey(badge.App) && _badges.Count >= MaxBadges && _badges.Keys.FirstOrDefault() is { } old)
+                            _badges.Remove(old);
+                        _badges[badge.App] = (badge.Visible ? badge.Count : 0).ToString(System.Globalization.CultureInfo.InvariantCulture);
+                    }
                     Changed?.Invoke();
                 }, false, ObserverFlags.None).ConfigureAwait(false);
         }
@@ -338,9 +344,16 @@ public sealed class LinuxNotificationsPlatform : INotificationsPlatform
             if (key == "count" && value.Type is VariantValueType.Int64) count = value.GetInt64();
             else if (key == "count-visible" && value.Type is VariantValueType.Bool) visible = value.GetBool();
         }
+        string? app = ParseBadgeAppId(uri);
+        if (app == null || (count == null && visible == null)) return null;
+        return (app, (int)Math.Clamp(count ?? 0, 0, 9999), visible ?? count > 0);
+    }
+
+    internal static string? ParseBadgeAppId(string? uri)
+    {
+        if (string.IsNullOrEmpty(uri)) return null;
         string app = uri.StartsWith("application://", StringComparison.Ordinal) ? uri["application://".Length..] : uri;
         if (app.EndsWith(".desktop", StringComparison.Ordinal)) app = app[..^".desktop".Length];
-        if (app.Length == 0 || (count == null && visible == null)) return null;
-        return (app, (int)Math.Clamp(count ?? 0, 0, 9999), visible ?? count > 0);
+        return IsSafeDesktopEntry(app) ? app : null;
     }
 }

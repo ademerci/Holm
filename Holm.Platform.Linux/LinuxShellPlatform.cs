@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using Holm.Platform;
 using Tmds.DBus.Protocol;
+using WinNotch;
 
 namespace Holm.Platform.Linux;
 
@@ -44,13 +45,20 @@ public sealed class LinuxShellPlatform : IShellPlatform
         return null;
     }
 
-    public void Open(string path) => XdgOpen(path);
+    public void Open(string path)
+    {
+        if (!SecurityGuards.TryNormalizeOpenTarget(path, out string safeTarget))
+            throw new InvalidOperationException("Refused to open unsafe target.");
+        XdgOpen(safeTarget);
+    }
 
     public bool OpenApp(string appId)
     {
+        if (!SecurityGuards.IsSafeLinuxAppId(appId)) return false;
         try
         {
             var start = new ProcessStartInfo("gtk-launch") { UseShellExecute = false };
+            start.ArgumentList.Add("--");
             start.ArgumentList.Add(appId);
             using var process = Process.Start(start);
             return process != null && process.WaitForExit(3000) && process.ExitCode == 0;
@@ -82,10 +90,20 @@ public sealed class LinuxShellPlatform : IShellPlatform
 
     public void Reveal(string path)
     {
-        string uri = new Uri(path).AbsoluteUri;
+        if (!SecurityGuards.TryNormalizeRevealPath(path, out string safePath))
+            throw new InvalidOperationException("Refused to reveal unsafe path.");
+        string uri = new Uri(safePath).AbsoluteUri;
         _ = Bus.Session.CallAsync("org.freedesktop.FileManager1", "/org/freedesktop/FileManager1", "org.freedesktop.FileManager1",
                 "ShowItems", "ass", w => { w.Strings(new[] { uri }); w.String(""); })
-            .ContinueWith(t => { if (t.IsFaulted || t.Result == false) XdgOpen(Path.GetDirectoryName(path) ?? path); });
+            .ContinueWith(t =>
+            {
+                if (t.IsFaulted || t.Result == false)
+                {
+                    string fallback = Path.GetDirectoryName(safePath) ?? safePath;
+                    if (SecurityGuards.TryNormalizeOpenTarget(fallback, out string safeFallback))
+                        XdgOpen(safeFallback);
+                }
+            });
     }
 
     public string SystemDrive() => "/";

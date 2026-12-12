@@ -68,8 +68,9 @@ public static class NotificationBadges
     internal static (Dictionary<string, string> Values, Dictionary<string, string> Revisions, string Toasts) ReadSnapshot(string? folder = null)
     {
         folder ??= DefaultFolder;
-        string copy = Path.Combine(Path.GetTempPath(), $"Holm-badges-{Environment.ProcessId}-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(copy);
+        string root = SecurityGuards.GetPrivateTempDirectory("Badges");
+        string copy = Path.Combine(root, $"{Environment.ProcessId}-{Guid.NewGuid():N}");
+        SecurityGuards.EnsurePrivateDirectory(copy);
         try
         {
             CopyShared(Path.Combine(folder, Database), Path.Combine(copy, Database));

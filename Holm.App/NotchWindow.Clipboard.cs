@@ -230,7 +230,19 @@ public sealed partial class NotchWindow
         try
         {
             string folder = ClipFolder;
-            if (Directory.Exists(folder)) Directory.Delete(folder, recursive: true);
+            if (!Directory.Exists(folder) || SecurityGuards.IsLink(folder)) return;
+            foreach (var entry in new DirectoryInfo(folder).EnumerateFileSystemInfos())
+            {
+                if (entry.LinkTarget != null || (entry.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                try
+                {
+                    if (entry is DirectoryInfo d) d.Delete(recursive: false);
+                    else entry.Delete();
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+            }
+            try { Directory.Delete(folder, recursive: false); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }

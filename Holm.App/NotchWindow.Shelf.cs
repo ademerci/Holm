@@ -163,7 +163,13 @@ public sealed partial class NotchWindow
             press = null;
             e.Handled = true;
             SetExpanded(false);
-            try { _shell.Open(path); }
+            try
+            {
+                if (!Directory.Exists(path) && SecurityGuards.IsDangerousReceivedFile(path))
+                    _shell.Reveal(path);
+                else
+                    _shell.Open(path);
+            }
             catch (Exception) { ShowPeek(ErrorGlyph, L10n.T("Can't open ") + Shelf.DisplayName(path), "", null); }
         };
         return chip;
