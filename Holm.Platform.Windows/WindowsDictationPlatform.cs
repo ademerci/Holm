@@ -13,7 +13,11 @@ namespace Holm.Platform.Windows;
 /// <summary>The WPF app's HandyBridge (linked): Handy's overlay window says when it listens, and is moved out of sight.</summary>
 public sealed class WindowsDictationPlatform : IDictationPlatform
 {
-    static readonly HttpClient HandyHttp = new() { DefaultRequestHeaders = { { "User-Agent", "Holm" } } };
+    static readonly HttpClient HandyHttp = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false))
+    {
+        Timeout = Timeout.InfiniteTimeSpan,
+        DefaultRequestHeaders = { { "User-Agent", "Holm" } },
+    };
     HandyBridge? _bridge;
 
     public string? FindHandy() => HandyBridge.FindInstall();
@@ -46,8 +50,35 @@ public sealed class WindowsDictationPlatform : IDictationPlatform
     public void Launch(string program)
     {
         if (Process.GetProcessesByName("handy").Any()) return;
-        try { Process.Start(new ProcessStartInfo(program, "--start-hidden") { UseShellExecute = false })?.Dispose(); }
-        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException) { Diag.Log("Handy didn't start: " + ex.Message); }
+        if (!IsVerifiedInstallPath(program, HandyBridge.FindInstall()))
+        {
+            Diag.Log("Handy launch refused: path did not match verified installation.");
+            return;
+        }
+        try
+        {
+            var start = new ProcessStartInfo(Path.GetFullPath(program)) { UseShellExecute = false };
+            start.ArgumentList.Add("--start-hidden");
+            Process.Start(start)?.Dispose();
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or IOException or InvalidOperationException) { Diag.Log("Handy didn't start: " + ex.Message); }
+    }
+
+    internal static bool IsVerifiedInstallPath(string? candidate, string? detectedInstall)
+    {
+        if (string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(detectedInstall)) return false;
+        try
+        {
+            string fullCandidate = Path.GetFullPath(candidate);
+            string fullInstall = Path.GetFullPath(detectedInstall);
+            return string.Equals(fullCandidate, fullInstall, StringComparison.OrdinalIgnoreCase)
+                && File.Exists(fullCandidate)
+                && !SecurityGuards.IsLink(fullCandidate);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException)
+        {
+            return false;
+        }
     }
 
     public async Task<bool> InstallAsync(CancellationToken ct)

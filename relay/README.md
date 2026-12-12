@@ -10,10 +10,10 @@ free tier allows about 250 notes a day per address, which Holm outgrew (`ntfy.sh
   Holm version can leave notes here; nothing else (no ntfy streaming, no other topics).
 - `GET /<topic>/ws?since=…`: Holm 1.18+ follows its inbox with a hibernatable WebSocket. The Durable Object sleeps
   between notes (no duration billed); WebSocket pings keep the line and are free.
-- Takes only Holm notes (`wnf1 …` for inboxes `wnf-…`, `hinv1 …` for invite codes `holm-inv-…`), 4 KB at most.
-- Keeps an inbox's last 300 notes for 7 days (invite cards: 20, 12 hours). An alarm deletes expired notes; an empty
-  inbox is deleted entirely. `Cache: no` (presence) is passed on live and never stored.
-- Limits: 60 notes a minute per inbox, 120 a minute per address (Cloudflare's rate limiter, approximate).
+- Takes only Holm notes (`wnf1 <122-char P-256 SPKI> <ciphertext>` for inboxes `wnf-…`, `hinv1 …` for invite codes `holm-inv-…`), 4 KB at most.
+- Keeps an inbox's last 300 notes for 7 days (invite cards: 20, 12 hours), with per-sender fairness caps (20% of slots) so one sender can never evict other friends' messages. An alarm deletes expired notes; an empty inbox is deleted entirely. `Cache: no` (presence) is passed on live with its own hourly cap and never stored.
+- Limits: 60 notes a minute per inbox, 20 a minute per sender per inbox, 120 a minute per normalized address (IPv6 normalized to `/64`, LRU-bounded so random floods never lock out legitimate users).
+- Serves `/.well-known/security.txt` and enforces strict security headers (`nosniff`, `no-store`, HSTS) across all API and admin routes.
 - Sees only ciphertext: notes are sealed end to end by Holm (`Friends.cs`, `FriendInvite.cs`).
 
 ## Admin page
@@ -32,23 +32,10 @@ Two secrets, set once in your own terminal (`relay/`), each asks for the value:
 
 The relay defends itself without any change to the Holm app (`src/ttc-rules.js`, `src/sentinel.js`, `src/ttc-admin.js`).
 
-- **Track.** Every request passes a checkpoint on its way in and out. Each one is counted in Analytics Engine with a
-  client tag that changes every day, a verdict and a signal. What no genuine Holm ever does is a *signal* with points:
-  a wrong read token on a second inbox, a non-Holm client on an inbox, a malformed note, unknown paths, rate limits,
-  wrong admin keys, data sent on a listen-only WebSocket. Points fade by half every day.
-- **Trap.** Scanner bait (`/.env`, `/wp-login.php`, `/.git/…`, path traversal …), the decoys in `/robots.txt` (two
-  paths and a decoy inbox no Holm will ever have) and fork clients (HolyNotch, bridges) trap a client at once;
-  100 points trap it too. A trapped client gets answers that look like the real relay: a note is "taken" (200), and
-  requests that were refused before are refused the same way. Nothing it sends arrives anywhere, nothing it reads is
-  real, and it is never told. Two things waste its time without giving the trap away:
-  - **Honeypot.** When it reads an inbox (with a token, so it passed the token check), it gets a handful of notes
-    that look exactly like real Holm notes (`wnf1 …`) but are random bytes with no key behind them: they never
-    decrypt to anything, carry no real data and do no harm. The same inbox shows the same notes every time, so it
-    looks like a steady inbox and the attacker spends its time on noise.
-  - **Tarpit.** Every answer to a trapped client waits a few seconds first (`TTC_TARPIT_MS`, 2 to 6 s by default; a
-    WebSocket handshake stays quick, because a slow handshake is the one thing a client notices). Long enough to cut
-    its throughput, short enough to pass for a slow, loaded server, so the script keeps running instead of being
-    rewritten.
+- **Track.** Every request passes a checkpoint on its way in and out (with IPv6 normalized to `/64` so interface-ID rotation cannot bypass limits or traps). Each one is counted in Analytics Engine with a daily client tag, a verdict and a signal. Signals cover wrong/malformed read tokens (`bad_token`, traps in 3 tries even on one inbox), legacy tokenless reads (`unauth`, capped at 9 pts so older Holms never trap), probing a second inbox (`probe`), non-Holm clients (`foreign`), malformed notes (`forged`), per-inbox flooding (`inbox_flood`), browser header spoofing (`spoof`), unknown paths (`stray`), wrong admin keys (`adminkey`), and data sent on listen-only sockets (`chatter`, socket closed immediately). Points fade by half every day.
+- **Trap.** Scanner bait (`/.env`, `/wp-login.php`, `/.git/…`, pre-normalization path traversal `..`, double-slash & percent-encoded probes), the decoys in `/robots.txt` (derived exclusively from `TTC_KEY`, never `ADMIN_KEY`), and fork clients trap at once; 100 points, cross-family escalation (anomalous Holm traffic from a hard-trapped address), or cross-network TLS tool fingerprint clusters (`fp_cluster`) trap too. A trapped client gets realistic answers without reaching any real inbox, capped with dedicated trapped-client RPS and shadow WebSocket limits so it cannot exhaust quotas:
+  - **Honeypot.** Trapped readers get indistinguishable 6-hour-anchored notes with deterministic IDs, counter-mode SHA-256 non-repeating bytes, authentic 122-char P-256 SPKI-prefixed `wnf1` notes, and authentic `hinv1` cards on invite topics.
+  - **Progressive Tarpit.** Responses scale smoothly by visit tier (`0.5–1.2 s` → `1.5–3.5 s` → `3–6 s` → `5–9 s` with jitter, or `TTC_TARPIT_MS` in tests), while excessive trapped floods shed cleanly at 429 without burning Analytics Engine quota.
 
   It stays trapped until the admin lets it out.
 - **Catch.** *Holm Watch*, the operations console at `https://relay.holmnotch.ch/admin` (also `/admin/ttc`, same
@@ -69,12 +56,7 @@ The relay defends itself without any change to the Holm app (`src/ttc-rules.js`,
   - **Graph**: what flagged clients touched (inboxes as hashes, paths, networks), lit up when they act.
   - **Ledger**: the hash chain of every event, checked from its anchor to its head.
   
-  Alerts for the operators: a trap or a spike shows as a message on the console, in its alert list and, when switched
-  on, as a sound and a desktop notification. The trapped client is never told. The console's live line is a WebSocket
-  (`/admin/ttc/live`, key sent as a subprotocol); while it is open, each Worker copy sends its request counts by
-  country every 5 s (at most 15,000 a day; these messages are not stored). A console in a background tab keeps the
-  alerts but asks for no counts. `?demo` shows the console with made-up data, on a development host only (localhost);
-  on the live relay there is no demo, so without the admin key only the login shows.
+  Alerts for the operators: a trap, admin auth failure, inbox flood, cluster, or spike shows as a message on the console, in its alert list and, when switched on, as a sound and a desktop notification. The trapped client is never told. The console exchanges `ADMIN_KEY` at `POST /admin/auth` for a short-lived HMAC-signed session token and requests a single-use 30 s WebSocket ticket at `POST /admin/ws-ticket` before opening `/admin/ttc/live` (raw `ADMIN_KEY` is never sent in `Sec-WebSocket-Protocol`). Trapped/watched client dossiers include a one-click **Export evidence** JSON bundle (dossier + graph edges + verifiable ledger slice), and trusted admin addresses (7-day TTL) can be inspected and revoked at any time in **Clients › Trusted**. `?demo` shows the console with made-up data on localhost only; on the live relay only the login shows.
   The **Watch** view is a stage: every country on the map takes the colour of its status (steel for clean traffic,
   sand for flagged requests and watched clients, orange while a trap closes, red where trapped clients are held), with
   the numbers on it, the held clients beside it, and under it a replay bar and a countries × time matrix.
@@ -128,12 +110,10 @@ Safety, so the traps never hit real users and the relay never goes down for them
   VPN or mobile address are two clients: the scanner's trap never touches the Holm.
 - Soft signals have daily caps below 100. A Holm older than 2.4 reading its own inbox without a token, or a chat note
   that is too long, can never add up to a trap.
-- Signing in to `/admin` or `/admin/ttc` trusts that address for 30 days and lets it out of any trap, so testing a
-  trap from your own PC never locks you out.
-- The Sentinel (one Durable Object) writes only for flagged clients, within a daily budget (2,000 full events, then
-  3,000 traps only, then traps in memory only). A flood of scanners can't use up the Free plan's rows.
+- Signing in to `/admin` or `/admin/ttc` trusts that address for 7 days (revocable anytime via Watch › Clients › Trusted) and lets it out of any trap, so testing a trap from your own PC never locks you out.
+- The Sentinel (one Durable Object) writes only for flagged clients, suppressing ledger writes on capped 0-point repeats and reserving a dedicated daily slice for high-severity events (`2,000` normal + `2,000` high-severity/traps + `1,000` emergency traps, then capped in-memory volatile traps). A flood of 404 scanners can never blind admin/inbox protection or use up the Free plan's rows.
 - Every check fails open: if the Sentinel doesn't answer, requests go through as before.
-- Trapped clients reach every Worker copy within a minute as a 128 KB Bloom filter; a "maybe" is checked exactly.
+- Trapped clients reach every Worker copy within a minute as a 128 KB Bloom filter; incremental adds immediately override stale local negative caches.
 
 What is kept: no address, ever. For every request, apart from any inbox or client: its country and verdict, as a
 count (3 months, Analytics Engine). For flagged clients only: the tag, country, network (AS number and name), user agent,
@@ -145,8 +125,9 @@ the place 30 days after its last visit. Watched clients and graph lines go after
 place was kept gets one at its next visit (at most 2,000 such writes a day while the budget keeps traps only).
 
 One more secret, once, in your own terminal (`relay/`): `npx wrangler secret put TTC_KEY` (a long random value). It
-keys the client tags and the decoy inbox. Without it the admin key stands in. Changing it later gives every client a
-new tag, which lets everyone out of their traps.
+keys the client tags and the `/robots.txt` decoy inbox. Never rely on `ADMIN_KEY` standing in: if `TTC_KEY` is unset,
+the static `/robots.txt` decoy is disabled so `ADMIN_KEY` is never exposed to offline cracking, and Watch displays a
+warning banner. Changing `TTC_KEY` later gives every client a new tag, which lets everyone out of their traps.
 
 ## Test locally
 

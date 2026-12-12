@@ -5,6 +5,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using WinNotch.Sharing;
 
 namespace WinNotch.Account;
@@ -227,7 +228,121 @@ internal static class SettingsSync
 
 internal static class ProfileSync
 {
+    internal const int MaxPictureBytes = 64 * 1024;
+    internal const int MaxPictureSide = 512;
+
     public static ProfilePayload Capture(AppSettings s) => new() { Name = s.ProfileName, Status = s.ProfileStatus, Color = s.ProfileColor, Picture = s.ProfilePicture };
+
+    /// <summary>
+    /// Validates a synced base64 avatar picture in pure managed code: enforces byte cap, decodes base64,
+    /// verifies PNG/JPEG/WebP/GIF magic bytes, and checks header dimensions for PNG/GIF against <see cref="MaxPictureSide"/>.
+    /// </summary>
+    internal static string? CleanPicture(string? base64, int maxBytes = MaxPictureBytes)
+    {
+        if (string.IsNullOrWhiteSpace(base64)) return null;
+        string trimmed = base64.Trim();
+        if (trimmed.Length > maxBytes * 2) return null;
+        byte[] bytes;
+        try { bytes = Convert.FromBase64String(trimmed); }
+        catch (FormatException) { return null; }
+        if (bytes.Length == 0 || bytes.Length > maxBytes) return null;
+        if (!HasSafeImageHeader(bytes)) return null;
+        return trimmed;
+    }
+
+    static bool HasSafeImageHeader(ReadOnlySpan<byte> bytes)
+    {
+        // PNG: 8-byte signature + IHDR chunk (width/height big-endian at bytes 16..23)
+        if (bytes.Length >= 24
+            && bytes[0] == 0x89 && bytes[1] == (byte)'P' && bytes[2] == (byte)'N' && bytes[3] == (byte)'G'
+            && bytes[4] == 0x0D && bytes[5] == 0x0A && bytes[6] == 0x1A && bytes[7] == 0x0A
+            && bytes[12] == (byte)'I' && bytes[13] == (byte)'H' && bytes[14] == (byte)'D' && bytes[15] == (byte)'R')
+        {
+            uint w = (uint)(bytes[16] << 24 | bytes[17] << 16 | bytes[18] << 8 | bytes[19]);
+            uint h = (uint)(bytes[20] << 24 | bytes[21] << 16 | bytes[22] << 8 | bytes[23]);
+            return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+        }
+        // JPEG: SOI followed by markers up to a Start-Of-Frame (SOF) marker with valid 1..MaxPictureSide dimensions
+        if (bytes.Length >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF)
+            return HasSafeJpegDimensions(bytes);
+        // WebP: RIFF....WEBP with VP8 / VP8L / VP8X header dimensions in 1..MaxPictureSide
+        if (bytes.Length >= 16
+            && bytes[0] == (byte)'R' && bytes[1] == (byte)'I' && bytes[2] == (byte)'F' && bytes[3] == (byte)'F'
+            && bytes[8] == (byte)'W' && bytes[9] == (byte)'E' && bytes[10] == (byte)'B' && bytes[11] == (byte)'P')
+            return HasSafeWebpDimensions(bytes);
+        // GIF: GIF87a / GIF89a + logical screen dimensions
+        if (bytes.Length >= 10 && SecurityGuards.IsGifHeader(bytes))
+        {
+            int w = bytes[6] | (bytes[7] << 8);
+            int h = bytes[8] | (bytes[9] << 8);
+            return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+        }
+        return false;
+    }
+
+    static bool HasSafeJpegDimensions(ReadOnlySpan<byte> bytes)
+    {
+        int i = 2;
+        while (i + 1 < bytes.Length)
+        {
+            if (bytes[i] != 0xFF) return false;
+            while (i < bytes.Length && bytes[i] == 0xFF) i++;
+            if (i >= bytes.Length) return false;
+            byte marker = bytes[i++];
+
+            // Standalone markers with no payload
+            if (marker == 0xD8 || marker == 0x01 || (marker >= 0xD0 && marker <= 0xD7)) continue;
+            // EOI or SOS before finding SOF -> missing/malformed dimensions
+            if (marker == 0xD9 || marker == 0xDA) return false;
+
+            if (i + 2 > bytes.Length) return false;
+            int length = (bytes[i] << 8) | bytes[i + 1];
+            if (length < 2 || i + length > bytes.Length) return false;
+
+            // Start of Frame markers (excluding DHT 0xC4, JPG 0xC8, DAC 0xCC)
+            if (marker is 0xC0 or 0xC1 or 0xC2 or 0xC3 or 0xC5 or 0xC6 or 0xC7
+                or 0xC9 or 0xCA or 0xCB or 0xCD or 0xCE or 0xCF)
+            {
+                if (length < 7) return false;
+                int h = (bytes[i + 3] << 8) | bytes[i + 4];
+                int w = (bytes[i + 5] << 8) | bytes[i + 6];
+                return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+            }
+            i += length;
+        }
+        return false;
+    }
+
+    static bool HasSafeWebpDimensions(ReadOnlySpan<byte> bytes)
+    {
+        // VP8  (lossy keyframe)
+        if (bytes.Length >= 30 && bytes[12] == (byte)'V' && bytes[13] == (byte)'P' && bytes[14] == (byte)'8' && bytes[15] == (byte)' ')
+        {
+            if (bytes[23] != 0x9D || bytes[24] != 0x01 || bytes[25] != 0x2A) return false;
+            int w = (bytes[26] | (bytes[27] << 8)) & 0x3FFF;
+            int h = (bytes[28] | (bytes[29] << 8)) & 0x3FFF;
+            return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+        }
+        // VP8L (lossless)
+        if (bytes.Length >= 25 && bytes[12] == (byte)'V' && bytes[13] == (byte)'P' && bytes[14] == (byte)'8' && bytes[15] == (byte)'L')
+        {
+            if (bytes[20] != 0x2F) return false;
+            uint bits = (uint)(bytes[21] | (bytes[22] << 8) | (bytes[23] << 16) | (bytes[24] << 24));
+            int w = (int)(bits & 0x3FFF) + 1;
+            int h = (int)((bits >> 14) & 0x3FFF) + 1;
+            return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+        }
+        // VP8X (extended)
+        if (bytes.Length >= 30 && bytes[12] == (byte)'V' && bytes[13] == (byte)'P' && bytes[14] == (byte)'8' && bytes[15] == (byte)'X')
+        {
+            uint chunkSize = (uint)(bytes[16] | (bytes[17] << 8) | (bytes[18] << 16) | (bytes[19] << 24));
+            if (chunkSize < 10) return false;
+            int w = (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16)) + 1;
+            int h = (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16)) + 1;
+            return w is > 0 and <= MaxPictureSide && h is > 0 and <= MaxPictureSide;
+        }
+        return false;
+    }
 
     static string Hash(ProfilePayload p)
         => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes($"{p.Name}\n{p.Status}\n{p.Color}\n{p.Picture}")));
@@ -248,7 +363,7 @@ internal static class ProfileSync
             settings.ProfileName = FriendProfile.CleanText(remote.Name, FriendProfile.MaxName);
             settings.ProfileStatus = FriendProfile.CleanText(remote.Status, FriendProfile.MaxStatus);
             settings.ProfileColor = FriendProfile.CleanColor(remote.Color);
-            settings.ProfilePicture = remote.Picture;
+            settings.ProfilePicture = CleanPicture(remote.Picture);
             local = Capture(settings);
             local.Stamp = remote.Stamp;
             changed = true;
@@ -307,13 +422,19 @@ public static class FriendsSync
         {
             foreach (var theirs in remote.Friends)
             {
-                if (string.IsNullOrWhiteSpace(theirs.Key) || string.IsNullOrWhiteSpace(theirs.Topic)) continue;
-                if (theirs.Added > added.GetValueOrDefault(theirs.Key, long.MinValue)) added[theirs.Key] = theirs.Added;
-                if (cards.TryGetValue(theirs.Key, out var mine)) mine.KeepProfileOf(theirs.ToFriend());
-                else cards[theirs.Key] = theirs.ToFriend();
+                if (CanonicalizeFriendKey(theirs.Key) is not { } canonicalKey) continue;
+                string topic = (theirs.Topic ?? "").Trim();
+                if (!IsValidTopic(topic)) continue;
+                var sanitized = SanitizeFriend(theirs, canonicalKey, topic);
+                if (theirs.Added > added.GetValueOrDefault(canonicalKey, long.MinValue)) added[canonicalKey] = theirs.Added;
+                if (cards.TryGetValue(canonicalKey, out var mine)) mine.KeepProfileOf(sanitized);
+                else cards[canonicalKey] = sanitized;
             }
             foreach (var (key, at) in remote.Removed)
-                if (at > removed.GetValueOrDefault(key, long.MinValue)) removed[key] = at;
+            {
+                string canonicalKey = CanonicalizeFriendKey(key) ?? key;
+                if (at > removed.GetValueOrDefault(canonicalKey, long.MinValue)) removed[canonicalKey] = at;
+            }
         }
 
         bool Counts(string key) => added.TryGetValue(key, out long a) && a > removed.GetValueOrDefault(key, long.MinValue);
@@ -334,6 +455,52 @@ public static class FriendsSync
         state.FriendsKnown = result.Select(f => f.Key).ToList();
         return (result, merged, changed);
     }
+
+    static readonly Regex TopicRegex = new(@"\A[A-Za-z0-9_-]{1,64}\z", RegexOptions.Compiled);
+
+    internal static bool IsValidTopic(string? topic)
+        => !string.IsNullOrEmpty(topic) && TopicRegex.IsMatch(topic);
+
+    internal static string? CanonicalizeFriendKey(string? key)
+    {
+        if (string.IsNullOrWhiteSpace(key)) return null;
+        try
+        {
+            byte[] spki = FriendIdentity.FromBase64Url(key.Trim());
+            return SecurityGuards.IsP256Spki(spki) ? FriendIdentity.Base64Url(spki) : null;
+        }
+        catch (Exception ex) when (ex is FormatException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    internal static bool IsValidFriendKey(string? key) => CanonicalizeFriendKey(key) != null;
+
+    internal static string? CleanServer(string? server)
+    {
+        if (string.IsNullOrWhiteSpace(server)) return null;
+        string trimmed = server.Trim().TrimEnd('/');
+        if (!SecurityGuards.IsSafePublicHttpsUri(trimmed, allowLoopbackWhenTesting: true)) return null;
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return null;
+        bool isLoopbackTest = SecurityGuards.IsTestLoopbackAllowed()
+                              && (uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase));
+        if (!isLoopbackTest && (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase) || !uri.IsDefaultPort))
+            return null;
+        if (uri.AbsolutePath is not ("" or "/")) return null;
+        return trimmed;
+    }
+
+    static Friend SanitizeFriend(SyncedFriend theirs, string canonicalKey, string topic) => new()
+    {
+        Name = FriendProfile.CleanText(theirs.Name, FriendProfile.MaxName) ?? "Friend",
+        Topic = topic,
+        Key = canonicalKey,
+        Server = CleanServer(theirs.Server),
+        Picture = ProfileSync.CleanPicture(theirs.Picture),
+        Status = FriendProfile.CleanText(theirs.Status, FriendProfile.MaxStatus),
+        Color = FriendProfile.CleanColor(theirs.Color),
+    };
 }
 
 /// <summary>What to do with the friends identity (key pair and inbox).</summary>

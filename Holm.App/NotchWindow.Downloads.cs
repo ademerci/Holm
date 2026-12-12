@@ -114,7 +114,7 @@ public sealed partial class NotchWindow
             ShowPeek(DownloadGlyph, L10n.T("Downloaded ") + name, "", null);
             return;
         }
-        if (SecurityGuards.IsDangerousOpenExtension(file))
+        if (SecurityGuards.IsDangerousReceivedFile(file))
         {
             ShowTask(CheckGlyph, Green, L10n.T("Downloaded"), $"{name} · {SizeText(download.Bytes)}", null,
                      (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(file)); }),

@@ -100,14 +100,25 @@ public static class Focumon
     internal static string? SafeImage(string? url)
     {
         if (string.IsNullOrWhiteSpace(url) || url.Length > MaxImageUrl) return null;
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps || !uri.IsDefaultPort || uri.UserInfo.Length > 0) return null;
+        if (url.Contains('?') || url.Contains('#') || url.Contains('\\')
+            || url.Contains("..", StringComparison.Ordinal)
+            || url.Contains("%2e", StringComparison.OrdinalIgnoreCase))
+            return null;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+            || !uri.IsDefaultPort || uri.UserInfo.Length > 0
+            || !string.IsNullOrEmpty(uri.Query) || !string.IsNullOrEmpty(uri.Fragment))
+            return null;
         bool ours = uri.Host.Equals("focumon.com", StringComparison.OrdinalIgnoreCase)
                     || uri.Host.EndsWith(".focumon.com", StringComparison.OrdinalIgnoreCase);
         if (!ours) return null;
         string path = uri.AbsolutePath;
         bool monster = path.StartsWith("/assets/focumon/mini/", StringComparison.OrdinalIgnoreCase)
                        || path.StartsWith("/assets/focumon/battle/", StringComparison.OrdinalIgnoreCase);
-        return monster ? uri.AbsoluteUri : null;
+        if (!monster) return null;
+        bool allowedExt = path.EndsWith(".png", StringComparison.OrdinalIgnoreCase)
+                          || path.EndsWith(".webp", StringComparison.OrdinalIgnoreCase)
+                          || path.EndsWith(".gif", StringComparison.OrdinalIgnoreCase);
+        return allowedExt ? uri.AbsoluteUri : null;
     }
 
     /// <summary>"24:13", or "1:02:03" from an hour on.</summary>
@@ -205,16 +216,16 @@ public sealed class FocumonLink : IDisposable
         timeout.CancelAfter(Patience);
 
         var (head, rest) = await ReadHeadAsync(stream, timeout.Token).ConfigureAwait(false);
-        if (head == null) { await ReplyAsync(stream, 400, "Bad Request", ct).ConfigureAwait(false); return; }
+        if (head == null) { await ReplyAsync(stream, 400, "Bad Request", timeout.Token).ConfigureAwait(false); return; }
 
         var request = Request.Parse(head);
         switch (Judge(request, Port))
         {
             case Verdict.Allowed: break;
-            case Verdict.TooBig: await ReplyAsync(stream, 413, "Payload Too Large", ct).ConfigureAwait(false); return;
-            case Verdict.Malformed: await ReplyAsync(stream, 400, "Bad Request", ct).ConfigureAwait(false); return;
-            case Verdict.WrongMethod: await ReplyAsync(stream, 405, "Method Not Allowed", ct).ConfigureAwait(false); return;
-            default: await ReplyAsync(stream, 403, "Forbidden", ct).ConfigureAwait(false); return;
+            case Verdict.TooBig: await ReplyAsync(stream, 413, "Payload Too Large", timeout.Token).ConfigureAwait(false); return;
+            case Verdict.Malformed: await ReplyAsync(stream, 400, "Bad Request", timeout.Token).ConfigureAwait(false); return;
+            case Verdict.WrongMethod: await ReplyAsync(stream, 405, "Method Not Allowed", timeout.Token).ConfigureAwait(false); return;
+            default: await ReplyAsync(stream, 403, "Forbidden", timeout.Token).ConfigureAwait(false); return;
         }
 
         var body = new byte[request.ContentLength];
@@ -223,15 +234,15 @@ public sealed class FocumonLink : IDisposable
         while (have < body.Length)
         {
             int read = await stream.ReadAsync(body.AsMemory(have), timeout.Token).ConfigureAwait(false);
-            if (read == 0) { await ReplyAsync(stream, 400, "Bad Request", ct).ConfigureAwait(false); return; }
+            if (read == 0) { await ReplyAsync(stream, 400, "Bad Request", timeout.Token).ConfigureAwait(false); return; }
             have += read;
         }
 
         var status = Focumon.TryParse(Encoding.UTF8.GetString(body), DateTime.UtcNow, out bool gone);
         if (status != null) Updated?.Invoke(status);
         else if (gone) Gone?.Invoke();
-        else { await ReplyAsync(stream, 400, "Bad Request", ct).ConfigureAwait(false); return; }
-        await ReplyAsync(stream, 204, "No Content", ct).ConfigureAwait(false);
+        else { await ReplyAsync(stream, 400, "Bad Request", timeout.Token).ConfigureAwait(false); return; }
+        await ReplyAsync(stream, 204, "No Content", timeout.Token).ConfigureAwait(false);
     }
 
     internal enum Verdict { Allowed, Forbidden, WrongMethod, Malformed, TooBig }

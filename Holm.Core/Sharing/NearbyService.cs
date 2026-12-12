@@ -33,6 +33,16 @@ public sealed class NearbyService : IDisposable
     public static readonly TimeSpan HandshakeTimeout = TimeSpan.FromSeconds(20);
     /// <summary>Key exchanges run side by side up to this many; only a valid Offer then competes for the one transfer slot.</summary>
     internal const int MaxConcurrentHandshakes = 4;
+    /// <summary>Hard cap on discovered peers in memory and per source IP.</summary>
+    public const int MaxPeers = 64;
+    public const int MaxPeersPerIp = 2;
+    /// <summary>Maximum simultaneous TCP handshakes allowed from a single LAN IP.</summary>
+    internal const int MaxHandshakesPerIp = 1;
+    /// <summary>Cooldown applied to a remote IP after a transfer is declined.</summary>
+    internal static readonly TimeSpan DeclineCooldown = TimeSpan.FromSeconds(60);
+    static readonly TimeSpan QueryReplyPerIpInterval = TimeSpan.FromSeconds(2);
+    const int MaxQueryRepliesPerSecond = 10;
+    const int MaxTrackedAddresses = 256;
 
     readonly Guid _id = Guid.NewGuid();
     readonly string _name;
@@ -42,11 +52,20 @@ public sealed class NearbyService : IDisposable
     readonly ConcurrentDictionary<Guid, NearbyPeer> _peers = new();
     readonly SemaphoreSlim _incomingSlot = new(1, 1);
     readonly SemaphoreSlim _handshakes = new(MaxConcurrentHandshakes, MaxConcurrentHandshakes);
+    readonly object _ipGuardLock = new();
+    readonly Dictionary<IPAddress, int> _handshakesByIp = new();
+    readonly Dictionary<IPAddress, DateTime> _declinedUntil = new();
+    readonly Dictionary<IPAddress, DateTime> _lastQueryReplyByIp = new();
+    DateTime _queryWindowStart = DateTime.MinValue;
+    int _queryRepliesInWindow;
     UdpClient? _udp;
     TcpListener? _tcp;
     CancellationTokenSource? _cts;
     int _tcpPort;
     IPEndPoint[]? _targets; // where to announce; looked up again when an address changes
+
+    /// <summary>Test hook: enforce <see cref="MaxHandshakesPerIp"/> on loopback connections too.</summary>
+    internal bool EnforcePerIpOnLoopback { get; set; }
 
     /// <summary>The peer list changed. Raised on a worker thread.</summary>
     public event Action? PeersChanged;
@@ -127,6 +146,98 @@ public sealed class NearbyService : IDisposable
         await Task.Delay(700, ct).ConfigureAwait(false);
     }
 
+    /// <summary>Records a declined transfer from <paramref name="ip"/>, silencing follow-up handshakes during cooldown.</summary>
+    public void RecordDeclined(IPAddress ip)
+    {
+        var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+        var now = DateTime.UtcNow;
+        lock (_ipGuardLock)
+        {
+            PruneIpMap(_declinedUntil, now);
+            _declinedUntil[normalized] = now + DeclineCooldown;
+        }
+    }
+
+    public void RecordDeclined(string? ipText)
+    {
+        if (!string.IsNullOrWhiteSpace(ipText) && IPAddress.TryParse(ipText, out var ip))
+            RecordDeclined(ip);
+    }
+
+    internal bool IsInDeclineCooldown(IPAddress ip, DateTime? nowUtc = null)
+    {
+        var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+        var now = nowUtc ?? DateTime.UtcNow;
+        lock (_ipGuardLock)
+        {
+            if (!_declinedUntil.TryGetValue(normalized, out var until)) return false;
+            if (now < until) return true;
+            _declinedUntil.Remove(normalized);
+            return false;
+        }
+    }
+
+    internal bool TryAcquireHandshakeIp(IPAddress ip)
+    {
+        var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+        int cap = IPAddress.IsLoopback(normalized) && !EnforcePerIpOnLoopback ? MaxConcurrentHandshakes : MaxHandshakesPerIp;
+        lock (_ipGuardLock)
+        {
+            _handshakesByIp.TryGetValue(normalized, out int current);
+            if (current >= cap) return false;
+            _handshakesByIp[normalized] = current + 1;
+            return true;
+        }
+    }
+
+    internal void ReleaseHandshakeIp(IPAddress ip)
+    {
+        var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+        lock (_ipGuardLock)
+        {
+            if (!_handshakesByIp.TryGetValue(normalized, out int current)) return;
+            if (current <= 1) _handshakesByIp.Remove(normalized);
+            else _handshakesByIp[normalized] = current - 1;
+        }
+    }
+
+    internal bool AllowQueryReply(IPAddress ip, DateTime now)
+    {
+        var normalized = ip.IsIPv4MappedToIPv6 ? ip.MapToIPv4() : ip;
+        lock (_ipGuardLock)
+        {
+            if (now - _queryWindowStart >= TimeSpan.FromSeconds(1))
+            {
+                _queryWindowStart = now;
+                _queryRepliesInWindow = 0;
+            }
+            if (_queryRepliesInWindow >= MaxQueryRepliesPerSecond) return false;
+            if (_lastQueryReplyByIp.TryGetValue(normalized, out var last) && now - last < QueryReplyPerIpInterval)
+                return false;
+            if (_lastQueryReplyByIp.Count >= MaxTrackedAddresses)
+            {
+                foreach (var k in _lastQueryReplyByIp.Where(p => now - p.Value >= QueryReplyPerIpInterval).Select(p => p.Key).ToList())
+                    _lastQueryReplyByIp.Remove(k);
+                if (_lastQueryReplyByIp.Count >= MaxTrackedAddresses)
+                    _lastQueryReplyByIp.Clear();
+            }
+            _lastQueryReplyByIp[normalized] = now;
+            _queryRepliesInWindow++;
+            return true;
+        }
+    }
+
+    static void PruneIpMap(Dictionary<IPAddress, DateTime> map, DateTime now)
+    {
+        foreach (var key in map.Where(p => p.Value <= now).Select(p => p.Key).ToList())
+            map.Remove(key);
+        while (map.Count >= MaxTrackedAddresses)
+        {
+            var oldest = map.OrderBy(p => p.Value).First().Key;
+            map.Remove(oldest);
+        }
+    }
+
     /// <summary>Connects to a peer for sending; the returned channel is encrypted with an out-of-band SAS code.</summary>
     public static async Task<SecureChannel> ConnectAsync(NearbyPeer peer, CancellationToken ct)
     {
@@ -138,7 +249,8 @@ public sealed class NearbyService : IDisposable
             await client.ConnectAsync(peer.Endpoint, timeout.Token).ConfigureAwait(false);
             var stream = new NetworkStream(client.Client, ownsSocket: true);
             var (key, sas) = await AgreeKeyWithSasAsync(stream, initiator: true, timeout.Token).ConfigureAwait(false);
-            return new SecureChannel(stream, key, initiator: true, verificationCode: sas, authenticated: false);
+            try { return new SecureChannel(stream, key, initiator: true, verificationCode: sas, authenticated: false); }
+            finally { CryptographicOperations.ZeroMemory(key); }
         }
         catch
         {
@@ -206,6 +318,7 @@ public sealed class NearbyService : IDisposable
         foreach (var nic in interfaces)
         {
             if (nic.OperationalStatus != OperationalStatus.Up || nic.NetworkInterfaceType == NetworkInterfaceType.Loopback) continue;
+            if (LanAddress.IsVirtualAdapter(nic.Name, nic.Description)) continue;
             UnicastIPAddressInformationCollection addresses;
             try { addresses = nic.GetIPProperties().UnicastAddresses; } catch { continue; }
             foreach (var address in addresses)
@@ -241,6 +354,8 @@ public sealed class NearbyService : IDisposable
 
             var now = DateTime.UtcNow;
             var senderIp = result.RemoteEndPoint.Address;
+            if (result.RemoteEndPoint.Port <= 0 || !SharingGuards.IsLocalLanAddress(senderIp)) continue;
+            PruneExpiredPeers(now);
             if (packet.T == "bye")
             {
                 if (_peers.TryGetValue(packet.Id, out var existingBye)
@@ -262,19 +377,35 @@ public sealed class NearbyService : IDisposable
             string name = FileTransfer.CleanDisplayName(packet.Name, 40);
             var peer = new NearbyPeer(packet.Id, name.Length > 0 ? name : "Holm", new IPEndPoint(senderIp, packet.Port), now, Authenticated: false);
             bool isNew = !_peers.ContainsKey(packet.Id);
+            if (isNew)
+            {
+                // Remove restarted duplicate (same name + same IP) before checking per-IP & global caps.
+                RemoveRestartedDuplicates(_peers, peer);
+                int fromIp = _peers.Values.Count(p => p.Id != peer.Id && now - p.LastSeen < PeerLifetime && p.Endpoint.Address.Equals(senderIp));
+                if (fromIp >= MaxPeersPerIp || _peers.Count >= MaxPeers)
+                    continue;
+            }
             _peers[packet.Id] = peer;
-            // The same device started again (an update, a restart): same name and address, new id. Its old entry goes
-            // now, not after three minutes, or it shows twice. Names never authenticate or merge anything else.
-            if (isNew) RemoveRestartedDuplicates(_peers, peer);
             if (isNew) PeersChanged?.Invoke();
 
-            if (packet.T == "query")
+            if (packet.T == "query" && AllowQueryReply(senderIp, now))
             {
                 var reply = Serialize("hello");
                 try { await udp.SendAsync(reply, reply.Length, result.RemoteEndPoint).ConfigureAwait(false); }
                 catch (Exception) { }
             }
         }
+    }
+
+    void PruneExpiredPeers(DateTime now)
+    {
+        bool removed = false;
+        foreach (var pair in _peers)
+        {
+            if (now - pair.Value.LastSeen >= PeerLifetime && _peers.TryRemove(pair.Key, out _))
+                removed = true;
+        }
+        if (removed) PeersChanged?.Invoke();
     }
 
     /// <summary>Drops older entries with the same name and address as <paramref name="peer"/> but another id.</summary>
@@ -297,8 +428,20 @@ public sealed class NearbyService : IDisposable
             catch (OperationCanceledException) { return; }
             catch (ObjectDisposedException) { return; }
             catch (SocketException) { continue; }
+            var remoteIp = (client.Client.RemoteEndPoint as IPEndPoint)?.Address;
+            if (remoteIp == null || !SharingGuards.IsLocalLanAddress(remoteIp) || IsInDeclineCooldown(remoteIp))
+            {
+                client.Dispose();
+                continue;
+            }
             if (!_handshakes.Wait(0)) { client.Dispose(); continue; } // too many half-open connections at once
-            _ = HandleAsync(client, ct);
+            if (!TryAcquireHandshakeIp(remoteIp))
+            {
+                _handshakes.Release();
+                client.Dispose();
+                continue;
+            }
+            _ = HandleAsync(client, remoteIp, ct);
         }
     }
 
@@ -307,10 +450,17 @@ public sealed class NearbyService : IDisposable
     /// a few handshake permits; the single transfer slot is taken only once a valid Offer has arrived (HOLM-SEC-005),
     /// so silent connections from someone on the network cannot block real transfers.
     /// </summary>
-    async Task HandleAsync(TcpClient client, CancellationToken ct)
+    async Task HandleAsync(TcpClient client, IPAddress remoteIp, CancellationToken ct)
     {
         bool handshakeHeld = true;
         bool hasSlot = false;
+        void ReleaseHandshake()
+        {
+            if (!handshakeHeld) return;
+            handshakeHeld = false;
+            ReleaseHandshakeIp(remoteIp);
+            _handshakes.Release();
+        }
         try
         {
             using (client)
@@ -322,24 +472,27 @@ public sealed class NearbyService : IDisposable
                 using var handshake = CancellationTokenSource.CreateLinkedTokenSource(ct);
                 handshake.CancelAfter(_handshakeTimeout);
                 var (key, sas) = await AgreeKeyWithSasAsync(stream, initiator: false, handshake.Token).ConfigureAwait(false);
-                await using var channel = new SecureChannel(stream, key, initiator: false, verificationCode: sas, authenticated: false);
+                SecureChannel channel;
+                try { channel = new SecureChannel(stream, key, initiator: false, verificationCode: sas, authenticated: false); }
+                finally { CryptographicOperations.ZeroMemory(key); }
+                await using (channel)
+                {
+                    // Check and keep the Offer; the handler then reads that same frame, so the conversation is unchanged.
+                    var first = await channel.ReceiveAndBufferAsync(handshake.Token).ConfigureAwait(false);
+                    FileTransfer.ParseOfferFrame(first);
+                    ReleaseHandshake();
 
-                // Check and keep the Offer; the handler then reads that same frame, so the conversation is unchanged.
-                var first = await channel.ReceiveAndBufferAsync(handshake.Token).ConfigureAwait(false);
-                FileTransfer.ParseOfferFrame(first);
-                _handshakes.Release();
-                handshakeHeld = false;
-
-                if (!await _incomingSlot.WaitAsync(0, ct).ConfigureAwait(false)) return; // already busy with someone
-                hasSlot = true;
-                await handler(channel, ((IPEndPoint)client.Client.RemoteEndPoint!).Address.ToString()).ConfigureAwait(false);
+                    if (!await _incomingSlot.WaitAsync(0, ct).ConfigureAwait(false)) return; // already busy with someone
+                    hasSlot = true;
+                    await handler(channel, remoteIp.ToString()).ConfigureAwait(false);
+                }
             }
         }
         catch (Exception ex) { Diag.Log("Incoming transfer failed: " + ex.Message); }
         finally
         {
             if (hasSlot) _incomingSlot.Release();
-            if (handshakeHeld) _handshakes.Release();
+            ReleaseHandshake();
         }
     }
 

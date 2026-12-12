@@ -1,36 +1,67 @@
 rules_version = '2';
 
 // The Holm account (Holm.Core/Account). Each account reads and writes only its own documents:
-//   users/{uid}                 { vault: the data key, sealed with a key made from the password }
+//   users/{uid}                 { vault: the 32-byte data key, sealed with the password-derived vault key }
 //   users/{uid}/sync/{section}  { data: one section, sealed with the data key }
-// Everything is encrypted in Holm before it comes here; these rules keep accounts apart and the documents small.
+// Everything is encrypted in Holm (AES-256-GCM: "v1." + base64url(nonce[12] || tag[16] || ciphertext))
+// before it comes here; these rules isolate accounts, block collection listing and vault overwrites,
+// enforce exact field schemas, and cap each section tightly.
 service cloud.firestore {
   match /databases/{database}/documents {
     function owner(uid) {
-      return request.auth != null && request.auth.uid == uid;
+      return request.auth != null
+        && uid.size() > 0
+        && uid.size() <= 128
+        && request.auth.uid == uid;
     }
 
-    function sealed(field, max) {
+    function isSection(section) {
+      return section in ['identity', 'friends', 'profile', 'settings', 'achievements'];
+    }
+
+    function sectionLimit(section) {
+      return section == 'identity' ? 4096
+        : section == 'achievements' ? 65536
+        : section == 'settings' ? 131072
+        : section == 'profile' ? 131072
+        : section == 'friends' ? 524288
+        : 0;
+    }
+
+    // Strict sealed-envelope validation: exact single string field, non-empty ciphertext bounds,
+    // and valid unpadded base64url after the "v1." prefix.
+    // Minimum lengths:
+    //   - vault: 12B nonce + 16B tag + 32B key = 60B -> 80 base64url chars + "v1." = 83 chars
+    //   - sync section: 12B nonce + 16B tag + >=1B ciphertext = >=29B -> >=39 base64url chars + "v1." = >=42 chars
+    function sealed(field, min, max) {
       return request.resource.data.keys().hasOnly([field])
+        && request.resource.data.keys().hasAll([field])
         && request.resource.data[field] is string
-        && request.resource.data[field].matches('^v1\\.[A-Za-z0-9_-]+$')
-        && request.resource.data[field].size() <= max;
+        && request.resource.data[field].size() >= min
+        && request.resource.data[field].size() <= max
+        && request.resource.data[field].matches('^v1\\.[A-Za-z0-9_-]+$');
     }
 
     match /users/{uid} {
-      allow read, delete: if owner(uid);
-      allow create, update: if owner(uid) && sealed('vault', 200);
+      // Single-document get/delete only (no collection listing).
+      allow get, delete: if owner(uid);
+      allow create: if owner(uid) && sealed('vault', 83, 200);
+      // Allow writing vault on an existing empty user doc (sign-up interruption recovery),
+      // while blocking silent overwrites once a vault key is already stored.
+      allow update: if owner(uid)
+        && !('vault' in resource.data)
+        && sealed('vault', 83, 200);
 
       match /sync/{section} {
-        allow read, delete: if owner(uid)
-          && section in ['identity', 'friends', 'profile', 'settings', 'achievements'];
+        // Single-document get/delete only for the five known sections.
+        allow get, delete: if owner(uid) && isSection(section);
         allow create, update: if owner(uid)
-          && section in ['identity', 'friends', 'profile', 'settings', 'achievements']
-          && sealed('data', 900000);
+          && isSection(section)
+          && sealed('data', 42, sectionLimit(section));
       }
     }
 
-    // Nothing else.
+    // Deny everything else by default.
     match /{document=**} {
       allow read, write: if false;
     }

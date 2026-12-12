@@ -75,23 +75,37 @@ public class UnixIdentityPlatform : IIdentityPlatform
     public byte[] Protect(byte[] data, byte[] entropy)
     {
         byte[] key = Key(create: true);
-        byte[] nonce = RandomNumberGenerator.GetBytes(12), tag = new byte[16], sealedData = new byte[data.Length];
-        using (var aes = new AesGcm(key, 16)) aes.Encrypt(nonce, data, sealedData, tag, entropy);
-        var result = new byte[1 + 12 + 16 + data.Length];
-        result[0] = 1; // version
-        nonce.CopyTo(result, 1);
-        tag.CopyTo(result, 13);
-        sealedData.CopyTo(result, 29);
-        return result;
+        try
+        {
+            byte[] nonce = RandomNumberGenerator.GetBytes(12), tag = new byte[16], sealedData = new byte[data.Length];
+            using (var aes = new AesGcm(key, 16)) aes.Encrypt(nonce, data, sealedData, tag, entropy);
+            var result = new byte[1 + 12 + 16 + data.Length];
+            result[0] = 1; // version
+            nonce.CopyTo(result, 1);
+            tag.CopyTo(result, 13);
+            sealedData.CopyTo(result, 29);
+            return result;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
     }
 
     public byte[] Unprotect(byte[] data, byte[] entropy)
     {
         if (data.Length < 29 || data[0] != 1) throw new CryptographicException("Not sealed here.");
         byte[] key = Key(create: false);
-        var plain = new byte[data.Length - 29];
-        using (var aes = new AesGcm(key, 16)) aes.Decrypt(data.AsSpan(1, 12), data.AsSpan(29), data.AsSpan(13, 16), plain, entropy);
-        return plain;
+        try
+        {
+            var plain = new byte[data.Length - 29];
+            using (var aes = new AesGcm(key, 16)) aes.Decrypt(data.AsSpan(1, 12), data.AsSpan(29), data.AsSpan(13, 16), plain, entropy);
+            return plain;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+        }
     }
 
     byte[] Key(bool create)
@@ -131,6 +145,7 @@ public class UnixIdentityPlatform : IIdentityPlatform
                 }
                 if (PublishKeyAtomically(temp, _keyFile)) return key;
                 // Another process published first; discard ours and use the installed key.
+                CryptographicOperations.ZeroMemory(key);
                 return TryReadKey() ?? throw new CryptographicException("The identity key disappeared while it was being created.");
             }
             finally

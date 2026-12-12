@@ -20,8 +20,10 @@ namespace Holm.App;
 /// </summary>
 internal sealed class StreamViewerWindow : Window
 {
-    /// <summary>A picture bigger than this on a side isn't shown: no screen is.</summary>
-    const int MaxSide = 8192;
+    /// <summary>A picture bigger than this on a side (or total pixel budget) isn't shown: prevents pixel-bomb OOMs.</summary>
+    const int MaxSide = 2560;
+    /// <summary>4.19 MP (~16 MB RGBA) cap per decoded frame.</summary>
+    const long MaxPixels = 4_194_304;
 
     readonly Image _picture = new() { Stretch = Stretch.Uniform };
     readonly TextBlock _state, _rate;
@@ -134,35 +136,54 @@ internal sealed class StreamViewerWindow : Window
     /// <summary>A frame from the stream (any thread). Decoded off the UI thread; one at a time, a busy decoder skips frames.</summary>
     public void ShowFrame(byte[] jpeg)
     {
+        if (_closed.IsCancellationRequested) return;
         if (Interlocked.CompareExchange(ref _decoding, 1, 0) != 0) return;
+        bool handedToUi = false;
         try
         {
-            var frame = SafeBitmap.SafeBitmapDecode(jpeg, MaxSide);
+            var frame = SafeBitmap.SafeBitmapDecode(jpeg, MaxSide, MaxPixels);
             if (frame == null) return;
-            Dispatcher.UIThread.Post(() =>
+            handedToUi = true;
+            try
             {
-                if (_closed.IsCancellationRequested) { frame.Dispose(); return; }
-                var old = _shown;
-                _picture.Source = _shown = frame;
-                _picture.Opacity = 1;
-                old?.Dispose();
-                _state.IsVisible = false;
-                GotFrame = true;
-                _frames++;
-                var span = DateTime.UtcNow - _rateSince;
-                if (span >= TimeSpan.FromSeconds(2))
+                Dispatcher.UIThread.Post(() =>
                 {
-                    _rate.Text = $"{_frames / span.TotalSeconds:0} fps · {frame.PixelSize.Width}×{frame.PixelSize.Height}";
-                    _frames = 0;
-                    _rateSince = DateTime.UtcNow;
-                }
-            });
+                    try
+                    {
+                        if (_closed.IsCancellationRequested) { frame.Dispose(); return; }
+                        var old = _shown;
+                        _picture.Source = _shown = frame;
+                        _picture.Opacity = 1;
+                        old?.Dispose();
+                        _state.IsVisible = false;
+                        GotFrame = true;
+                        _frames++;
+                        var span = DateTime.UtcNow - _rateSince;
+                        if (span >= TimeSpan.FromSeconds(2))
+                        {
+                            _rate.Text = $"{_frames / span.TotalSeconds:0} fps · {frame.PixelSize.Width}×{frame.PixelSize.Height}";
+                            _frames = 0;
+                            _rateSince = DateTime.UtcNow;
+                        }
+                    }
+                    finally { Interlocked.Exchange(ref _decoding, 0); }
+                });
+            }
+            catch
+            {
+                handedToUi = false;
+                frame.Dispose();
+                throw;
+            }
         }
         catch (Exception ex) when (ex is OutOfMemoryException or NotSupportedException or ArgumentException or IOException or InvalidOperationException or NullReferenceException)
         {
             Diag.Log("Stream frame unreadable: " + ex.Message);
         }
-        finally { Interlocked.Exchange(ref _decoding, 0); }
+        finally
+        {
+            if (!handedToUi) Interlocked.Exchange(ref _decoding, 0);
+        }
     }
 
     /// <summary>Connection dropped unexpectedly: show a reconnecting status over the last frame.</summary>

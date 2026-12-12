@@ -45,11 +45,9 @@ public sealed record FirebaseDocument(IReadOnlyDictionary<string, string> Fields
 /// <summary>Firebase Authentication (email and password) and Cloud Firestore over their REST APIs.</summary>
 public sealed class FirebaseClient
 {
-    static readonly HttpClient SharedHttp = new(new SocketsHttpHandler
-    {
-        ConnectTimeout = TimeSpan.FromSeconds(15),
-        PooledConnectionIdleTimeout = TimeSpan.FromMinutes(1),
-    })
+    const int MaxResponseBytes = 2 * 1024 * 1024;
+
+    static readonly HttpClient SharedHttp = new(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false))
     {
         Timeout = TimeSpan.FromSeconds(30),
         DefaultRequestHeaders = { { "User-Agent", "Holm-Account/1" } },
@@ -103,9 +101,10 @@ public sealed class FirebaseClient
     /// <summary>The document at <paramref name="path"/> ("users/uid/sync/settings"), or null if there is none.</summary>
     public async Task<FirebaseDocument?> GetAsync(string path, string idToken, CancellationToken ct)
     {
+        string safePath = SafeDocumentPath(path);
         try
         {
-            var json = await SendAsync(HttpMethod.Get, $"{DocumentsUrl}/{path}", null, idToken, ct).ConfigureAwait(false);
+            var json = await SendAsync(HttpMethod.Get, $"{DocumentsUrl}/{safePath}", null, idToken, ct).ConfigureAwait(false);
             return json == null ? null : ToDocument(json);
         }
         catch (AccountException ex) when (ex.Code == "NOT_FOUND") { return null; }
@@ -117,12 +116,13 @@ public sealed class FirebaseClient
     /// </summary>
     public async Task<bool> PutAsync(string path, IReadOnlyDictionary<string, string> fields, string? updateTime, string idToken, CancellationToken ct)
     {
+        string safePath = SafeDocumentPath(path);
         var map = new JsonObject();
         foreach (var (name, value) in fields) map[name] = new JsonObject { ["stringValue"] = value };
         string precondition = updateTime == null ? "currentDocument.exists=false" : "currentDocument.updateTime=" + Uri.EscapeDataString(updateTime);
         try
         {
-            await SendAsync(HttpMethod.Patch, $"{DocumentsUrl}/{path}?{precondition}", new JsonObject { ["fields"] = map }, idToken, ct).ConfigureAwait(false);
+            await SendAsync(HttpMethod.Patch, $"{DocumentsUrl}/{safePath}?{precondition}", new JsonObject { ["fields"] = map }, idToken, ct).ConfigureAwait(false);
             return true;
         }
         catch (AccountException ex) when (ex.Code is "FAILED_PRECONDITION" or "ALREADY_EXISTS" or "NOT_FOUND") { return false; }
@@ -130,8 +130,44 @@ public sealed class FirebaseClient
 
     public async Task DeleteAsync(string path, string idToken, CancellationToken ct)
     {
-        try { await SendAsync(HttpMethod.Delete, $"{DocumentsUrl}/{path}", null, idToken, ct).ConfigureAwait(false); }
+        string safePath = SafeDocumentPath(path);
+        try { await SendAsync(HttpMethod.Delete, $"{DocumentsUrl}/{safePath}", null, idToken, ct).ConfigureAwait(false); }
         catch (AccountException ex) when (ex.Code == "NOT_FOUND") { }
+    }
+
+    internal static string SafeDocumentPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || path.Length > 1024)
+            throw new AccountException("Invalid account document path.");
+        foreach (char c in path)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '?' or '#' or '\\')
+                throw new AccountException("Invalid account document path.");
+
+        string[] segments = path.Split('/');
+        if (segments.Length == 0) throw new AccountException("Invalid account document path.");
+        for (int i = 0; i < segments.Length; i++)
+        {
+            string seg = segments[i];
+            if (seg.Length == 0) throw new AccountException("Invalid account document path.");
+            // Verify every '%' begins a valid two-hex-digit escape before unescaping once.
+            for (int j = 0; j < seg.Length; j++)
+            {
+                if (seg[j] != '%') continue;
+                if (j + 2 >= seg.Length || !Uri.IsHexDigit(seg[j + 1]) || !Uri.IsHexDigit(seg[j + 2]))
+                    throw new AccountException("Invalid account document path.");
+                j += 2;
+            }
+            string decoded = Uri.UnescapeDataString(seg);
+            if (decoded.Length == 0 || decoded is "." or ".." || decoded.Contains("..", StringComparison.Ordinal))
+                throw new AccountException("Invalid account document path.");
+            foreach (char c in decoded)
+            {
+                if (char.IsWhiteSpace(c) || char.IsControl(c) || c is '/' or '\\' or '?' or '#' or '%')
+                    throw new AccountException("Invalid account document path.");
+            }
+            segments[i] = Uri.EscapeDataString(decoded);
+        }
+        return string.Join('/', segments);
     }
 
     static FirebaseDocument ToDocument(JsonNode json)
@@ -158,14 +194,16 @@ public sealed class FirebaseClient
         using (request)
         {
             HttpResponseMessage response;
-            try { response = await _http.SendAsync(request, ct).ConfigureAwait(false); }
+            try { response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false); }
             catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
             {
                 throw new AccountException("Couldn't reach the Holm account service. Check the internet connection.", null, ex);
             }
             using (response)
             {
-                string text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string text;
+                try { text = await BoundedIo.ReadStringAsync(response.Content, MaxResponseBytes, ct).ConfigureAwait(false); }
+                catch (IOException ex) { throw new AccountException("The Holm account service answered with too much data.", null, ex); }
                 JsonNode? json = null;
                 try { if (text.Length > 0) json = JsonNode.Parse(text); } catch (JsonException) { }
                 if (response.IsSuccessStatusCode) return json;

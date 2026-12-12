@@ -27,15 +27,24 @@ namespace WinNotch;
 internal sealed class ClaudeLimits
 {
     const string Endpoint = "https://api.anthropic.com/api/oauth/usage";
+    const int MaxResponseBytes = 256 * 1024;
+    const int MaxCredentialBytes = 64 * 1024;
     static readonly string[] CredentialNames = { ".credentials.json", "credentials.json" };
     internal static readonly TimeSpan Floor = TimeSpan.FromMinutes(5);
     static readonly TimeSpan MaxBackoff = TimeSpan.FromMinutes(15);
 
-    static readonly HttpClient Http = new(new SocketsHttpHandler { PooledConnectionLifetime = TimeSpan.FromMinutes(10) })
+    static readonly HttpClient Http = CreateHttpClient();
+
+    static HttpClient CreateHttpClient()
     {
-        Timeout = TimeSpan.FromSeconds(15),
-        DefaultRequestHeaders = { UserAgent = { new ProductInfoHeaderValue("Holm", typeof(ClaudeLimits).Assembly.GetName().Version?.ToString(3) ?? "1") } },
-    };
+        var handler = SecurityGuards.CreateSafeHttpHandler(allowRedirects: false);
+        handler.PooledConnectionLifetime = TimeSpan.FromMinutes(10);
+        return new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromSeconds(15),
+            DefaultRequestHeaders = { UserAgent = { new ProductInfoHeaderValue("Holm", typeof(ClaudeLimits).Assembly.GetName().Version?.ToString(3) ?? "1") } },
+        };
+    }
 
     readonly string _dir;
     DateTime _lastAttempt = DateTime.MinValue, _waitUntil = DateTime.MinValue;
@@ -95,9 +104,9 @@ internal sealed class ClaudeLimits
             using var request = new HttpRequestMessage(HttpMethod.Get, Endpoint);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             request.Headers.Add("anthropic-beta", "oauth-2025-04-20");
-            using var response = await Http.SendAsync(request, cancel).ConfigureAwait(false);
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel).ConfigureAwait(false);
             TimeSpan? retry = response.Headers.RetryAfter is { } r ? r.Delta ?? (r.Date - DateTimeOffset.UtcNow) : null;
-            string? body = response.IsSuccessStatusCode ? await response.Content.ReadAsStringAsync(cancel).ConfigureAwait(false) : null;
+            string? body = response.IsSuccessStatusCode ? await BoundedIo.ReadStringAsync(response.Content, MaxResponseBytes, cancel).ConfigureAwait(false) : null;
             return (response.StatusCode, body, retry);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or IOException)
@@ -118,8 +127,25 @@ internal sealed class ClaudeLimits
             try
             {
                 string path = Path.Combine(_dir, name);
-                if (!File.Exists(path)) continue;
-                using var json = JsonDocument.Parse(File.ReadAllText(path));
+                if (!File.Exists(path) || SecurityGuards.IsLink(path)) continue;
+                var info = new FileInfo(path);
+                if (info.Length <= 0 || info.Length > MaxCredentialBytes) continue;
+                byte[] raw;
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                {
+                    if (!stream.CanSeek || stream.Length > MaxCredentialBytes) continue;
+                    using var copy = new MemoryStream((int)stream.Length);
+                    var buf = new byte[8192];
+                    int read;
+                    while ((read = stream.Read(buf, 0, buf.Length)) > 0)
+                    {
+                        if (copy.Length + read > MaxCredentialBytes) { copy.SetLength(0); break; }
+                        copy.Write(buf, 0, read);
+                    }
+                    if (copy.Length == 0) continue;
+                    raw = copy.ToArray();
+                }
+                using var json = JsonDocument.Parse(raw);
                 var oauth = json.RootElement.TryGetProperty("claudeAiOauth", out var o) ? o : json.RootElement;
                 if (!oauth.TryGetProperty("accessToken", out var t) || t.GetString() is not { Length: > 0 } token || string.IsNullOrWhiteSpace(token)) continue;
                 DateTime? expires = oauth.TryGetProperty("expiresAt", out var e) && e.TryGetDouble(out double ms)

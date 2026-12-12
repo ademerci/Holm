@@ -47,13 +47,20 @@ public sealed partial class NotchWindow
     /// <summary>Where the system can't leave Holm out, follows its windows (the notch grows and shrinks) while live.</summary>
     DispatcherTimer? _maskTick;
 
+    /// <summary>Caps concurrent outbound relay decline tasks across files, streams, and calls.</summary>
+    readonly SemaphoreSlim _declineSlots = new(2, 2);
+    static readonly TimeSpan DeclineTimeout = TimeSpan.FromSeconds(5);
+
     void InitStreaming()
     {
         _friends.StreamOffered += OnStreamOffered;
+#if DEBUG
         if (Environment.GetEnvironmentVariable("HOLM_DEV_STREAM") == "1")
             Dispatcher.UIThread.Post(() => _ = StreamToSelfAsync(), DispatcherPriority.Background);
+#endif
     }
 
+#if DEBUG
     /// <summary>
     /// A debug aid (HOLM_DEV_STREAM=1): streams this screen to a viewer window of this same Holm over a loopback
     /// connection instead of the relay, through the same protocol, encryption, capture and windows as a friend's stream.
@@ -72,6 +79,7 @@ public sealed partial class NotchWindow
         byte[] key = ShareCode.Key(ShareCode.NewSecret());
         var hostChannel = new SecureChannel(served.GetStream(), key, initiator: true);
         var viewerChannel = new SecureChannel(client.GetStream(), key, initiator: false);
+        System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
         var viewer = new StreamViewerWindow("Me", (Initials("Me"), RedBrush));
         viewer.Show();
         var watching = Task.Run(() => StreamProtocol.WatchAsync(viewerChannel, viewer.ShowFrame, viewer.Stopped));
@@ -84,6 +92,7 @@ public sealed partial class NotchWindow
         try { viewer.Ended(await watching ? L10n.T("Me stopped streaming") : L10n.T("The stream stopped")); }
         catch (Exception ex) { Diag.Log("Stream to self: " + ex.Message); }
     }
+#endif
 
     /// <summary>Who's watching us, for our activity; null when we're not live.</summary>
     string? StreamingTo() => _stream?.Names is { Count: > 0 } names ? "to " + string.Join(", ", names) : null;
@@ -103,7 +112,7 @@ public sealed partial class NotchWindow
         if (_busy) { ShowPeek("", L10n.T("Busy with another transfer"), L10n.T("Try again in a moment"), null); return; }
         if (!_streamInvites.Add(friend.Key)) return; // asking already
         var cts = BeginTask();
-        var face = (FaceText(friend.Name), FaceBrush(friend.Name));
+        var face = (FaceText(friend), FaceBrush(friend));
         ShowTask(face.Item1, face.Item2, L10n.Format("Asking {0} to watch…", friend.Name), L10n.T("Sending the invitation"), null, null, (L10n.T("Cancel"), CancelTask), textIcon: true);
         try
         {
@@ -114,7 +123,10 @@ public sealed partial class NotchWindow
             ShowTask(face.Item1, face.Item2, L10n.Format("Waiting for {0}…", friend.Name), L10n.T("Invitation sent · their notch shows Watch"), null, null, (L10n.T("Cancel"), CancelTask), textIcon: true);
             var (host, port) = RelayEndpoint();
             var link = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(secret), FriendsService.StreamPatience, wait.Token);
-            var channel = new SecureChannel(link, ShareCode.Key(secret), initiator: true);
+            byte[] key = ShareCode.Key(secret);
+            SecureChannel channel;
+            try { channel = new SecureChannel(link, key, initiator: true); }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
             ShowTask(face.Item1, face.Item2, L10n.Format("{0}'s notch is open", friend.Name), L10n.T("Waiting for them to click Watch…"), null, null, (L10n.T("Cancel"), CancelTask), textIcon: true);
             bool watching, paced;
             try { (watching, paced) = await StreamProtocol.AnswerAsync(channel, wait.Token); }
@@ -320,7 +332,14 @@ public sealed partial class NotchWindow
                     using var wait = CancellationTokenSource.CreateLinkedTokenSource(stop);
                     wait.CancelAfter(TimeSpan.FromSeconds(15));
                     var link = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(nextSecret), TimeSpan.FromSeconds(12), wait.Token);
-                    var channel = new SecureChannel(link, ShareCode.Key(nextSecret), initiator: true);
+                    byte[] nextKey = ShareCode.Key(nextSecret);
+                    SecureChannel channel;
+                    try { channel = new SecureChannel(link, nextKey, initiator: true); }
+                    finally
+                    {
+                        System.Security.Cryptography.CryptographicOperations.ZeroMemory(nextKey);
+                        System.Security.Cryptography.CryptographicOperations.ZeroMemory(nextSecret);
+                    }
                     bool watching, paced;
                     try { (watching, paced) = await StreamProtocol.AnswerAsync(channel, wait.Token); }
                     catch { channel.Dispose(); throw; }
@@ -397,6 +416,12 @@ public sealed partial class NotchWindow
 
     void OnStreamOffered(Friend friend, byte[] secret)
     {
+        long now = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        if (_friends.Guard.IsOfferInCooldown(friend.Key, now))
+        {
+            Diag.Log($"Stream: {friend.Name} is in offer cooldown, ignoring silently");
+            return;
+        }
         if (_busy || _installingUpdate || _hiddenForFullscreen || HiddenByChoice || !_settings.Beam)
         {
             Diag.Log("Declining a stream: busy");
@@ -405,8 +430,7 @@ public sealed partial class NotchWindow
         }
         if (_streamQuietUntil.TryGetValue(friend.Key, out var quiet) && DateTime.UtcNow < quiet)
         {
-            Diag.Log($"Stream: {friend.Name} invites again, declined quietly");
-            _ = DeclineStreamAsync(secret);
+            Diag.Log($"Stream: {friend.Name} invites again, ignored quietly");
             return;
         }
         if (_streamOffer is { } earlier)
@@ -414,13 +438,13 @@ public sealed partial class NotchWindow
             _ = DeclineStreamAsync(earlier.Secret, earlier.Link, earlier.LinkCts); // one at a time
             if (earlier.Friend.Key == friend.Key) Diag.Log($"Stream: {friend.Name} invites again while asked; the newest one counts");
         }
-        // Connect to the relay right away, as for files: the streamer then knows the invitation reached us while we decide.
-        var linkCts = new CancellationTokenSource(TimeSpan.FromSeconds(55));
+        // Connect to the relay right away with a bounded pre-offer timeout so silent senders can't stall resources.
+        var linkCts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         var (relayHost, relayPort) = RelayEndpoint();
-        var link = RelayLink.ConnectWithRetryAsync(relayHost, relayPort, ShareCode.RelayToken(secret), TimeSpan.FromSeconds(55), linkCts.Token);
+        var link = RelayLink.ConnectWithRetryAsync(relayHost, relayPort, ShareCode.RelayToken(secret), TimeSpan.FromSeconds(25), linkCts.Token);
         Diag.Log($"Stream: {friend.Name} invites us to watch; meeting them on the relay");
         _streamOffer = (friend, secret, link, linkCts);
-        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), L10n.Format("{0} is streaming", friend.Name), L10n.T("Watch their screen?"), null,
+        ShowTask(FaceText(friend), FaceBrush(friend), L10n.Format("{0} is streaming", friend.Name), L10n.T("Watch their screen?"), null,
                  (L10n.T("Watch"), () => AnswerStream(watch: true)), (L10n.T("Not now"), () => AnswerStream(watch: false)), textIcon: true);
         _taskHide.Stop(); // it waits for an answer
         if (_offerTimeout == null)
@@ -447,13 +471,14 @@ public sealed partial class NotchWindow
         else
         {
             _streamQuietUntil[offer.Friend.Key] = DateTime.UtcNow + StreamQuiet;
+            _friends.Guard.RecordOfferDeclined(offer.Friend.Key, DateTimeOffset.UtcNow.ToUnixTimeSeconds());
             _ = DeclineStreamAsync(offer.Secret, offer.Link, offer.LinkCts);
         }
     }
 
     async Task WatchStreamAsync(Friend friend, byte[] secret, Task<Stream> link, CancellationTokenSource linkCts)
     {
-        var viewer = new StreamViewerWindow(friend.Name, (FaceText(friend.Name), FaceBrush(friend.Name)));
+        var viewer = new StreamViewerWindow(friend.Name, (FaceText(friend), FaceBrush(friend)));
         viewer.Show();
         viewer.Activate();
         bool counted = false;
@@ -483,23 +508,35 @@ public sealed partial class NotchWindow
                         wait.CancelAfter(TimeSpan.FromSeconds(15));
                         stream = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(currentSecret), TimeSpan.FromSeconds(12), wait.Token);
                     }
-                    await using var channel = new SecureChannel(stream, ShareCode.Key(currentSecret), initiator: false);
-                    bool ended = await StreamProtocol.WatchAsync(channel, frame =>
+                    byte[] channelKey = ShareCode.Key(currentSecret);
+                    SecureChannel channel;
+                    try { channel = new SecureChannel(stream, channelKey, initiator: false); }
+                    finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(channelKey); }
+                    await using (channel)
                     {
-                        viewer.ShowFrame(frame);
-                        if (counted) return;
-                        counted = true;
-                        Dispatcher.UIThread.Post(() => Achieve(AchievementBook.Watched));
-                    }, viewer.Stopped);
-                    if (ended)
-                    {
-                        viewer.Ended(L10n.Format("{0} stopped streaming", friend.Name));
-                        return;
+                        bool ended = await StreamProtocol.WatchAsync(channel, frame =>
+                        {
+                            viewer.ShowFrame(frame);
+                            if (counted) return;
+                            counted = true;
+                            Dispatcher.UIThread.Post(() => Achieve(AchievementBook.Watched));
+                        }, viewer.Stopped);
+                        if (ended)
+                        {
+                            viewer.Ended(L10n.Format("{0} stopped streaming", friend.Name));
+                            return;
+                        }
                     }
                     lastError = null;
                 }
                 catch (OperationCanceledException) when (viewer.Stopped.IsCancellationRequested) { return; }
-                catch (Exception ex) when (ex is OperationCanceledException or IOException or System.Net.Sockets.SocketException or InvalidDataException or System.Security.Cryptography.CryptographicException)
+                catch (InvalidDataException ex)
+                {
+                    Diag.Log($"Stream aborted due to protocol violation from {friend.Name}: {ex.Message}");
+                    viewer.Ended(L10n.Format("Stopped watching {0}'s stream", friend.Name));
+                    return;
+                }
+                catch (Exception ex) when (ex is OperationCanceledException or IOException or System.Net.Sockets.SocketException or System.Security.Cryptography.CryptographicException)
                 {
                     lastError = ex;
                     Diag.Log($"Stream connection lost ({attempt}): {ErrorCodes.Of(ex).Code}: {ex.Message}");
@@ -535,10 +572,16 @@ public sealed partial class NotchWindow
     /// <summary>Says no on the relay: over <paramref name="link"/> when we went there already, else by meeting them now.</summary>
     async Task DeclineStreamAsync(byte[] secret, Task<Stream>? link = null, CancellationTokenSource? linkCts = null)
     {
+        if (!_declineSlots.Wait(0))
+        {
+            if (link != null) CancelAndDisposeLink(link, linkCts);
+            else linkCts?.Dispose();
+            return;
+        }
         bool consumed = false;
         try
         {
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+            using var cts = new CancellationTokenSource(DeclineTimeout);
             var (host, port) = RelayEndpoint();
             Stream stream;
             if (link != null)
@@ -550,14 +593,19 @@ public sealed partial class NotchWindow
             {
                 stream = await RelayLink.ConnectAsync(host, port, ShareCode.RelayToken(secret), cts.Token);
             }
-            await using var channel = new SecureChannel(stream, ShareCode.Key(secret), initiator: false);
-            await StreamProtocol.DeclineAsync(channel, cts.Token);
+            byte[] key = ShareCode.Key(secret);
+            SecureChannel channel;
+            try { channel = new SecureChannel(stream, key, initiator: false); }
+            finally { System.Security.Cryptography.CryptographicOperations.ZeroMemory(key); }
+            await using (channel)
+                await StreamProtocol.DeclineAsync(channel, cts.Token);
         }
         catch (Exception ex) { Diag.Log("Couldn't decline a stream: " + ex.Message); }
         finally
         {
             if (link != null && !consumed) CancelAndDisposeLink(link, linkCts);
             else linkCts?.Dispose();
+            _declineSlots.Release();
         }
     }
 

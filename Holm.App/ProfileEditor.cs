@@ -218,7 +218,24 @@ internal sealed class ProfileEditor : Border
     {
         try
         {
-            using var bitmap = new Bitmap(source);
+            using var memory = new MemoryStream();
+            var buffer = new byte[32 * 1024];
+            int read;
+            while ((read = source.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                if (memory.Length + read > ImageSecurity.MaxImageBytes) return null;
+                memory.Write(buffer, 0, read);
+            }
+            byte[] raw = memory.ToArray();
+            if (!ImageSecurity.TryInspect(raw, 8192, 32L * 1024 * 1024, out var info)) return null;
+            int minSide = Math.Min(info.Width, info.Height);
+            if (minSide <= 0) return null;
+            int targetWidth = minSide > PictureSize * 2
+                ? Math.Clamp((int)Math.Ceiling(info.Width * (PictureSize * 2.0 / minSide)), PictureSize, 2048)
+                : info.Width;
+            using var decoded = ImageSecurity.DecodeScaled(raw, 8192, 32L * 1024 * 1024, targetWidth);
+            if (decoded == null) return null;
+            using var bitmap = ImageSecurity.ToWriteable(decoded);
             var size = bitmap.PixelSize;
             int side = Math.Min(size.Width, size.Height);
             if (side <= 0) return null;

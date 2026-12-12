@@ -178,6 +178,8 @@ public static class FileTransfer
             return AwaitFrame(channel.ReceiveAsync(ct), frameWait, ct, "Timed out waiting for transfer data.");
         }
 
+        if (SecurityGuards.IsLink(folder))
+            throw new IOException("Refusing to write received files into a symlinked folder.");
         Directory.CreateDirectory(folder);
         var saved = new List<string>();
         long total = offer.TotalBytes, received = 0;
@@ -219,8 +221,9 @@ public static class FileTransfer
         catch
         {
             Forget(pending); // not read yet if the first file couldn't be created
-            // Never leave a half-written file behind.
+            // Never leave half-written or partial multi-file batch files behind.
             if (current != null) { try { File.Delete(current); } catch { } }
+            foreach (string path in saved) { try { File.Delete(path); } catch { } }
             throw;
         }
     }
@@ -276,34 +279,95 @@ public static class FileTransfer
         return new ShareOffer(sender.Length > 0 ? sender : "Someone", files, text);
     }
 
-    static readonly string[] ReservedNames =
+    static readonly HashSet<string> ReservedNames = new(StringComparer.OrdinalIgnoreCase)
     {
         "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
-        "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     };
 
+    static bool IsReservedDeviceName(string fileName)
+    {
+        int dot = fileName.IndexOf('.');
+        string firstSegment = (dot >= 0 ? fileName[..dot] : fileName).TrimEnd(' ', '.');
+        return ReservedNames.Contains(firstSegment);
+    }
+
     /// <summary>
-    /// A plain file name that can only land in the target folder: no folders, no "..", no characters
-    /// Windows forbids, no device names, not too long, and no text-direction marks, which could make
-    /// "photo\u202Egpj.exe" show up as "photoexe.jpg" in the question and in Explorer.
+    /// A plain file name that can only land in the target folder: no folders, no "..", no leading dotfiles,
+    /// no characters Windows forbids, no device names (including first-dot stems like CON.txt.bak), no whitespace-padding
+    /// spoofing, not too long, and no text-direction/invisible format marks.
     /// </summary>
     public static string SafeFileName(string? name)
     {
         name ??= "";
         name = name.Replace('\\', '/');
         name = name[(name.LastIndexOf('/') + 1)..];
-        name = new string(name.Select(c => char.IsControl(c) || IsDirectionMark(c) || InvalidOnWindows.Contains(c) ? '_' : c).ToArray());
-        name = name.Trim().TrimEnd('.', ' ');
-        if (name.Length == 0 || name.All(c => c == '.')) name = "file";
-        string stem = Path.GetFileNameWithoutExtension(name);
-        if (ReservedNames.Contains(stem.TrimEnd(' ', '.').ToUpperInvariant())) name = "_" + name;
+        var sb = new System.Text.StringBuilder(name.Length);
+        bool prevSpace = false;
+        for (int i = 0; i < name.Length; i++)
+        {
+            char c = name[i];
+            if (char.IsHighSurrogate(c) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1]))
+            {
+                int cp = char.ConvertToUtf32(c, name[i + 1]);
+                i++;
+                if (cp is >= 0xE0000 and <= 0xE007F)
+                {
+                    sb.Append('_');
+                    prevSpace = false;
+                }
+                else
+                {
+                    sb.Append(c).Append(name[i]);
+                    prevSpace = false;
+                }
+                continue;
+            }
+            if (char.IsSurrogate(c) || char.IsControl(c) || IsDirectionMark(c)
+                || SharingGuards.IsUnsafeFormatChar(c, allowZwj: false) || InvalidOnWindows.Contains(c))
+            {
+                sb.Append('_');
+                prevSpace = false;
+                continue;
+            }
+            if (char.IsWhiteSpace(c))
+            {
+                if (!prevSpace) sb.Append(' ');
+                prevSpace = true;
+                continue;
+            }
+            sb.Append(c);
+            prevSpace = false;
+        }
+        name = NormalizeFileName(sb.ToString());
         if (name.Length > 150)
         {
             string ext = Path.GetExtension(name);
             if (ext.Length > 20) ext = "";
             name = name[..(150 - ext.Length)] + ext;
+            name = NormalizeFileName(name);
+            if (name.Length > 150)
+            {
+                string postExt = Path.GetExtension(name);
+                if (postExt.Length > 20) postExt = "";
+                name = name[..(150 - postExt.Length)] + postExt;
+            }
         }
+        return name;
+    }
+
+    static string NormalizeFileName(string name)
+    {
+        name = name.Trim().TrimEnd('.', ' ');
+        if (name.Length == 0 || name.All(c => c == '.')) return "file";
+        if (name[0] == '.')
+        {
+            string stripped = name.TrimStart('.').Trim();
+            if (stripped.Length == 0) return "file";
+            name = "_" + stripped;
+        }
+        if (IsReservedDeviceName(name)) name = "_" + name;
         return name;
     }
 
@@ -323,17 +387,25 @@ public static class FileTransfer
 
     internal static bool IsDirectionMark(char c) => c is '\u200E' or '\u200F' or '\u061C' or (>= '\u202A' and <= '\u202E') or (>= '\u2066' and <= '\u2069');
 
-    /// <summary>"photo.png", or "photo (1).png" if that is taken.</summary>
+    /// <summary>"photo.png", or "photo (1).png" if that is taken. Skips symlinks and bounds collision loops.</summary>
     public static string UniquePath(string folder, string name)
     {
+        static bool IsFree(string candidate) => !File.Exists(candidate) && !Directory.Exists(candidate) && !SecurityGuards.IsLink(candidate);
         string path = Path.Combine(folder, name);
-        if (!File.Exists(path) && !Directory.Exists(path)) return path;
+        if (IsFree(path)) return path;
         string stem = Path.GetFileNameWithoutExtension(name), ext = Path.GetExtension(name);
-        for (int i = 1; ; i++)
+        for (int i = 1; i <= 10_000; i++)
         {
             path = Path.Combine(folder, $"{stem} ({i}){ext}");
-            if (!File.Exists(path) && !Directory.Exists(path)) return path;
+            if (IsFree(path)) return path;
         }
+        for (int attempt = 0; attempt < 64; attempt++)
+        {
+            string hex = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+            path = Path.Combine(folder, $"{stem} ({hex}){ext}");
+            if (IsFree(path)) return path;
+        }
+        throw new IOException("Couldn't find an unused destination filename.");
     }
 
     /// <summary>
@@ -357,10 +429,10 @@ public static class FileTransfer
         catch { return true; }
     }
 
-    /// <summary>A name to show: no control characters and no text-direction marks (which could reverse what follows), at most <paramref name="max"/> long.</summary>
+    /// <summary>A name to show: no control, bidi, or invisible format characters, at most <paramref name="max"/> long.</summary>
     internal static string CleanDisplayName(string? text, int max)
     {
-        text = new string((text ?? "").Where(c => !char.IsControl(c) && !IsDirectionMark(c)).ToArray()).Trim();
+        text = SharingGuards.StripUnsafeText(text, keepNewlines: false, allowZwj: true).Trim();
         return text.Length > max ? text[..max] : text;
     }
 

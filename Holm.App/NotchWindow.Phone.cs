@@ -237,7 +237,7 @@ public sealed partial class NotchWindow
             string first = received[0];
             string firstName = System.IO.Path.GetFileName(first);
             string title = received.Count == 1 ? L10n.Format("Saved {0}", firstName) : L10n.Format("Saved {0} +{1} more", firstName, received.Count - 1);
-            if (SecurityGuards.IsDangerousOpenExtension(first))
+            if (SecurityGuards.IsDangerousReceivedFile(first))
             {
                 EndTask("", GreenBrush, title, L10n.T("From your phone · in Downloads"),
                         (L10n.T("Show"), () => { HideTask(); Try(() => _shell.Reveal(first)); }));

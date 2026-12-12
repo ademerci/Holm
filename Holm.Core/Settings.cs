@@ -259,6 +259,13 @@ internal sealed class AppSettings
     public long? FriendsSince { get; set; }
     /// <summary>Our inbox moved to Holm's relay: our friend code names it and friends were told (FriendsService.MoveToRelay).</summary>
     public bool FriendsRelay { get; set; }
+    /// <summary>
+    /// Opt-in compatibility for legacy pre-1.18 friends on unauthenticated ntfy.sh. Off by default once on Holm's
+    /// relay so attackers cannot bypass relay rate limits/traps or harvest metadata via public ntfy topics.
+    /// </summary>
+    public bool AllowLegacyNtfy { get; set; }
+    /// <summary>Canonical P-256 public keys of peers blocked locally; all notes from them are dropped immediately.</summary>
+    public List<string> BlockedKeys { get; set; } = new();
     /// <summary>Server time of the last note in our inbox on the relay, to catch up from after a restart.</summary>
     public long? FriendsRelaySince { get; set; }
     /// <summary>Ids of the last notes handled, so catching up never handles one twice.</summary>

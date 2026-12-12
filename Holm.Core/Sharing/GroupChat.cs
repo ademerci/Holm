@@ -29,14 +29,12 @@ public sealed class GroupMember
     /// <summary>Whether this member has a valid P-256 public key, inbox topic and safe public server URL.</summary>
     public bool IsValid()
     {
-        if (string.IsNullOrWhiteSpace(Key) || Key.Length > 200 || string.IsNullOrWhiteSpace(Topic) || !GroupInvite.IsValidTopic(Topic))
+        if (!SharingGuards.IsValidTopic(Topic) || !SharingGuards.TryCanonicalizeP256Key(Key, out _))
             return false;
-        try { if (!SecurityGuards.IsP256Spki(FriendIdentity.FromBase64Url(Key))) return false; }
-        catch (FormatException) { return false; }
         if (Server != null)
         {
             string normalized = FriendIdentity.NormalizeServer(Server);
-            if (normalized.Length > 200 || FriendIdentity.IsBlockedServer(normalized) || !SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true)) return false;
+            if (normalized.Length > 200 || !SharingGuards.IsSafeInboxServerUri(normalized, allowLoopbackWhenTesting: true)) return false;
         }
         return true;
     }
@@ -85,9 +83,7 @@ public static class GroupInvite
     /// </summary>
     public const int MaxPartBytes = 1600;
 
-    static readonly Regex TopicPattern = new("^[A-Za-z0-9_-]{1,64}$");
-
-    internal static bool IsValidTopic(string topic) => TopicPattern.IsMatch(topic);
+    internal static bool IsValidTopic(string topic) => SharingGuards.IsValidTopic(topic);
 
     static readonly JsonSerializerOptions Json = new()
     {
@@ -168,7 +164,7 @@ public static class GroupInvite
         {
             var dto = JsonSerializer.Deserialize<Dto>(json, Json);
             if (dto == null || !ChatGroup.IsId(dto.Id) || ChatGroup.CleanName(dto.Name) is not { } name) return null;
-            if (dto.Count is < 1 or > ChatGroup.MaxMembers || dto.Index < 0 || dto.Index >= dto.Count || dto.Version < 1) return null;
+            if (dto.Count is < 1 or > ChatGroup.MaxMembers || dto.Index < 0 || dto.Index >= dto.Count || dto.Version is < 1 or > GroupRules.MaxVersion) return null;
             if (dto.Members is not { Count: > 0 and <= ChatGroup.MaxMembers }) return null;
             var members = new List<GroupMember>();
             foreach (var m in dto.Members)
@@ -183,34 +179,42 @@ public static class GroupInvite
 
     static GroupMember? CleanMember(MemberDto? m)
     {
-        if (m?.Key == null || m.Topic == null || !TopicPattern.IsMatch(m.Topic) || m.Key.Length > 200) return null;
-        try { if (!SecurityGuards.IsP256Spki(FriendIdentity.FromBase64Url(m.Key))) return null; }
-        catch (FormatException) { return null; }
+        if (m?.Key == null || m.Topic == null || !SharingGuards.IsValidTopic(m.Topic)) return null;
+        if (!SharingGuards.TryCanonicalizeP256Key(m.Key, out string canonicalKey)) return null;
         string? server = m.Server == null ? null : FriendIdentity.NormalizeServer(m.Server);
-        if (server != null && (server.Length > 200 || FriendIdentity.IsBlockedServer(server) || !SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true))) return null;
-        return new GroupMember { Key = m.Key, Name = FriendProfile.CleanText(m.Name, FriendProfile.MaxName) ?? "Friend", Topic = m.Topic, Server = server };
+        if (server != null && (server.Length > 200 || !SharingGuards.IsSafeInboxServerUri(server, allowLoopbackWhenTesting: true))) return null;
+        return new GroupMember { Key = canonicalKey, Name = FriendProfile.CleanText(m.Name, FriendProfile.MaxName) ?? "Friend", Topic = m.Topic, Server = server };
     }
 }
 
 /// <summary>
 /// Puts the parts of member lists together, by sender, group and version; a list whose parts don't all come within a
-/// few minutes is dropped. UI thread only.
+/// few minutes is dropped. Bounded globally and per-sender so one peer cannot evict others. UI thread only.
 /// </summary>
 public sealed class GroupInviteAssembler
 {
     static readonly TimeSpan Patience = TimeSpan.FromMinutes(10);
     const int MaxPending = 32;
-    readonly Dictionary<string, (GroupInvitePart?[] Parts, DateTime Since)> _pending = new(StringComparer.Ordinal);
+    internal const int MaxPendingPerSender = 4;
+    readonly Dictionary<string, (string SenderKey, GroupInvitePart?[] Parts, DateTime Since)> _pending = new(StringComparer.Ordinal);
 
     /// <summary>The whole group once its last part came (at once for a list of one part); null until then.</summary>
     public ChatGroup? Add(string senderKey, GroupInvitePart part, DateTime now)
     {
+        if (SharingGuards.TryCanonicalizeP256Key(senderKey, out string canonicalSender)) senderKey = canonicalSender;
         foreach (string old in _pending.Where(p => now - p.Value.Since > Patience).Select(p => p.Key).ToList()) _pending.Remove(old);
         string key = $"{senderKey}|{part.Id}|{part.Version}";
         if (!_pending.TryGetValue(key, out var entry) || entry.Parts.Length != part.Count)
         {
-            if (_pending.Count >= MaxPending) _pending.Remove(_pending.OrderBy(p => p.Value.Since).First().Key);
-            entry = (new GroupInvitePart?[part.Count], now);
+            if (!_pending.ContainsKey(key))
+            {
+                var senderEntries = _pending.Where(p => p.Value.SenderKey == senderKey).OrderBy(p => p.Value.Since).ToList();
+                if (senderEntries.Count >= MaxPendingPerSender)
+                    _pending.Remove(senderEntries[0].Key);
+                if (_pending.Count >= MaxPending)
+                    _pending.Remove(_pending.OrderBy(p => p.Value.Since).First().Key);
+            }
+            entry = (senderKey, new GroupInvitePart?[part.Count], now);
         }
         entry.Parts[part.Index] = part;
         if (entry.Parts.Any(p => p == null))
@@ -231,14 +235,30 @@ public sealed class GroupInviteAssembler
 /// <summary>Who may change a group, and how a member list that came in goes together with the one we have.</summary>
 public static class GroupRules
 {
+    public const int MaxVersion = 1_000_000;
+    public const int MaxVersionJump = 100;
+
     /// <summary>
     /// The group as it should be kept after a member list came from <paramref name="senderKey"/>; null to ignore it.
     /// A new group needs a friend (or another PC of ours) who is in it with us; an update needs a member. An update only
-    /// adds members, never removes one, and a new name or colour needs a newer version.
+    /// adds members, never removes one, and a new name or colour needs a newer version within bounded jumps.
     /// </summary>
-    public static ChatGroup? Merge(ChatGroup? existing, ChatGroup incoming, string senderKey, string myKey, bool senderIsFriend, bool left, long now)
+    public static ChatGroup? Merge(ChatGroup? existing, ChatGroup incoming, string senderKey, string myKey, bool senderIsFriend, bool left, long now,
+                                   Func<string, Friend?>? resolveKnownFriend = null)
     {
+        if (SharingGuards.TryCanonicalizeP256Key(senderKey, out string canonSender)) senderKey = canonSender;
+        if (SharingGuards.TryCanonicalizeP256Key(myKey, out string canonMe)) myKey = canonMe;
+        if (incoming.Version is < 1 or > MaxVersion) return null;
         if (!incoming.Has(myKey) || !incoming.Has(senderKey) || left) return null;
+
+        GroupMember ResolveMember(GroupMember m)
+        {
+            string key = SharingGuards.TryCanonicalizeP256Key(m.Key, out string ck) ? ck : m.Key;
+            if (resolveKnownFriend?.Invoke(key) is { } known)
+                return GroupMember.FromFriend(known);
+            return new GroupMember { Key = key, Name = m.Name, Topic = m.Topic, Server = m.Server };
+        }
+
         if (existing == null)
         {
             if (senderKey != myKey && !senderIsFriend) return null;
@@ -248,13 +268,18 @@ public static class GroupRules
                 Name = incoming.Name,
                 Color = incoming.Color,
                 Version = incoming.Version,
-                Members = incoming.Members.Take(ChatGroup.MaxMembers).ToList(),
+                Members = incoming.Members.Take(ChatGroup.MaxMembers).Select(ResolveMember).ToList(),
                 Gone = new List<string>(),
                 Created = now,
             };
         }
         if (senderKey != myKey && !existing.Has(senderKey)) return null;
-        var added = incoming.Members.Where(m => !existing.Has(m.Key) && !existing.Gone.Contains(m.Key)).ToList();
+        // Prevent any member from freezing metadata permanently with Version = int.MaxValue.
+        if (incoming.Version > existing.Version + MaxVersionJump) return null;
+        var added = incoming.Members
+            .Select(ResolveMember)
+            .Where(m => !existing.Has(m.Key) && !existing.Gone.Contains(m.Key))
+            .ToList();
         bool newer = incoming.Version > existing.Version;
         int room = ChatGroup.MaxMembers - existing.Members.Count;
         if (!newer && (added.Count == 0 || room <= 0)) return null;
@@ -264,7 +289,7 @@ public static class GroupRules
             Name = newer ? incoming.Name : existing.Name,
             Color = newer ? incoming.Color : existing.Color,
             Version = Math.Max(existing.Version, incoming.Version),
-            Members = existing.Members.Concat(added.Take(Math.Max(0, room))).ToList(),
+            Members = existing.Members.Select(ResolveMember).Concat(added.Take(Math.Max(0, room))).ToList(),
             Gone = existing.Gone.ToList(),
             Created = existing.Created,
         };
@@ -273,7 +298,8 @@ public static class GroupRules
     /// <summary>A member left: they go from the list, and an older list doesn't bring them back. False if they weren't in it.</summary>
     public static bool Leave(ChatGroup group, string memberKey)
     {
-        if (group.Members.RemoveAll(m => m.Key == memberKey) == 0) return false;
+        if (SharingGuards.TryCanonicalizeP256Key(memberKey, out string canon)) memberKey = canon;
+        if (group.Members.RemoveAll(m => m.Key == memberKey || (SharingGuards.TryCanonicalizeP256Key(m.Key, out string mk) && mk == memberKey)) == 0) return false;
         if (!group.Gone.Contains(memberKey)) group.Gone.Add(memberKey);
         return true;
     }

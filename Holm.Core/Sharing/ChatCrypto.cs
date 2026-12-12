@@ -26,6 +26,8 @@ public static class ChatCrypto
     /// </summary>
     public static string SafetyNumber(string keyA, string keyB)
     {
+        if (SharingGuards.TryCanonicalizeP256Key(keyA, out string canonA)) keyA = canonA;
+        if (SharingGuards.TryCanonicalizeP256Key(keyB, out string canonB)) keyB = canonB;
         bool aFirst = string.CompareOrdinal(keyA, keyB) <= 0;
         string first = aFirst ? keyA : keyB, second = aFirst ? keyB : keyA;
         byte[] hash1 = SHA256.HashData(Encoding.UTF8.GetBytes($"Holm-E2E-v1|{first}|{second}"));
@@ -39,7 +41,10 @@ public static class ChatCrypto
     /// </summary>
     public static string GroupSafetyNumber(string groupId, IEnumerable<string> memberKeys)
     {
-        var sorted = memberKeys.Distinct(StringComparer.Ordinal).OrderBy(k => k, StringComparer.Ordinal);
+        var sorted = memberKeys
+            .Select(k => SharingGuards.TryCanonicalizeP256Key(k, out string canon) ? canon : k)
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal);
         byte[] hash1 = SHA256.HashData(Encoding.UTF8.GetBytes($"Holm-GroupE2E-v1|{groupId}|{string.Join("|", sorted)}"));
         byte[] hash2 = SHA256.HashData(hash1);
         return FormatSafetyNumber(hash1, hash2);

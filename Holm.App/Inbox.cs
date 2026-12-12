@@ -92,7 +92,7 @@ internal sealed class Inbox
                 _read.Remove(id); // the system can replace an existing notification using the same id
                 if (message != null)
                 {
-                    if (appId != null && message.Site == null) _appIds[message.App] = appId; // a browser's id doesn't open the app
+                    if (appId != null && message.Site == null && SecurityGuards.IsSafeAppId(appId)) _appIds[message.App] = appId; // a browser's id doesn't open the app
                     // The notification center may arrive after one or more badge-only snapshots.
                     if (!seen && _savedRead?.Contains(ReadToast.Of(message)) == true) _read.Add(id);
                     else if (live && _shown(message.App) && (arrived == null || message.Time >= arrived.Time)) arrived = message;
@@ -124,7 +124,7 @@ internal sealed class Inbox
                 if (hasBadge || !_counts.ContainsKey(app.Key)) continue;
                 count = 0;
             }
-            if (!_appIds.ContainsKey(app.Key) && badges.Keys.FirstOrDefault(key => Messengers.ForApp(key)?.Key == app.Key) is { } badgeId)
+            if (!_appIds.ContainsKey(app.Key) && badges.Keys.FirstOrDefault(key => Messengers.ForApp(key)?.Key == app.Key && SecurityGuards.IsSafeAppId(key)) is { } badgeId)
                 _appIds[app.Key] = badgeId;
             if (!_counts.TryGetValue(app.Key, out var counter)) _counts[app.Key] = counter = new BadgeCounter();
             int? before = counter.Count;

@@ -38,7 +38,13 @@ public static class RelayLink
 
             // The relay answers only once both sides are there, which can take minutes.
             string reply = await ReadLineAsync(stream, ct).ConfigureAwait(false);
-            if (reply != "ok") throw new IOException("The relay said: " + reply);
+            if (reply != "ok")
+            {
+                string safeReply = new string(reply.Where(c => c is >= ' ' and < (char)127).ToArray());
+                safeReply = SharingGuards.StripUnsafeText(safeReply, keepNewlines: false, allowZwj: false);
+                if (safeReply.Length > 120) safeReply = safeReply[..120];
+                throw new IOException("The relay said: " + safeReply);
+            }
             return stream;
         }
         catch
@@ -51,6 +57,9 @@ public static class RelayLink
     /// <summary>How long one address of the relay gets to answer before the next one is tried.</summary>
     internal static TimeSpan AddressPatience = TimeSpan.FromSeconds(5);
 
+    static bool IsAllowedRelayIp(IPAddress address)
+        => SecurityGuards.IsPublicIp(address) || (SecurityGuards.IsTestLoopbackAllowed() && IPAddress.IsLoopback(address));
+
     /// <summary>
     /// A TCP connection to the relay, IPv4 addresses first, each given <see cref="AddressPatience"/>. Trying the host name
     /// as a whole went through its addresses one by one, IPv6 first: a network that silently drops IPv6 spent the whole
@@ -59,9 +68,17 @@ public static class RelayLink
     /// <exception cref="IOException">No address of the relay could be reached.</exception>
     static async Task<TcpClient> ReachAsync(string host, int port, CancellationToken ct)
     {
+        if (string.IsNullOrWhiteSpace(host)) throw new IOException("The relay's address is empty.");
+        if (port is < 1 or > 65535) throw new ArgumentOutOfRangeException(nameof(port), "Port must be 1..65535.");
         IPAddress[] addresses;
         try { addresses = IPAddress.TryParse(host, out var ip) ? new[] { ip } : await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false); }
         catch (SocketException ex) { throw new IOException("The relay's address couldn't be found.", ex); }
+        if (addresses.Length == 0) throw new IOException("The relay's address couldn't be found.");
+        foreach (var address in addresses)
+        {
+            if (!IsAllowedRelayIp(address))
+                throw new IOException("Blocked connection to a non-public relay address.");
+        }
         Exception? last = null;
         foreach (var address in addresses.OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1))
         {

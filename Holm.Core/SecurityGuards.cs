@@ -7,6 +7,7 @@ using System.Net.Http;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -44,7 +45,19 @@ public static class SecurityGuards
         ".service", ".socket", ".timer", ".target", ".mount", ".automount", ".swap", ".path",
         // Disk images that auto-mount and bypass MotW or host payloads
         ".iso", ".img", ".vhd", ".vhdx",
+        // Macro-enabled Office documents, templates & add-ins
+        ".docm", ".xlsm", ".pptm", ".dotm", ".xltm", ".potm", ".xlam", ".ppam", ".xll", ".wll",
+        // Windows remote-desktop, search, diagnostic, theme, web-query, installer, package, DB, cert & scriptable web files
+        ".rdp", ".search-ms", ".searchconnector-ms", ".diagcab", ".theme", ".themepack", ".iqy", ".slk",
+        ".appinstaller", ".msixbundle", ".appxbundle", ".msu", ".cab", ".wim", ".vsto", ".xbap", ".cdxml", ".xaml",
+        ".ade", ".adp", ".mdb", ".mde", ".accdb", ".hlp", ".cer", ".crt", ".pfx", ".p12",
+        ".pyz", ".pyzw", ".mht", ".mhtml", ".svg",
     };
+
+    static readonly Regex LinuxAppIdRegex = new(@"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,127}\z", RegexOptions.Compiled);
+    static readonly Regex WindowsAppIdRegex = new(@"\A[A-Za-z0-9][A-Za-z0-9._!-]{0,199}\z", RegexOptions.Compiled);
+    static readonly Regex MsSettingsUriRegex = new(@"\Ams-settings:[a-z0-9-]{1,64}\z", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    static readonly Regex MessengerSchemeUriRegex = new(@"\A(whatsapp|discord|tg|slack):[A-Za-z0-9/_?&=%.-]{0,200}\z", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     /// <summary>
     /// True if opening <paramref name="pathOrName"/> with the OS default handler (<c>ShellExecute</c>/<c>xdg-open</c>)
@@ -57,6 +70,206 @@ public static class SecurityGuards
         if (trimmed.Length == 0) return true;
         string ext = Path.GetExtension(trimmed);
         return ext.Length > 0 && DangerousOpenExtensions.Contains(ext);
+    }
+
+    /// <summary>
+    /// True when <paramref name="header"/> begins with executable, script, or desktop-launcher magic bytes:
+    /// PE/MZ (<c>MZ</c>), ELF (<c>\x7FELF</c>), shebang (<c>#!</c>), or Freedesktop launcher (<c>[Desktop Entry]</c>).
+    /// </summary>
+    public static bool HasDangerousMagicBytes(ReadOnlySpan<byte> header)
+    {
+        if (header.Length >= 2 && header[0] == (byte)'M' && header[1] == (byte)'Z') return true;
+        if (header.Length >= 4 && header[0] == 0x7F && header[1] == (byte)'E' && header[2] == (byte)'L' && header[3] == (byte)'F') return true;
+
+        // Skip optional UTF-8 BOM before text-based launcher / shebang checks.
+        if (header.Length >= 3 && header[0] == 0xEF && header[1] == 0xBB && header[2] == 0xBF)
+            header = header[3..];
+
+        if (header.Length >= 2 && header[0] == (byte)'#' && header[1] == (byte)'!') return true;
+
+        // Skip leading ASCII whitespace and '#' comment lines before checking for [Desktop Entry].
+        int i = 0;
+        while (i < header.Length)
+        {
+            while (i < header.Length && header[i] is (byte)' ' or (byte)'\t' or (byte)'\r' or (byte)'\n') i++;
+            if (i < header.Length && header[i] == (byte)'#')
+            {
+                while (i < header.Length && header[i] != (byte)'\n') i++;
+                continue;
+            }
+            break;
+        }
+        ReadOnlySpan<byte> rest = header[i..];
+        ReadOnlySpan<byte> desktopEntry = "[Desktop Entry]"u8;
+        if (rest.Length >= desktopEntry.Length)
+        {
+            bool match = true;
+            for (int j = 0; j < desktopEntry.Length; j++)
+            {
+                byte a = rest[j];
+                byte b = desktopEntry[j];
+                if (a >= (byte)'A' && a <= (byte)'Z') a = (byte)(a + 32);
+                if (b >= (byte)'A' && b <= (byte)'Z') b = (byte)(b + 32);
+                if (a != b) { match = false; break; }
+            }
+            if (match) return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Reads the leading bytes of <paramref name="path"/> (without following symlinks) and returns true if it
+    /// looks like an executable, script, desktop launcher, or link.
+    /// </summary>
+    public static bool HasDangerousFileHeader(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        if (Directory.Exists(path)) return IsLink(path);
+        if (IsLink(path)) return true;
+        if (!File.Exists(path)) return false;
+        try
+        {
+            Span<byte> header = stackalloc byte[256];
+            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            int read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
+            return read > 0 && HasDangerousMagicBytes(header[..read]);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return true; // fail closed if an untrusted file cannot be inspected
+        }
+    }
+
+    /// <summary>
+    /// Stricter check for untrusted received/downloaded files: blocks all <see cref="IsDangerousOpenExtension"/>
+    /// extensions, extensionless files, symlinks, and files whose leading magic bytes identify an executable,
+    /// script, or desktop launcher.
+    /// </summary>
+    public static bool IsDangerousReceivedFile(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return true;
+        string trimmed = path.Trim().TrimEnd('.', ' ');
+        if (trimmed.Length == 0) return true;
+        if (IsDangerousOpenExtension(trimmed)) return true;
+        if (Path.GetExtension(trimmed).Length == 0) return true;
+        if (IsLink(path)) return true;
+        return File.Exists(path) && HasDangerousFileHeader(path);
+    }
+
+    /// <summary>Strict Linux desktop-entry / <c>gtk-launch</c> identifier validation (no leading '-', no '=', no traversal).</summary>
+    public static bool IsSafeLinuxAppId(string? appId)
+        => !string.IsNullOrWhiteSpace(appId)
+           && LinuxAppIdRegex.IsMatch(appId)
+           && !appId.Contains("..", StringComparison.Ordinal);
+
+    /// <summary>Strict Windows AUMID validation for <c>shell:AppsFolder\&lt;appId&gt;</c> (no whitespace, quotes, slashes, or traversal).</summary>
+    public static bool IsSafeWindowsAppId(string? appId)
+        => !string.IsNullOrWhiteSpace(appId)
+           && WindowsAppIdRegex.IsMatch(appId)
+           && !appId.Contains("..", StringComparison.Ordinal);
+
+    /// <summary>True if <paramref name="appId"/> is safe to hand to <c>OpenApp</c> on the current OS.</summary>
+    public static bool IsSafeAppId(string? appId)
+        => OperatingSystem.IsWindows() ? IsSafeWindowsAppId(appId) : IsSafeLinuxAppId(appId);
+
+    /// <summary>
+    /// Validates a local filesystem path for revealing in the file manager: rejects quotes, control characters,
+    /// UNC/device paths, and leading '-'; canonicalizes via <see cref="Path.GetFullPath(string)"/> and trims any
+    /// non-root trailing separator so Windows Explorer's <c>/select,"path"</c> quoting cannot be broken.
+    /// </summary>
+    public static bool TryNormalizeRevealPath(string? path, out string normalized)
+    {
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(path) || path.Length > 4096) return false;
+        foreach (char c in path)
+            if (char.IsControl(c) || c == '"') return false;
+        string trimmed = path.Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '-') return false;
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal)) return false;
+        if (!Path.IsPathRooted(trimmed)) return false;
+
+        string full;
+        try { full = Path.GetFullPath(trimmed); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+
+        if (full.Length == 0 || full[0] == '-'
+            || full.StartsWith(@"\\", StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)
+            || full.Contains('"') || full.Any(char.IsControl))
+            return false;
+
+        string? root = Path.GetPathRoot(full);
+        if (!string.IsNullOrEmpty(root) && full.Length > root.Length)
+            full = full.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+        normalized = full;
+        return normalized.Length > 0;
+    }
+
+    /// <summary>
+    /// Centralized guard for <c>IShellPlatform.Open</c>: allows only <c>https://</c> URLs, explicit allowlisted
+    /// OS/messenger schemes (<c>ms-settings:</c>, <c>whatsapp:</c>, <c>discord:</c>, <c>tg:</c>, <c>slack:</c>),
+    /// or existing canonical local non-symlink paths. Rejects UNC paths, leading <c>-</c>, <c>file://</c>,
+    /// <c>javascript:</c>, <c>smb://</c>, <c>ms-msdt:</c>, <c>search-ms:</c>, <c>http://</c>, and control chars.
+    /// </summary>
+    public static bool IsSafeOpenTarget(string? target) => TryNormalizeOpenTarget(target, out _);
+
+    public static bool TryNormalizeOpenTarget(string? target, out string normalized)
+    {
+        normalized = "";
+        if (string.IsNullOrWhiteSpace(target) || target.Length > 4096) return false;
+        foreach (char c in target)
+            if (char.IsControl(c)) return false;
+        string trimmed = target.Trim();
+        if (trimmed.Length == 0 || trimmed[0] == '-') return false;
+
+        // Allowlisted https:// URLs
+        if (trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            if (trimmed.Length > 2048 || trimmed.Any(char.IsWhiteSpace)) return false;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri)) return false;
+            if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+            if (string.IsNullOrWhiteSpace(uri.Host)) return false;
+            normalized = uri.AbsoluteUri;
+            return true;
+        }
+
+        // Allowlisted OS settings & messenger schemes
+        if (MsSettingsUriRegex.IsMatch(trimmed) || MessengerSchemeUriRegex.IsMatch(trimmed))
+        {
+            normalized = trimmed;
+            return true;
+        }
+
+        // Reject UNC paths and protocol-relative URIs
+        if (trimmed.StartsWith(@"\\", StringComparison.Ordinal) || trimmed.StartsWith("//", StringComparison.Ordinal))
+            return false;
+
+        // Reject any other URI scheme (file://, javascript:, smb://, ms-msdt:, search-ms:, http://, ftp://, etc.)
+        // Note: a Windows drive path like C:\foo has a single ASCII letter before ':' followed by '\' or '/'.
+        int colon = trimmed.IndexOf(':');
+        if (colon >= 0)
+        {
+            bool windowsDrive = colon == 1 && char.IsAsciiLetter(trimmed[0])
+                                && trimmed.Length >= 3 && (trimmed[2] == '\\' || trimmed[2] == '/');
+            if (!windowsDrive) return false;
+        }
+
+        if (!Path.IsPathRooted(trimmed)) return false;
+
+        string full;
+        try { full = Path.GetFullPath(trimmed); }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+
+        if (full.Length == 0 || full[0] == '-'
+            || full.StartsWith(@"\\", StringComparison.Ordinal) || full.StartsWith("//", StringComparison.Ordinal)
+            || full.Any(char.IsControl))
+            return false;
+
+        if (!File.Exists(full) && !Directory.Exists(full)) return false;
+        if (IsLink(full)) return false;
+
+        normalized = full;
+        return true;
     }
 
     /// <summary>
@@ -208,6 +421,65 @@ public static class SecurityGuards
         };
     }
 
+    const int MaxGitHubRedirects = 5;
+
+    /// <summary>
+    /// True only for HTTPS URIs on default port 443 without userinfo targeting <c>api.github.com</c>,
+    /// <c>github.com</c>, or <c>*.githubusercontent.com</c>.
+    /// </summary>
+    public static bool IsAllowedGitHubUri(Uri? uri)
+    {
+        if (uri == null || !uri.IsAbsoluteUri) return false;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)) return false;
+        if (!uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo)) return false;
+        if (uri.HostNameType != UriHostNameType.Dns) return false;
+        string host = uri.Host.TrimEnd('.');
+        return host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("github.com", StringComparison.OrdinalIgnoreCase)
+            || host.Equals("githubusercontent.com", StringComparison.OrdinalIgnoreCase)
+            || host.EndsWith(".githubusercontent.com", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Sends an HTTP GET request and manually follows up to 5 redirects, enforcing HTTPS and the GitHub host
+    /// allowlist on every redirect hop. Works cleanly with both safe handlers and injected test handlers.
+    /// </summary>
+    public static async Task<HttpResponseMessage> SendWithGitHubRedirectsAsync(
+        HttpClient http, Func<Uri, HttpRequestMessage> buildRequest, Uri initialUri, CancellationToken ct)
+    {
+        if (!IsAllowedGitHubUri(initialUri))
+            throw new InvalidDataException("Refused request to non-GitHub URL.");
+
+        Uri current = initialUri;
+        for (int hop = 0; hop <= MaxGitHubRedirects; hop++)
+        {
+            using var request = buildRequest(current);
+            var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (!IsRedirectStatus(response.StatusCode))
+                return response;
+
+            Uri? location = response.Headers.Location;
+            response.Dispose();
+            if (hop == MaxGitHubRedirects)
+                throw new InvalidDataException("Too many redirects while contacting GitHub.");
+            if (location == null)
+                throw new InvalidDataException("GitHub redirect did not include a Location header.");
+
+            Uri next = location.IsAbsoluteUri ? location : new Uri(current, location);
+            if (!IsAllowedGitHubUri(next))
+                throw new InvalidDataException("Blocked redirect to untrusted host or non-HTTPS URL.");
+            current = next;
+        }
+        throw new InvalidDataException("Too many redirects while contacting GitHub.");
+    }
+
+    static bool IsRedirectStatus(HttpStatusCode code)
+        => code is HttpStatusCode.MovedPermanently
+            or HttpStatusCode.Found
+            or HttpStatusCode.SeeOther
+            or HttpStatusCode.TemporaryRedirect
+            or HttpStatusCode.PermanentRedirect;
+
     // ───────────── Private Unix directories & files (0700 / 0600) ─────────────
 
     static readonly UnixFileMode PrivateDirMode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
@@ -236,6 +508,7 @@ public static class SecurityGuards
     {
         if (OperatingSystem.IsWindows())
         {
+            if (IsLink(path)) throw new IOException("Refusing to use symlinked private directory.");
             Directory.CreateDirectory(path);
             return;
         }
@@ -299,7 +572,12 @@ public static class SecurityGuards
     public static void WritePrivateFile(string path, byte[] content)
     {
         string? dir = Path.GetDirectoryName(path);
-        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        if (!string.IsNullOrEmpty(dir))
+        {
+            if (!Directory.Exists(dir)) EnsurePrivateDirectory(dir);
+            else if (IsLink(dir)) throw new IOException("Refusing to write private file inside a symlinked directory.");
+        }
+        if (IsLink(path)) throw new IOException("Refusing to overwrite symlinked private file.");
         string temp = path + "." + Convert.ToHexString(RandomNumberGenerator.GetBytes(6)).ToLowerInvariant() + ".tmp";
         try
         {
@@ -366,9 +644,17 @@ public static class SecurityGuards
     /// </summary>
     public static string GetPrivateTempDirectory(string subFolder)
     {
+        if (string.IsNullOrWhiteSpace(subFolder) || subFolder.Contains("..", StringComparison.Ordinal)
+            || subFolder.Contains('/') || subFolder.Contains('\\'))
+            throw new ArgumentException("Invalid temp subfolder name.", nameof(subFolder));
+
         if (OperatingSystem.IsWindows())
         {
-            string winDir = Path.Combine(Path.GetTempPath(), "Holm", subFolder);
+            string winRoot = Path.Combine(Path.GetTempPath(), "Holm");
+            if (IsLink(winRoot)) throw new IOException("Refusing to use symlinked private temp directory.");
+            Directory.CreateDirectory(winRoot);
+            string winDir = Path.Combine(winRoot, subFolder);
+            if (IsLink(winDir)) throw new IOException("Refusing to use symlinked private temp directory.");
             Directory.CreateDirectory(winDir);
             return winDir;
         }
@@ -457,5 +743,139 @@ public static class SecurityGuards
         {
             return false;
         }
+    }
+
+    // ───────────── GIF structure & reference-frame safety guards ─────────────
+
+    public const int GifMaxSide = 1024;
+    public const int GifMaxFrames = 1000;
+    public const long GifMaxWork = 40_000_000;
+    public const int GifMaxKeptCanvases = 2;
+    public const long GifMaxKeptBytes = 16L * 1024 * 1024;
+
+    public sealed record GifInspectionResult(int Width, int Height, int Frames, byte[] Data);
+
+    /// <summary>True when <paramref name="data"/> starts with a GIF87a or GIF89a header.</summary>
+    public static bool IsGifHeader(ReadOnlySpan<byte> data)
+        => data.Length >= 6 && data[0] == 'G' && data[1] == 'I' && data[2] == 'F' && data[3] == '8'
+           && (data[4] == '7' || data[4] == '9') && data[5] == 'a';
+
+    /// <summary>
+    /// Walks every GIF block in safe managed code before native decoding, updating bounds on every frame,
+    /// accumulating actual sub-frame pixel work (<c>w * h</c>), and enforcing <see cref="GifMaxSide"/>,
+    /// <see cref="GifMaxFrames"/>, and <see cref="GifMaxWork"/>.
+    /// </summary>
+    public static GifInspectionResult? InspectGif(byte[]? data)
+    {
+        if (data == null) return null;
+        try { return WalkGif(data); }
+        catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException or OverflowException) { return null; }
+    }
+
+    static GifInspectionResult? WalkGif(byte[] data)
+    {
+        if (!IsGifHeader(data) || data.Length < 13) return null;
+        int headerW = GifU16(data, 6), headerH = GifU16(data, 8);
+        if (headerW > GifMaxSide || headerH > GifMaxSide) return null;
+        int at = 13;
+        byte packed = data[10];
+        if ((packed & 0x80) != 0) at += 3 << ((packed & 7) + 1);
+        if (at > data.Length) return null;
+
+        int frames = 0, goodEnd = -1, maxRight = 0, maxBottom = 0;
+        long totalWork = 0;
+        bool clean = false;
+        while (at < data.Length && frames < GifMaxFrames)
+        {
+            byte block = data[at];
+            if (block == 0x3B) { clean = true; break; }
+            if (block == 0x21)
+            {
+                if (at + 2 > data.Length || SkipGifSubBlocks(data, at + 2) is not int next) break;
+                at = next;
+                continue;
+            }
+            if (block != 0x2C || at + 10 > data.Length) break;
+            int left = GifU16(data, at + 1), top = GifU16(data, at + 3), w = GifU16(data, at + 5), h = GifU16(data, at + 7);
+            byte local = data[at + 9];
+            if (w == 0 || h == 0 || w > GifMaxSide || h > GifMaxSide) break;
+            int right = left + w;
+            int bottom = top + h;
+            if (right > GifMaxSide || bottom > GifMaxSide) break;
+
+            at += 10;
+            if ((local & 0x80) != 0) at += 3 << ((local & 7) + 1);
+            if (at >= data.Length) break;
+            int codeSize = data[at];
+            if (codeSize is < 1 or > 11) break;
+            if (SkipGifSubBlocks(data, at + 1) is not int end) break;
+
+            int nextMaxRight = Math.Max(maxRight, right);
+            int nextMaxBottom = Math.Max(maxBottom, bottom);
+            int effectiveW = headerW > 0 ? headerW : nextMaxRight;
+            int effectiveH = headerH > 0 ? headerH : nextMaxBottom;
+            if (effectiveW <= 0 || effectiveH <= 0 || effectiveW > GifMaxSide || effectiveH > GifMaxSide) break;
+
+            long nextWork = totalWork + (long)w * h;
+            if (nextWork > GifMaxWork || (long)(frames + 1) * effectiveW * effectiveH > GifMaxWork) break;
+
+            at = end;
+            frames++;
+            goodEnd = at;
+            maxRight = nextMaxRight;
+            maxBottom = nextMaxBottom;
+            totalWork = nextWork;
+        }
+
+        if (frames == 0) return null;
+        int width = headerW > 0 ? headerW : maxRight;
+        int height = headerH > 0 ? headerH : maxBottom;
+        if (width <= 0 || height <= 0 || width > GifMaxSide || height > GifMaxSide) return null;
+        if (clean && at == goodEnd && frames < GifMaxFrames) return new GifInspectionResult(width, height, frames, data);
+        var trimmed = new byte[goodEnd + 1];
+        Buffer.BlockCopy(data, 0, trimmed, 0, goodEnd);
+        trimmed[goodEnd] = 0x3B;
+        return new GifInspectionResult(width, height, frames, trimmed);
+    }
+
+    static int? SkipGifSubBlocks(byte[] data, int at)
+    {
+        while (true)
+        {
+            if (at >= data.Length) return null;
+            int size = data[at];
+            at += 1 + size;
+            if (size == 0) return at;
+        }
+    }
+
+    static int GifU16(byte[] data, int at) => data[at] | data[at + 1] << 8;
+
+    /// <summary>
+    /// Computes, for each non-adjacent reference frame <c>r</c> required by a later GIF frame, the highest frame index
+    /// that still needs <c>r</c> so decoded reference canvases can be evicted immediately once no longer needed.
+    /// </summary>
+    public static Dictionary<int, int> ComputeLastRequiredFrames(ReadOnlySpan<int> requiredFrames)
+    {
+        var lastRequiredBy = new Dictionary<int, int>();
+        for (int i = 1; i < requiredFrames.Length; i++)
+        {
+            int req = requiredFrames[i];
+            if (req >= 0 && req < i && req != i - 1)
+                lastRequiredBy[req] = i;
+        }
+        return lastRequiredBy;
+    }
+
+    /// <summary>
+    /// Progressive local lockout delay after 5 or more consecutive failed password unlocks:
+    /// 0s for attempts 1–4, then 5s, 10s, 20s, 40s, 80s, 160s, capped at 300s.
+    /// </summary>
+    public static TimeSpan ProgressiveLockoutDelay(int consecutiveFailures)
+    {
+        if (consecutiveFailures < 5) return TimeSpan.Zero;
+        int shift = Math.Min(consecutiveFailures - 5, 6);
+        int seconds = Math.Min(300, 5 * (1 << shift));
+        return TimeSpan.FromSeconds(seconds);
     }
 }

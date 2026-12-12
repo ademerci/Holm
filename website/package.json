@@ -11,7 +11,7 @@
     "dev": "node scripts/build.mjs && node scripts/serve.mjs",
     "preview": "node scripts/serve.mjs",
     "refresh-releases": "node -e \"console.log('Releases load live in the browser; nothing to refresh.')\"",
-    "check": "node --check scripts/build.mjs && node --check scripts/serve.mjs && node --check site/assets/client.js && node --check site/assets/home.js",
+    "check": "node --check scripts/build.mjs && node --check scripts/serve.mjs && node --check site/assets/releases.mjs && node --check site/assets/client.js && node --check site/assets/home.js",
     "test": "node --test tests/*.test.mjs",
     "format": "prettier --write scripts tests package.json",
     "lint": "prettier --check scripts tests package.json"

@@ -47,6 +47,10 @@ public sealed class Friend
     public string? Color { get; set; }
     /// <summary><see cref="FriendProfile.Version"/> of our profile they last received; a different one goes out again.</summary>
     public string? ProfileSent { get; set; }
+    /// <summary>Safety number the user explicitly verified for this friend (persisted key pinning).</summary>
+    public string? VerifiedSafetyNumber { get; set; }
+    /// <summary>Unix time when the user pinned/verified this friend's public key.</summary>
+    public long? KeyPinnedAt { get; set; }
 
     /// <summary>Keeps what a friend told us about themselves when their card is replaced by a newer one.</summary>
     public void KeepProfileOf(Friend older)
@@ -55,6 +59,8 @@ public sealed class Friend
         Status ??= older.Status;
         Color ??= older.Color;
         ProfileSent ??= older.ProfileSent;
+        VerifiedSafetyNumber ??= older.VerifiedSafetyNumber;
+        KeyPinnedAt ??= older.KeyPinnedAt;
     }
 
     public void TakeProfile(FriendProfile profile)
@@ -75,7 +81,6 @@ public sealed record FriendProfile(string Name, string? Status, string? Color, b
     public const int MaxName = 40, MaxStatus = 60;
     /// <summary>The largest picture a note carries; <see cref="ProfilePicture"/> encodes below it.</summary>
     public const int MaxPictureBytes = 1500;
-    static readonly Regex ColorPattern = new("^#[0-9A-Fa-f]{6}$");
 
     /// <summary>Changes whenever anything in the profile does: friends who have an older one get it again.</summary>
     public string Version
@@ -90,17 +95,17 @@ public sealed record FriendProfile(string Name, string? Status, string? Color, b
         }
     }
 
-    /// <summary>One line of plain text: no control characters, cut to <paramref name="max"/> whole characters.</summary>
+    /// <summary>One line of plain text: no control or bidi/format spoof characters, cut to <paramref name="max"/> whole characters.</summary>
     public static string? CleanText(string? text, int max)
     {
         if (text == null) return null;
-        string clean = new string(text.Where(c => !char.IsControl(c)).ToArray()).Trim();
+        string clean = SharingGuards.StripUnsafeText(text, keepNewlines: false, allowZwj: true).Trim();
         var elements = new System.Globalization.StringInfo(clean);
         if (elements.LengthInTextElements > max) clean = elements.SubstringByTextElements(0, max).Trim();
         return clean.Length == 0 ? null : clean;
     }
 
-    public static string? CleanColor(string? color) => color != null && ColorPattern.IsMatch(color) ? color.ToUpperInvariant() : null;
+    public static string? CleanColor(string? color) => SharingGuards.IsValidColor(color) ? color!.ToUpperInvariant() : null;
 
     /// <summary>A JPEG or PNG no larger than <see cref="MaxPictureBytes"/>; anything else isn't taken.</summary>
     public static bool IsPicture(byte[]? bytes)
@@ -189,15 +194,10 @@ public sealed class FriendIdentity : IDisposable
     /// <summary>A saved or newly offered card is safe to use before any request is put on the network.</summary>
     internal static bool IsValidFriend(Friend? friend)
     {
-        if (friend == null || string.IsNullOrWhiteSpace(friend.Topic) || string.IsNullOrWhiteSpace(friend.Key)) return false;
-        if (!Regex.IsMatch(friend.Topic, "^[A-Za-z0-9_-]{1,64}$")) return false;
-        try
-        {
-            if (!SecurityGuards.IsP256Spki(FromBase64Url(friend.Key))) return false;
-        }
-        catch (Exception ex) when (ex is FormatException or ArgumentException) { return false; }
+        if (friend == null || !SharingGuards.IsValidTopic(friend.Topic)) return false;
+        if (!SharingGuards.TryCanonicalizeP256Key(friend.Key, out _)) return false;
         string normalized = NormalizeServer(friend.Server);
-        return !IsBlockedServer(normalized) && SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true);
+        return SharingGuards.IsSafeInboxServerUri(normalized, allowLoopbackWhenTesting: true);
     }
 
     /// <summary>
@@ -236,14 +236,13 @@ public sealed class FriendIdentity : IDisposable
 
     static Friend? FromCard(CodeCard? card)
     {
-        if (card == null || string.IsNullOrWhiteSpace(card.T) || string.IsNullOrWhiteSpace(card.K)) return null;
-        if (!Regex.IsMatch(card.T, "^[A-Za-z0-9_-]{1,64}$")) return null;
-        if (!SecurityGuards.IsP256Spki(FromBase64Url(card.K))) return null;
+        if (card == null || !SharingGuards.IsValidTopic(card.T)) return null;
+        if (!SharingGuards.TryCanonicalizeP256Key(card.K, out string canonicalKey)) return null;
         string? server = card.S == null ? null : NormalizeServer(card.S);
-        if (server != null && (!SecurityGuards.IsSafePublicHttpsUri(server, allowLoopbackWhenTesting: true) || IsBlockedServer(server))) return null;
-        string name = new string((card.N ?? "").Where(c => !char.IsControl(c)).ToArray()).Trim();
+        if (server != null && !SharingGuards.IsSafeInboxServerUri(server, allowLoopbackWhenTesting: true)) return null;
+        string name = SharingGuards.StripUnsafeText(card.N, keepNewlines: false, allowZwj: true).Trim();
         if (name.Length == 0) name = "Friend";
-        return new Friend { Name = name.Length > 40 ? name[..40] : name, Topic = card.T, Key = card.K, Server = server };
+        return new Friend { Name = name.Length > 40 ? name[..40] : name, Topic = card.T!, Key = canonicalKey, Server = server };
     }
 
     public void Dispose() => Key.Dispose();
@@ -419,9 +418,9 @@ public static class FriendNotes
     }
 
     /// <summary>The key two friends share: SHA-256 over a label and their NIST P-256 ECDH secret.</summary>
-    static byte[] SharedKey(ECDiffieHellman mine, string theirPublicKey)
+    static byte[] SharedKey(ECDiffieHellman mine, string theirPublicKey, out string canonicalKey)
     {
-        using var theirs = SecurityGuards.ImportP256PublicKey(FriendIdentity.FromBase64Url(theirPublicKey));
+        using var theirs = SharingGuards.ImportCanonicalP256PublicKey(theirPublicKey, out canonicalKey);
         return mine.DeriveKeyFromHash(theirs.PublicKey, HashAlgorithmName.SHA256, KeyLabel, null);
     }
 
@@ -538,9 +537,18 @@ public static class FriendNotes
         byte[] plain = Encoding.UTF8.GetBytes(jsonPayload);
         var sealedNote = new byte[NonceSize + TagSize + plain.Length];
         RandomNumberGenerator.Fill(sealedNote.AsSpan(0, NonceSize));
-        using (var aes = new AesGcm(SharedKey(me.Key, to.Key), TagSize))
+        byte[] shared = SharedKey(me.Key, to.Key, out _);
+        try
+        {
+            using var aes = new AesGcm(shared, TagSize);
             aes.Encrypt(sealedNote.AsSpan(0, NonceSize), plain, sealedNote.AsSpan(NonceSize + TagSize), sealedNote.AsSpan(NonceSize, TagSize),
                         Encoding.UTF8.GetBytes(to.Topic));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(shared);
+            CryptographicOperations.ZeroMemory(plain);
+        }
         return Prefix + me.PublicKey + " " + FriendIdentity.Base64Url(sealedNote);
     }
 
@@ -549,16 +557,24 @@ public static class FriendNotes
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(dto, NoteJson);
         var sealedNote = new byte[NonceSize + TagSize + plain.Length];
         RandomNumberGenerator.Fill(sealedNote.AsSpan(0, NonceSize));
-        using (var aes = new AesGcm(SharedKey(me.Key, to.Key), TagSize))
+        byte[] shared = SharedKey(me.Key, to.Key, out _);
+        try
+        {
+            using var aes = new AesGcm(shared, TagSize);
             aes.Encrypt(sealedNote.AsSpan(0, NonceSize), plain, sealedNote.AsSpan(NonceSize + TagSize), sealedNote.AsSpan(NonceSize, TagSize),
                         Encoding.UTF8.GetBytes(to.Topic));
-        CryptographicOperations.ZeroMemory(plain);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(shared);
+            CryptographicOperations.ZeroMemory(plain);
+        }
         return Prefix + me.PublicKey + " " + FriendIdentity.Base64Url(sealedNote);
     }
 
     /// <summary>
-    /// Opens a note from our inbox. <paramref name="senderKey"/> is who sealed it, proven by the fact that it
-    /// opened; whether they are a friend is up to the caller. Null for anything that isn't a valid note for us.
+    /// Opens a note from our inbox. <paramref name="senderKey"/> is who sealed it (canonical 122-char Base64Url SPKI),
+    /// proven by the fact that it opened; whether they are a friend is up to the caller. Null for anything that isn't a valid note for us.
     /// </summary>
     public static FriendNote? Open(FriendIdentity me, string text, out string senderKey)
     {
@@ -566,12 +582,15 @@ public static class FriendNotes
         if (!text.StartsWith(Prefix, StringComparison.Ordinal) || text.Length > 4096) return null;
         var parts = text[Prefix.Length..].Split(' ');
         if (parts.Length != 2) return null;
+        byte[]? shared = null;
+        byte[]? plain = null;
         try
         {
             byte[] sealedNote = FriendIdentity.FromBase64Url(parts[1]);
             if (sealedNote.Length < NonceSize + TagSize + 2) return null;
-            var plain = new byte[sealedNote.Length - NonceSize - TagSize];
-            using (var aes = new AesGcm(SharedKey(me.Key, parts[0]), TagSize))
+            plain = new byte[sealedNote.Length - NonceSize - TagSize];
+            shared = SharedKey(me.Key, parts[0], out string canonicalSender);
+            using (var aes = new AesGcm(shared, TagSize))
                 aes.Decrypt(sealedNote.AsSpan(0, NonceSize), sealedNote.AsSpan(NonceSize + TagSize), sealedNote.AsSpan(NonceSize, TagSize), plain,
                             Encoding.UTF8.GetBytes(me.Topic));
             var dto = JsonSerializer.Deserialize<NoteDto>(plain);
@@ -585,19 +604,20 @@ public static class FriendNotes
             // group chats and own-PC echoes, so they are not fork markers.
             if (dto.K == "response" && !string.IsNullOrEmpty(dto.C)) return null;
             if (dto.K == "device" && string.Equals(dto.Y, "phone", StringComparison.OrdinalIgnoreCase)) return null;
-            string from = new string((dto.F ?? "").Where(c => !char.IsControl(c)).Take(40).ToArray()).Trim();
+            string from = SharingGuards.StripUnsafeText(dto.F, keepNewlines: false, allowZwj: true).Trim();
+            if (from.Length > 40) from = from[..40].Trim();
             FriendNote? note = dto.K switch
             {
                 "files" when dto.S != null && Convert.FromBase64String(dto.S) is { Length: ShareCode.SecretLength } secret
                     => new FriendNote(FriendNoteKind.Files, from, dto.T, Secret: secret),
-                "added" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == parts[0]
+                "added" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == canonicalSender
                     => new FriendNote(FriendNoteKind.AddedYou, from, dto.T, Code: dto.C),
-                "request" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == parts[0] && Guid.TryParseExact(dto.R, "N", out _)
+                "request" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == canonicalSender && Guid.TryParseExact(dto.R, "N", out _)
                     => new FriendNote(FriendNoteKind.FriendRequest, from, dto.T, Code: dto.C, RequestId: dto.R,
                                       Invite: FriendInvite.IsProof(dto.X) ? dto.X : null),
                 "response" when Guid.TryParseExact(dto.R, "N", out _) && dto.A.HasValue
                     => new FriendNote(FriendNoteKind.FriendResponse, from, dto.T, RequestId: dto.R, Accepted: dto.A),
-                "cancel-request" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == parts[0] && Guid.TryParseExact(dto.R, "N", out _)
+                "cancel-request" when FriendIdentity.ParseFriendCode(dto.C) is { } card && card.Key == canonicalSender && Guid.TryParseExact(dto.R, "N", out _)
                     => new FriendNote(FriendNoteKind.FriendRequestCancelled, from, dto.T, Code: dto.C, RequestId: dto.R),
                 "removed" => new FriendNote(FriendNoteKind.RemovedYou, from, dto.T),
                 "ping" => new FriendNote(FriendNoteKind.Ping, from, dto.T, Activity: FriendActivity.From(dto.Y, dto.V, dto.W, dto.Z ?? 0), Trophies: Trophies(dto.Q)),
@@ -637,7 +657,7 @@ public static class FriendNotes
             };
             if (note != null)
             {
-                senderKey = parts[0];
+                senderKey = canonicalSender;
                 note = note with
                 {
                     Device = OwnDevice.IsId(dto.D) ? dto.D : null,
@@ -648,6 +668,11 @@ public static class FriendNotes
             return note;
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or JsonException or ArgumentException) { return null; }
+        finally
+        {
+            if (shared != null) CryptographicOperations.ZeroMemory(shared);
+            if (plain != null) CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     static string? DecodeBoundedUtf8(string? base64, int maxBytes)
@@ -680,14 +705,16 @@ public static class FriendInbox
     };
 
     /// <summary>An invite poll answer and one line of our inbox stream are at most this big (HOLM-SEC-011).</summary>
-    internal const int MaxPollBytes = 256 * 1024, MaxLineChars = 64 * 1024;
+    internal const int MaxPollBytes = 256 * 1024, MaxLineChars = 64 * 1024, MaxInviteCards = 32, MaxWsFragments = 32;
 
     static string InboxUrl(string? server, string topic)
     {
+        if (!SharingGuards.IsValidTopic(topic))
+            throw new IOException("Invalid inbox topic.");
         string normalized = FriendIdentity.NormalizeServer(server);
         if (FriendIdentity.IsBlockedServer(normalized))
             throw new IOException("Refused blocked server URL.");
-        if (!SecurityGuards.IsSafePublicHttpsUri(normalized, allowLoopbackWhenTesting: true))
+        if (!SharingGuards.IsSafeInboxServerUri(normalized, allowLoopbackWhenTesting: true))
             throw new IOException("Refused unsafe inbox server URL.");
         return $"{normalized}/{Uri.EscapeDataString(topic)}";
     }
@@ -698,15 +725,15 @@ public static class FriendInbox
     static bool IsRelay(string? server) => FriendIdentity.NormalizeServer(server) == FriendIdentity.RelayServer;
 
     /// <summary>
-    /// Leaves a note in a friend's inbox. A note for the relay that it doesn't take (down, over its daily limit) goes to
-    /// ntfy instead: a Holm that follows the relay follows ntfy as well. <paramref name="keep"/> false is for presence
-    /// notes, worth nothing later: the server passes them on live and doesn't keep them ("Cache: no", as ntfy has it).
+    /// Leaves a note in a friend's inbox. Fallback from Holm's relay to unauthenticated ntfy.sh is disabled by default
+    /// (opt-in via <paramref name="allowLegacyFallback"/>) so relay security controls cannot be bypassed and metadata
+    /// is never silently leaked to a public third-party topic. <paramref name="keep"/> false is for presence notes.
     /// </summary>
     /// <exception cref="IOException">The server couldn't be reached or refused the note; the message says which.</exception>
-    public static async Task PostAsync(Friend to, string note, CancellationToken ct, bool keep = true)
+    public static async Task PostAsync(Friend to, string note, CancellationToken ct, bool keep = true, bool allowLegacyFallback = false)
     {
         try { await PostToAsync(to.Server, to.Topic, note, keep, ct).ConfigureAwait(false); }
-        catch (IOException) when (IsRelay(to.Server) && !ct.IsCancellationRequested)
+        catch (IOException) when (allowLegacyFallback && IsRelay(to.Server) && !ct.IsCancellationRequested)
         {
             await PostToAsync(FriendIdentity.DefaultServer, to.Topic, note, keep, ct).ConfigureAwait(false);
         }
@@ -783,9 +810,14 @@ public static class FriendInbox
             if (!response.IsSuccessStatusCode) throw new IOException($"{Host(server)} answered {(int)response.StatusCode}");
             string body = await BoundedIo.ReadStringAsync(response.Content, MaxPollBytes, timeout.Token).ConfigureAwait(false);
             foreach (string line in body.Split('\n'))
+            {
                 if (TryParse(line, out bool isMessage, out _, out _, out string? text) && isMessage && text != null
                     && text.StartsWith(FriendInvite.Prefix, StringComparison.Ordinal))
+                {
                     cards.Add(text);
+                    if (cards.Count >= MaxInviteCards) break;
+                }
+            }
         }
         catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException && !ct.IsCancellationRequested)
         {
@@ -875,15 +907,19 @@ public static class FriendInbox
                 connected?.Invoke();
                 var events = new InboxEvents(received, handled);
                 using var message = new MemoryStream();
+                int fragments = 0;
                 while (true)
                 {
                     var part = await ws.ReceiveAsync(buffer.AsMemory(), ct).ConfigureAwait(false);
                     if (part.MessageType == WebSocketMessageType.Close) break;
+                    if (part.MessageType != WebSocketMessageType.Text) throw new IOException("Unexpected binary WebSocket frame");
+                    if (++fragments > MaxWsFragments) throw new IOException("Too many WebSocket fragments for a note");
                     message.Write(buffer, 0, part.Count);
                     if (message.Length > 64 * 1024) throw new IOException("A message too large for a note");
                     if (!part.EndOfMessage) continue;
                     string line = Encoding.UTF8.GetString(message.GetBuffer(), 0, (int)message.Length);
                     message.SetLength(0);
+                    fragments = 0;
                     // The relay sends no keepalives: notes move the catch-up point, the open event only when there was none.
                     if (await events.LineAsync(line).ConfigureAwait(false) is > 0 and long time && (events.LastWasMessage || since == null)) since = time;
                 }
@@ -902,18 +938,20 @@ public static class FriendInbox
         long _serverNow; // a connection opens with the server's current time, before any catching up
         public bool LastWasMessage { get; private set; }
 
-        /// <summary>Handles one line; its time, or null for a line that isn't an event.</summary>
+        /// <summary>Handles one line; its clamped time, or null for a line that isn't an event.</summary>
         public async Task<long?> LineAsync(string line)
         {
             LastWasMessage = false;
             if (line.Length == 0 || !TryParse(line, out bool isMessage, out long time, out string? id, out string? text)) return null;
-            _serverNow = Math.Max(_serverNow, time);
-            if (!isMessage || id == null) return time;
+            long maxAllowedTime = DateTimeOffset.UtcNow.ToUnixTimeSeconds() + FriendNotes.MaxClockSkewSeconds;
+            long clampedTime = time <= 0 ? 0 : Math.Min(time, maxAllowedTime);
+            _serverNow = Math.Max(_serverNow, clampedTime);
+            if (!isMessage || id == null) return clampedTime;
             LastWasMessage = true;
             if (text != null && text.StartsWith(FriendNotes.Prefix, StringComparison.Ordinal))
-                await received(id, Math.Max(0, _serverNow - time), text).ConfigureAwait(false);
-            handled(time);
-            return time;
+                await received(id, Math.Max(0, _serverNow - clampedTime), text).ConfigureAwait(false);
+            handled(clampedTime);
+            return clampedTime;
         }
     }
 

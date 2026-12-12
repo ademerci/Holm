@@ -44,7 +44,11 @@ public sealed class RelayInboxTests : IDisposable
     {
         using var lena = FriendIdentity.Create("Lena", null);
         _relay.Status = 503;
-        await FriendInbox.PostAsync(OnRelay(lena), "wnf1 x", Net.Timeout());
+        // Default: never silently fall back from authenticated relay to unauthenticated ntfy.
+        await Assert.ThrowsAsync<IOException>(() => FriendInbox.PostAsync(OnRelay(lena), "wnf1 x", Net.Timeout()));
+        Assert.Empty(_ntfy.Posts);
+        // Legacy opt-in fallback still reaches ntfy when explicitly requested.
+        await FriendInbox.PostAsync(OnRelay(lena), "wnf1 x", Net.Timeout(), allowLegacyFallback: true);
         Assert.Equal(lena.Topic, Assert.Single(_ntfy.Posts).Topic);
         Assert.Empty(_relay.Posts);
     }
@@ -122,8 +126,9 @@ public sealed class RelayInboxTests : IDisposable
     public async Task An_inbox_moves_to_the_relay_and_friends_on_older_Holm_keep_reaching_it()
     {
         // Noah is a friend on Holm 1.17: he only knows ntfy, and Lena's old card says ntfy.
+        // Opting in to AllowLegacyNtfy keeps the legacy ntfy channel open alongside the relay.
         using var noah = FriendIdentity.Create("Noah", null);
-        var settings = new AppSettings { Beam = true, ProfileName = "Lena" };
+        var settings = new AppSettings { Beam = true, ProfileName = "Lena", AllowLegacyNtfy = true };
         settings.Friends.Add(noah.AsFriend());
         var lena = new FriendsService(settings, Ui);
         var chats = new ConcurrentQueue<string>();
@@ -394,7 +399,8 @@ public sealed class RelayInboxTests : IDisposable
         lena.Handle("offer-skewed", 0, skewedOffer);
         Assert.Equal(1, offers);
 
-        // Offer arriving 40s old is still accepted under 45s Patience.
+        // Offer arriving 40s old is still accepted under 45s Patience (clear 15s per-friend offer cooldown between independent cases).
+        lena.Guard.ClearPeer(noah.PublicKey);
         string patientOffer = FriendNotes.Seal(noah, target, new FriendNote(FriendNoteKind.Files, noah.Name, now - 40, Secret: ShareCode.NewSecret()));
         lena.Handle("offer-40s", 40, patientOffer);
         Assert.Equal(2, offers);

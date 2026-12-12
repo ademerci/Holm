@@ -40,13 +40,16 @@ internal static partial class SpeedTest
     public const long MaxBytesPerPhase = 300_000_000;
     const int Streams = 4, Pings = 8, DownChunk = 25_000_000, UpChunk = 8_000_000;
 
-    static readonly HttpClient Http = new(new SocketsHttpHandler
+    static readonly HttpClient Http = CreateHttpClient();
+
+    static HttpClient CreateHttpClient()
     {
-        ConnectTimeout = TimeSpan.FromSeconds(10),
-        MaxConnectionsPerServer = Streams,
-        AutomaticDecompression = DecompressionMethods.None,
-    })
-    { Timeout = Timeout.InfiniteTimeSpan };
+        var handler = SecurityGuards.CreateSafeHttpHandler(allowRedirects: false);
+        handler.ConnectTimeout = TimeSpan.FromSeconds(10);
+        handler.MaxConnectionsPerServer = Streams;
+        handler.AutomaticDecompression = DecompressionMethods.None;
+        return new HttpClient(handler) { Timeout = Timeout.InfiniteTimeSpan };
+    }
 
     static SpeedTest() => Http.DefaultRequestHeaders.UserAgent.ParseAdd("Holm (+https://github.com/ademerci/Holm)");
 
@@ -107,14 +110,21 @@ internal static partial class SpeedTest
         response.EnsureSuccessStatusCode();
         await using var stream = await response.Content.ReadAsStreamAsync(cancel);
         var buffer = new byte[64 * 1024];
+        long chunkTotal = 0;
+        const long maxChunkBytes = DownChunk + 1024 * 1024;
         int read;
-        while ((read = await stream.ReadAsync(buffer, cancel)) > 0) counter.Add(read);
+        while ((read = await stream.ReadAsync(buffer, cancel)) > 0)
+        {
+            chunkTotal += read;
+            if (chunkTotal > maxChunkBytes) throw new IOException("Speed test download exceeded chunk limit.");
+            counter.Add(read);
+        }
     }
 
     static async Task UploadOnceAsync(Counter counter, CancellationToken cancel)
     {
-        using var content = new ZeroContent(UpChunk, counter);
-        using var response = await Http.PostAsync(Server + "__up", content, cancel);
+        using var request = new HttpRequestMessage(HttpMethod.Post, Server + "__up") { Content = new ZeroContent(UpChunk, counter) };
+        using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancel);
         response.EnsureSuccessStatusCode();
     }
 

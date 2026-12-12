@@ -407,7 +407,17 @@ public sealed partial class NotchWindow
         string appId = _chat.AppIdOf(app) ?? app;
         if (_logoCache.TryGetValue(appId, out var cached) && cached != null) return cached;
         if (_notifications.LogoOf(appId) is not { Length: > 0 } bytes) return null;
-        try { return _logoCache[appId] = Bitmap.DecodeToWidth(new MemoryStream(bytes), 64); }
+        try
+        {
+            using var decoded = ImageSecurity.DecodeScaled(bytes, 512, 512 * 512, 64);
+            var bitmap = decoded == null ? null : ImageSecurity.ToWriteable(decoded);
+            if (_logoCache.Count >= 128 && _logoCache.Keys.FirstOrDefault() is { } oldest)
+            {
+                _logoCache[oldest]?.Dispose();
+                _logoCache.Remove(oldest);
+            }
+            return _logoCache[appId] = bitmap;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { _logoCache[appId] = null; return null; }
     }
 

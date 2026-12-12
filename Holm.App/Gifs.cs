@@ -48,78 +48,14 @@ internal sealed class GifAnimation
 /// </summary>
 internal static class GifInspector
 {
-    public const int MaxSide = 2048;
-    public const int MaxFrames = 1000;
-    public const long MaxWork = 120_000_000;
+    public const int MaxSide = SecurityGuards.GifMaxSide;
+    public const int MaxFrames = SecurityGuards.GifMaxFrames;
+    public const long MaxWork = SecurityGuards.GifMaxWork;
 
     public sealed record Result(int Width, int Height, int Frames, byte[] Data);
 
     public static Result? Check(byte[] data)
-    {
-        try { return Walk(data); }
-        catch (Exception ex) when (ex is IndexOutOfRangeException or ArgumentException or OverflowException) { return null; }
-    }
-
-    static Result? Walk(byte[] data)
-    {
-        if (!GifDecoder.IsGif(data) || data.Length < 13) return null;
-        int width = U16(data, 6), height = U16(data, 8);
-        int at = 13;
-        byte packed = data[10];
-        if ((packed & 0x80) != 0) at += 3 << ((packed & 7) + 1);
-        if (at > data.Length) return null;
-
-        int frames = 0, goodEnd = -1, maxRight = 0, maxBottom = 0;
-        bool clean = false;
-        while (at < data.Length && frames < MaxFrames)
-        {
-            byte block = data[at];
-            if (block == 0x3B) { clean = true; break; }
-            if (block == 0x21)
-            {
-                if (at + 2 > data.Length || SkipSubBlocks(data, at + 2) is not int next) break;
-                at = next;
-                continue;
-            }
-            if (block != 0x2C || at + 10 > data.Length) break;
-            int left = U16(data, at + 1), top = U16(data, at + 3), w = U16(data, at + 5), h = U16(data, at + 7);
-            byte local = data[at + 9];
-            if (w == 0 || h == 0 || w > MaxSide || h > MaxSide) break;
-            at += 10;
-            if ((local & 0x80) != 0) at += 3 << ((local & 7) + 1);
-            if (at >= data.Length) break;
-            int codeSize = data[at];
-            if (codeSize is < 1 or > 11) break;
-            if (SkipSubBlocks(data, at + 1) is not int end) break;
-            at = end;
-            frames++;
-            goodEnd = at;
-            maxRight = Math.Max(maxRight, Math.Min(MaxSide, left + w));
-            maxBottom = Math.Max(maxBottom, Math.Min(MaxSide, top + h));
-            if (width == 0 || height == 0) { width = maxRight; height = maxBottom; }
-            if ((long)frames * Math.Max(1, width) * Math.Max(1, height) >= MaxWork) break;
-        }
-        if (frames == 0) return null;
-        if (width <= 0 || height <= 0 || width > MaxSide || height > MaxSide) return null;
-        if (clean && at == goodEnd && frames < MaxFrames) return new Result(width, height, frames, data);
-        var trimmed = new byte[goodEnd + 1];
-        Buffer.BlockCopy(data, 0, trimmed, 0, goodEnd);
-        trimmed[goodEnd] = 0x3B;
-        return new Result(width, height, frames, trimmed);
-    }
-
-    static int? SkipSubBlocks(byte[] data, int at)
-    {
-        while (true)
-        {
-            if (at >= data.Length) return null;
-            int size = data[at];
-            at += 1 + size;
-            if (size == 0) return at;
-        }
-    }
-
-    static int U16(byte[] data, int at) => data[at] | data[at + 1] << 8;
+        => SecurityGuards.InspectGif(data) is { } ok ? new Result(ok.Width, ok.Height, ok.Frames, ok.Data) : null;
 }
 
 /// <summary>
@@ -170,11 +106,13 @@ internal static class GifDecoder
             var imgInfo = new SKImageInfo(width, height, SKColorType.Bgra8888, SKAlphaType.Premul);
             // Skia puts each frame together over the one it says it builds on (its RequiredFrame), and does what the
             // frame before asked for once it was shown. That is usually the frame just before; after a "restore previous"
-            // frame it is an earlier one, which is kept here until then.
-            var needed = new HashSet<int>();
-            for (int i = 1; i < count && i < frameInfos.Length; i++)
-                if (frameInfos[i].RequiredFrame >= 0 && frameInfos[i].RequiredFrame != i - 1) needed.Add(frameInfos[i].RequiredFrame);
+            // frame it is an earlier one, which is kept here only until its last consumer frame and under a strict cap.
+            var requiredRefs = new int[count];
+            for (int i = 0; i < count; i++)
+                requiredRefs[i] = i < frameInfos.Length ? frameInfos[i].RequiredFrame : -1;
+            var lastRequiredBy = SecurityGuards.ComputeLastRequiredFrames(requiredRefs);
             var kept = new Dictionary<int, byte[]>();
+            long keptBytes = 0;
 
             var handle = GCHandle.Alloc(canvas, GCHandleType.Pinned);
             try
@@ -183,7 +121,7 @@ internal static class GifDecoder
                 for (int i = 0; i < count; i++)
                 {
                     var fi = i < frameInfos.Length ? frameInfos[i] : default;
-                    int required = i < frameInfos.Length ? fi.RequiredFrame : -1;
+                    int required = requiredRefs[i];
                     SKCodecOptions options;
                     if (i == 0 || required < 0)
                     {
@@ -197,9 +135,32 @@ internal static class GifDecoder
                         Buffer.BlockCopy(before, 0, canvas, 0, canvas.Length);
                         options = new SKCodecOptions(i, required);
                     }
+                    // Evict any reference canvas whose last consumer is this frame (or earlier) before storing a new one.
+                    if (kept.Count > 0)
+                    {
+                        List<int>? expired = null;
+                        foreach (var r in kept.Keys)
+                            if (lastRequiredBy.TryGetValue(r, out int lastUse) && i >= lastUse)
+                                (expired ??= new List<int>()).Add(r);
+                        if (expired != null)
+                        {
+                            foreach (int r in expired)
+                            {
+                                keptBytes -= kept[r].Length;
+                                kept.Remove(r);
+                            }
+                        }
+                    }
+
                     var res = codec.GetPixels(imgInfo, canvasPtr, options);
                     if (res is not (SKCodecResult.Success or SKCodecResult.IncompleteInput)) break;
-                    if (needed.Contains(i)) kept[i] = (byte[])canvas.Clone();
+                    if (lastRequiredBy.ContainsKey(i))
+                    {
+                        if (kept.Count >= SecurityGuards.GifMaxKeptCanvases || keptBytes + canvas.Length > SecurityGuards.GifMaxKeptBytes)
+                            break;
+                        kept[i] = (byte[])canvas.Clone();
+                        keptBytes += canvas.Length;
+                    }
 
                     pending += DelayMs(fi.Duration);
                     if (i % step != 0 && i != count - 1) continue;
@@ -362,7 +323,7 @@ internal static class GifCache
         string file = FileFor(clean);
         try
         {
-            if (File.Exists(file))
+            if (File.Exists(file) && !SecurityGuards.IsLink(file))
             {
                 if (new FileInfo(file).Length <= MaxDownload)
                 {

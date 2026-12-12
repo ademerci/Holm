@@ -85,10 +85,19 @@ public static class Messengers
     public static Messenger? ForApp(string? appId, string? displayName = null)
     {
         if (!string.IsNullOrEmpty(appId))
+        {
+            if (!IsSafeMatchAppId(appId)) return null;
             return All.FirstOrDefault(m => m.AppIds.Any(part => appId.Contains(part, StringComparison.OrdinalIgnoreCase)));
+        }
         if (string.IsNullOrEmpty(displayName)) return null;
         return All.FirstOrDefault(m => displayName.Contains(m.Name, StringComparison.OrdinalIgnoreCase));
     }
+
+    static bool IsSafeMatchAppId(string appId)
+        => appId.Length <= 256
+           && appId[0] != '-'
+           && !appId.Contains("..", StringComparison.Ordinal)
+           && !appId.Any(c => char.IsControl(c) || c is '/' or '\\' or '=' or '"' or '\'' or ';' or '|' or '&' or '$' or '`');
 
     /// <summary>The messenger a process belongs to (name without ".exe").</summary>
     public static Messenger? ForProcess(string? process)

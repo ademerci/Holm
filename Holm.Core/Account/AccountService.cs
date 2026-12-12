@@ -127,12 +127,20 @@ internal sealed class AccountService : IDisposable
     public async Task SignUpAsync(string email, string password, CancellationToken ct)
     {
         email = AccountKeys.NormalizeEmail(email);
-        var keys = await Task.Run(() => AccountKeys.Derive(email, password), ct).ConfigureAwait(false);
+        using var keys = await Task.Run(() => AccountKeys.Derive(email, password), ct).ConfigureAwait(false);
         var session = await _firebase.SignUpAsync(email, keys.SignInSecret, ct).ConfigureAwait(false);
         byte[] dataKey = AccountVault.NewDataKey();
-        await _firebase.PutAsync(UserPath(session.Uid), new Dictionary<string, string> { ["vault"] = AccountVault.WrapDataKey(keys, session.Uid, dataKey) },
-                                 null, session.IdToken, ct).ConfigureAwait(false);
-        await BeginAsync(session, dataKey).ConfigureAwait(false);
+        try
+        {
+            await _firebase.PutAsync(UserPath(session.Uid), new Dictionary<string, string> { ["vault"] = AccountVault.WrapDataKey(keys, session.Uid, dataKey) },
+                                     null, session.IdToken, ct).ConfigureAwait(false);
+            await BeginAsync(session, dataKey).ConfigureAwait(false);
+        }
+        catch
+        {
+            CryptographicOperations.ZeroMemory(dataKey);
+            throw;
+        }
     }
 
     /// <summary>Signs in to an existing account; its data and this PC's are put together.</summary>
@@ -140,7 +148,7 @@ internal sealed class AccountService : IDisposable
     public async Task SignInAsync(string email, string password, CancellationToken ct)
     {
         email = AccountKeys.NormalizeEmail(email);
-        var keys = await Task.Run(() => AccountKeys.Derive(email, password), ct).ConfigureAwait(false);
+        using var keys = await Task.Run(() => AccountKeys.Derive(email, password), ct).ConfigureAwait(false);
         var session = await _firebase.SignInAsync(email, keys.SignInSecret, ct).ConfigureAwait(false);
         var user = await _firebase.GetAsync(UserPath(session.Uid), session.IdToken, ct).ConfigureAwait(false);
         byte[] dataKey;
@@ -153,25 +161,43 @@ internal sealed class AccountService : IDisposable
         {
             // Signed up, but the key never reached the account (the connection dropped): make it now.
             dataKey = AccountVault.NewDataKey();
-            await _firebase.PutAsync(UserPath(session.Uid), new Dictionary<string, string> { ["vault"] = AccountVault.WrapDataKey(keys, session.Uid, dataKey) },
-                                     user?.UpdateTime, session.IdToken, ct).ConfigureAwait(false);
+            try
+            {
+                await _firebase.PutAsync(UserPath(session.Uid), new Dictionary<string, string> { ["vault"] = AccountVault.WrapDataKey(keys, session.Uid, dataKey) },
+                                         user?.UpdateTime, session.IdToken, ct).ConfigureAwait(false);
+            }
+            catch
+            {
+                CryptographicOperations.ZeroMemory(dataKey);
+                throw;
+            }
         }
-        await BeginAsync(session, dataKey).ConfigureAwait(false);
+        try { await BeginAsync(session, dataKey).ConfigureAwait(false); }
+        catch
+        {
+            if (!ReferenceEquals(_dataKey, dataKey)) CryptographicOperations.ZeroMemory(dataKey);
+            throw;
+        }
     }
 
     async Task BeginAsync(FirebaseSession session, byte[] dataKey)
     {
         await _ui(() =>
         {
+            if (_dataKey != null && !ReferenceEquals(_dataKey, dataKey)) CryptographicOperations.ZeroMemory(_dataKey);
             _session = session;
             _dataKey = dataKey;
             _identityChoice = null;
             _identityAsked = false;
             _synced = null;
+            byte[] refreshBytes = System.Text.Encoding.UTF8.GetBytes(session.RefreshToken);
+            string protectedRefresh;
+            try { protectedRefresh = Protect(refreshBytes); }
+            finally { CryptographicOperations.ZeroMemory(refreshBytes); }
             _file = new AccountFile
             {
                 Email = session.Email, Uid = session.Uid,
-                RefreshToken = Protect(System.Text.Encoding.UTF8.GetBytes(session.RefreshToken)),
+                RefreshToken = protectedRefresh,
                 DataKey = Protect(dataKey),
             };
             Save();
@@ -274,39 +300,46 @@ internal sealed class AccountService : IDisposable
     {
         var session = await SessionAsync(ct).ConfigureAwait(false);
         byte[] dataKey = (byte[])DataKey().Clone(); // SignOut zeroes the original, also in the middle of a sync
-        string uid = session.Uid;
-
-        var reads = SyncSections.All.ToDictionary(s => s, s => _firebase.GetAsync(SectionPath(uid, s), session.IdToken, ct));
-        await Task.WhenAll(reads.Values).ConfigureAwait(false);
-        var docs = reads.ToDictionary(r => r.Key, r => r.Value.Result);
-        T? Open<T>(string section) where T : class
-            => docs[section]?.Fields.GetValueOrDefault("data") is { } sealedText
-                ? AccountJson.FromBytes<T>(AccountVault.OpenSection(dataKey, uid, section, sealedText))
-                : null;
-
-        var remote = new Remote(Open<IdentityPayload>(SyncSections.Identity), Open<FriendsPayload>(SyncSections.Friends),
-                                Open<ProfilePayload>(SyncSections.Profile), Open<SettingsPayload>(SyncSections.Settings),
-                                Open<AchievementsPayload>(SyncSections.Achievements));
-        Dictionary<string, byte[]> writes = new();
-        bool ask = false;
-        // Milliseconds: two changes in one second must still tell which came last.
-        await _ui(() => writes = Merge(remote, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out ask)).ConfigureAwait(false);
-        if (ask && !_identityAsked)
+        try
         {
-            _identityAsked = true;
-            await _ui(() => IdentityQuestion?.Invoke()).ConfigureAwait(false);
-        }
+            string uid = session.Uid;
 
-        foreach (var (section, plain) in writes)
-        {
-            if (_session?.Uid != uid) return true; // signed out meanwhile: write nothing more
-            var fields = new Dictionary<string, string> { ["data"] = AccountVault.SealSection(dataKey, uid, section, plain) };
-            if (!await _firebase.PutAsync(SectionPath(uid, section), fields, docs[section]?.UpdateTime, session.IdToken, ct).ConfigureAwait(false))
-                return false;
+            var reads = SyncSections.All.ToDictionary(s => s, s => _firebase.GetAsync(SectionPath(uid, s), session.IdToken, ct));
+            await Task.WhenAll(reads.Values).ConfigureAwait(false);
+            var docs = reads.ToDictionary(r => r.Key, r => r.Value.Result);
+            T? Open<T>(string section) where T : class
+                => docs[section]?.Fields.GetValueOrDefault("data") is { } sealedText
+                    ? AccountJson.FromBytes<T>(AccountVault.OpenSection(dataKey, uid, section, sealedText))
+                    : null;
+
+            var remote = new Remote(Open<IdentityPayload>(SyncSections.Identity), Open<FriendsPayload>(SyncSections.Friends),
+                                    Open<ProfilePayload>(SyncSections.Profile), Open<SettingsPayload>(SyncSections.Settings),
+                                    Open<AchievementsPayload>(SyncSections.Achievements));
+            Dictionary<string, byte[]> writes = new();
+            bool ask = false;
+            // Milliseconds: two changes in one second must still tell which came last.
+            await _ui(() => writes = Merge(remote, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out ask)).ConfigureAwait(false);
+            if (ask && !_identityAsked)
+            {
+                _identityAsked = true;
+                await _ui(() => IdentityQuestion?.Invoke()).ConfigureAwait(false);
+            }
+
+            foreach (var (section, plain) in writes)
+            {
+                if (_session?.Uid != uid) return true; // signed out meanwhile: write nothing more
+                var fields = new Dictionary<string, string> { ["data"] = AccountVault.SealSection(dataKey, uid, section, plain) };
+                if (!await _firebase.PutAsync(SectionPath(uid, section), fields, docs[section]?.UpdateTime, session.IdToken, ct).ConfigureAwait(false))
+                    return false;
+            }
+            await _ui(() => { Save(); _synced = LocalFingerprint(); Rounds++; }).ConfigureAwait(false);
+            Diag.Log($"Account: synced ({writes.Count} sections sent)");
+            return true;
         }
-        await _ui(() => { Save(); _synced = LocalFingerprint(); Rounds++; }).ConfigureAwait(false);
-        Diag.Log($"Account: synced ({writes.Count} sections sent)");
-        return true;
+        finally
+        {
+            CryptographicOperations.ZeroMemory(dataKey);
+        }
     }
 
     sealed record Remote(IdentityPayload? Identity, FriendsPayload? Friends, ProfilePayload? Profile, SettingsPayload? Settings, AchievementsPayload? Achievements);
@@ -393,22 +426,35 @@ internal sealed class AccountService : IDisposable
     async Task<FirebaseSession> SessionAsync(CancellationToken ct)
     {
         if (_session is { } s && s.Expires > DateTimeOffset.UtcNow.AddMinutes(2)) return s;
-        string refresh = _session?.RefreshToken
-                         ?? (_file.RefreshToken is { } sealedToken ? System.Text.Encoding.UTF8.GetString(Unprotect(sealedToken))
-                             : throw new AccountException("You were signed out. Sign in again.", "INVALID_REFRESH_TOKEN"));
+        string refresh;
+        if (_session?.RefreshToken is { } cachedRefresh) refresh = cachedRefresh;
+        else if (_file.RefreshToken is { } sealedToken)
+        {
+            byte[] refreshBytes = Unprotect(sealedToken);
+            try { refresh = System.Text.Encoding.UTF8.GetString(refreshBytes); }
+            finally { CryptographicOperations.ZeroMemory(refreshBytes); }
+        }
+        else throw new AccountException("You were signed out. Sign in again.", "INVALID_REFRESH_TOKEN");
         var fresh = await _firebase.RefreshAsync(_file.Email ?? "", refresh, ct).ConfigureAwait(false);
         if (fresh.Uid != _file.Uid) throw new AccountException("You were signed out. Sign in again.", "INVALID_REFRESH_TOKEN");
         _session = fresh;
         if (fresh.RefreshToken != refresh)
-            await _ui(() => { if (SignedIn) { _file.RefreshToken = Protect(System.Text.Encoding.UTF8.GetBytes(fresh.RefreshToken)); Save(); } }).ConfigureAwait(false);
+            await _ui(() =>
+            {
+                if (!SignedIn) return;
+                byte[] freshBytes = System.Text.Encoding.UTF8.GetBytes(fresh.RefreshToken);
+                try { _file.RefreshToken = Protect(freshBytes); }
+                finally { CryptographicOperations.ZeroMemory(freshBytes); }
+                Save();
+            }).ConfigureAwait(false);
         return fresh;
     }
 
     byte[] DataKey()
         => _dataKey ??= _file.DataKey is { } sealedKey ? Unprotect(sealedKey) : throw new AccountException("You were signed out. Sign in again.", "INVALID_REFRESH_TOKEN");
 
-    static string UserPath(string uid) => "users/" + uid;
-    static string SectionPath(string uid, string section) => $"users/{uid}/sync/{section}";
+    static string UserPath(string uid) => "users/" + Uri.EscapeDataString(uid);
+    static string SectionPath(string uid, string section) => $"users/{Uri.EscapeDataString(uid)}/sync/{Uri.EscapeDataString(section)}";
 
     static string Protect(byte[] data) => Convert.ToBase64String(FriendsService.ProtectKey(data, Entropy));
     static byte[] Unprotect(string data) => FriendsService.UnprotectKey(Convert.FromBase64String(data), Entropy);
@@ -456,6 +502,11 @@ internal sealed class AccountService : IDisposable
     public void Dispose()
     {
         _disposed = true;
+        if (_dataKey != null)
+        {
+            CryptographicOperations.ZeroMemory(_dataKey);
+            _dataKey = null;
+        }
         AppSettings.Saved -= OnLocalChange;
         _achievements.Changed -= OnLocalChange;
         _soon.Dispose();

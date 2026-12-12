@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Linq;
 using Holm.Platform;
+using WinNotch;
 
 namespace Holm.Platform.Linux;
 
@@ -38,9 +39,13 @@ public sealed class LinuxAutostartPlatform : IAutostartPlatform
     {
         try
         {
-            if (!enabled) { File.Delete(_file); return; }
-            Directory.CreateDirectory(Path.GetDirectoryName(_file)!);
-            File.WriteAllText(_file, Entry(AppCommand.Current()));
+            if (!enabled)
+            {
+                if (File.Exists(_file) && !SecurityGuards.IsLink(_file)) File.Delete(_file);
+                return;
+            }
+            if (SecurityGuards.IsLink(_file)) return;
+            SecurityGuards.WritePrivateFile(_file, Entry(AppCommand.Current()));
         }
         catch { }
     }
@@ -58,5 +63,18 @@ public sealed class LinuxAutostartPlatform : IAutostartPlatform
 
     /// <summary>The Exec line: each argument quoted, with what the desktop entry specification asks to escape.</summary>
     internal static string Exec(string[] command)
-        => string.Join(" ", command.Select(a => "\"" + a.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("`", "\\`").Replace("$", "\\$") + "\""));
+        => string.Join(" ", command.Select(EscapeArg));
+
+    static string EscapeArg(string arg)
+    {
+        if (arg.IndexOfAny(['\r', '\n', '\0']) >= 0)
+            throw new ArgumentException("Autostart command argument cannot contain line breaks or NUL.", nameof(arg));
+        return "\""
+            + arg.Replace("\\", "\\\\")
+                 .Replace("\"", "\\\"")
+                 .Replace("`", "\\`")
+                 .Replace("$", "\\$")
+                 .Replace("%", "%%")
+            + "\"";
+    }
 }

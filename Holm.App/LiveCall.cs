@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using Avalonia.Media;
@@ -36,6 +37,8 @@ internal sealed class LiveCall
     volatile bool _microphoneOn = true, _cameraOn = true;
     bool _cameraOpening;
     CallDeviceProblem _cameraProblem, _microphoneProblem, _speakerProblem;
+    int _pendingRemoteState = -1;
+    int _remoteStatePosted;
 
     public Friend Friend => _friend;
     public DateTime Started { get; } = DateTime.UtcNow;
@@ -84,7 +87,7 @@ internal sealed class LiveCall
                     firstReceive = null;
                     session.AudioReceived += Play;
                     session.VideoReceived += _window.ShowTheirPicture;
-                    session.StateReceived += _window.ShowTheirs;
+                    session.StateReceived += OnRemoteState;
                     session.SendState(_cameraOn && _camera != null, _microphoneOn && _microphone != null);
                     _session = session;
                     _window.Connected();
@@ -119,15 +122,30 @@ internal sealed class LiveCall
             HangUp();
             if (current != null) await current.DisposeAsync();
             CloseDevices();
+            CryptographicOperations.ZeroMemory(_secret);
         }
         _window.Ended(why);
         return why;
+    }
+
+    void OnRemoteState(bool camera, bool microphone)
+    {
+        Volatile.Write(ref _pendingRemoteState, (camera ? 1 : 0) | (microphone ? 2 : 0));
+        if (Interlocked.Exchange(ref _remoteStatePosted, 1) != 0) return;
+        Dispatcher.UIThread.Post(() =>
+        {
+            Interlocked.Exchange(ref _remoteStatePosted, 0);
+            int state = Interlocked.Exchange(ref _pendingRemoteState, -1);
+            if (state >= 0 && !_hangUp.IsCancellationRequested)
+                _window.ShowTheirs((state & 1) != 0, (state & 2) != 0);
+        });
     }
 
     /// <summary>Both sides meet on the relay again with the attempt's secret; null when the other side didn't come in time.</summary>
     async Task<SecureChannel?> ReconnectAsync(int attempt)
     {
         byte[] secret = CallProtocol.ReconnectSecret(_secret, attempt);
+        byte[]? key = null;
         var (host, port) = _relay();
         using var wait = CancellationTokenSource.CreateLinkedTokenSource(_hangUp.Token);
         wait.CancelAfter(TimeSpan.FromSeconds(20));
@@ -135,13 +153,19 @@ internal sealed class LiveCall
         {
             var link = await RelayLink.ConnectWithRetryAsync(host, port, ShareCode.RelayToken(secret), TimeSpan.FromSeconds(18), wait.Token);
             Diag.Log($"Call with {_friend.Name}: reconnected ({attempt})");
-            return new SecureChannel(link, ShareCode.Key(secret), _initiator);
+            key = ShareCode.Key(secret);
+            return new SecureChannel(link, key, _initiator);
         }
         catch (OperationCanceledException) when (_hangUp.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             Diag.Log($"Call reconnect {attempt}: {ex.Message}");
             return null;
+        }
+        finally
+        {
+            if (key != null) CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(secret);
         }
     }
 

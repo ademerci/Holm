@@ -27,6 +27,7 @@ public sealed class OwnDevices
     /// How long a device counts as there after it last spoke. A PC announces on connect, every 4 minutes, and when another device asks.
     /// </summary>
     public static readonly TimeSpan Fresh = TimeSpan.FromMinutes(30);
+    public const int MaxDevices = 32;
 
     readonly Dictionary<string, OwnDevice> _seen = new(StringComparer.Ordinal);
 
@@ -36,12 +37,21 @@ public sealed class OwnDevices
         if (!OwnDevice.IsId(id)) return false;
         string clean = FileTransfer.CleanDisplayName(name, OwnDevice.MaxName);
         if (clean.Length == 0) clean = "Holm";
+        // Prune stale devices first so the dictionary stays bounded even under spam.
+        var expired = _seen.Values.Where(d => now - d.Seen >= Fresh).Select(d => d.Id).ToList();
+        foreach (var old in expired) _seen.Remove(old);
+
         bool shown = _seen.TryGetValue(id, out var before) && before.Name == clean && now - before.Seen < Fresh;
         // The same device under a new id (for instance after a reinstall): the old one is gone, not a
         // second device that never answers.
         var stale = _seen.Values.Where(d => d.Id != id && string.Equals(d.Name, clean, StringComparison.OrdinalIgnoreCase))
                                 .Select(d => d.Id).ToList();
         foreach (var old in stale) _seen.Remove(old);
+        if (!_seen.ContainsKey(id) && _seen.Count >= MaxDevices)
+        {
+            var oldest = _seen.Values.OrderBy(d => d.Seen).First().Id;
+            _seen.Remove(oldest);
+        }
         _seen[id] = new OwnDevice(id, clean, now);
         return !shown || stale.Count > 0;
     }

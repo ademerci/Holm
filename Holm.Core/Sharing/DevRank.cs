@@ -22,5 +22,11 @@ public static class DevRanks
         ["MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5rDoWJYJgo1Y9MvJD7k3o4rpTWWf1FmcbFKIcyo8dGgEeqwNh-slWPXjoI8rJQU_jGdTHrVtbWS9KRG1bDOc1A"] = DevRank.Dev, // ALeandro08
     };
 
-    public static DevRank Of(string? publicKey) => publicKey != null && Keys.TryGetValue(publicKey, out var rank) ? rank : DevRank.None;
+    public static DevRank Of(string? publicKey)
+    {
+        if (string.IsNullOrEmpty(publicKey)) return DevRank.None;
+        if (Keys.TryGetValue(publicKey, out var rank)) return rank;
+        return SharingGuards.TryCanonicalizeP256Key(publicKey, out string canonical) && Keys.TryGetValue(canonical, out rank)
+            ? rank : DevRank.None;
+    }
 }

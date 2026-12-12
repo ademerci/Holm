@@ -69,6 +69,12 @@ public static class StreamProtocol
         return message;
     }
 
+    /// <summary>Hard per-second inbound caps protecting viewers from a flooding streamer.</summary>
+    internal const int MaxWatchFramesPerSecond = 45;
+    internal const int MaxWatchControlPerSecond = 20;
+    internal const int MaxWatchControlBytes = 16;
+    internal const long MaxWatchBytesPerSecond = 24L * 1024 * 1024;
+
     /// <summary>
     /// The viewer's side: says it watches, then hands each frame to <paramref name="frame"/> until the streamer ends,
     /// goes silent or <paramref name="ct"/> fires. True if the streamer said End.
@@ -77,6 +83,9 @@ public static class StreamProtocol
     {
         await channel.SendAsync(new[] { Watch, Receipts }, ct).ConfigureAwait(false);
         bool paced = false;
+        long windowStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        int framesInWindow = 0, controlInWindow = 0;
+        long bytesInWindow = 0;
         while (true)
         {
             using var quiet = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -89,10 +98,30 @@ public static class StreamProtocol
                 throw;
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return false; } // silence
-            if (message.Length == 0) continue;
+
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (System.Diagnostics.Stopwatch.GetElapsedTime(windowStart, now) >= TimeSpan.FromSeconds(1))
+            {
+                windowStart = now;
+                framesInWindow = 0;
+                controlInWindow = 0;
+                bytesInWindow = 0;
+            }
+            bytesInWindow += message.Length;
+            if (bytesInWindow > MaxWatchBytesPerSecond)
+                throw new InvalidDataException("Stream peer exceeded bandwidth limits.");
+
+            if (message.Length == 0)
+            {
+                if (++controlInWindow > MaxWatchControlPerSecond)
+                    throw new InvalidDataException("Stream peer exceeded control rate limits.");
+                continue;
+            }
             switch (message[0])
             {
                 case Frame when message.Length > 1:
+                    if (++framesInWindow > MaxWatchFramesPerSecond)
+                        throw new InvalidDataException("Stream peer exceeded frame rate limits.");
                     frame(message[1..]);
                     if (paced)
                     {
@@ -104,9 +133,23 @@ public static class StreamProtocol
                         }
                     }
                     break;
-                case Paced: paced = true; break;
-                case End: return true;
-                // Alive, and anything a newer Holm may send: keep watching.
+                case Paced:
+                    if (message.Length > MaxWatchControlBytes || ++controlInWindow > MaxWatchControlPerSecond)
+                        throw new InvalidDataException("Stream peer exceeded control limits.");
+                    paced = true;
+                    break;
+                case End:
+                    if (message.Length > MaxWatchControlBytes)
+                        throw new InvalidDataException("Malformed End message.");
+                    return true;
+                case Alive:
+                    if (message.Length > MaxWatchControlBytes || ++controlInWindow > MaxWatchControlPerSecond)
+                        throw new InvalidDataException("Stream peer exceeded keepalive limits.");
+                    break;
+                default:
+                    if (++controlInWindow > MaxWatchControlPerSecond)
+                        throw new InvalidDataException("Stream peer exceeded unknown control limits.");
+                    break;
             }
         }
     }
@@ -138,6 +181,11 @@ public static class StreamProtocol
 public sealed class StreamHost : IAsyncDisposable
 {
     static readonly TimeSpan SendPatience = TimeSpan.FromSeconds(15);
+    /// <summary>Hard cap on simultaneous stream viewers.</summary>
+    public const int MaxViewers = 16;
+    internal const int MaxViewerMessagesPerSecond = 45;
+    internal const int MaxUnsolicitedMessagesPerSecond = 15;
+    internal const int MaxViewerControlBytes = 16;
 
     /// <summary>How long a paced viewer may take to send a frame's receipt before it counts as gone.</summary>
     public TimeSpan ReceiptPatience { get; init; } = SendPatience;
@@ -153,14 +201,23 @@ public sealed class StreamHost : IAsyncDisposable
         public required string Name { get; init; }
         public required SecureChannel Channel { get; init; }
         public bool Paced { get; init; }
-        /// <summary>1 while a frame is on its way (until its receipt, for a paced viewer).</summary>
-        public int Busy;
+        /// <summary>1 once initial Paced handshake has been sent (or immediately for unpaced viewers).</summary>
+        public int Ready;
+        /// <summary>1 while a send task is actively writing to this viewer's channel.</summary>
+        public int Sending;
+        /// <summary>1 while awaiting an Ack for a sent paced frame; unsolicited Acks when 0 are ignored.</summary>
+        public int AwaitingReceipt;
         /// <summary>What this viewer saw last, and when: a viewer that skipped a frame still gets the next change.</summary>
         public int LastHash;
         public DateTime LastSent = DateTime.MinValue;
         public long SentAt;
         public double RoundTripMs;
     }
+
+    static bool IsBusy(Viewer viewer)
+        => Volatile.Read(ref viewer.Ready) == 0
+        || Volatile.Read(ref viewer.Sending) != 0
+        || Volatile.Read(ref viewer.AwaitingReceipt) != 0;
 
     readonly List<Viewer> _viewers = new();
     readonly HashSet<Task> _inFlight = new();
@@ -183,11 +240,15 @@ public sealed class StreamHost : IAsyncDisposable
     public void Add(string key, string name, SecureChannel channel, bool paced = false)
     {
         // Its clock starts now: DropSilent mustn't take the wait for the first receipt as 0 + forever.
-        var viewer = new Viewer { Key = key, Name = name, Channel = channel, Paced = paced, SentAt = System.Diagnostics.Stopwatch.GetTimestamp() };
+        var viewer = new Viewer
+        {
+            Key = key, Name = name, Channel = channel, Paced = paced,
+            Ready = paced ? 0 : 1,
+            SentAt = System.Diagnostics.Stopwatch.GetTimestamp(),
+        };
         lock (_lock)
         {
-            if (_ended) { channel.Dispose(); return; }
-            if (paced) viewer.Busy = 1; // until it has been asked for receipts
+            if (_ended || _viewers.Count >= MaxViewers) { channel.Dispose(); return; }
             _viewers.Add(viewer);
         }
         if (paced) _ = PaceAsync(viewer);
@@ -202,7 +263,7 @@ public sealed class StreamHost : IAsyncDisposable
     {
         get
         {
-            lock (_lock) return _viewers.Count == 0 || _viewers.Any(v => Volatile.Read(ref v.Busy) == 0);
+            lock (_lock) return _viewers.Count == 0 || _viewers.Any(v => !IsBusy(v));
         }
     }
 
@@ -220,7 +281,7 @@ public sealed class StreamHost : IAsyncDisposable
     {
         Viewer[] overdue;
         lock (_lock)
-            overdue = _viewers.Where(v => v.Paced && Volatile.Read(ref v.Busy) != 0
+            overdue = _viewers.Where(v => v.Paced && (Volatile.Read(ref v.Ready) == 0 || Volatile.Read(ref v.AwaitingReceipt) != 0)
                                           && System.Diagnostics.Stopwatch.GetElapsedTime(Interlocked.Read(ref v.SentAt)) > ReceiptPatience).ToArray();
         foreach (var viewer in overdue) Remove(viewer);
     }
@@ -242,17 +303,29 @@ public sealed class StreamHost : IAsyncDisposable
         var now = DateTime.UtcNow;
         foreach (var viewer in viewers)
         {
-            if (Volatile.Read(ref viewer.Busy) != 0)
+            if (IsBusy(viewer))
             {
-                continue; // still on the last one
+                continue; // still sending or awaiting receipt
             }
             bool same = hash == viewer.LastHash;
             if (same && now - viewer.LastSent < StreamProtocol.AliveEvery) continue;
-            if (Interlocked.CompareExchange(ref viewer.Busy, 1, 0) != 0) continue;
+            if (Interlocked.CompareExchange(ref viewer.Sending, 1, 0) != 0) continue;
+            if (Volatile.Read(ref viewer.Ready) == 0 || Volatile.Read(ref viewer.AwaitingReceipt) != 0)
+            {
+                Interlocked.Exchange(ref viewer.Sending, 0);
+                continue;
+            }
+            bool waitForReceipt = !same && viewer.Paced;
+            if (waitForReceipt)
+            {
+                // Refresh SentAt before setting AwaitingReceipt so a concurrent DropSilent() after a static screen never drops a healthy viewer.
+                Interlocked.Exchange(ref viewer.SentAt, System.Diagnostics.Stopwatch.GetTimestamp());
+                Interlocked.Exchange(ref viewer.AwaitingReceipt, 1);
+            }
             viewer.LastHash = hash;
             viewer.LastSent = now;
             var msg = same ? new[] { StreamProtocol.Alive } : frame ??= StreamProtocol.FrameMessage(jpeg);
-            StartTrackedSend(viewer, msg, waitForReceipt: !same && viewer.Paced);
+            StartTrackedSend(viewer, msg, waitForReceipt);
         }
     }
 
@@ -261,7 +334,12 @@ public sealed class StreamHost : IAsyncDisposable
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_lock)
         {
-            if (_ended) { Interlocked.Exchange(ref viewer.Busy, 0); return; }
+            if (_ended)
+            {
+                if (waitForReceipt) Interlocked.Exchange(ref viewer.AwaitingReceipt, 0);
+                Interlocked.Exchange(ref viewer.Sending, 0);
+                return;
+            }
             _inFlight.Add(done.Task);
         }
         _ = SendAsync(viewer, message, waitForReceipt, done);
@@ -275,14 +353,15 @@ public sealed class StreamHost : IAsyncDisposable
             patience.CancelAfter(SendPatience);
             Interlocked.Exchange(ref viewer.SentAt, System.Diagnostics.Stopwatch.GetTimestamp());
             await viewer.Channel.SendAsync(message, patience.Token).ConfigureAwait(false);
-            if (!waitForReceipt) Interlocked.Exchange(ref viewer.Busy, 0); // a paced viewer's receipt frees it
         }
-        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or System.Net.Sockets.SocketException)
+        catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or InvalidOperationException or System.Net.Sockets.SocketException)
         {
+            if (waitForReceipt) Interlocked.Exchange(ref viewer.AwaitingReceipt, 0);
             Remove(viewer); // they closed the window or the connection died
         }
         finally
         {
+            Interlocked.Exchange(ref viewer.Sending, 0);
             lock (_lock) _inFlight.Remove(done.Task);
             done.TrySetResult();
         }
@@ -311,17 +390,44 @@ public sealed class StreamHost : IAsyncDisposable
                 pacedDone.TrySetResult();
                 tracked = false;
             }
-            Interlocked.Exchange(ref viewer.Busy, 0);
+            Interlocked.Exchange(ref viewer.Ready, 1);
+            long windowStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            int inboundCount = 0, unsolicitedCount = 0;
             while (true)
             {
                 byte[] message = await viewer.Channel.ReceiveAsync(_stop.Token).ConfigureAwait(false);
-                if (message.Length == 0) continue;
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(windowStart, now) >= TimeSpan.FromSeconds(1))
+                {
+                    windowStart = now;
+                    inboundCount = 0;
+                    unsolicitedCount = 0;
+                }
+                if (message.Length > MaxViewerControlBytes || ++inboundCount > MaxViewerMessagesPerSecond)
+                {
+                    Remove(viewer, cleanEnd: false);
+                    return;
+                }
+                if (message.Length == 0)
+                {
+                    if (++unsolicitedCount > MaxUnsolicitedMessagesPerSecond) { Remove(viewer, cleanEnd: false); return; }
+                    continue;
+                }
                 if (message[0] == StreamProtocol.End) { Remove(viewer, cleanEnd: true); return; }
-                if (message[0] != StreamProtocol.Ack) continue;
+                if (message[0] != StreamProtocol.Ack)
+                {
+                    if (++unsolicitedCount > MaxUnsolicitedMessagesPerSecond) { Remove(viewer, cleanEnd: false); return; }
+                    continue;
+                }
+                // Only accept an Ack when we actually sent a paced frame awaiting one; ignore and throttle unsolicited Acks.
+                if (Interlocked.CompareExchange(ref viewer.AwaitingReceipt, 0, 1) != 1)
+                {
+                    if (++unsolicitedCount > MaxUnsolicitedMessagesPerSecond) { Remove(viewer, cleanEnd: false); return; }
+                    continue;
+                }
                 double took = System.Diagnostics.Stopwatch.GetElapsedTime(Interlocked.Read(ref viewer.SentAt)).TotalMilliseconds;
                 lock (_lock) viewer.RoundTripMs = viewer.RoundTripMs == 0 ? took : viewer.RoundTripMs * 0.6 + took * 0.4;
                 Interlocked.Increment(ref _receipts);
-                Interlocked.Exchange(ref viewer.Busy, 0);
             }
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException or ObjectDisposedException or System.Net.Sockets.SocketException

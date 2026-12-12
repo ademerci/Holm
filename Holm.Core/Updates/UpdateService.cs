@@ -32,15 +32,17 @@ internal sealed class UpdateService : IDisposable
     public UpdateService(HttpClient? client = null)
     {
         _ownsClient = client == null;
-        _http = client ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+        _http = client ?? new HttpClient(SecurityGuards.CreateSafeHttpHandler(allowRedirects: false))
+        {
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
     }
 
     public async Task<UpdateRelease?> CheckAsync(Version currentVersion, CancellationToken ct = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(30));
-        using var request = Request(new Uri(LatestReleaseUrl));
-        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeout.Token).ConfigureAwait(false);
+        using var response = await SecurityGuards.SendWithGitHubRedirectsAsync(_http, Request, new Uri(LatestReleaseUrl), timeout.Token).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.NotFound) return null;
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
             throw new HttpRequestException("GitHub is limiting update checks. Try again later.");
@@ -78,8 +80,10 @@ internal sealed class UpdateService : IDisposable
     {
         ValidateRelease(release);
         string root = Path.GetFullPath(stagingDirectory);
+        if (SecurityGuards.IsLink(root))
+            throw new IOException("Refusing to stage updates in a symlinked directory.");
         string operationDirectory = Path.Combine(root, Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(operationDirectory);
+        SecurityGuards.EnsurePrivateDirectory(operationDirectory);
         string zipPath = Path.Combine(operationDirectory, "download.zip");
         string exePath = Path.Combine(operationDirectory, "Holm.exe");
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -88,13 +92,12 @@ internal sealed class UpdateService : IDisposable
         try
         {
             progress?.Report(0);
-            using var request = Request(release.DownloadUrl);
-            using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, token).ConfigureAwait(false);
+            using var response = await SecurityGuards.SendWithGitHubRedirectsAsync(_http, DownloadRequest, release.DownloadUrl, token).ConfigureAwait(false);
             response.EnsureSuccessStatusCode();
             if (response.Content.Headers.ContentLength is { } length && length != release.Size)
                 throw new InvalidDataException("The release download size changed. Check for updates again.");
             await using (var input = await response.Content.ReadAsStreamAsync(token).ConfigureAwait(false))
-            await using (var output = new FileStream(zipPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, true))
+            await using (var output = SecurityGuards.OpenNewPrivateFile(zipPath, useAsync: true))
             using (var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256))
             {
                 var buffer = new byte[64 * 1024];
@@ -118,7 +121,7 @@ internal sealed class UpdateService : IDisposable
             {
                 var executable = FindExecutable(archive);
                 await using var input = executable.Open();
-                await using var output = new FileStream(exePath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 64 * 1024, true);
+                await using var output = SecurityGuards.OpenNewPrivateFile(exePath, useAsync: true);
                 long extracted = await CopyBoundedAsync(input, output, MaxExecutableBytes, token).ConfigureAwait(false);
                 if (extracted != executable.Length) throw new InvalidDataException("The update archive is incomplete.");
             }
@@ -143,6 +146,71 @@ internal sealed class UpdateService : IDisposable
         request.Headers.Accept.ParseAdd("application/vnd.github+json");
         request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
         return request;
+    }
+
+    static HttpRequestMessage DownloadRequest(Uri uri)
+    {
+        var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        request.Headers.UserAgent.ParseAdd("Holm-Updater/1.0");
+        if (uri.Host.Equals("api.github.com", StringComparison.OrdinalIgnoreCase))
+        {
+            request.Headers.Accept.ParseAdd("application/vnd.github+json");
+            request.Headers.Add("X-GitHub-Api-Version", "2022-11-28");
+        }
+        return request;
+    }
+
+    /// <summary>
+    /// Verifies an optional detached ECDSA P-256 (SHA-256) signature over <paramref name="payload"/> using a
+    /// strict NIST P-256 SubjectPublicKeyInfo public key (accepting 64-byte IEEE P1363 or RFC 3279 DER signatures).
+    /// </summary>
+    internal static bool VerifyDetachedSignature(ReadOnlySpan<byte> payload, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> spkiPublicKey)
+    {
+        if (signature.IsEmpty || spkiPublicKey.IsEmpty) return false;
+        try
+        {
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out int read);
+            if (read != spkiPublicKey.Length || ecdsa.KeySize != 256) return false;
+            var p = ecdsa.ExportParameters(includePrivateParameters: false);
+            if (!p.Curve.IsNamed || !string.Equals(p.Curve.Oid?.Value, SecurityGuards.NistP256Oid, StringComparison.Ordinal))
+                return false;
+            var format = signature.Length == 64
+                ? DSASignatureFormat.IeeeP1363FixedFieldConcatenation
+                : DSASignatureFormat.Rfc3279DerSequence;
+            return ecdsa.VerifyData(payload, signature, HashAlgorithmName.SHA256, format);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException or PlatformNotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Verifies an optional detached ECDSA P-256 (SHA-256) signature over a local non-symlink file.</summary>
+    internal static bool VerifyDetachedFileSignature(string filePath, ReadOnlySpan<byte> signature, ReadOnlySpan<byte> spkiPublicKey)
+    {
+        if (string.IsNullOrWhiteSpace(filePath) || SecurityGuards.IsLink(filePath) || !File.Exists(filePath))
+            return false;
+        if (signature.IsEmpty || spkiPublicKey.IsEmpty) return false;
+        try
+        {
+            using var ecdsa = ECDsa.Create();
+            ecdsa.ImportSubjectPublicKeyInfo(spkiPublicKey, out int read);
+            if (read != spkiPublicKey.Length || ecdsa.KeySize != 256) return false;
+            var p = ecdsa.ExportParameters(includePrivateParameters: false);
+            if (!p.Curve.IsNamed || !string.Equals(p.Curve.Oid?.Value, SecurityGuards.NistP256Oid, StringComparison.Ordinal))
+                return false;
+            using var stream = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read);
+            byte[] digest = SHA256.HashData(stream);
+            var format = signature.Length == 64
+                ? DSASignatureFormat.IeeeP1363FixedFieldConcatenation
+                : DSASignatureFormat.Rfc3279DerSequence;
+            return ecdsa.VerifyHash(digest, signature, format);
+        }
+        catch (Exception ex) when (ex is CryptographicException or ArgumentException or IOException or UnauthorizedAccessException or PlatformNotSupportedException)
+        {
+            return false;
+        }
     }
 
     static void ValidateRelease(UpdateRelease release)

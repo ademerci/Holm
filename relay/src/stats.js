@@ -1,13 +1,19 @@
 // Anonymous usage counts for the admin page: one Analytics Engine data point per request, holding what kind of
 // request it was and a short hash of the inbox, never an address, a note or the inbox name itself. Kept 3 months.
 //
-// GET /admin        the page (admin.html: asks for the admin key, keeps it in the browser; ?demo shows made-up numbers)
-// GET /admin/stats  the numbers as JSON; needs "Authorization: Bearer <ADMIN_KEY>"
+// GET  /admin           the page (admin.html: exchanges key via POST /admin/auth for a short-lived session token)
+// POST /admin/auth      exchanges ADMIN_KEY for an HMAC-signed short-lived session token
+// POST /admin/ws-ticket issues a single-use 30s ticket for GET /admin/ttc/live
+// GET  /admin/stats     the numbers as JSON; accepts "Authorization: Bearer <session|ADMIN_KEY>"
 // Secrets: ADMIN_KEY (the page's key) and CF_API_TOKEN (Account Analytics: Read, to query the counts).
 
 import PAGE from "./admin.html"; // wrangler bundles .html as text
 import ALLO from "./allo.woff2"; // the console's typeface, bundled as bytes (wrangler.toml rules); licence in allo-OFL.txt
-import { ADMIN_HEADERS, createLimiter, requestIp, sameAdminKey } from "./security.js";
+import {
+  ADMIN_HEADERS, checkAdminOrigin, createLimiter, issueAdminSession, requestIp, sameAdminKey, verifyAdminSession,
+} from "./security.js";
+import { readTextCapped } from "./notes.js";
+import { ask } from "./sentinel.js";
 import { countriesAboveFloor, findSpikes, flowsAboveFloor, historyBuckets } from "./insights.js";
 import { GEO } from "./geo.js";
 
@@ -66,16 +72,18 @@ const REASONS = {
 /** Today's exact Free plan usage from Cloudflare's GraphQL Analytics API; null when it can't be read. */
 async function exactUsage(env) {
   const day = new Date().toISOString().slice(0, 10);
-  const query = `{ viewer { accounts(filter: { accountTag: "${env.ACCOUNT_ID}" }) {
-    w: workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: "${day}T00:00:00Z" }) { sum { requests errors } }
-    o: durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: { date_geq: "${day}" }) { sum { requests } }
-    s: durableObjectsStorageGroups(limit: 10000, filter: { date_geq: "${day}" }) { max { storedBytes } }
-  } } }`;
+  const queryText = `query ($accountTag: String!, $dayStart: Time!, $day: Date!) {
+    viewer { accounts(filter: { accountTag: $accountTag }) {
+      w: workersInvocationsAdaptive(limit: 10000, filter: { datetime_geq: $dayStart }) { sum { requests errors } }
+      o: durableObjectsInvocationsAdaptiveGroups(limit: 10000, filter: { date_geq: $day }) { sum { requests } }
+      s: durableObjectsStorageGroups(limit: 10000, filter: { date_geq: $day }) { max { storedBytes } }
+    } }
+  }`;
   try {
     const response = await fetch("https://api.cloudflare.com/client/v4/graphql", {
       method: "POST",
       headers: { authorization: `Bearer ${env.CF_API_TOKEN}`, "content-type": "application/json" },
-      body: JSON.stringify({ query }),
+      body: JSON.stringify({ query: queryText, variables: { accountTag: env.ACCOUNT_ID, dayStart: `${day}T00:00:00Z`, day } }),
     });
     if (!response.ok) { try { await response.body?.cancel(); } catch { /* closed */ } return null; }
     const body = await response.json();
@@ -95,7 +103,6 @@ async function exactUsage(env) {
 export async function stats(env) {
   const t = `FROM ${DATASET} WHERE timestamp > NOW() - INTERVAL`;
   const [connections, active1, active7, active30, today, days, hours, firsts, reasonRows, countryRows, versionRows, flowRows, top, exact] = await Promise.all([
-    // Online now: inboxes with more opened than closed WebSockets this week (a lost close makes it a little high).
     query(env, `SELECT blob2 AS inbox, sumIf(_sample_interval, blob1 = 'open') - sumIf(_sample_interval, blob1 = 'close') AS open ${t} '7' DAY AND blob1 IN ('open', 'close') GROUP BY inbox`),
     query(env, `SELECT count(DISTINCT blob2) AS n ${t} '1' DAY AND blob1 = 'open'`),
     query(env, `SELECT count(DISTINCT blob2) AS n ${t} '7' DAY AND blob1 = 'open'`),
@@ -103,13 +110,11 @@ export async function stats(env) {
     query(env, `SELECT blob1 AS kind, SUM(_sample_interval) AS n ${t} '1' DAY GROUP BY kind`),
     query(env, `SELECT intDiv(toUInt32(timestamp), 86400) * 86400 AS day, blob1 AS kind, SUM(_sample_interval) AS n ${t} '14' DAY GROUP BY day, kind ORDER BY day`),
     query(env, `SELECT intDiv(toUInt32(timestamp), 3600) * 3600 AS hour, blob1 AS kind, SUM(_sample_interval) AS n ${t} '7' DAY AND blob1 IN ('note', 'live', 'open', 'refused', 'invite', 'poll') GROUP BY hour, kind ORDER BY hour`),
-    // The first connection of each inbox in the data kept (3 months): only its day leaves this function.
     query(env, `SELECT min(toUInt32(timestamp)) AS first ${t} '90' DAY AND blob1 = 'open' AND blob2 != '' GROUP BY blob2`),
     query(env, `SELECT blob3 AS status, SUM(_sample_interval) AS n ${t} '1' DAY AND blob1 = 'refused' GROUP BY status`),
     query(env, `SELECT blob3 AS country, SUM(_sample_interval) AS n ${t} '7' DAY AND blob1 = 'client' GROUP BY country`),
     query(env, `SELECT blob4 AS version, SUM(_sample_interval) AS n ${t} '7' DAY AND blob1 = 'client' GROUP BY version`),
     query(env, `SELECT blob3 AS src, blob4 AS dst, SUM(_sample_interval) AS n ${t} '7' DAY AND blob1 = 'flow' GROUP BY src, dst`),
-    // The busiest inbox's count and how many inboxes got notes: only the two numbers leave, never the hash.
     query(env, `SELECT blob2 AS inbox, SUM(_sample_interval) AS n ${t} '1' DAY AND blob1 IN ('note', 'live') AND blob2 != '' GROUP BY inbox ORDER BY n DESC LIMIT 1`),
     exactUsage(env),
   ]);
@@ -121,7 +126,6 @@ export async function stats(env) {
   const perDay = {};
   for (const r of days) (perDay[n(r.day)] ??= {})[r.kind] = n(r.n);
 
-  // Hourly series over 7 days, zero-filled, the last entry being the hour now running.
   const hourNow = Math.floor(Date.now() / 3_600_000) * 3600;
   const hourly = {};
   for (const kind of ["note", "live", "open", "refused", "invite", "poll"]) hourly[kind] = new Array(168).fill(0);
@@ -147,7 +151,7 @@ export async function stats(env) {
   const versions = versionRows.map((r) => ({ version: String(r.version).slice(0, 12), n: n(r.n) })).sort((a, b) => b.n - a.n);
   const active = { day: n(active1[0]?.n), week: n(active7[0]?.n), month: n(active30[0]?.n) };
   const notes = count("note", "live");
-  const inboxesWithNotes = connections.length; // inboxes seen this week: a fair base for the average
+  const inboxesWithNotes = connections.length;
   const spikes = findSpikes({
     hourly: Object.fromEntries(Object.entries(hourly).map(([k, v]) => [k, v.slice(-48)])),
     refused: count("refused"), requests: workerRequests, reasons,
@@ -180,8 +184,7 @@ const SPANS = { 3600: "'1' HOUR", 86400: "'1' DAY", 604800: "'7' DAY", 2592000: 
 export const isSpan = (span) => Object.hasOwn(SPANS, span);
 
 /**
- * Watch's past: requests by country and verdict (the geo points) over one of the ranges, in 360 steps. From before
- * geo points were written only connections (client points) have a country (insights.js historyBuckets).
+ * Watch's past: requests by country and verdict (the geo points) over one of the ranges, in 360 steps.
  */
 export async function history(env, span) {
   const step = span / 360;
@@ -211,24 +214,19 @@ export const adminJson = (status, body, extra = {}) => new Response(JSON.stringi
 });
 
 /**
- * The door to every admin route: rate limits, then the admin key. Null when the key is right, else the answer to
- * give. probe.adminTried and probe.adminOk tell TTC what happened (a wrong key is a signal, the right one trusts).
+ * Extract a single-use WebSocket ticket ("holm-admin, t.<ticket>") from Sec-WebSocket-Protocol.
+ * Raw admin keys ("k.<key>") are never accepted in Sec-WebSocket-Protocol.
  */
-/**
- * A browser can't set headers on a WebSocket, so the live admin page sends its key as a second subprotocol:
- * "holm-admin, k.<key as base64url>". The relay answers with "holm-admin" only, so the key never comes back.
- */
-function socketKey(request) {
+function socketTicket(request) {
   const offered = (request.headers.get("sec-websocket-protocol") ?? "").split(",").map((p) => p.trim());
-  const coded = offered.find((p) => p.startsWith("k."))?.slice(2) ?? "";
-  if (!offered.includes("holm-admin") || !/^[A-Za-z0-9_-]{1,512}$/.test(coded)) return "";
-  try {
-    const bytes = Uint8Array.from(atob(coded.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
-    return new TextDecoder().decode(bytes);
-  } catch { return ""; }
+  if (!offered.includes("holm-admin")) return "";
+  const ticket = offered.find((p) => p.startsWith("t."))?.slice(2) ?? "";
+  return /^[A-Za-z0-9_-]{24,64}$/.test(ticket) ? ticket : "";
 }
 
-export async function authorize(request, env, probe = {}) {
+async function checkAdminRateAndOrigin(request, env) {
+  const url = new URL(request.url);
+  if (!checkAdminOrigin(request, url)) return adminJson(403, { error: "forbidden origin" });
   const ip = requestIp(request);
   if (env.ADMIN_LIMIT && !(await env.ADMIN_LIMIT.limit({ key: ip })).success) {
     return adminJson(429, { error: "too many requests" });
@@ -237,15 +235,56 @@ export async function authorize(request, env, probe = {}) {
     return adminJson(429, { error: "too many attempts, wait ten minutes" }, { "retry-after": "600" });
   }
   if (!env.ADMIN_KEY) return adminJson(503, { error: "admin not configured" });
+  return null;
+}
+
+/**
+ * The door to every admin route: same-origin check, rate limits, then auth.
+ * - REST endpoints accept Authorization: Bearer <short-lived session token | ADMIN_KEY>.
+ * - WebSocket (/admin/ttc/live, allowWsTicket: true) accepts Authorization: Bearer or single-use Sec-WebSocket-Protocol
+ *   ticket ("holm-admin, t.<ticket>") issued via POST /admin/ws-ticket. Never accepts raw ADMIN_KEY in subprotocols.
+ */
+export async function authorize(request, env, probe = {}, { allowWsTicket = false } = {}) {
+  const blocked = await checkAdminRateAndOrigin(request, env);
+  if (blocked) return blocked;
+  const ip = requestIp(request);
   const auth = request.headers.get("authorization") ?? "";
-  const key = auth.startsWith("Bearer ") ? auth.slice(7) : socketKey(request);
-  probe.adminTried = true;
-  if (!(await sameAdminKey(key, env.ADMIN_KEY))) {
+  const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+
+  if (bearer) {
+    probe.adminTried = true;
+    const isSession = await verifyAdminSession(bearer, env.ADMIN_KEY);
+    const isRawKey = !isSession && (await sameAdminKey(bearer, env.ADMIN_KEY));
+    if (!isSession && !isRawKey) {
+      adminFailures.hit(ip);
+      return adminJson(401, { error: "wrong key" });
+    }
+    probe.adminOk = true;
+    // Grant/refresh IP trust on raw ADMIN_KEY auth, not on ongoing session polls (so self-untrust sticks cleanly).
+    if (isRawKey) probe.grantTrust = true;
+    return null;
+  }
+
+  if (allowWsTicket && env.SENTINEL) {
+    probe.adminTried = true;
+    const ticket = socketTicket(request);
+    if (ticket) {
+      try {
+        const res = await ask(env, "/ws-ticket/consume", { method: "POST", body: JSON.stringify({ ticket }) });
+        const { ok } = await res.json();
+        if (ok) {
+          probe.adminOk = true;
+          return null;
+        }
+      } catch { /* fall through to 401 */ }
+    }
     adminFailures.hit(ip);
     return adminJson(401, { error: "wrong key" });
   }
-  probe.adminOk = true;
-  return null;
+
+  probe.adminTried = true;
+  adminFailures.hit(ip);
+  return adminJson(401, { error: "wrong key" });
 }
 
 // Watch's Earth view is picked by hand. Only then the page loads MapLibre GL from jsDelivr (with the nonce, pinned by
@@ -253,9 +292,9 @@ export async function authorize(request, env, probe = {}) {
 const MAP_HOSTS = "https://tiles.openfreemap.org https://gibs.earthdata.nasa.gov";
 
 /** An admin page with its own script nonce. */
-export function adminPage(html) {
+export function adminPage(html, headOnly = false) {
   const nonce = randomNonce();
-  return new Response(html.replace(/__NONCE__/g, nonce), {
+  return new Response(headOnly ? null : html.replace(/__NONCE__/g, nonce), {
     headers: {
       ...ADMIN_HEADERS,
       "content-type": "text/html; charset=utf-8",
@@ -266,16 +305,68 @@ export function adminPage(html) {
 }
 
 /** The operations console (admin.html): the same page for /admin and /admin/ttc, with the world map's grid. */
-export const consolePage = () => adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)));
+export const consolePage = (headOnly = false) => adminPage(PAGE.replace("__GEO__", () => JSON.stringify(GEO)), headOnly);
 
 /** The console's typeface (Allo by Josh Puckett, SIL Open Font License 1.1), served from the relay itself: no font host sees the admin. */
-export const consoleFont = () => new Response(ALLO, { headers: { ...ADMIN_HEADERS, "content-type": "font/woff2", "cache-control": "public, max-age=2592000, immutable" } });
+export const consoleFont = (headOnly = false) => new Response(headOnly ? null : ALLO, {
+  headers: { ...ADMIN_HEADERS, "content-type": "font/woff2", "cache-control": "public, max-age=2592000, immutable" },
+});
 
-/** /admin, its typeface and /admin/stats, or null for anything else. */
+/** POST /admin/auth: exchange ADMIN_KEY (body or Bearer) for a short-lived HMAC-signed session token. */
+async function authSession(request, env, probe) {
+  if (request.method !== "POST") return adminJson(405, { error: "wrong method" });
+  const blocked = await checkAdminRateAndOrigin(request, env);
+  if (blocked) return blocked;
+  const ip = requestIp(request);
+  let key = "";
+  const auth = request.headers.get("authorization") ?? "";
+  if (auth.startsWith("Bearer ")) {
+    key = auth.slice(7).trim();
+  } else {
+    const raw = await readTextCapped(request, 4096);
+    if (raw === null) return adminJson(413, { error: "body too large" });
+    try { key = String(JSON.parse(raw)?.key ?? "").trim(); } catch { key = ""; }
+  }
+  probe.adminTried = true;
+  if (!(await sameAdminKey(key, env.ADMIN_KEY))) {
+    adminFailures.hit(ip);
+    return adminJson(401, { error: "wrong key" });
+  }
+  probe.adminOk = true;
+  probe.grantTrust = true;
+  const session = await issueAdminSession(env.ADMIN_KEY);
+  return adminJson(200, session);
+}
+
+/** POST /admin/ws-ticket: issue a single-use 30s WebSocket ticket for /admin/ttc/live. */
+async function issueTicket(request, env, probe) {
+  if (request.method !== "POST") return adminJson(405, { error: "wrong method" });
+  const denied = await authorize(request, env, probe);
+  if (denied) return denied;
+  if (!env.SENTINEL) return adminJson(503, { error: "TTC not set up" });
+  try {
+    const res = await ask(env, "/ws-ticket", { method: "POST" });
+    return adminJson(200, await res.json());
+  } catch {
+    console.error("ws ticket failed");
+    return adminJson(502, { error: "Sentinel unavailable" });
+  }
+}
+
+/** /admin, its typeface, /admin/auth, /admin/ws-ticket and /admin/stats, or null for anything else. */
 export async function admin(request, env, path, probe = {}) {
-  if (path === "/admin" || path === "/admin/") return consolePage();
-  if (path === "/admin/allo.woff2") return consoleFont();
+  if (path === "/admin" || path === "/admin/") {
+    if (request.method !== "GET" && request.method !== "HEAD") return adminJson(405, { error: "wrong method" });
+    return consolePage(request.method === "HEAD");
+  }
+  if (path === "/admin/allo.woff2") {
+    if (request.method !== "GET" && request.method !== "HEAD") return adminJson(405, { error: "wrong method" });
+    return consoleFont(request.method === "HEAD");
+  }
+  if (path === "/admin/auth") return authSession(request, env, probe);
+  if (path === "/admin/ws-ticket") return issueTicket(request, env, probe);
   if (path !== "/admin/stats") return null;
+  if (request.method !== "GET") return adminJson(405, { error: "wrong method" });
   const denied = await authorize(request, env, probe);
   if (denied) return denied;
   const json = adminJson;

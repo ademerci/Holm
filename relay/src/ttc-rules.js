@@ -7,43 +7,60 @@
 //        It is never told. Only the admin can let it out (/admin/ttc).
 // Catch: the admin page shows the clients, their signals, the graph and the hash-chained ledger (sentinel.js).
 //
-// A client is a keyed hash of its address and whether it says it is Holm: a scanner with curl and a real Holm behind
-// the same VPN or mobile network address are two different clients, so the scanner's trap never hits the Holm user.
+// A client is a keyed hash of its normalized address (IPv6 /64) and whether it says it is Holm: a scanner with curl
+// and a real Holm behind the same VPN or mobile network address are two different clients, so the scanner's trap
+// never hits a benign Holm user, while anomalous Holm traffic from a hard-trapped address escalates immediately.
+
+import { HOLM_USER_AGENT } from "./security.js";
 
 export const TRAP_SCORE = 100;
 export const HALF_LIFE = 24 * 3600; // seconds until points count half
 export const DAY = 86_400;
 
 /**
- * What a genuine Holm never does, and what it costs. hard: traps at once. cap: most points one client gets for this
+ * What a genuine Holm never does, and what it costs. hard: traps at once. high: uses the reserved daily high-severity
+ * ledger slice so low-priority 404 noise can never blind critical detections. cap: most points one client gets for this
  * signal in one day. distinct: points only for a subject (inbox, path) not seen with this signal today.
- * A Holm older than 2.4 reads without a token every two minutes: "unauth" counts once per inbox and day, so it never
- * traps a real user. A chat message too long for one note: "long", a few points at most.
+ * A Holm older than 2.4 reads without a token every two minutes: "unauth" (no token header) counts once per inbox and
+ * day, so it never traps a real user; presenting a wrong/malformed token is "bad_token" and traps in 3 tries.
  */
 export const SIGNALS = Object.freeze({
-  bait: { points: TRAP_SCORE, hard: true, label: "Scanner bait path" },
-  decoy: { points: TRAP_SCORE, hard: true, label: "Decoy from robots.txt" },
-  fork: { points: TRAP_SCORE, hard: true, label: "Fork or bridge client" },
-  manual: { points: TRAP_SCORE, hard: true, label: "Trapped by the admin" },
-  swarm: { points: TRAP_SCORE, hard: true, label: "Not Holm, from a network with trapped clients" },
-  spoof: { points: 35, label: "Says it is Holm, sends browser headers", cap: 70 },
-  siege: { points: 30, label: "One of many clients trying the same inbox", distinct: true },
-  probe: { points: 30, label: "Read token tried on a second inbox", distinct: true },
-  unauth: { points: 3, label: "Read without a valid token", distinct: true, cap: 9 },
-  foreign: { points: 25, label: "Not a Holm client on an inbox" },
-  forged: { points: 20, label: "Malformed note" },
+  bait: { points: TRAP_SCORE, hard: true, high: true, label: "Scanner bait path" },
+  decoy: { points: TRAP_SCORE, hard: true, high: true, label: "Decoy from robots.txt" },
+  fork: { points: TRAP_SCORE, hard: true, high: true, label: "Fork or bridge client" },
+  manual: { points: TRAP_SCORE, hard: true, high: true, label: "Trapped by the admin" },
+  swarm: { points: TRAP_SCORE, hard: true, high: true, label: "Not Holm, from a network with trapped clients" },
+  spoof: { points: 35, high: true, label: "Says it is Holm, sends browser headers", cap: 70 },
+  siege: { points: 30, high: true, label: "One of many clients trying the same inbox", distinct: true },
+  probe: { points: 30, high: true, label: "Read token tried on a second inbox", distinct: true },
+  bad_token: { points: 35, high: true, label: "Wrong or malformed read token" },
+  unauth: { points: 3, label: "Read without a token", distinct: true, cap: 9 },
+  foreign: { points: 25, high: true, label: "Not a Holm client on an inbox" },
+  forged: { points: 20, high: true, label: "Malformed note" },
   long: { points: 2, label: "Note too long", cap: 10 },
   oversize: { points: 15, label: "Body over 8 KB", cap: 45 },
   method: { points: 5, label: "Wrong method or not a WebSocket", cap: 30 },
   flood: { points: 5, label: "Rate limit hit", cap: 40 },
+  inbox_flood: { points: 35, high: true, label: "Flooded a friend's inbox" },
   stray: { points: 2, label: "Unknown path", cap: 60 },
-  adminkey: { points: 12, label: "Wrong admin key" },
-  chatter: { points: 20, label: "Sent data on a listen-only socket", cap: 60 },
+  adminkey: { points: 20, high: true, label: "Wrong admin key" },
+  chatter: { points: 35, high: true, label: "Sent data on a listen-only socket" },
   trapped: { points: 0, label: "Trapped client came back" },
-  // A reason only, never an incoming signal: a new address that matches a known trapped script (points 0 so a
-  // forged "fingerprint" event does nothing).
-  fingerprint: { points: 0, label: "Known script, new address" },
+  // Escalation reasons only (points 0 so a forged event does nothing directly).
+  fingerprint: { points: 0, high: true, label: "Known script, new address" },
+  fp_cluster: { points: 0, high: true, label: "Known TLS tool fingerprint across networks" },
+  cross_family: { points: 0, high: true, label: "Anomalous Holm traffic from trapped address" },
 });
+
+/** Signals a genuine Holm app never emits; if the same IP's non-Holm sibling is hard-trapped, any of these traps at once. */
+export const ANOMALOUS_HOLM_SIGNALS = new Set([
+  "spoof", "forged", "bad_token", "probe", "siege", "inbox_flood", "chatter", "oversize", "adminkey",
+]);
+
+/** Signals eligible for cross-ASN TLS fingerprint cluster auto-trapping (never emitted by genuine Holm). */
+export const FP_CLUSTER_SIGNALS = new Set([
+  "probe", "siege", "bad_token", "forged", "spoof", "inbox_flood", "adminkey", "foreign", "chatter",
+]);
 
 export const signalLabel = (name) => SIGNALS[name]?.label ?? name;
 
@@ -53,11 +70,12 @@ const BAIT = [
   /\.(php\d?|phtml|asp|aspx|ashx|jsp|jspx|cgi|pl|sh|bak|sql|old|swp|ini|log|yml|yaml|conf|pem|key|tar|tgz|gz|zip|rar|7z)$/i,
   /^\/(graphql|swagger|api-docs|openapi|v2\/_catalog|v1\/(models|chat|completions)|\.kube|metrics|phpinfo|sftp-config|terraform|dump|database|db\/|s3cfg|env\.js|_next\/|static\/|assets\/|user\/login|users\/sign_in|login|signin|register|api\/(v\d\/)?(users|auth|login|admin|config|keys|token))/i,
   /^\/(wp-|wordpress|xmlrpc|phpmyadmin|pma|myadmin|mysql|dbadmin|adminer|cgi-bin|actuator|server-status|server-info|vendor\/|boaform|hnap1|owa\/|ecp\/|autodiscover|solr|console|manager\/html|druid|telescope|_ignition|_profiler|debug|jenkins|setup|install|shell|cmd|eval|api\/jsonws|remote\/|sdk|geoserver|hudson|webdav|portal|login\.action|struts|cf_scripts|mgmt|backup|internal\/|config\.json|credentials|secrets|id_rsa)/i,
+  /^\/(etc\/(passwd|shadow|hosts)|proc\/self|package\.json|wrangler\.toml|docker-compose|server\.js|heapdump|trace|k8s|kube-system|metadata\/instance)/i,
 ];
-const TRAVERSAL = /(\.\.|%2e%2e|%252e|%00|\x00)/i;
+const TRAVERSAL = /(\.\.|%2e%2e|%252e|%00|\x00|\\|%5c)/i;
 
-/** Paths that a person or a crawler may ask for in good faith: never points. */
-const HARMLESS = /^\/(favicon\.ico|robots\.txt|sitemap\.xml|ads\.txt|humans\.txt|security\.txt|apple-touch-icon[\w.-]*\.png|\.well-known\/[\w./-]*)$/i;
+/** Exact allowlist of paths a person, browser, or good-faith crawler may ask for: never points. */
+const HARMLESS = /^\/(favicon\.ico|robots\.txt|sitemap\.xml|ads\.txt|humans\.txt|security\.txt|apple-touch-icon[\w.-]*\.png|\.well-known\/(security\.txt|change-password|assetlinks\.json|apple-app-site-association|acme-challenge\/[A-Za-z0-9_-]{16,128}))$/i;
 
 /**
  * Headers only a browser sends. Holm is a desktop app (.NET): it never sends them, so a client that says it is Holm
@@ -76,25 +94,73 @@ export const SWARM_SIZE = 5, SIEGE_SIZE = 4;
  */
 export const FINGERPRINT_SIZE = 3;
 
-/** Whether this path is bait: a scanner's guess, a decoy from robots.txt or a path traversal. */
-export function isBait(path) {
-  if (HARMLESS.test(path)) return false;
-  if (TRAVERSAL.test(path)) return true;
-  return BAIT.some((re) => re.test(path));
+/** How many trapped clients sharing one TLS handshake fingerprint make that tool a cross-network cluster. */
+export const FP_CLUSTER_SIZE = 3;
+
+/** Extract raw URL path before WHATWG URL normalization collapses ".." or repeated slashes. */
+export function rawPathnameOf(rawUrl) {
+  const s = String(rawUrl ?? "");
+  const schemeEnd = s.indexOf("://");
+  const start = schemeEnd >= 0 ? s.indexOf("/", schemeEnd + 3) : s.indexOf("/");
+  if (start < 0) return "/";
+  let end = s.length;
+  const q = s.indexOf("?", start);
+  const h = s.indexOf("#", start);
+  if (q >= 0 && q < end) end = q;
+  if (h >= 0 && h < end) end = h;
+  return s.slice(start, end) || "/";
 }
 
-export const isHarmless = (path) => path === "/" || HARMLESS.test(path);
+function decodeOnce(path) {
+  try { return decodeURIComponent(path); } catch { return path; }
+}
+
+/** Whether this path is bait: a path traversal (checked pre-normalization), scanner guess, or robots.txt decoy. */
+export function isBait(path, rawPath = path) {
+  const raw = String(rawPath ?? path ?? "");
+  const norm = String(path ?? "");
+  if (TRAVERSAL.test(raw) || TRAVERSAL.test(norm)) return true;
+  const collapsed = norm.replace(/\/{2,}/g, "/");
+  const decoded = decodeOnce(collapsed);
+  if (TRAVERSAL.test(decoded)) return true;
+  if (HARMLESS.test(collapsed) && collapsed === norm) return false;
+  return BAIT.some((re) => re.test(collapsed) || re.test(decoded));
+}
+
+export const isHarmless = (path, rawPath = path) => {
+  if (TRAVERSAL.test(String(rawPath ?? "")) || TRAVERSAL.test(String(path ?? ""))) return false;
+  return path === "/" || HARMLESS.test(path);
+};
 
 /** The robots.txt the relay serves: crawlers that obey it never meet its decoys; scanners that read it walk into them. */
 export function robotsTxt(decoyInbox) {
-  return `User-agent: *\nDisallow: /admin\nDisallow: /backup/\nDisallow: /internal/\nDisallow: /${decoyInbox}/\n`;
+  const lines = [
+    "User-agent: *",
+    "Disallow: /admin",
+    "Disallow: /backup/",
+    "Disallow: /internal/",
+  ];
+  if (decoyInbox) lines.push(`Disallow: /${decoyInbox}/`);
+  return lines.join("\n") + "\n";
+}
+
+/** RFC 9116 security.txt served at /.well-known/security.txt. */
+export function securityTxt() {
+  return [
+    "Contact: mailto:djordje.mojsilovic@avtoris.studio",
+    "Policy: https://github.com/ademerci/Holm/blob/main/SECURITY.md",
+    "Canonical: https://relay.holmnotch.ch/.well-known/security.txt",
+    "Preferred-Languages: en, de",
+    "Expires: 2028-01-01T00:00:00.000Z",
+    "",
+  ].join("\n");
 }
 
 /** A user agent as a short class for the counts: never more than a family name. */
 export function uaClass(ua) {
   const s = (ua ?? "").trim();
   if (!s) return "none";
-  if (/^Holm-Friends\//.test(s)) return "holm";
+  if (HOLM_USER_AGENT.test(s)) return "holm";
   if (/holynotch|elifox|bridge/i.test(s)) return "fork";
   if (/curl|wget|httpie/i.test(s)) return "cli";
   if (/python|aiohttp|httpx|requests|scrapy/i.test(s)) return "python";
@@ -120,18 +186,18 @@ export const networkKind = (org) => (!org ? "" : HOSTING.test(org) ? "hosting" :
 
 /**
  * The signal a finished request gives, or null. probe holds what the route learned: reason ("long" for a note that
- * is only too long), whether a token was sent. Statuses from the admin pages are judged apart (adminSignal).
+ * is only too long, "bad_token" for a present-but-rejected token, "inbox_flood" for per-inbox flooding).
  */
-export function signalFor({ method, path, status, topic, reason }) {
+export function signalFor({ method, path, rawPath, status, topic, reason }) {
   if (status < 400) return null;
-  if (status === 404) return isHarmless(path) ? null : "stray";
+  if (status === 404) return isHarmless(path, rawPath) ? null : "stray";
   if (!topic) return status === 405 ? "method" : null;
-  if (status === 401) return "unauth"; // becomes "probe" in the Sentinel once a second inbox is tried
+  if (status === 401) return reason === "bad_token" ? "bad_token" : "unauth"; // unauth becomes "probe" on a second inbox
   if (status === 403) return "foreign";
   if (status === 400) return method === "POST" || method === "PUT" ? (reason === "long" ? "long" : "forged") : "method";
   if (status === 413) return "oversize";
   if (status === 405 || status === 426) return "method";
-  if (status === 429) return "flood";
+  if (status === 429) return reason === "inbox_flood" ? "inbox_flood" : "flood";
   return null;
 }
 
