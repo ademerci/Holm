@@ -1,9 +1,12 @@
 // What the relay takes: Holm inboxes and Holm notes. Kept apart from index.js so tests can run it in Node.
 
+// Genuine Holm uses NIST P-256 SubjectPublicKeyInfo (91 bytes -> 122 base64url chars with fixed 36-char ASN.1 prefix).
+export const P256_SPKI_PREFIX = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE";
+
 const INBOX = /^wnf-[a-z2-7]{26}$/;
 const INVITE = /^holm-inv-[a-z2-7]{20}$/;
-const NOTE = /^wnf1 [A-Za-z0-9_-]{40,200} [A-Za-z0-9_-]{30,}$/;
-const CARD = /^hinv1 [A-Za-z0-9_-]{30,}$/;
+const NOTE = /^wnf1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-]{86}={0,2} [A-Za-z0-9_-]{30,}={0,2}$/;
+const CARD = /^hinv1 [A-Za-z0-9_-]{30,}={0,2}$/;
 const READ_TOKEN = /^[A-Za-z0-9_-]{32,128}$/;
 export const MAX_NOTE = 4096; // ntfy's limit, which Holm's notes are made to fit
 export const MAX_BODY_BYTES = MAX_NOTE * 2; // hard streaming byte cap for POST/PUT bodies
@@ -34,9 +37,18 @@ export function parseSince(value, t = now()) {
   return null;
 }
 
-/** Whether the text is a note this inbox takes: a friend note for an inbox, a sealed card for an invite code. */
+/** Whether the text is a note this inbox takes: a friend note with a valid P-256 SPKI prefix, or a sealed invite card. */
 export function isNoteFor(topic, text) {
   if (typeof text !== "string" || text.length > MAX_NOTE) return false;
+  return isInvite(topic) ? CARD.test(text) : NOTE.test(text);
+}
+
+/**
+ * Whether an oversized (> MAX_NOTE) body is still a structurally valid Holm note (genuine SPKI / invite prefix and
+ * base64url payload) rather than garbage prefixed with "wnf1 ". Only genuine oversized notes receive the gentle "long" signal.
+ */
+export function isLongValidNote(topic, text) {
+  if (typeof text !== "string" || text.length <= MAX_NOTE) return false;
   return isInvite(topic) ? CARD.test(text) : NOTE.test(text);
 }
 

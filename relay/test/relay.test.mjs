@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { isNoteFor, parseSince, readTextCapped, inboxFor, MAX_BODY_BYTES } from "../src/notes.js";
+import { isLongValidNote, isNoteFor, parseSince, readTextCapped, inboxFor, MAX_BODY_BYTES, P256_SPKI_PREFIX } from "../src/notes.js";
 
 const PORT = 8799;
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -18,7 +18,9 @@ const letters = "abcdefghijklmnopqrstuvwxyz234567";
 const topic = (prefix, n) => prefix + Array.from(crypto.getRandomValues(new Uint8Array(n)), (b) => letters[b & 31]).join("");
 const inbox = () => topic("wnf-", 26);
 const invite = () => topic("holm-inv-", 20);
-const note = (body = "B".repeat(120)) => `wnf1 ${"A".repeat(91)} ${body}`;
+// Authentic 122-char NIST P-256 SPKI base64url key (36-char ASN.1 prefix + 86 base64url chars) as Friends.cs sends.
+const FAKE_P256_SPKI = P256_SPKI_PREFIX + "A".repeat(86);
+const note = (body = "B".repeat(120)) => `wnf1 ${FAKE_P256_SPKI} ${body}`;
 const card = () => `hinv1 ${"C".repeat(80)}`;
 // Each run is its own address to the per-address limit, so runs right after one another don't share a minute.
 const ip = `10.${[0, 0, 0].map(() => Math.floor(Math.random() * 250)).join(".")}`;
@@ -29,9 +31,8 @@ const poll = async (t, since = "all", headers = {}) => (await (await fetch(`${BA
   .split("\n").filter(Boolean).map((l) => JSON.parse(l));
 
 before(async () => {
-  // A fresh state folder each run: the fixed test tokens would otherwise find notes from the run before.
   const state = mkdtempSync(join(tmpdir(), "holm-relay-"));
-  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:test-admin-key`,
+  dev = spawn(`npx wrangler dev --port ${PORT} --ip 127.0.0.1 --show-interactive-dev-session=false --persist-to "${state}" --var ADMIN_KEY:test-admin-key --var TTC_KEY:test-ttc-key --var TTC_TARPIT_MS:0`,
               { cwd: fileURLToPath(new URL("..", import.meta.url)), shell: true, stdio: ["ignore", "pipe", "pipe"], detached: process.platform !== "win32" });
   await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("wrangler dev didn't start")), 60_000);
@@ -43,15 +44,19 @@ before(async () => {
 
 after(() => {
   if (process.platform === "win32") spawn("taskkill", ["/pid", String(dev.pid), "/t", "/f"]);
-  else process.kill(-dev.pid, "SIGTERM"); // the whole group: dev.kill() stops only the shell and wrangler keeps the job alive
+  else process.kill(-dev.pid, "SIGTERM");
 });
 
-test("only Holm notes and Holm inboxes", async () => {
+test("only authentic Holm notes (P-256 SPKI prefix) and Holm inboxes are accepted", async () => {
   assert.ok(isNoteFor(inbox(), note()));
+  assert.ok(!isNoteFor(inbox(), `wnf1 ${"A".repeat(91)} ${"B".repeat(120)}`), "non-SPKI key prefix rejected");
   assert.ok(!isNoteFor(inbox(), card()));
   assert.ok(!isNoteFor(invite(), note()));
   assert.ok(!isNoteFor(inbox(), note("B".repeat(5000))));
+  assert.ok(isLongValidNote(inbox(), note("B".repeat(5000))), "valid SPKI over 4 KB counts as long");
+  assert.ok(!isLongValidNote(inbox(), "wnf1 " + "@".repeat(5000)), "garbage over 4 KB is forged, not long");
   assert.equal((await post(inbox(), "hello")).status, 400);
+  assert.equal((await post(inbox(), `wnf1 ${"A".repeat(91)} ${"B".repeat(120)}`)).status, 400);
   assert.equal((await post("my-topic", note())).status, 404);
   assert.equal((await post(inbox(), note("B".repeat(5000)))).status, 400);
   assert.equal((await post(inbox(), note("B".repeat(9000)))).status, 413);
@@ -65,10 +70,13 @@ test("since as ntfy reads it", () => {
   assert.equal(parseSince("abc"), null);
 });
 
-test("a note is kept and found by polling, as ntfy answers", async () => {
+test("a note is kept and found by polling, as ntfy answers, with relay security headers", async () => {
   const t = inbox();
   const sent = await post(t, note());
   assert.equal(sent.status, 200);
+  assert.equal(sent.headers.get("x-content-type-options"), "nosniff");
+  assert.equal(sent.headers.get("cache-control"), "no-store");
+  assert.match(sent.headers.get("strict-transport-security") ?? "", /max-age=63072000/);
   const body = await sent.json();
   assert.equal(body.event, "message");
   const kept = await poll(t);
@@ -80,21 +88,35 @@ test("a note is kept and found by polling, as ntfy answers", async () => {
   assert.equal((await fetch(`${BASE}/${t}/json`, { headers: HOLM_HEADERS })).status, 400, "no ntfy streaming: Holm follows with /ws");
 });
 
-test("an invite card waits at its code's inbox", async () => {
+test("an invite card waits at its code's inbox and invites reject WebSocket upgrades", async () => {
   const t = invite();
   assert.equal((await post(t, card())).status, 200);
   assert.equal((await poll(t, "12h"))[0].message, card());
   assert.deepEqual(await poll(invite(), "12h"), []);
+  assert.equal(await wsHandshake(`/${t}/ws`, { "cf-connecting-ip": "10.210.1.1" }), 405, "invites use polling, not /ws");
 });
 
 test("Cache: no is delivered live but not kept", async () => {
-  const t = inbox();
+  const t = await inboxFor(TOKEN);
   assert.equal((await post(t, note("P".repeat(60)), { "X-Cache": "no" })).status, 200);
   assert.deepEqual(await poll(t), []);
 });
 
-function follow(t, since) {
-  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${t}/ws${since != null ? `?since=${since}` : ""}`, { headers: { ...HOLM_HEADERS, "x-holm-read-token": TOKEN } });
+test("relay serves RFC 9116 /.well-known/security.txt and health banner on GET /", async () => {
+  const root = await fetch(`${BASE}/`);
+  assert.equal(root.status, 200);
+  assert.match(await root.text(), /Holm relay/);
+  const sec = await fetch(`${BASE}/.well-known/security.txt`);
+  assert.equal(sec.status, 200);
+  const txt = await sec.text();
+  assert.match(txt, /Contact: mailto:djordje\.mojsilovic@avtoris\.studio/);
+  assert.match(txt, /Policy: https:\/\/github\.com\/ademerci\/Holm\/blob\/main\/SECURITY\.md/);
+});
+
+function follow(t, since, token = TOKEN, extraHeaders = {}) {
+  const ws = new WebSocket(`ws://127.0.0.1:${PORT}/${t}/ws${since != null ? `?since=${since}` : ""}`, {
+    headers: { ...HOLM_HEADERS, "x-holm-read-token": token, ...extraHeaders },
+  });
   const events = [];
   const waiters = [];
   ws.addEventListener("message", (e) => { events.push(JSON.parse(e.data)); waiters.splice(0).forEach((w) => w()); });
@@ -138,6 +160,18 @@ test("without since a follower gets only new notes", async () => {
   f.ws.close();
 });
 
+test("follower sending application data on listen-only /ws is immediately closed with 1008", async () => {
+  const tok = "w".repeat(43);
+  const t = await inboxFor(tok);
+  const f = follow(t, null, tok, { "cf-connecting-ip": "10.211.1.1" });
+  await f.opened;
+  await f.until(1);
+  const closed = new Promise((resolve) => f.ws.addEventListener("close", (e) => resolve(e.code)));
+  f.ws.send("unsolicited frame");
+  const code = await closed;
+  assert.equal(code, 1008, "listen-only socket closes immediately on chatter");
+});
+
 test("an inbox enforces per-IP and per-topic minute quotas", async () => {
   const t = inbox();
   const ip1 = "10.201.1.1";
@@ -159,8 +193,19 @@ test("an inbox enforces per-IP and per-topic minute quotas", async () => {
   assert.equal((await post(t, note("z".repeat(40)), { "cf-connecting-ip": "10.201.1.4" })).status, 429);
 });
 
+test("IPv6 interface-ID rotation within a /64 shares per-IP topic quotas", async () => {
+  const t = inbox();
+  let ok = 0, limited = 0;
+  for (let i = 1; i <= 21; i++) {
+    const r = await post(t, note(String(i).padStart(40, "v")), { "cf-connecting-ip": `2001:db8:feed:1::${i.toString(16)}` });
+    if (r.status === 200) ok++;
+    if (r.status === 429) limited++;
+  }
+  assert.equal(ok, 20);
+  assert.equal(limited, 1);
+});
+
 test("streaming body cap rejects oversized chunked and non-numeric Content-Length payloads", async () => {
-  // Unit-check readTextCapped without Content-Length and with non-numeric Content-Length.
   let chunksRead = 0;
   const stream = new ReadableStream({
     pull(controller) {
@@ -173,11 +218,10 @@ test("streaming body cap rejects oversized chunked and non-numeric Content-Lengt
   assert.equal(await readTextCapped(fakeReq, MAX_BODY_BYTES), null);
   assert.ok(chunksRead <= 6, `stopped streaming early after ${chunksRead} chunks`);
 
-  // Live worker check with chunked body (no Content-Length header).
   const t = inbox();
   const oversized = new ReadableStream({
     start(controller) {
-      controller.enqueue(new TextEncoder().encode("wnf1 " + "A".repeat(91) + " "));
+      controller.enqueue(new TextEncoder().encode(`wnf1 ${FAKE_P256_SPKI} `));
       for (let i = 0; i < 10; i++) controller.enqueue(new TextEncoder().encode("B".repeat(1024)));
       controller.close();
     },
@@ -192,12 +236,13 @@ test("streaming body cap rejects oversized chunked and non-numeric Content-Lengt
 });
 
 test("GET /json is rate-limited per IP", async () => {
-  const t = inbox();
+  const tok = "r".repeat(43);
+  const t = await inboxFor(tok);
   const readIp = "10.203.3.3";
   let lastStatus = 0;
   let okCount = 0;
   for (let i = 0; i < 61; i++) {
-    const r = await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM_HEADERS, "x-holm-read-token": TOKEN, "cf-connecting-ip": readIp } });
+    const r = await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM_HEADERS, "x-holm-read-token": tok, "cf-connecting-ip": readIp } });
     lastStatus = r.status;
     if (r.status === 200) okCount++;
   }
@@ -235,19 +280,19 @@ function wsHandshake(path, headers = {}) {
 }
 
 test("excess WebSocket followers are rejected with 429 instead of evicting existing ones", async () => {
-  const t = inbox();
+  const tok = "f".repeat(43);
+  const t = await inboxFor(tok);
   const followers = [];
   try {
     for (let i = 0; i < 8; i++) {
-      const f = follow(t);
+      const f = follow(t, null, tok);
       await f.opened;
       await f.until(1);
       followers.push(f);
     }
-    const ninthStatus = await wsHandshake(`/${t}/ws`, { "x-holm-read-token": TOKEN, "cf-connecting-ip": "10.204.4.4" });
+    const ninthStatus = await wsHandshake(`/${t}/ws`, { "x-holm-read-token": tok, "cf-connecting-ip": "10.204.4.4" });
     assert.equal(ninthStatus, 429);
 
-    // First follower was NOT evicted and still receives new notes.
     await post(t, note("S".repeat(40)), { "cf-connecting-ip": "10.204.4.5" });
     const events = await followers[0].until(2);
     assert.equal(events[1].message, note("S".repeat(40)));
@@ -256,10 +301,17 @@ test("excess WebSocket followers are rejected with 429 instead of evicting exist
   }
 });
 
-test("wnf-* inbox binds X-Holm-Read-Token and rejects unauthorized reads", async () => {
+test("wnf-* inbox binds X-Holm-Read-Token and rejects unauthorized reads and empty-inbox squatting", async () => {
   const t = inbox();
   const tokenA = "a".repeat(43);
   const tokenB = "b".repeat(43);
+
+  // Reading a brand-new empty inbox with a non-owner token is refused (blocks empty-DO SQLite spam & pre-connect squatting).
+  const emptyRead = await fetch(`${BASE}/${t}/json?poll=1&since=all`, {
+    headers: { ...HOLM_HEADERS, "x-holm-read-token": tokenA, "cf-connecting-ip": "10.205.5.4" },
+  });
+  assert.equal(emptyRead.status, 401);
+
   await post(t, note("R".repeat(40)), { "cf-connecting-ip": "10.205.5.5" });
 
   // Malformed token is rejected even before binding.
@@ -268,7 +320,7 @@ test("wnf-* inbox binds X-Holm-Read-Token and rejects unauthorized reads", async
   });
   assert.equal(badFmt.status, 401);
 
-  // First valid token binds read_hash and returns kept notes.
+  // First valid token binds read_hash on a legacy inbox with existing notes.
   const first = await poll(t, "all", { "x-holm-read-token": tokenA, "cf-connecting-ip": "10.205.5.6" });
   assert.equal(first.length, 1);
   assert.equal(first[0].message, note("R".repeat(40)));
@@ -289,20 +341,43 @@ test("wnf-* inbox binds X-Holm-Read-Token and rejects unauthorized reads", async
   assert.equal(await wsHandshake(`/${t}/ws`, { "x-holm-read-token": tokenA, "cf-connecting-ip": "10.205.5.6" }), 101);
 });
 
-test("a read without a token is refused, and an inbox named after its token can't be claimed first", async () => {
-  // No token, even on an inbox nobody has read yet (Holm older than 2.4 sent none).
+test("v2 inbox reclaim immediately closes squatter WebSockets and frees SOCKETS for the real owner", async () => {
+  // No token is always refused.
   const fresh = inbox();
   assert.equal((await fetch(`${BASE}/${fresh}/json?poll=1&since=all`, { headers: { ...HOLM_HEADERS, "cf-connecting-ip": "10.207.7.1" } })).status, 401);
   assert.equal(await wsHandshake(`/${fresh}/ws`, { "cf-connecting-ip": "10.207.7.1" }), 401);
 
-  // Holm 2.4.2+ names a new inbox after its token: a squatter who binds first is replaced by the owner.
+  // Holm 2.4.2+ v2 inbox: if a squatter attaches after a note arrived, owner reclaim kicks all squatter sockets (4001).
   const owner = "o".repeat(43), squatter = "s".repeat(43);
   const t = await inboxFor(owner);
   await post(t, note("Q".repeat(40)), { "cf-connecting-ip": "10.207.7.2" });
-  assert.equal((await poll(t, "all", { "x-holm-read-token": squatter, "cf-connecting-ip": "10.207.7.3" })).length, 1);
-  assert.equal((await poll(t, "all", { "x-holm-read-token": owner, "cf-connecting-ip": "10.207.7.4" })).length, 1);
+  const sq = follow(t, "all", squatter, { "cf-connecting-ip": "10.207.7.3" });
+  await sq.opened;
+  await sq.until(2);
+  const sqClosed = new Promise((resolve) => sq.ws.addEventListener("close", (e) => resolve(e.code)));
+
+  // Real owner connects via /ws -> reclaims read_hash AND kicks the squatter immediately.
+  const own = follow(t, "all", owner, { "cf-connecting-ip": "10.207.7.4" });
+  await own.opened;
+  await own.until(2);
+  assert.equal(await sqClosed, 4001, "squatter WebSocket closed with 4001 on owner reclaim");
+  own.ws.close();
+
   const locked = await fetch(`${BASE}/${t}/json?poll=1&since=all`, { headers: { ...HOLM_HEADERS, "x-holm-read-token": squatter, "cf-connecting-ip": "10.207.7.3" } });
   assert.equal(locked.status, 401);
+});
+
+test("per-sender invite ring-buffer quota prevents one sender from evicting other cards", async () => {
+  const t = invite();
+  const realCard = `hinv1 ${"R".repeat(80)}`;
+  assert.equal((await post(t, realCard, { "cf-connecting-ip": "10.212.1.1" })).status, 200);
+  // Another sender hits their 6/hour invite cap -> 7th is rejected with 429, and realCard remains intact.
+  for (let i = 0; i < 6; i++) {
+    assert.equal((await post(t, `hinv1 ${String(i).padStart(80, "Z")}`, { "cf-connecting-ip": "10.212.1.2" })).status, 200);
+  }
+  assert.equal((await post(t, `hinv1 ${"X".repeat(80)}`, { "cf-connecting-ip": "10.212.1.2" })).status, 429);
+  const kept = await poll(t, "12h");
+  assert.ok(kept.some((c) => c.message === realCard), "legitimate invite card preserved");
 });
 
 test("only a WebSocket follows", async () => {
@@ -341,12 +416,16 @@ test("topic claim cap limits new distinct topics per IP", async () => {
   assert.equal(statuses[20], 429);
 });
 
-test("the admin page has strict security headers and /admin/stats is key-checked and failure-throttled", async () => {
+test("the admin page has strict security headers, enforces methods/origins, and supports POST /admin/auth sessions", async () => {
   const page = await fetch(`${BASE}/admin`);
   assert.equal(page.status, 200);
   assert.equal(page.headers.get("x-frame-options"), "DENY");
   assert.equal(page.headers.get("x-content-type-options"), "nosniff");
   assert.equal(page.headers.get("referrer-policy"), "no-referrer");
+  assert.match(page.headers.get("strict-transport-security") ?? "", /max-age=63072000/);
+  assert.match(page.headers.get("permissions-policy") ?? "", /camera=\(\)/);
+  assert.equal(page.headers.get("cross-origin-opener-policy"), "same-origin");
+  assert.equal(page.headers.get("cross-origin-resource-policy"), "same-origin");
   const csp = page.headers.get("content-security-policy") ?? "";
   assert.match(csp, /default-src 'none'/);
   assert.match(csp, /frame-ancestors 'none'/);
@@ -356,7 +435,16 @@ test("the admin page has strict security headers and /admin/stats is key-checked
   assert.match(html, /<title>Holm relay<\/title>/);
   assert.ok(!html.includes("fonts.googleapis.com"), "no external font origin");
   assert.ok(html.includes(`<script nonce="${nonceMatch[1]}">`), "inline script uses CSP nonce");
+  assert.ok(html.includes("(() => {"), "inline script is IIFE-isolated from third-party MapLibre GL");
+  assert.ok(!html.includes('"k." +'), "admin.html never sends raw key in Sec-WebSocket-Protocol");
+  assert.ok(html.includes("v.nextSeq"), "admin.html Check the chain follows paginated /admin/ttc/verify");
   assert.match(csp, /font-src 'self'/);
+
+  // Verify inline console JS parses cleanly.
+  const scriptBody = /<script nonce="[^"]+">([\s\S]*?)<\/script>/.exec(html)?.[1];
+  assert.ok(scriptBody, "inline script present");
+  assert.doesNotThrow(() => new Function(scriptBody), "admin.html inline JS has valid syntax");
+
   const font = await fetch(`${BASE}/admin/allo.woff2`);
   assert.equal(font.status, 200);
   assert.equal(font.headers.get("content-type"), "font/woff2");
@@ -364,13 +452,34 @@ test("the admin page has strict security headers and /admin/stats is key-checked
   assert.match(font.headers.get("cache-control") ?? "", /immutable/);
   assert.equal(new TextDecoder().decode((await font.arrayBuffer()).slice(0, 4)), "wOF2");
 
+  // Strict method & Origin checks on admin endpoints.
   const adminIp = "10.206.6.6";
+  assert.equal((await fetch(`${BASE}/admin/stats`, { method: "POST", headers: { authorization: "Bearer test-admin-key", "cf-connecting-ip": adminIp } })).status, 405);
+  assert.equal((await fetch(`${BASE}/admin`, { method: "POST", headers: { "cf-connecting-ip": adminIp } })).status, 405);
+  assert.equal((await fetch(`${BASE}/admin/stats`, { headers: { authorization: "Bearer test-admin-key", origin: "https://evil.example", "cf-connecting-ip": adminIp } })).status, 403);
+  assert.equal((await fetch(`${BASE}/admin/stats`, { headers: { authorization: "Bearer test-admin-key", "sec-fetch-site": "cross-site", "cf-connecting-ip": adminIp } })).status, 403);
+
   assert.equal((await fetch(`${BASE}/admin/stats`, { headers: { "cf-connecting-ip": adminIp } })).status, 401);
   assert.equal((await fetch(`${BASE}/admin/stats`, { headers: { authorization: "Bearer wrong", "cf-connecting-ip": adminIp } })).status, 401);
-  // The right key gets past the door; locally there is no API token to read the counts with, and no internal names leak.
+
+  // Exchange ADMIN_KEY at POST /admin/auth for a short-lived HMAC session token.
+  const authRes = await fetch(`${BASE}/admin/auth`, {
+    method: "POST",
+    body: JSON.stringify({ key: "test-admin-key" }),
+    headers: { "content-type": "application/json", "cf-connecting-ip": adminIp },
+  });
+  assert.equal(authRes.status, 200);
+  const { token, expiresAt } = await authRes.json();
+  assert.match(token, /^hs1\./);
+  assert.ok(expiresAt > Math.floor(Date.now() / 1000));
+
+  // Both session token and Bearer ADMIN_KEY work on /admin/stats.
+  const statsBySession = await fetch(`${BASE}/admin/stats`, { headers: { authorization: `Bearer ${token}`, "cf-connecting-ip": adminIp } });
+  assert.equal(statsBySession.status, 503);
+  assert.equal((await statsBySession.json()).error, "analytics not configured");
   const stats = await fetch(`${BASE}/admin/stats`, { headers: { authorization: "Bearer test-admin-key", "cf-connecting-ip": adminIp } });
   assert.equal(stats.status, 503);
-  assert.equal((await stats.json()).error, "analytics not configured");
+
   const missing = await fetch(`${BASE}/admin/other`, { headers: { "cf-connecting-ip": adminIp } });
   assert.equal(missing.status, 404);
   assert.equal(missing.headers.get("x-frame-options"), "DENY");

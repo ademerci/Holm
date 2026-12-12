@@ -541,6 +541,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 
   <!-- Watch -->
   <section class="view" id="v-watch" data-view="watch">
+    <div class="card" id="ttcKeyWarn" hidden style="margin:14px 0;border-color:rgba(224,123,50,.65)"><div class="notice"><i class="mk mk-trap"></i><span><b>TTC_KEY secret is not configured.</b> Run <span class="hash">npx wrangler secret put TTC_KEY</span> in <span class="hash">relay/</span> to isolate TTC keys from ADMIN_KEY and enable the robots.txt decoy inbox.</span></div></div>
     <div class="stage">
       <div class="seabox" id="seabox">
         <canvas id="base" aria-hidden="true"></canvas>
@@ -684,6 +685,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
         <div class="seg" role="group" aria-label="List">
           <button data-list="trapped" aria-pressed="true">Trapped</button>
           <button data-list="watch" aria-pressed="false">Watched</button>
+          <button data-list="trusted" aria-pressed="false">Trusted</button>
         </div>
         <span class="muted" id="listNote" style="font-size:12px"></span>
       </div>
@@ -753,6 +755,7 @@ dd { margin: 0; overflow-wrap: anywhere; }
 <div class="toasts" id="toasts" aria-live="assertive"></div>
 
 <script nonce="__NONCE__">
+(() => {
 "use strict";
 const $ = (id) => document.getElementById(id);
 const GEO = __GEO__;
@@ -784,7 +787,7 @@ try { localStorage.removeItem("holm-admin-key"); } catch {} // the key lives onl
 const prefs = (() => { try { return JSON.parse(localStorage.getItem("holm-watch") || "{}"); } catch { return {}; } })();
 const savePrefs = () => { try { localStorage.setItem("holm-watch", JSON.stringify(prefs)); } catch {} };
 
-const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, key: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], liveSince: null, feed: [], past: null, alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
+const S = { packets: [], pktFilter: "all", pktPaused: false, pktDirty: false, token: "", stats: null, statsError: "", ttc: null, view: "watch", list: "trapped", filter: "all", picked: null, buckets: [], liveSince: null, feed: [], past: null, alerts: [], seenSpikes: new Set(), spikeAt: 0, oldest: null };
 const BUCKET = 10, BUCKETS = 30, HIST = 360; // this tab's own record of the live line: 10 s buckets, 60 minutes
 // Watch's range: the last hour up to the 90 days the relay keeps, always in 360 steps; the numbers look at the last 30.
 // hist holds the relay's kept counts for the range (loadHistory), null while they load or can't be read.
@@ -800,7 +803,7 @@ const winText = () => (R.at == null ? "last " + dur(Z.step * BUCKETS) : dur(Z.st
 
 async function call(path, init = {}) {
   if (demo) return demoCall(path, init);
-  const response = await fetch(path, { ...init, headers: { authorization: "Bearer " + S.key, ...(init.body ? { "content-type": "application/json" } : {}) } });
+  const response = await fetch(path, { ...init, headers: { ...(S.token ? { authorization: "Bearer " + S.token } : {}), ...(init.body ? { "content-type": "application/json" } : {}) } });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) { const e = new Error(body.error || "Error " + response.status); e.status = response.status; throw e; }
   return body;
@@ -834,7 +837,7 @@ async function loadHistory() {
   let h = null, error = "";
   try { h = await call("/admin/ttc/history?span=" + span); }
   catch (e) { error = e.status === 503 ? "Live only: the kept counts need the Cloudflare API token (CF_API_TOKEN)" : "Live only: the kept counts can't be read right now"; }
-  if (my !== histAsk || !S.key) return;
+  if (my !== histAsk || !S.token) return;
   const n = nowS(), seam = Math.floor(Math.max(Z.step === BUCKET ? n - 90 : n, Math.min(n, S.liveSince ?? n)) / BUCKET) * BUCKET;
   Z.hist = h && {
     at: n, seam,
@@ -856,14 +859,24 @@ function setRange(span) {
   $("mxNote").textContent = "last " + dur(span) + ", one cell is " + dur(span / 60) + ". Click a cell to go there";
   for (const [id, way] of [["rpBack", "Back "], ["rpFwd", "Forward "]]) { $(id).title = way + dur(Z.step * 6); $(id).setAttribute("aria-label", $(id).title); }
   if (R.at != null) R.at = Math.max(R.at, nowS() - span);
-  if (S.key) { replayChanged(); loadHistory(); }
+  if (S.token) { replayChanged(); loadHistory(); }
 }
 
 let loading = false;
-async function login() {
+async function login(rawKey) {
   if (loading) return;
   loading = true;
   $("error").textContent = "";
+  if (!demo) {
+    try {
+      const auth = await call("/admin/auth", { method: "POST", body: JSON.stringify({ key: rawKey }) });
+      S.token = auth.token || "";
+    } catch (e) {
+      loading = false;
+      logout(e.status === 401 ? "Wrong key" : e.message);
+      return;
+    }
+  }
   const ok = await loadTtc();
   loading = false;
   if (!ok) return;
@@ -878,7 +891,7 @@ async function login() {
 }
 
 function logout(message) {
-  S.key = ""; $("key").value = "";
+  S.token = ""; $("key").value = "";
   closeLive();
   $("app").hidden = true; $("statusbar").hidden = true; $("login").hidden = false; $("error").textContent = message || "";
   $("key").focus();
@@ -915,7 +928,7 @@ addEventListener("hashchange", () => go(location.hash.slice(1)));
 
 // ───────────── Live line ─────────────
 
-let ws = null, wsTry = 0, wsTimer = 0, pingTimer = 0;
+let ws = null, wsOpening = false, wsTry = 0, wsTimer = 0, pingTimer = 0;
 function setLive(state) {
   const el = $("live");
   el.classList.toggle("on", state === "live");
@@ -923,25 +936,37 @@ function setLive(state) {
   $("liveText").textContent = demo ? "Demo stream" : state === "live" ? "Live" : state === "connecting" ? "Connecting" : "Polling";
   $("seaFoot").textContent = state === "live" ? "Live: counts from every copy of the relay, every 5 s" : demo ? "Demo: a made-up stream" : "Live line closed: lists still update every 30 s";
 }
-function connect() {
+async function connect() {
   if (demo) { setLive("live"); startDemo(); return; }
-  if (ws || !S.key) return;
+  if (ws || wsOpening || !S.token) return;
   if (document.hidden && !prefs.desk) return;
-  const b64 = btoa(String.fromCharCode(...new TextEncoder().encode(S.key))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-  try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/admin/ttc/live", ["holm-admin", "k." + b64]); }
-  catch { retry(); return; }
+  wsOpening = true;
   setLive("connecting");
+  let ticket;
+  try {
+    ticket = (await call("/admin/ws-ticket", { method: "POST" })).ticket;
+  } catch (e) {
+    wsOpening = false;
+    setLive("off");
+    if (e.status === 401) { logout("Session expired"); return; }
+    retry();
+    return;
+  }
+  wsOpening = false;
+  if (!S.token || !ticket || (document.hidden && !prefs.desk)) { setLive("off"); return; }
+  try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/admin/ttc/live", ["holm-admin", "t." + ticket]); }
+  catch { setLive("off"); retry(); return; }
   ws.onopen = () => { wsTry = 0; setLive("live"); if (document.hidden) ws.send("pulses:off"); clearInterval(pingTimer); pingTimer = setInterval(() => ws?.readyState === 1 && ws.send("ping"), 30000); };
   ws.onmessage = (e) => { let m; try { m = JSON.parse(e.data); } catch { return; } onLive(m); };
   ws.onclose = () => { ws = null; clearInterval(pingTimer); setLive("off"); retry(); };
 }
-function retry() { clearTimeout(wsTimer); if (!S.key || demo) return; wsTimer = setTimeout(connect, Math.min(30000, 1000 * 2 ** wsTry++)); }
-function closeLive() { clearTimeout(wsTimer); clearInterval(pingTimer); if (ws) { ws.onclose = null; ws.close(); ws = null; } setLive("off"); }
+function retry() { clearTimeout(wsTimer); if (!S.token || demo) return; wsTimer = setTimeout(connect, Math.min(30000, 1000 * 2 ** wsTry++)); }
+function closeLive() { clearTimeout(wsTimer); clearInterval(pingTimer); wsOpening = false; if (ws) { ws.onclose = null; ws.close(); ws = null; } setLive("off"); }
 // Since when this tab has had every count of the live line: null while it gets none (no line, or a background tab).
 function recording(on) { S.liveSince = on ? S.liveSince ?? nowS() : null; }
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && S.view === "watch") { kick(); startEarthBeacon(); } // the pulse stopped while hidden
-  if (demo || !S.key) return;
+  if (demo || !S.token) return;
   if (document.hidden) { recording(false); if (prefs.desk && ws?.readyState === 1) ws.send("pulses:off"); else closeLive(); }
   else {
     if (ws?.readyState === 1) { ws.send("pulses:on"); recording(true); } else connect();
@@ -956,7 +981,7 @@ function onLive(m) {
   else if (m.type === "events") { for (const ev of m.items ?? []) event(ev); refresh(1500); }
   else if (m.type === "alert") alarm("trapped", m.title, m.text);
   else if (m.type === "release") {
-    addFeed({ t: m.t, tag: m.tag, signal: m.why, verdict: "release", label: m.why === "trust" ? "Trusted: admin signed in" : "Let out by the admin", country: "", where: "" });
+    addFeed({ t: m.t, tag: m.tag, signal: m.why, verdict: "release", label: m.why === "trust" ? "Trusted: admin signed in" : m.why === "untrust" ? "Admin trust revoked" : "Let out by the admin", country: "", where: "" });
     refresh(800);
   }
 }
@@ -1969,12 +1994,14 @@ function bars(rows, color) {
     : '<div class="empty">Nothing yet</div>';
 }
 
+const HIGH_SIG = new Set(["bait", "decoy", "fork", "manual", "probe", "siege", "bad_token", "inbox_flood", "adminkey", "fp_cluster", "cross_family", "chatter"]);
 function renderTtc() {
   const d = S.ttc, t = d.totals;
+  $("ttcKeyWarn").hidden = !d.ttcKeyMissing;
   $("updated").textContent = "updated " + new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const nav = $("navTrapped");
   nav.hidden = !t.trapped; nav.textContent = fmt(t.trapped);
-  $("signals").innerHTML = bars(d.signals.slice(0, 8).map((s) => ({ name: s.label, n: s.n, color: ["bait", "decoy", "fork", "manual", "probe"].includes(s.signal) ? COLOR.trap : COLOR.flag })), COLOR.flag);
+  $("signals").innerHTML = bars(d.signals.slice(0, 8).map((s) => ({ name: s.label, n: s.n, color: HIGH_SIG.has(s.signal) ? COLOR.trap : COLOR.flag })), COLOR.flag);
   $("networks").innerHTML = bars(d.networks.slice(0, 8).map((n) => ({ name: (n.org || "Unknown") + " · AS" + n.asn + (n.kind === "hosting" ? " · hosting" : ""), n: n.n })), COLOR.trapped);
   const k = d.kinds ?? {}, kinds = (k.hosting ?? 0) + (k.isp ?? 0);
   $("netNote").textContent = kinds ? Math.round(k.hosting / kinds * 100) + "% from hosting or cloud" : "trapped clients";
@@ -1987,10 +2014,10 @@ function renderTtc() {
   $("toolsBars").innerHTML = bars((d.tools ?? []).slice(0, 8).map((t) => ({ name: t.fp.slice(0, 8) + " · " + t.app + " · " + t.nets + (t.nets === 1 ? " network, " : " networks, ") + t.lands + (t.lands === 1 ? " country" : " countries"), n: t.n })), COLOR.trap);
   tween($("cTrapped"), t.trapped); tween($("cWatched"), t.watched); tween($("cTraps"), t.traps24h);
   $("cTrappedHint").textContent = t.memoryOnly ? fmt(t.memoryOnly) + " held in memory only (budget used up)" : "until you let them out";
-  $("cTrusted").textContent = fmt(t.trusted) + " addresses trusted after an admin sign-in";
-  const cap = d.budget.full + d.budget.hard;
+  $("cTrusted").textContent = fmt(t.trusted) + " trusted (" + (d.trustDays ?? 7) + " d, revocable in Clients)";
+  const cap = d.budget.full + (d.budget.reserved ?? 0) + d.budget.hard;
   $("cBudget").textContent = Math.round(d.budget.used / cap * 100) + "%";
-  $("cBudgetHint").textContent = fmt(d.budget.used) + " of " + fmt(cap) + (d.budget.used >= d.budget.full ? ", traps only now" : " ledger rows");
+  $("cBudgetHint").textContent = fmt(d.budget.used) + " of " + fmt(cap) + (d.budget.usedNormal >= d.budget.full ? " · reserved high-severity slice active" : " ledger rows");
   renderClients();
   renderLedger();
   renderHeld();
@@ -2004,15 +2031,25 @@ function renderTtc() {
 
 function renderClients() {
   const d = S.ttc, q = $("search").value.trim().toLowerCase();
-  const list = (S.list === "trapped" ? d.trapped : d.watch).filter((c) => !q || [c.tag, c.country, countryName(c.country), c.org, "as" + c.asn, c.uaClass, c.ua, reason(c.reason), c.city, c.region, c.fp, c.colo, c.tz, NETKIND[c.net]].join(" ").toLowerCase().includes(q));
-  $("listNote").textContent = fmt(list.length) + (S.list === "trapped" ? " trapped" : " watched") + (q ? " found" : "");
-  const head = S.list === "trapped" ? "<tr><th></th><th>Client</th><th>Why</th><th>From</th><th>App</th><th>Since</th><th>Last</th></tr>" : "<tr><th></th><th>Client</th><th>Points</th><th>From</th><th>App</th><th>First</th><th>Last</th></tr>";
+  const src = S.list === "trapped" ? d.trapped : S.list === "trusted" ? (d.trustedList ?? []) : d.watch;
+  const list = src.filter((c) => !q || [c.tag, c.country, countryName(c.country), c.org, "as" + c.asn, c.uaClass, c.ua, reason(c.reason), c.city, c.region, c.fp, c.colo, c.tz, NETKIND[c.net]].join(" ").toLowerCase().includes(q));
+  $("listNote").textContent = fmt(list.length) + " " + S.list + (q ? " found" : "");
+  const head = S.list === "trapped"
+    ? "<tr><th></th><th>Client</th><th>Why</th><th>From</th><th>App</th><th>Since</th><th>Last</th></tr>"
+    : S.list === "trusted"
+    ? "<tr><th></th><th>Client</th><th>Trust expires</th><th>From</th><th>Family</th><th>First</th><th>Last</th></tr>"
+    : "<tr><th></th><th>Client</th><th>Points</th><th>From</th><th>App</th><th>First</th><th>Last</th></tr>";
   $("clients").innerHTML = head + (list.length ? list.slice(0, 300).map((c) => {
-    const trapped = c.trappedAt != null;
-    return '<tr class="pick' + (c.tag === S.picked ? " sel" : "") + '" data-tag="' + esc(c.tag) + '"><td>' + mk(trapped ? "trapped" : "flag") + '</td><td class="hash">' + esc(c.tag.slice(0, 12)) + "</td><td>" +
-      (trapped ? esc(reason(c.reason)) : '<span class="pts"><span class="m"><i style="transform:scaleX(' + Math.min(1, c.score / d.trapScore) + ')"></i></span><span class="num">' + c.score.toFixed(1) + "</span></span>") +
-      "</td><td>" + esc((c.city ? c.city + ", " : "") + countryName(c.country)) + ' <span class="muted">' + esc(c.org || "AS" + c.asn) + "</span></td><td>" + esc(c.uaClass || "") + "</td><td>" + ago(trapped ? c.trappedAt : c.first) + "</td><td>" + ago(c.last) + "</td></tr>";
-  }).join("") : '<tr><td colspan="7" class="empty">' + (q ? "No client matches" : S.list === "trapped" ? "No client is trapped. Traps close by themselves when a client does what no Holm does" : "No client has points right now") + "</td></tr>");
+    const trapped = c.trappedAt != null, trusted = !!c.trusted;
+    const mark = trapped ? "trapped" : trusted ? "good" : "flag";
+    const mid = trapped
+      ? esc(reason(c.reason))
+      : trusted
+      ? (c.trustedUntil ? esc(when(c.trustedUntil)) : "trusted")
+      : '<span class="pts"><span class="m"><i style="transform:scaleX(' + Math.min(1, c.score / d.trapScore) + ')"></i></span><span class="num">' + c.score.toFixed(1) + "</span></span>";
+    return '<tr class="pick' + (c.tag === S.picked ? " sel" : "") + '" data-tag="' + esc(c.tag) + '"><td>' + mk(mark) + '</td><td class="hash">' + esc(c.tag.slice(0, 12)) + "</td><td>" + mid +
+      "</td><td>" + esc((c.city ? c.city + ", " : "") + countryName(c.country)) + ' <span class="muted">' + esc(c.org || "AS" + c.asn) + "</span></td><td>" + esc(trusted ? (c.family || "admin") : (c.uaClass || "")) + "</td><td>" + ago(trapped ? c.trappedAt : c.first) + "</td><td>" + ago(c.last) + "</td></tr>";
+  }).join("") : '<tr><td colspan="7" class="empty">' + (q ? "No client matches" : S.list === "trapped" ? "No client is trapped. Traps close by themselves when a client does what no Holm does" : S.list === "trusted" ? "No addresses are currently trusted" : "No client has points right now") + "</td></tr>");
 }
 $("search").addEventListener("input", renderClients);
 document.querySelector('.seg[aria-label="List"]').addEventListener("click", (e) => { // the first .seg on the page is Watch's range
@@ -2025,19 +2062,20 @@ document.querySelector('.seg[aria-label="List"]').addEventListener("click", (e) 
 document.addEventListener("click", (e) => { const row = e.target.closest("tr.pick"); if (row?.dataset.tag) openClient(row.dataset.tag); });
 
 // Drawer
-const findClient = (tag) => S.ttc?.trapped.find((c) => c.tag === tag) || S.ttc?.watch.find((c) => c.tag === tag) || null;
+const findClient = (tag) => S.ttc?.trapped.find((c) => c.tag === tag) || S.ttc?.watch.find((c) => c.tag === tag) || S.ttc?.trustedList?.find((c) => c.tag === tag) || null;
 function openClient(tag, keep) {
   S.picked = tag;
   const c = findClient(tag), d = S.ttc;
   const trapped = c ? c.trappedAt != null : false;
+  const trusted = c ? !!c.trusted : false;
   const rows = (d?.ledger ?? []).filter((r) => r.tag === tag).slice(0, 12);
   const live = S.feed.filter((ev) => ev.tag === tag).slice(0, 8);
   const pct = c ? Math.min(1, trapped ? 1 : c.score / d.trapScore) : 0;
   $("drawerCore").innerHTML = '<header><h3><span class="hash" style="font-size:16px">' + esc(tag.slice(0, 12)) + '</span></h3><button class="ibtn" id="dClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button></header>' +
-    (c ? '<div class="verdict">' + mk(trapped ? "trapped" : "flag") + " <b>" + (trapped ? "Trapped" : "Watched") + "</b>" + (trapped ? '&nbsp;<span class="muted">' + esc(reason(c.reason)) + "</span>" : "") + "</div>" +
-      '<div class="gauge"><i id="dGauge" style="background:' + (trapped ? COLOR.trapped : COLOR.flag) + ';transform:scaleX(0)"></i></div><div class="muted" style="font-size:12px">' + c.score.toFixed(1) + " of " + d.trapScore + " points, half fade every day</div>" +
+    (c ? '<div class="verdict">' + mk(trapped ? "trapped" : trusted ? "good" : "flag") + " <b>" + (trapped ? "Trapped" : trusted ? "Trusted" : "Watched") + "</b>" + (trapped ? '&nbsp;<span class="muted">' + esc(reason(c.reason)) + "</span>" : trusted && c.trustedUntil ? '&nbsp;<span class="muted">until ' + esc(when(c.trustedUntil)) + "</span>" : "") + "</div>" +
+      '<div class="gauge"><i id="dGauge" style="background:' + (trapped ? COLOR.trapped : trusted ? COLOR.good : COLOR.flag) + ';transform:scaleX(0)"></i></div><div class="muted" style="font-size:12px">' + c.score.toFixed(1) + " of " + d.trapScore + " points, half fade every day</div>" +
       '<dl style="margin-top:18px"><dt>Client</dt><dd class="hash">' + esc(tag) + "</dd>" +
-      "<dt>Says it is</dt><dd>" + (c.family === "holm" ? "Holm" : "Not Holm") + " · " + esc(c.uaClass) + "</dd>" +
+      "<dt>Says it is</dt><dd>" + (c.family === "holm" ? "Holm" : "Not Holm") + " · " + esc(c.uaClass || "unknown") + "</dd>" +
       '<dt>User agent</dt><dd class="hash">' + esc(c.ua || "none") + "</dd>" +
       "<dt>Country</dt><dd>" + esc(countryName(c.country)) + "</dd>" +
       "<dt>Network</dt><dd>" + esc(c.org || "Unknown") + " · AS" + c.asn + (NETKIND[c.net] ? ' <span class="muted">· ' + NETKIND[c.net] + "</span>" : "") + "</dd>" +
@@ -2045,8 +2083,11 @@ function openClient(tag, keep) {
       "<dt>Last seen</dt><dd>" + when(c.last) + " (" + ago(c.last) + " ago)</dd>" +
       '<dt>Events</dt><dd class="num">' + fmt(c.events) + "</dd></dl>"
       : '<p class="muted">This client is not in the lists any more. It may have been let out or its points faded.</p>') +
-    '<div class="act">' + (trapped ? '<button class="btn ok" id="dAct" data-act="release">Let out</button>' : '<button class="btn danger" id="dAct" data-act="trap">Trap</button>') + "</div>" +
-    '<p class="muted" style="font-size:12px;margin:10px 0 0">' + (trapped ? "While trapped it is fed decoy notes it can never read and every answer is slowed, so its script keeps working for nothing. Let out, it gets real answers again within a few minutes." : "It gets answers that look real from now on, without being told.") + "</p>" +
+    '<div class="act">' +
+      (trapped ? '<button class="btn ok" id="dAct" data-act="release">Let out</button>' : trusted ? '<button class="btn danger" id="dAct" data-act="untrust">Revoke trust</button>' : '<button class="btn danger" id="dAct" data-act="trap">Trap</button>') +
+      '<button class="btn" id="dExport" data-export="' + esc(tag) + '">Export evidence</button>' +
+    "</div>" +
+    '<p class="muted" style="font-size:12px;margin:10px 0 0">' + (trapped ? "While trapped it is fed decoy notes it can never read and every answer is progressively slowed. Let out, it gets real answers again within a minute." : trusted ? "This address was trusted after an admin sign-in. Revoking trust immediately re-enables TTC rules for it." : "It gets answers that look real from now on, without being told.") + "</p>" +
     (c && trapped ? originHtml(c) : "") +
     (rows.length || live.length ? '<h3 style="font-size:14px;margin:26px 0 0">What it did</h3><ul class="timeline">' +
       (live.length ? live : rows).map((r) => "<li>" + mk(r.verdict) + "<div>" + esc(label(r.signal) || r.label) + (r.points ? ' <span class="muted">+' + r.points + "</span>" : "") + "<small>" + clock(r.time ?? r.t) + " · " + esc(r.detail ?? r.where ?? "") + "</small></div></li>").join("") + "</ul>" : "");
@@ -2086,24 +2127,43 @@ addEventListener("keydown", (e) => { if (e.key === "Escape") { if ($("pop").clas
 let armTimer = 0;
 $("drawer").addEventListener("click", async (e) => {
   if (e.target.closest("#dClose")) return closeDrawer();
-  const earth = e.target.closest("[data-earth]"), find = e.target.closest("[data-find]");
+  const earth = e.target.closest("[data-earth]"), find = e.target.closest("[data-find]"), exp = e.target.closest("[data-export]");
   if (earth) { const c = findClient(earth.dataset.earth); if (c) showOnEarth(c); return; }
   if (find) return findClients(find.dataset.find);
+  if (exp) {
+    const tag = exp.dataset.export;
+    exp.disabled = true;
+    try {
+      const bundle = await call("/admin/ttc/export?tag=" + encodeURIComponent(tag));
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
+      const href = URL.createObjectURL(blob);
+      const a = Object.assign(document.createElement("a"), { href, download: "holm-forensic-" + tag.slice(0, 8) + ".json" });
+      document.body.append(a); a.click(); a.remove();
+      setTimeout(() => URL.revokeObjectURL(href), 5000);
+      toast("good", "Evidence exported", "holm-forensic-" + tag.slice(0, 8) + ".json");
+    } catch (err) { toast("flag", "Export failed", err.message); }
+    exp.disabled = false;
+    return;
+  }
   const b = e.target.closest("#dAct");
   if (!b) return;
   const act = b.dataset.act;
+  const labels = { trap: ["Trap", "Click again to trap"], release: ["Let out", "Click again to let out"], untrust: ["Revoke trust", "Click again to revoke"] };
   if (!b.classList.contains("armed")) { // a second click confirms: nothing happens by accident
     b.classList.add("armed");
-    b.textContent = act === "trap" ? "Click again to trap" : "Click again to let out";
+    b.textContent = labels[act]?.[1] ?? "Click again";
     clearTimeout(armTimer);
-    armTimer = setTimeout(() => { b.classList.remove("armed"); b.textContent = act === "trap" ? "Trap" : "Let out"; }, 4000);
+    armTimer = setTimeout(() => { b.classList.remove("armed"); b.textContent = labels[act]?.[0] ?? act; }, 4000);
     return;
   }
   clearTimeout(armTimer);
   b.disabled = true;
   try {
     await call("/admin/ttc/" + act, { method: "POST", body: JSON.stringify({ tag: S.picked }) });
-    toast(act === "trap" ? "trap" : "release", act === "trap" ? "Trapped" : "Let out", S.picked.slice(0, 12) + (act === "trap" ? " gets fake answers from now on" : " gets real answers again"));
+    const msg = act === "trap" ? ["trap", "Trapped", " gets fake answers from now on"]
+      : act === "untrust" ? ["release", "Trust revoked", " is no longer exempt from TTC"]
+      : ["release", "Let out", " gets real answers again"];
+    toast(msg[0], msg[1], S.picked.slice(0, 12) + msg[2]);
     await loadTtc();
   } catch (err) { toast("flag", "That didn't work", err.message); b.disabled = false; }
 });
@@ -2137,7 +2197,14 @@ $("verify").addEventListener("click", async () => {
   blocks.forEach((b) => b.classList.remove("ok", "bad", "scan"));
   $("chainResult").textContent = "checking every row…";
   try {
-    const v = await call("/admin/ttc/verify");
+    let from = 0, totalChecked = 0, v = null;
+    for (let page = 0; page < 50; page++) {
+      v = await call("/admin/ttc/verify" + (from ? "?from=" + from : ""));
+      totalChecked += v.checked ?? 0;
+      if (!v.ok || v.complete !== false || !v.nextSeq) break;
+      from = v.nextSeq;
+      $("chainResult").textContent = "checking… (" + fmt(totalChecked) + " rows)";
+    }
     // walk the visible blocks one after another, then say what the relay found
     blocks.forEach((b, i) => setTimeout(() => {
       const bad = !v.ok && Number(b.dataset.seq) >= v.brokenAt;
@@ -2145,7 +2212,9 @@ $("verify").addEventListener("click", async () => {
       if (!reduce) { b.classList.add("scan"); setTimeout(() => b.classList.remove("scan"), 180); }
     }, reduce ? 0 : i * 60));
     setTimeout(() => {
-      $("chainResult").innerHTML = v.ok ? '<span class="ok">' + mk("good") + " Intact: " + fmt(v.checked) + " rows checked</span>" : '<span class="bad">' + mk("trap") + " Broken at row #" + v.brokenAt + "</span>";
+      $("chainResult").innerHTML = v.ok
+        ? '<span class="ok">' + mk("good") + " Intact: " + fmt(totalChecked) + " rows checked" + (v.complete === false ? " (partial)" : "") + "</span>"
+        : '<span class="bad">' + mk("trap") + " Broken at row #" + v.brokenAt + "</span>";
     }, reduce ? 0 : blocks.length * 60);
   } catch (err) { $("chainResult").textContent = err.message; }
 });
@@ -2525,9 +2594,10 @@ function demoOrigins(d) {
   d.totals.trapped = d.trapped.length;
 }
 function demoData() {
-  const t = Math.floor(Date.now() / 1000), labels = { bait: "Scanner bait path", decoy: "Decoy from robots.txt", fork: "Fork or bridge client", manual: "Trapped by the admin", probe: "Read token tried on a second inbox", unauth: "Read without a valid token", foreign: "Not a Holm client on an inbox", forged: "Malformed note", long: "Note too long", oversize: "Body over 8 KB", method: "Wrong method or not a WebSocket", flood: "Rate limit hit", stray: "Unknown path", adminkey: "Wrong admin key", chatter: "Sent data on a listen-only socket", trapped: "Trapped client came back" };
+  const t = Math.floor(Date.now() / 1000), labels = { bait: "Scanner bait path", decoy: "Decoy from robots.txt", fork: "Fork or bridge client", manual: "Trapped by the admin", probe: "Read token tried on a second inbox", bad_token: "Wrong or malformed read token", unauth: "Read without a token", foreign: "Not a Holm client on an inbox", forged: "Malformed note", long: "Note too long", oversize: "Body over 8 KB", method: "Wrong method or not a WebSocket", flood: "Rate limit hit", inbox_flood: "Flooded a friend's inbox", stray: "Unknown path", adminkey: "Wrong admin key", chatter: "Sent data on a listen-only socket", trapped: "Trapped client came back", fp_cluster: "Known TLS tool fingerprint across networks", cross_family: "Anomalous Holm traffic from trapped address" };
   const trapped = Array.from({ length: 46 }, (_, i) => demoClient(true, i, t)).sort((a, b) => b.trappedAt - a.trappedAt);
   const watch = Array.from({ length: 23 }, (_, i) => demoClient(false, i, t)).sort((a, b) => b.score - a.score);
+  const trustedList = [{ tag: hex(24), family: "other", first: t - 86400, last: t - 120, score: 0, trappedAt: null, reason: null, trusted: true, trustedUntil: t + 6 * 86400, country: "CH", asn: 3303, org: "Swisscom", ua: "Mozilla/5.0", uaClass: "browser", events: 0, net: "isp" }];
   let prev = hex(64);
   const ledger = Array.from({ length: 60 }, (_, i) => {
     const c = i % 3 ? watch[i % watch.length] : trapped[i % trapped.length], sig = DEMO_SIG[i % DEMO_SIG.length];
@@ -2549,10 +2619,10 @@ function demoData() {
     }
   }
   const d = {
-    now: t, trapScore: 100, budget: { used: 612, full: 2000, hard: 3000 },
-    totals: { trapped: trapped.length, watched: watch.length, trusted: 2, events24h: 431, traps24h: 9, memoryOnly: 0 },
+    now: t, trapScore: 100, ttcKeyMissing: false, trustDays: 7, budget: { used: 612, usedNormal: 420, usedHigh: 192, full: 2000, reserved: 2000, hard: 1000 },
+    totals: { trapped: trapped.length, watched: watch.length, trusted: trustedList.length, events24h: 431, traps24h: 9, memoryOnly: 0 },
     signals: DEMO_SIG.map(([signal, n]) => ({ signal, label: labels[signal], n: n * 13 })).sort((a, b) => b.n - a.n),
-    trapped, watch, countries: tally(trapped, "country"), reasons: tally(trapped, "reason"),
+    trapped, watch, trustedList, countries: tally(trapped, "country"), reasons: tally(trapped, "reason"),
     graph: { nodes, links }, ledger, chain: { head: { seq: 299, hash: ledger[0].hash }, anchor: "0".repeat(64) }, labels,
   };
   demoOrigins(d);
@@ -2578,15 +2648,23 @@ function demoStats() {
 }
 async function demoCall(path, init) {
   demoState ??= demoData();
+  if (path === "/admin/auth") return { token: "demo-session", expiresAt: Math.floor(Date.now() / 1000) + 28800, ttl: 28800 };
+  if (path === "/admin/ws-ticket") return { ticket: "demo-ticket", expiresAt: Math.floor(Date.now() / 1000) + 30 };
   if (path === "/admin/ttc/data") { demoOrigins(demoState); return demoState; }
   if (path === "/admin/stats") return demoStats();
   if (path.startsWith("/admin/ttc/history")) return demoHistory(Number(path.split("=")[1]));
   if (path.startsWith("/admin/ttc/ledger?until=")) return { rows: demoState.ledger.map((r, i) => ({ ...r, time: Number(path.split("=")[1]) - 60 - i * 900 })) };
   if (path.startsWith("/admin/ttc/ledger")) return { rows: [] };
-  if (path === "/admin/ttc/verify") return { ok: true, checked: 299 };
-  const tag = JSON.parse(init.body).tag, c = demoState.trapped.find((x) => x.tag === tag) || demoState.watch.find((x) => x.tag === tag);
+  if (path.startsWith("/admin/ttc/verify")) return { ok: true, checked: 299, complete: true };
+  if (path.startsWith("/admin/ttc/export")) {
+    const tag = new URLSearchParams(path.split("?")[1]).get("tag");
+    const c = demoState.trapped.find((x) => x.tag === tag) || demoState.watch.find((x) => x.tag === tag) || null;
+    return { ok: true, exportedAt: Math.floor(Date.now() / 1000), relay: "relay.holmnotch.ch", client: c, edges: [], ledger: demoState.ledger.filter((r) => r.tag === tag), chain: demoState.chain };
+  }
+  const tag = JSON.parse(init.body).tag, c = demoState.trapped.find((x) => x.tag === tag) || demoState.watch.find((x) => x.tag === tag) || demoState.trustedList.find((x) => x.tag === tag);
   if (c && path.endsWith("/trap")) { c.trappedAt = Math.floor(Date.now() / 1000); c.reason = "manual"; demoState.watch = demoState.watch.filter((x) => x !== c); demoState.trapped.unshift(c); }
   if (c && path.endsWith("/release")) { Object.assign(c, { trappedAt: null, reason: null, score: 0, city: null, region: "", lat: null, lon: null, tz: "", colo: "", fp: null }); demoState.trapped = demoState.trapped.filter((x) => x !== c); }
+  if (c && path.endsWith("/untrust")) { c.trusted = false; c.trustedUntil = null; demoState.trustedList = demoState.trustedList.filter((x) => x !== c); demoState.totals.trusted = demoState.trustedList.length; }
   demoState.totals.trapped = demoState.trapped.length;
   return { ok: true };
 }
@@ -2642,7 +2720,7 @@ function startDemo() {
 
 // ───────────── Start ─────────────
 
-$("form").addEventListener("submit", (e) => { e.preventDefault(); S.key = $("key").value.trim(); if (S.key) login(); });
+$("form").addEventListener("submit", (e) => { e.preventDefault(); const rawKey = $("key").value.trim(); $("key").value = ""; if (rawKey) login(rawKey); });
 $("logout").addEventListener("click", () => logout());
 $("logout2").addEventListener("click", (e) => { e.preventDefault(); logout(); });
 let resizeTimer = 0;
@@ -2658,7 +2736,7 @@ setInterval(() => {
   $("sbLive").innerHTML = "line <b>" + esc($("liveText").textContent.toLowerCase()) + "</b>";
   $("sbRate").innerHTML = "<b>" + rate.toFixed(1) + "</b> req/s";
   if (S.ttc) {
-    const cap = S.ttc.budget.full + S.ttc.budget.hard;
+    const cap = S.ttc.budget.full + (S.ttc.budget.reserved ?? 0) + S.ttc.budget.hard;
     $("sbTtc").innerHTML = "trapped <b>" + fmt(S.ttc.totals.trapped) + "</b> · watched <b>" + fmt(S.ttc.totals.watched) + "</b> · budget <b>" + Math.round(S.ttc.budget.used / cap * 100) + "%</b>";
     $("sbChain").innerHTML = "chain <b>#" + S.ttc.chain.head.seq + "</b> " + esc(S.ttc.chain.head.hash.slice(0, 12));
   }
@@ -2670,8 +2748,9 @@ setInterval(() => {
 }, 1000);
 renderFeed(); renderAlerts(); renderLive();
 if (localHost) $("demoLink").hidden = false; // the demo link only where the demo can run
-if (demo) { S.key = "demo"; login(); } else $("login").hidden = false;
+if (demo) { S.token = "demo"; login("demo"); } else $("login").hidden = false;
 if (!demo) $("key").focus();
+})();
 </script>
 </body>
 </html>
