@@ -68,11 +68,21 @@ internal sealed partial class FriendsService
         if (Me is not { } me) return null;
         if (!ReferenceEquals(_storageKeyOwner, me) || _storageKey == null)
         {
-            if (_storageKey != null) CryptographicOperations.ZeroMemory(_storageKey);
+            ZeroStorageKey();
             _storageKey = ChatCrypto.DeriveStorageKey(me);
             _storageKeyOwner = me;
         }
         return _storageKey;
+    }
+
+    void ZeroStorageKey()
+    {
+        if (_storageKey != null)
+        {
+            CryptographicOperations.ZeroMemory(_storageKey);
+            _storageKey = null;
+        }
+        _storageKeyOwner = null;
     }
 
     /// <summary>Sends a group's member list (split into <= 4 KB notes if needed) to every other member and own PCs.</summary>
@@ -138,7 +148,7 @@ internal sealed partial class FriendsService
         string deviceId = DeviceId;
         long sent = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
         var note = new FriendNote(FriendNoteKind.ChatEdit, me.Name, sent, Text: newText, MessageId: messageId);
-        await FriendInbox.PostAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
+        await PostToFriendAsync(to, FriendNotes.Seal(me, to, note), ct).ConfigureAwait(false);
         if (to.Key != me.PublicKey)
             _ = EchoOwnAsync(me, new FriendNote(FriendNoteKind.ChatEdit, DeviceName(), sent, Code: to.Key, Text: newText, MessageId: messageId, Device: deviceId));
     }
@@ -156,10 +166,14 @@ internal sealed partial class FriendsService
         _ = EchoOwnAsync(me, echo);
     }
 
-    static List<Friend> GroupTargets(ChatGroup group, FriendIdentity me)
-        => group.Members.Where(m => m.Key != me.PublicKey && m.IsValid()).Select(m => m.ToFriend()).ToList();
+    List<Friend> GroupTargets(ChatGroup group, FriendIdentity me)
+        => group.Members
+            .Where(m => m.Key != me.PublicKey && m.IsValid())
+            .Select(m => Find(m.Key) ?? m.ToFriend())
+            .Where(f => IsTrustedTargetServer(f.Server))
+            .ToList();
 
-    static async Task PostToGroupMembersAsync(FriendIdentity me, IReadOnlyList<Friend> targets, FriendNote note, CancellationToken ct)
+    async Task PostToGroupMembersAsync(FriendIdentity me, IReadOnlyList<Friend> targets, FriendNote note, CancellationToken ct)
     {
         if (targets.Count == 0) return;
         Exception? lastError = null;
@@ -168,7 +182,7 @@ internal sealed partial class FriendsService
         {
             try
             {
-                await FriendInbox.PostAsync(member, FriendNotes.Seal(me, member, note), ct).ConfigureAwait(false);
+                await PostToFriendAsync(member, FriendNotes.Seal(me, member, note), ct).ConfigureAwait(false);
                 Interlocked.Increment(ref succeeded);
             }
             catch (Exception ex) when (ex is IOException or OperationCanceledException)
@@ -187,7 +201,7 @@ internal sealed partial class FriendsService
         {
             var own = OwnCard(me, DeviceName());
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            await FriendInbox.PostAsync(own, FriendNotes.Seal(me, own, note), cts.Token).ConfigureAwait(false);
+            await PostToFriendAsync(own, FriendNotes.Seal(me, own, note), cts.Token).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is IOException or OperationCanceledException)
         {
@@ -195,40 +209,61 @@ internal sealed partial class FriendsService
         }
     }
 
-    void HandleChatNote(FriendIdentity me, string sender, Friend? friend, FriendNote note, long liveAge, long serverAge)
+    bool HandleChatNote(FriendIdentity me, string sender, Friend? friend, FriendNote note, long liveAge, long serverAge)
     {
+        long now = Now;
         switch (note.Kind)
         {
             case FriendNoteKind.GroupInvite when note.GroupId is { } invGrpId
                                                  && GroupInvite.ParsePart(note.Text) is { } part
                                                  && part.Id == invGrpId:
+                // Reject group invite parts from strangers who are neither a friend nor already a member of this group.
+                bool allowedInviter = friend != null || IsGroupMember?.Invoke(invGrpId, sender) == true;
+                if (!allowedInviter)
+                {
+                    Guard.RecordViolation(sender, now, "stranger group-invite part");
+                    return false;
+                }
+                if (!Guard.Allow(sender, PeerEventKind.GroupInvite, now, isFriend: friend != null)) return false;
                 if (_groupInvites.Add(sender, part, DateTime.UtcNow) is { } invitedGroup)
                 {
                     if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                     GroupInviteReceived?.Invoke(invitedGroup, sender, friend != null);
                 }
-                break;
+                return true;
             case FriendNoteKind.GroupChat when note.GroupId is { } grpId && note.MessageId is { } grpMsgId && note.Text is { } grpText:
+                if (friend == null && IsGroupMember?.Invoke(grpId, sender) != true) return false;
+                if (!Guard.Allow(sender, PeerEventKind.GroupChat, now, isFriend: friend != null)) return false;
                 if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
-                long sent = Math.Min(note.Sent, Now - serverAge);
+                long arrival = now - serverAge;
+                long sent = Math.Clamp(note.Sent, arrival - MaxChatBackdateSeconds, arrival);
                 GroupChatReceived?.Invoke(grpId, sender, friend?.Name ?? note.From, grpMsgId, grpText, sent, note.Gif);
-                break;
+                return true;
             case FriendNoteKind.GroupReaction when note.GroupId is { } rGrpId && note.MessageId is { } rMsgId:
+                if (friend == null && IsGroupMember?.Invoke(rGrpId, sender) != true) return false;
+                if (!Guard.Allow(sender, PeerEventKind.ReactionOrEdit, now, isFriend: friend != null)) return false;
                 if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupReactionReceived?.Invoke(rGrpId, sender, rMsgId, note.Text);
-                break;
+                return true;
             case FriendNoteKind.GroupLeave when note.GroupId is { } lGrpId:
+                if (friend == null && IsGroupMember?.Invoke(lGrpId, sender) != true) return false;
+                if (!Guard.Allow(sender, PeerEventKind.ReactionOrEdit, now, isFriend: friend != null)) return false;
                 if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupLeaveReceived?.Invoke(lGrpId, sender, friend?.Name ?? note.From);
-                break;
+                return true;
             case FriendNoteKind.ChatEdit when friend != null && note.MessageId is { } editId && note.Text is { } editedBody:
+                if (!Guard.Allow(sender, PeerEventKind.ReactionOrEdit, now, isFriend: true)) return false;
                 if (liveAge <= FreshSeconds) SawOnline(friend);
                 ChatEditReceived?.Invoke(friend, editId, editedBody);
-                break;
+                return true;
             case FriendNoteKind.GroupChatEdit when note.GroupId is { } egId && note.MessageId is { } egMsgId && note.Text is { } egText:
+                if (friend == null && IsGroupMember?.Invoke(egId, sender) != true) return false;
+                if (!Guard.Allow(sender, PeerEventKind.ReactionOrEdit, now, isFriend: friend != null)) return false;
                 if (friend != null && liveAge <= FreshSeconds) SawOnline(friend);
                 GroupChatEditReceived?.Invoke(egId, sender, egMsgId, egText);
-                break;
+                return true;
+            default:
+                return false;
         }
     }
 

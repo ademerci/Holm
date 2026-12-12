@@ -32,9 +32,18 @@ public sealed class PhoneShare : IDisposable
 {
     const int MaxHeader = 16 * 1024, MaxClients = 16;
     internal const int MaxClientsPerIp = 4;
+    internal const int MaxClientsPerIpPostToken = 6;
+    const int MaxSessionsPerIp = 10;
     static readonly TimeSpan HeaderTimeout = TimeSpan.FromSeconds(5), BodyTimeout = TimeSpan.FromSeconds(60),
                              WriteTimeout = TimeSpan.FromSeconds(10), ReceiveSessionLifetime = TimeSpan.FromMinutes(10),
+                             RetiredSessionEvictAge = TimeSpan.FromSeconds(30),
                              MaxServerLifetime = TimeSpan.FromMinutes(30);
+
+    static readonly HashSet<string> SingleValueHeaders = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Host", "Content-Length", "Transfer-Encoding", "Origin", "Sec-Fetch-Site",
+        "X-Session", "X-Name", "X-Names", "X-Count", "X-Size", "Range",
+    };
 
     static readonly Dictionary<string, string> Viewable = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -46,9 +55,14 @@ public sealed class PhoneShare : IDisposable
 
     readonly TcpListener _listener;
     readonly string _token;
+    readonly string _authority;
+    readonly int _port;
+    readonly bool _isLoopback;
     readonly CancellationTokenSource _cts = new();
     readonly SemaphoreSlim _slots = new(MaxClients);
-    readonly Dictionary<IPAddress, int> _clientsByIp = new();
+    readonly Dictionary<IPAddress, int> _preTokenByIp = new();
+    readonly Dictionary<IPAddress, int> _totalByIp = new();
+    readonly HashSet<IPAddress> _pendingAskByIp = new();
     readonly bool[] _delivered;
     readonly string? _inbox;
     readonly List<string> _received = new();
@@ -82,8 +96,10 @@ public sealed class PhoneShare : IDisposable
         public required IPAddress ClientIp { get; init; }
         public required Task<bool> Answer { get; init; }
         public required string ApprovedFirstName { get; init; }
+        public HashSet<string>? ApprovedNames { get; init; }
         public required int ApprovedFiles { get; init; }
         public required DateTime ExpiresUtc { get; init; }
+        public DateTime? RetiredAtUtc;
         public int RemainingFiles;
         public long RemainingBytes;
         public bool Retired;
@@ -106,8 +122,11 @@ public sealed class PhoneShare : IDisposable
         _inbox = inbox;
         _delivered = new bool[files.Count];
         int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        _port = port;
+        _isLoopback = IPAddress.IsLoopback(address);
         string host = address.AddressFamily == AddressFamily.InterNetworkV6 ? $"[{address}]" : address.ToString();
-        Url = $"http://{host}:{port}/{_token}/";
+        _authority = $"{host}:{port}";
+        Url = $"http://{_authority}/{_token}/";
         _cts.CancelAfter(MaxServerLifetime);
     }
 
@@ -154,19 +173,27 @@ public sealed class PhoneShare : IDisposable
             }
             _ = Task.Run(async () =>
             {
-                bool ipHeld = true;
-                void ReleaseIp()
+                bool preTokenHeld = true;
+                bool totalHeld = true;
+                void ReleasePreToken()
                 {
-                    if (!ipHeld) return;
-                    ipHeld = false;
-                    ReleaseIpSlot(remoteIp);
+                    if (!preTokenHeld) return;
+                    preTokenHeld = false;
+                    ReleasePreTokenSlot(remoteIp);
                 }
-                try { await ServeAsync(client, remoteIp, ReleaseIp, ct).ConfigureAwait(false); }
+                void ReleaseAll()
+                {
+                    ReleasePreToken();
+                    if (!totalHeld) return;
+                    totalHeld = false;
+                    ReleaseTotalSlot(remoteIp);
+                }
+                try { await ServeAsync(client, remoteIp, ReleasePreToken, ct).ConfigureAwait(false); }
                 catch (Exception ex) when (ex is IOException or SocketException or OperationCanceledException or ObjectDisposedException) { }
                 catch (Exception ex) { Diag.Log("Phone link: " + ex.Message); }
                 finally
                 {
-                    ReleaseIp();
+                    ReleaseAll();
                     client.Dispose();
                     try { _slots.Release(); } catch (ObjectDisposedException) { }
                 }
@@ -176,26 +203,38 @@ public sealed class PhoneShare : IDisposable
 
     bool TryAcquireIpSlot(IPAddress ip)
     {
-        lock (_clientsByIp)
+        lock (_preTokenByIp)
         {
-            _clientsByIp.TryGetValue(ip, out int current);
-            if (current >= MaxClientsPerIp) return false;
-            _clientsByIp[ip] = current + 1;
+            _preTokenByIp.TryGetValue(ip, out int pre);
+            _totalByIp.TryGetValue(ip, out int total);
+            if (pre >= MaxClientsPerIp || total >= MaxClientsPerIpPostToken) return false;
+            _preTokenByIp[ip] = pre + 1;
+            _totalByIp[ip] = total + 1;
             return true;
         }
     }
 
-    void ReleaseIpSlot(IPAddress ip)
+    void ReleasePreTokenSlot(IPAddress ip)
     {
-        lock (_clientsByIp)
+        lock (_preTokenByIp)
         {
-            if (!_clientsByIp.TryGetValue(ip, out int current)) return;
-            if (current <= 1) _clientsByIp.Remove(ip);
-            else _clientsByIp[ip] = current - 1;
+            if (!_preTokenByIp.TryGetValue(ip, out int current)) return;
+            if (current <= 1) _preTokenByIp.Remove(ip);
+            else _preTokenByIp[ip] = current - 1;
         }
     }
 
-    async Task ServeAsync(TcpClient client, IPAddress remoteIp, Action releaseIp, CancellationToken ct)
+    void ReleaseTotalSlot(IPAddress ip)
+    {
+        lock (_preTokenByIp)
+        {
+            if (!_totalByIp.TryGetValue(ip, out int current)) return;
+            if (current <= 1) _totalByIp.Remove(ip);
+            else _totalByIp[ip] = current - 1;
+        }
+    }
+
+    async Task ServeAsync(TcpClient client, IPAddress remoteIp, Action releasePreToken, CancellationToken ct)
     {
         client.NoDelay = true;
         var stream = client.GetStream();
@@ -209,25 +248,37 @@ public sealed class PhoneShare : IDisposable
 
         var lines = head.Value.Text.Split("\r\n");
         var parts = lines[0].Split(' ');
-        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/1.", StringComparison.Ordinal))
+        if (parts.Length != 3 || !parts[2].StartsWith("HTTP/1.", StringComparison.Ordinal)
+            || !TryParseHeaders(lines, out var headers))
         {
             await WriteAsync(stream, 400, "Bad Request", "text/plain; charset=utf-8", "Bad request"u8.ToArray(), false, ct).ConfigureAwait(false);
             return;
         }
+        if (!headers.TryGetValue("Host", out string? hostHeader) || !IsAllowedHost(hostHeader))
+        {
+            await WriteAsync(stream, 400, "Bad Request", "text/plain; charset=utf-8", "Bad host"u8.ToArray(), false, ct).ConfigureAwait(false);
+            return;
+        }
         string method = parts[0];
         bool headOnly = method == "HEAD";
+        if (method == "POST" && !IsAllowedPostOrigin(headers, hostHeader))
+        {
+            await WriteAsync(stream, 403, "Forbidden", "text/plain; charset=utf-8", "Cross-origin request rejected"u8.ToArray(), false, ct).ConfigureAwait(false);
+            return;
+        }
         var route = Route(parts[1], _token, Files.Count, IsReceiving);
-        if (route.Kind != RouteKind.NotFound) releaseIp(); // only pre-token clients need the per-address guard
+        // Promote out of the stricter pre-token cap once token matches, while keeping the post-token per-IP cap active.
+        if (route.Kind != RouteKind.NotFound) releasePreToken();
         if (method == "POST" && route.Kind == RouteKind.Ask)
         {
-            bool yes = await AskAsync(lines, remoteIp).ConfigureAwait(false);
+            bool yes = await AskAsync(stream, headers, head.Value.Body.Length == 0, remoteIp, ct).ConfigureAwait(false);
             await WriteAsync(stream, yes ? 200 : 403, yes ? "OK" : "Forbidden", "text/plain; charset=utf-8",
                 yes ? "Accepted"u8.ToArray() : "Declined on the computer"u8.ToArray(), false, ct).ConfigureAwait(false);
             return;
         }
         if (method == "POST" && route.Kind == RouteKind.Upload)
         {
-            await ReceiveFileAsync(stream, lines, head.Value.Body, remoteIp, ct).ConfigureAwait(false);
+            await ReceiveFileAsync(stream, headers, head.Value.Body, remoteIp, ct).ConfigureAwait(false);
             return;
         }
         if (method != "GET" && !headOnly)
@@ -248,13 +299,63 @@ public sealed class PhoneShare : IDisposable
                 break;
             case RouteKind.Download:
             case RouteKind.View:
-                string? range = lines.Skip(1).FirstOrDefault(l => l.StartsWith("Range:", StringComparison.OrdinalIgnoreCase))?[6..].Trim();
+                headers.TryGetValue("Range", out string? range);
                 await SendFileAsync(stream, route.File, route.Kind == RouteKind.View, range, headOnly, ct).ConfigureAwait(false);
                 break;
             default:
                 await WriteAsync(stream, 404, "Not Found", "text/plain; charset=utf-8", "Not found"u8.ToArray(), headOnly, ct).ConfigureAwait(false);
                 break;
         }
+    }
+
+    static bool TryParseHeaders(string[] lines, out Dictionary<string, string> headers)
+    {
+        headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        for (int i = 1; i < lines.Length; i++)
+        {
+            string line = lines[i];
+            if (line.Length == 0) continue;
+            int colon = line.IndexOf(':');
+            if (colon <= 0) return false;
+            string name = line[..colon].Trim();
+            string value = line[(colon + 1)..].Trim();
+            if (name.Length == 0 || name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))) return false;
+            if (headers.ContainsKey(name))
+            {
+                if (SingleValueHeaders.Contains(name) || name.StartsWith("X-", StringComparison.OrdinalIgnoreCase))
+                    return false;
+                continue;
+            }
+            headers[name] = value;
+        }
+        return true;
+    }
+
+    bool IsAllowedHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)) return false;
+        if (string.Equals(host, _authority, StringComparison.OrdinalIgnoreCase)) return true;
+        if (_isLoopback && (string.Equals(host, $"localhost:{_port}", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(host, $"127.0.0.1:{_port}", StringComparison.OrdinalIgnoreCase)
+                         || string.Equals(host, $"[::1]:{_port}", StringComparison.OrdinalIgnoreCase)))
+            return true;
+        return false;
+    }
+
+    static bool IsAllowedPostOrigin(Dictionary<string, string> headers, string validatedHost)
+    {
+        if (headers.TryGetValue("Origin", out string? origin) && !string.IsNullOrEmpty(origin))
+        {
+            if (!string.Equals(origin, "http://" + validatedHost, StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        if (headers.TryGetValue("Sec-Fetch-Site", out string? fetchSite) && !string.IsNullOrEmpty(fetchSite))
+        {
+            if (!string.Equals(fetchSite, "same-origin", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(fetchSite, "none", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -281,8 +382,8 @@ public sealed class PhoneShare : IDisposable
         return null;
     }
 
-    static string? Header(string[] lines, string name)
-        => lines.Skip(1).FirstOrDefault(l => l.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase))?[(name.Length + 1)..].Trim();
+    static string? Header(Dictionary<string, string> headers, string name)
+        => headers.TryGetValue(name, out string? value) ? value : null;
 
     /// <summary>
     /// What kind of device a browser says it is. Its own name ("Noel's iPhone") no browser gives away, and the model
@@ -318,8 +419,34 @@ public sealed class PhoneShare : IDisposable
 
     void PruneExpiredSessions(DateTime now)
     {
-        foreach (var id in _sessions.Where(p => p.Value.ExpiresUtc <= now).Select(p => p.Key).ToList())
+        foreach (var id in _sessions.Where(p => p.Value.ExpiresUtc <= now
+                     || (p.Value.Retired && p.Value.RetiredAtUtc is { } r && now - r >= RetiredSessionEvictAge)).Select(p => p.Key).ToList())
             _sessions.Remove(id);
+        // If still at capacity, evict the oldest retired or declined session so MaxSessions can't stay permanently full.
+        if (_sessions.Count >= MaxSessions)
+        {
+            var evictable = _sessions.Values
+                .Where(s => s.Retired || (s.Answer.IsCompleted && (!s.Answer.IsCompletedSuccessfully || !s.Answer.Result)))
+                .OrderBy(s => s.RetiredAtUtc ?? s.ExpiresUtc)
+                .FirstOrDefault();
+            if (evictable != null) _sessions.Remove(evictable.Id);
+        }
+    }
+
+    static bool IsAllowedFollowUpFile(string name, SessionState state)
+    {
+        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (state.ApprovedNames != null && !state.ApprovedNames.Contains(name))
+            return false;
+        if (!SharingGuards.IsDangerousOrExtensionlessFile(name))
+            return true;
+        // Never allow sneaking a dangerous or extensionless file behind a safe approved first filename,
+        // nor switching to a different dangerous extension (e.g. approving data.bin and uploading payload.exe).
+        if (!SharingGuards.IsDangerousOrExtensionlessFile(state.ApprovedFirstName))
+            return false;
+        string approvedExt = Path.GetExtension(state.ApprovedFirstName.TrimEnd('.', ' '));
+        string uploadExt = Path.GetExtension(name.TrimEnd('.', ' '));
+        return string.Equals(approvedExt, uploadExt, StringComparison.OrdinalIgnoreCase);
     }
 
     bool TryReserveUpload(string? session, IPAddress remoteIp, long fileLength, string name, out SessionState? reservation)
@@ -334,6 +461,7 @@ public sealed class PhoneShare : IDisposable
             if (!state.Answer.IsCompletedSuccessfully || !state.Answer.Result) return false;
             var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             if (state.RemainingFiles == state.ApprovedFiles && !string.Equals(name, state.ApprovedFirstName, comparison)) return false;
+            if (!IsAllowedFollowUpFile(name, state)) return false;
             if (state.RemainingFiles < 1 || state.RemainingBytes < fileLength) return false;
             state.RemainingFiles -= 1;
             state.RemainingBytes -= fileLength;
@@ -349,7 +477,11 @@ public sealed class PhoneShare : IDisposable
             if (!_sessions.TryGetValue(reservation.Id, out var current) || !ReferenceEquals(current, reservation)) return;
             if (saved)
             {
-                if (reservation.RemainingFiles == 0) reservation.Retired = true;
+                if (reservation.RemainingFiles == 0)
+                {
+                    reservation.Retired = true;
+                    reservation.RetiredAtUtc = DateTime.UtcNow;
+                }
             }
             else
             {
@@ -364,18 +496,38 @@ public sealed class PhoneShare : IDisposable
     /// computer says yes or no (<see cref="Ask"/>); the answer holds for that session, client IP, approved first name,
     /// file count and byte quota for a fixed lifetime and is never renewed by another upload. One question at a time; none answered is no.
     /// </summary>
-    async Task<bool> AskAsync(string[] lines, IPAddress remoteIp)
+    async Task<bool> AskAsync(NetworkStream stream, Dictionary<string, string> headers, bool emptyBody, IPAddress remoteIp, CancellationToken ct)
     {
-        string? session = Header(lines, "X-Session");
+        string? session = Header(headers, "X-Session");
         if (!IsSession(session) || Ask is not { } ask) return false;
-        string raw = Header(lines, "X-Name") ?? "";
+        string raw = Header(headers, "X-Name") ?? "";
         try { raw = Uri.UnescapeDataString(raw); } catch (UriFormatException) { }
         var culture = System.Globalization.CultureInfo.InvariantCulture;
-        int.TryParse(Header(lines, "X-Count"), System.Globalization.NumberStyles.None, culture, out int count);
-        long.TryParse(Header(lines, "X-Size"), System.Globalization.NumberStyles.None, culture, out long bytes);
+        int.TryParse(Header(headers, "X-Count"), System.Globalization.NumberStyles.None, culture, out int count);
+        long.TryParse(Header(headers, "X-Size"), System.Globalization.NumberStyles.None, culture, out long bytes);
         if (count is < 1 or > FileTransfer.MaxFiles || bytes is < 0 or > FileTransfer.MaxTotalBytes) return false;
 
+        string firstSafeName = FileTransfer.SafeFileName(raw);
+        HashSet<string>? approvedNames = null;
+        if (Header(headers, "X-Names") is { Length: > 0 } rawNames)
+        {
+            var comparer = OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+            var parsed = new HashSet<string>(comparer);
+            var segments = rawNames.Split(',', StringSplitOptions.RemoveEmptyEntries);
+            if (segments.Length == count && count <= 32)
+            {
+                foreach (string seg in segments)
+                {
+                    string unescaped = seg;
+                    try { unescaped = Uri.UnescapeDataString(seg); } catch (UriFormatException) { }
+                    parsed.Add(FileTransfer.SafeFileName(unescaped));
+                }
+                if (parsed.Contains(firstSafeName)) approvedNames = parsed;
+            }
+        }
+
         SessionState state;
+        bool ownPending = false;
         lock (_sessions)
         {
             PruneExpiredSessions(DateTime.UtcNow);
@@ -386,8 +538,11 @@ public sealed class PhoneShare : IDisposable
             }
             else
             {
-                if (_sessions.Count >= MaxSessions) return false;
-                var request = new PhoneRequest(FileTransfer.SafeFileName(raw), count, bytes, DeviceName(Header(lines, "User-Agent")));
+                int fromIp = _sessions.Values.Count(s => !s.Retired && s.ClientIp.Equals(remoteIp));
+                if (_sessions.Count >= MaxSessions || fromIp >= MaxSessionsPerIp) return false;
+                if (!_pendingAskByIp.Add(remoteIp)) return false; // at most 1 pending /ask per IP
+                ownPending = true;
+                var request = new PhoneRequest(firstSafeName, count, bytes, DeviceName(Header(headers, "User-Agent")));
                 var answer = OneAtATimeAsync(() => ask(request));
                 state = new SessionState
                 {
@@ -395,6 +550,7 @@ public sealed class PhoneShare : IDisposable
                     ClientIp = remoteIp,
                     Answer = answer,
                     ApprovedFirstName = request.FirstName,
+                    ApprovedNames = approvedNames,
                     ApprovedFiles = count,
                     ExpiresUtc = DateTime.UtcNow + ReceiveSessionLifetime,
                     RemainingFiles = count,
@@ -403,8 +559,58 @@ public sealed class PhoneShare : IDisposable
                 _sessions[session!] = state;
             }
         }
-        try { return await state.Answer.ConfigureAwait(false); }
+
+        using var disconnectCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? monitor = null;
+        if (emptyBody && !state.Answer.IsCompleted)
+            monitor = WatchClientDisconnectAsync(stream, disconnectCts);
+        try
+        {
+            bool allowed = await state.Answer.WaitAsync(disconnectCts.Token).ConfigureAwait(false);
+            if (!allowed)
+            {
+                lock (_sessions)
+                {
+                    if (_sessions.TryGetValue(state.Id, out var cur) && ReferenceEquals(cur, state))
+                        cur.RetiredAtUtc ??= DateTime.UtcNow;
+                }
+            }
+            return allowed;
+        }
+        catch (OperationCanceledException)
+        {
+            lock (_sessions)
+            {
+                if (_sessions.TryGetValue(state.Id, out var cur) && ReferenceEquals(cur, state) && !cur.Answer.IsCompletedSuccessfully)
+                {
+                    cur.Retired = true;
+                    cur.RetiredAtUtc = DateTime.UtcNow;
+                }
+            }
+            return false;
+        }
         catch (Exception ex) when (ex is not OutOfMemoryException) { return false; }
+        finally
+        {
+            disconnectCts.Cancel();
+            if (monitor != null) { try { await monitor.ConfigureAwait(false); } catch { } }
+            if (ownPending)
+            {
+                lock (_sessions) _pendingAskByIp.Remove(remoteIp);
+            }
+        }
+    }
+
+    static async Task WatchClientDisconnectAsync(NetworkStream stream, CancellationTokenSource cts)
+    {
+        var probe = new byte[1];
+        try
+        {
+            int read = await stream.ReadAsync(probe, cts.Token).ConfigureAwait(false);
+            if (read == 0) cts.Cancel();
+        }
+        catch (OperationCanceledException) { }
+        catch { cts.Cancel(); }
     }
 
     async Task<bool> OneAtATimeAsync(Func<Task<bool>> ask)
@@ -418,19 +624,19 @@ public sealed class PhoneShare : IDisposable
     /// One file from the phone: its name in X-Name, its bytes as the body, with their length known up front. It is
     /// written under a name of its own in the inbox and kept only once every byte is there.
     /// </summary>
-    async Task ReceiveFileAsync(NetworkStream stream, string[] lines, byte[] rest, IPAddress remoteIp, CancellationToken ct)
+    async Task ReceiveFileAsync(NetworkStream stream, Dictionary<string, string> headers, byte[] rest, IPAddress remoteIp, CancellationToken ct)
     {
-        if (Header(lines, "Transfer-Encoding") != null
-            || !long.TryParse(Header(lines, "Content-Length"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long length)
+        if (Header(headers, "Transfer-Encoding") != null
+            || !long.TryParse(Header(headers, "Content-Length"), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out long length)
             || length < 0 || length > FileTransfer.MaxTotalBytes || rest.Length > length)
         {
             await WriteAsync(stream, 411, "Length Required", "text/plain; charset=utf-8", "The size of the file is missing"u8.ToArray(), false, ct).ConfigureAwait(false);
             return;
         }
-        string raw = Header(lines, "X-Name") ?? "";
+        string raw = Header(headers, "X-Name") ?? "";
         try { raw = Uri.UnescapeDataString(raw); } catch (UriFormatException) { }
         string name = FileTransfer.SafeFileName(raw);
-        if (!TryReserveUpload(Header(lines, "X-Session"), remoteIp, length, name, out var reservation) || reservation is null)
+        if (!TryReserveUpload(Header(headers, "X-Session"), remoteIp, length, name, out var reservation) || reservation is null)
         {
             await WriteAsync(stream, 403, "Forbidden", "text/plain; charset=utf-8", "Not accepted on the computer"u8.ToArray(), false, ct).ConfigureAwait(false);
             return;
@@ -444,6 +650,11 @@ public sealed class PhoneShare : IDisposable
         try
         {
             string folder = _inbox!;
+            if (SecurityGuards.IsLink(folder))
+            {
+                await WriteAsync(stream, 403, "Forbidden", "text/plain; charset=utf-8", "Invalid destination folder"u8.ToArray(), false, ct).ConfigureAwait(false);
+                return;
+            }
             if (!FileTransfer.HasRoom(folder, length))
             {
                 await WriteAsync(stream, 507, "Insufficient Storage", "text/plain; charset=utf-8", "Not enough space on the computer"u8.ToArray(), false, ct).ConfigureAwait(false);
@@ -455,6 +666,7 @@ public sealed class PhoneShare : IDisposable
             {
                 Directory.CreateDirectory(folder);
                 path = FileTransfer.UniquePath(folder, name);
+                if (SecurityGuards.IsLink(path)) throw new IOException("Refusing to write through a symlink.");
                 output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1, true);
             }
             bool whole = false;
@@ -527,6 +739,10 @@ public sealed class PhoneShare : IDisposable
                 ("Content-Length", (to - from + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)),
                 ("Content-Disposition", Disposition(file.Name, inline)),
                 ("Accept-Ranges", "bytes"),
+                ("Content-Security-Policy", "default-src 'none'; sandbox"),
+                ("Referrer-Policy", "no-referrer"),
+                ("Cross-Origin-Resource-Policy", "same-origin"),
+                ("X-Frame-Options", "DENY"),
             };
             if (partial) headers.Add(("Content-Range", $"bytes {from}-{to}/{length}"));
             await WriteHeadersAsync(stream, partial ? 206 : 200, partial ? "Partial Content" : "OK", headers, ct).ConfigureAwait(false);
@@ -570,8 +786,10 @@ public sealed class PhoneShare : IDisposable
         {
             ("Content-Type", type),
             ("Content-Length", body.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)),
-            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'"),
+            ("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"),
             ("Referrer-Policy", "no-referrer"),
+            ("Cross-Origin-Resource-Policy", "same-origin"),
+            ("X-Frame-Options", "DENY"),
         };
         return WriteThenBodyAsync(stream, status, reason, headers, headOnly ? Array.Empty<byte>() : body, ct);
     }
@@ -734,9 +952,12 @@ public sealed class PhoneShare : IDisposable
         });
         async function ask(session, files) {
           try {
-            const answer = await fetch(base + 'ask', { method: 'POST', headers: {
+            const headers = {
               'X-Session': session, 'X-Name': encodeURIComponent(files[0].name),
-              'X-Count': String(files.length), 'X-Size': String(files.reduce((sum, f) => sum + f.size, 0)) } });
+              'X-Count': String(files.length), 'X-Size': String(files.reduce((sum, f) => sum + f.size, 0))
+            };
+            if (files.length <= 32) headers['X-Names'] = files.map(f => encodeURIComponent(f.name)).join(',');
+            const answer = await fetch(base + 'ask', { method: 'POST', headers });
             return answer.status === 200;
           } catch { return false; }
         }
@@ -787,6 +1008,12 @@ public static class LanAddress
         "hyper-v", "vethernet", "virtualbox", "vmware", "wsl", "docker", "vpn", "tap-windows", "wintun", "wireguard",
         "tailscale", "zerotier", "bluetooth", "loopback", "npcap",
     };
+
+    internal static bool IsVirtualAdapter(string? name, string? description)
+    {
+        string combined = (name ?? "") + " " + (description ?? "");
+        return Virtual.Any(v => combined.Contains(v, StringComparison.OrdinalIgnoreCase));
+    }
 
     static readonly NetworkInterfaceType[] Physical =
     {

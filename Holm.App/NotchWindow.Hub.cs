@@ -31,7 +31,9 @@ public sealed partial class NotchWindow
 
     void InitHub()
     {
-        _chats = new ChatStore(Path.Combine(Diag.Folder, "chats.json"), _friends.ChatStorageKey);
+        _chats = new ChatStore(Path.Combine(Diag.Folder, "chats.json"), _friends.ChatStorageKey,
+            saveDebounce: TimeSpan.FromMilliseconds(750), scheduleUi: action => Dispatcher.UIThread.Post(action));
+        _friends.IsGroupMember = (groupId, key) => _chats.GetGroup(groupId)?.Has(key) == true;
         _chats.Changed += _ => Dispatcher.UIThread.Post(() => _settingsWindow?.RefreshBadges());
         _friends.IdentityChanged += () => _chats.RefreshEncryption();
         _friends.ChatReceived += OnChatReceived;
@@ -79,7 +81,18 @@ public sealed partial class NotchWindow
         {
             new("activity", "\uE716", L10n.T("Active now"), "", () => new ActivityPage(social)),
             new("chat", ChatsGlyph, "Chat", L10n.T("Messages with your friends, sealed so only you two can read them"),
-                () => { var page = new ChatPage(social, _hubFriend, _hubGroup); _hubFriend = null; _hubGroup = null; return page; },
+                () =>
+                {
+                    var page = new ChatPage(social, _hubFriend, _hubGroup,
+                        blockFriend: BlockFriendFromChat,
+                        verifySafetyNumber: f => _friends.VerifySafetyNumber(f),
+                        isSafetyNumberVerified: f => _friends.IsSafetyNumberVerified(f),
+                        hasNameCollision: f => _friends.HasNameCollision(f.Name, f.Key),
+                        friendFace: f => (FaceText(f), FaceBrush(f)));
+                    _hubFriend = null;
+                    _hubGroup = null;
+                    return page;
+                },
                 () => social.Chats.UnreadTotal),
             new("achievements", "\uE734", L10n.T("Achievements"), "",
                 () => new AchievementsPage(_achievements)),
@@ -143,6 +156,13 @@ public sealed partial class NotchWindow
         var notified = _friends.RemoveAsync(friend);
         _chats.Forget(friend.Key);
         return await notified;
+    }
+
+    void BlockFriendFromChat(Friend friend)
+    {
+        _friends.BlockFriend(friend);
+        _chats.Forget(friend.Key);
+        FriendsChanged();
     }
 
     void SendChatFiles(Friend friend, string[] paths)
@@ -303,7 +323,7 @@ public sealed partial class NotchWindow
         if (preview.Length > 80) preview = preview[..80] + "…";
         // Like Instagram: react right from the notification, with the first two quick reactions.
         var quick = ChatReaction.Quick(_settings.QuickReactions);
-        ShowTask(FaceText(friend.Name), FaceBrush(friend.Name), friend.Name, preview, null,
+        ShowTask(FaceText(friend), FaceBrush(friend), friend.Name, preview, null,
                  (L10n.T("Reply"), () => { HideTask(); OpenChat(friend); }), (quick[1], () => InstantReact(friend, message, quick[1])), textIcon: true);
         ShowTaskExtra(quick[0], () => InstantReact(friend, message, quick[0]));
         if (message.Gif != null)
@@ -501,7 +521,7 @@ public sealed partial class NotchWindow
             Members = members,
             Created = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
         };
-        _chats.SaveGroup(group);
+        if (!_chats.TrySaveGroup(group)) return null;
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
@@ -547,9 +567,10 @@ public sealed partial class NotchWindow
     {
         if (_friends.MyPublicKey is not { } myKey) return;
         var existing = _chats.GetGroup(incoming.Id);
-        var merged = GroupRules.Merge(existing, incoming, senderKey, myKey, senderIsFriend, _chats.HasLeft(incoming.Id), DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+        var merged = GroupRules.Merge(existing, incoming, senderKey, myKey, senderIsFriend, _chats.HasLeft(incoming.Id),
+            DateTimeOffset.UtcNow.ToUnixTimeSeconds(), resolveKnownFriend: _friends.Find);
         if (merged == null) return;
-        _chats.SaveGroup(merged);
+        if (!_chats.TrySaveGroup(merged)) return;
         _social?.Raise();
         if (existing == null && senderKey != myKey && _settings.ChatPopups)
             ShowPeek("\uE716", L10n.Format("Added to group “{0}”", merged.Name), L10n.Format("{0} members · End-to-end encrypted", merged.Members.Count), null, seconds: 5);

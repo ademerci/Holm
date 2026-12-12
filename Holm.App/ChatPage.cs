@@ -41,6 +41,11 @@ internal sealed class ChatPage : HubView
     internal const int ShownAtFirst = 80;
 
     readonly SocialContext _social;
+    readonly Action<Friend>? _blockFriend;
+    readonly Func<Friend, bool>? _verifySafetyNumber;
+    readonly Func<Friend, bool>? _isSafetyNumberVerified;
+    readonly Func<Friend, bool>? _hasNameCollision;
+    readonly Func<Friend, (string Text, IBrush Fill)>? _friendFace;
     readonly StackPanel _list = new(), _messages = new();
     readonly ScrollViewer _scroll = null!;
     readonly Border _header = new();
@@ -60,9 +65,19 @@ internal sealed class ChatPage : HubView
 
     string? CurrentKey => _group != null ? ChatStore.GroupKey(_group.Id) : _friend?.Key;
 
-    public ChatPage(SocialContext social, Friend? with, ChatGroup? group = null)
+    public ChatPage(SocialContext social, Friend? with, ChatGroup? group = null,
+                    Action<Friend>? blockFriend = null,
+                    Func<Friend, bool>? verifySafetyNumber = null,
+                    Func<Friend, bool>? isSafetyNumberVerified = null,
+                    Func<Friend, bool>? hasNameCollision = null,
+                    Func<Friend, (string Text, IBrush Fill)>? friendFace = null)
     {
         _social = social;
+        _blockFriend = blockFriend;
+        _verifySafetyNumber = verifySafetyNumber;
+        _isSafetyNumberVerified = isSafetyNumberVerified;
+        _hasNameCollision = hasNameCollision;
+        _friendFace = friendFace;
         // One card, split in two: the conversations and the one you're in.
         var layout = new Grid { ColumnDefinitions = new ColumnDefinitions("272,1,*") };
 
@@ -325,6 +340,7 @@ internal sealed class ChatPage : HubView
 
     ContextMenu FriendMenu(Friend friend)
     {
+        var menu = new ContextMenu();
         var remove = new MenuItem { Header = L10n.T("Remove friend…") };
         remove.Click += (_, _) => Dispatcher.UIThread.Post(() =>
         {
@@ -332,7 +348,20 @@ internal sealed class ChatPage : HubView
                 window.ShowDialog(L10n.Format("Remove {0}?", friend.Name), "This removes the friend and deletes your local conversation history.",
                     (L10n.T("Cancel"), () => { }), (L10n.T("Remove friend"), () => _ = RemoveFriendAsync(friend, window)));
         }, DispatcherPriority.Background);
-        return new ContextMenu { Items = { remove } };
+        menu.Items.Add(remove);
+        if (_blockFriend is { } block)
+        {
+            var blockItem = new MenuItem { Header = L10n.T("Block friend…") };
+            blockItem.Click += (_, _) => Dispatcher.UIThread.Post(() =>
+            {
+                if (TopLevel.GetTopLevel(this) is SettingsWindow window)
+                    window.ShowDialog(L10n.Format("Block {0}?", friend.Name),
+                        L10n.T("This removes the friend, deletes your local conversation history, and blocks all future messages, requests, and offers from their key."),
+                        (L10n.T("Cancel"), () => { }), (L10n.T("Block"), () => block(friend)));
+            }, DispatcherPriority.Background);
+            menu.Items.Add(blockItem);
+        }
+        return menu;
     }
 
     async System.Threading.Tasks.Task RemoveFriendAsync(Friend friend, SettingsWindow window)
@@ -677,11 +706,22 @@ internal sealed class ChatPage : HubView
         var panel = new StackPanel { Width = 280, Spacing = 8, Margin = new Thickness(6) };
         panel.Children.Add(new TextBlock { Text = $"{current.Name} ({current.Members.Count})", FontSize = 14, FontWeight = FontWeight.SemiBold, Foreground = Look.Ink, TextTrimming = TextTrimming.CharacterEllipsis });
         var list = new StackPanel { Spacing = 4 };
+        var knownFriends = _social.Friends();
         string? myKey = _social.MyKey();
         foreach (var m in current.Members)
         {
-            string label = m.Key == myKey ? L10n.Format("{0} (You)", m.Name) : GroupMemberName(current, m.Key, m.Name);
-            list.Children.Add(new TextBlock { Text = label, FontSize = 12.5, Foreground = Look.Ink, TextTrimming = TextTrimming.CharacterEllipsis });
+            bool isMe = m.Key == myKey;
+            bool isFriend = !isMe && knownFriends.Any(f => f.Key == m.Key);
+            string baseName = GroupMemberName(current, m.Key, m.Name);
+            string label = isMe ? L10n.Format("{0} (You)", m.Name)
+                         : isFriend ? baseName
+                         : L10n.Format("{0} (not a friend)", baseName);
+            list.Children.Add(new TextBlock
+            {
+                Text = label, FontSize = 12.5,
+                Foreground = isMe || isFriend ? Look.Ink : HubTheme.Dim,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
         }
         var memberScroller = HubTheme.Scroller(list);
         memberScroller.MaxHeight = 180;
@@ -839,11 +879,15 @@ internal sealed class ChatPage : HubView
         bool online = _social.IsOnline(friend);
         string line = online ? L10n.T("Active now") : L10n.T("Offline · messages wait about 12 hours");
         if (friend.Status != null) line += " · " + friend.Status;
+        if (_hasNameCollision?.Invoke(friend) == true) line += " · " + L10n.T("Duplicate name — check safety number");
         words.Children.Add(new TextBlock { Text = line, FontSize = 11.5, Foreground = online ? HubTheme.Green : HubTheme.Dim, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 1, 0, 0) });
         Grid.SetColumn(words, 1);
         row.Children.Add(words);
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var e2eLock = RoundButton(HubTheme.Glyph("\uE72E", 13, HubTheme.Green), L10n.T("End-to-end encrypted · Click to verify safety number"), 34, Brushes.Transparent, HubTheme.CardStrong);
+        bool verified = _isSafetyNumberVerified?.Invoke(friend) == true;
+        var e2eLock = RoundButton(HubTheme.Glyph("\uE72E", 13, verified ? HubTheme.Green : HubTheme.Dim),
+            verified ? L10n.T("End-to-end encrypted · Safety number verified") : L10n.T("End-to-end encrypted · Click to verify safety number"),
+            34, Brushes.Transparent, HubTheme.CardStrong);
         e2eLock.PointerReleased += (_, e) => { e.Handled = true; ShowEncryptionDialog(); };
         actions.Children.Add(e2eLock);
         var wave = RoundButton(new TextBlock { Text = "\U0001F44B", FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
@@ -947,10 +991,21 @@ internal sealed class ChatPage : HubView
         }
         if (_friend is not { } friend) return;
         string? oneToOne = _social.MyKey() is { } myKey ? ChatCrypto.SafetyNumber(myKey, friend.Key) : null;
+        bool verified = _isSafetyNumberVerified?.Invoke(friend) == true;
+        string verifyNote = verified
+            ? (friend.KeyPinnedAt is { } pinned
+                ? "\n\n" + L10n.Format("Verified on {0}.", DateTimeOffset.FromUnixTimeSeconds(pinned).LocalDateTime.ToString("d", CultureInfo.CurrentUICulture))
+                : "\n\n" + L10n.T("Safety number verified."))
+            : "";
         string oneToOneBody = oneToOne != null
-            ? L10n.Format("Messages with {0} are encrypted with ECDH P-256 + AES-256-GCM in transit and encrypted locally on disk.\n\nCompare this safety number with {0} to verify your connection:\n\n{1}", friend.Name, oneToOne)
+            ? L10n.Format("Messages with {0} are encrypted with ECDH P-256 + AES-256-GCM in transit and encrypted locally on disk.\n\nCompare this safety number with {0} to verify your connection:\n\n{1}", friend.Name, oneToOne) + verifyNote
             : L10n.Format("Messages with {0} are encrypted with ECDH P-256 + AES-256-GCM in transit and encrypted locally on disk.", friend.Name);
-        if (oneToOne != null)
+        if (oneToOne != null && !verified && _verifySafetyNumber is { } verify)
+            window.ShowDialog(L10n.T("End-to-end encrypted chat"), oneToOneBody,
+                (L10n.T("Copy"), () => _ = _social.Copy(oneToOne)),
+                (L10n.T("Mark verified"), () => { if (verify(friend)) ShowHeader(); }),
+                (L10n.T("OK"), () => { }));
+        else if (oneToOne != null)
             window.ShowDialog(L10n.T("End-to-end encrypted chat"), oneToOneBody, (L10n.T("Copy"), () => _ = _social.Copy(oneToOne)), (L10n.T("OK"), () => { }));
         else
             window.ShowDialog(L10n.T("End-to-end encrypted chat"), oneToOneBody, (L10n.T("OK"), () => { }));
@@ -1155,8 +1210,16 @@ internal sealed class ChatPage : HubView
         if (!message.Mine)
         {
             // Their face sits beside the last bubble of their group; the others keep its room.
-            string faceName = _group != null ? GroupMemberName(_group, message.SenderKey, message.SenderName) : (_friend?.Name ?? "?");
-            Control face = joinsNext ? new Border { Width = 28 } : SmallFaceByName(faceName, 28);
+            Control face;
+            if (joinsNext) face = new Border { Width = 28 };
+            else if (_group == null && _friend != null) face = SmallFaceForFriend(_friend, 28);
+            else if (_group != null && message.SenderKey != null && _social.Friends().FirstOrDefault(f => f.Key == message.SenderKey) is { } groupFriend)
+                face = SmallFaceForFriend(groupFriend, 28);
+            else
+            {
+                string faceName = _group != null ? GroupMemberName(_group, message.SenderKey, message.SenderName) : (_friend?.Name ?? "?");
+                face = HubTheme.Face(NotchWindow.Initials(faceName), HubTheme.Accent, 28);
+            }
             face.VerticalAlignment = VerticalAlignment.Bottom;
             face.Margin = new Thickness(0, 0, 8, pill != null ? 14 : 0);
             DockPanel.SetDock(face, Dock.Left);
@@ -1235,9 +1298,9 @@ internal sealed class ChatPage : HubView
         return chip;
     }
 
-    Control SmallFaceByName(string name, double size)
+    Control SmallFaceForFriend(Friend friend, double size)
     {
-        var (text, fill) = _social.Face(name);
+        var (text, fill) = _friendFace?.Invoke(friend) ?? _social.Face(friend.Name);
         return HubTheme.Face(text, fill, size);
     }
 
@@ -1260,7 +1323,7 @@ internal sealed class ChatPage : HubView
 
     Control FaceWithDot(Friend friend, double size)
     {
-        var (text, fill) = _social.Face(friend.Name);
+        var (text, fill) = _friendFace?.Invoke(friend) ?? _social.Face(friend.Name);
         var grid = new Grid { Width = size, Height = size };
         grid.Children.Add(HubTheme.Ringed(HubTheme.Face(text, fill, size), DevRanks.Of(friend.Key)));
         if (_social.IsOnline(friend))

@@ -21,6 +21,8 @@ public static class ChatText
     /// server's 4 KB message size. A longer text goes as several messages.
     /// </summary>
     public const int MaxBytes = 1500;
+    /// <summary>Maximum line breaks in one message to prevent tall-bubble rendering DoS.</summary>
+    public const int MaxNewlines = 40;
 
     /// <summary>The text a note carries (base64 of its UTF-8); null if it isn't one.</summary>
     public static string? FromNote(string? base64)
@@ -30,31 +32,36 @@ public static class ChatText
         catch (FormatException) { return null; }
     }
 
-    /// <summary>The text with line breaks kept and other control characters dropped; null if nothing is left or it's too long.</summary>
+    /// <summary>The text with line breaks kept and control/bidi/format spoof chars dropped; null if empty, too long, or > <see cref="MaxNewlines"/> breaks.</summary>
     public static string? Clean(string? text)
     {
         if (text == null) return null;
-        string clean = new string(text.Replace("\r\n", "\n").Where(c => c == '\n' || !char.IsControl(c)).ToArray()).Trim();
+        string clean = SharingGuards.StripUnsafeText(text, keepNewlines: true, allowZwj: true).Trim();
         if (clean.Length == 0 || Encoding.UTF8.GetByteCount(clean) > MaxBytes) return null;
+        int newlines = 0;
+        foreach (char c in clean)
+            if (c == '\n' && ++newlines > MaxNewlines) return null;
         return clean;
     }
 
-    /// <summary>Splits a long text into messages of at most <see cref="MaxBytes"/>, between whole characters, preferring spaces.</summary>
+    /// <summary>Splits a long text into messages of at most <see cref="MaxBytes"/> and <see cref="MaxNewlines"/> breaks, between whole characters, preferring spaces.</summary>
     public static List<string> Split(string text)
     {
         var parts = new List<string>();
-        string rest = new string(text.Replace("\r\n", "\n").Where(c => c == '\n' || !char.IsControl(c)).ToArray()).Trim();
+        string rest = SharingGuards.StripUnsafeText(text, keepNewlines: true, allowZwj: true).Trim();
         while (rest.Length > 0)
         {
-            if (Encoding.UTF8.GetByteCount(rest) <= MaxBytes) { parts.Add(rest); break; }
+            if (Encoding.UTF8.GetByteCount(rest) <= MaxBytes && rest.Count(c => c == '\n') <= MaxNewlines) { parts.Add(rest); break; }
             var elements = StringInfo.GetTextElementEnumerator(rest);
-            int bytes = 0, cut = 0, lastSpace = -1;
+            int bytes = 0, newlines = 0, cut = 0, lastSpace = -1;
             while (elements.MoveNext())
             {
                 string element = elements.GetTextElement();
                 int size = Encoding.UTF8.GetByteCount(element);
-                if (bytes + size > MaxBytes) break;
+                int nl = element == "\n" ? 1 : 0;
+                if (bytes + size > MaxBytes || newlines + nl > MaxNewlines) break;
                 bytes += size;
+                newlines += nl;
                 cut = elements.ElementIndex + element.Length;
                 if (char.IsWhiteSpace(element[0])) lastSpace = cut;
             }
@@ -64,7 +71,7 @@ public static class ChatText
                 cut = Math.Min(rest.Length, MaxBytes / 3); // a UTF-16 unit is at most 3 bytes of UTF-8
                 if (char.IsHighSurrogate(rest[cut - 1])) cut--;
             }
-            if (lastSpace > cut / 2) cut = lastSpace; // don't cut a word if a space is near enough
+            if (lastSpace > cut / 2 && newlines < MaxNewlines) cut = lastSpace; // don't cut a word if a space is near enough
             parts.Add(rest[..cut].Trim());
             rest = rest[cut..].Trim();
         }
@@ -102,11 +109,13 @@ public static class ChatReaction
     {
         if (emoji == null) return null;
         string text = emoji.Trim();
-        if (text.Length is 0 or > 16 || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c))) return null;
+        if (text.Length is 0 or > 16 || text.Any(c => char.IsControl(c) || char.IsWhiteSpace(c) || SharingGuards.IsUnsafeFormatChar(c, allowZwj: true))) return null;
         if (new StringInfo(text).LengthInTextElements != 1) return null;
         // Letters and digits aren't reactions (a keycap emoji starts with a digit but goes on with a combining mark).
         if (text.Length == 1 && char.IsLetterOrDigit(text[0])) return null;
         if (char.IsLetter(text, 0)) return null;
+        // Block ASCII punctuation + excessive combining marks (Zalgo spoof reactions).
+        if (text[0] < 0x80 && char.IsPunctuation(text[0]) && text.Length > 3) return null;
         return text;
     }
 
@@ -205,13 +214,15 @@ public sealed class FriendMessage
 /// unread messages. On disk the history is encrypted (AES-256-GCM, <see cref="ChatCrypto"/>) once we have a friend
 /// identity to make the key from. UI thread only.
 /// </summary>
-public sealed class ChatStore
+public sealed class ChatStore : IDisposable
 {
     /// <summary>Older messages are dropped: a notch chat, not an archive.</summary>
     public const int Keep = 300;
+    /// <summary>Hard upper bound on total saved groups so a malicious friend cannot bloat chats.json.</summary>
+    public const int MaxGroups = 64;
     /// <summary>A group's conversation is kept under this and its id, beside the friends' public keys.</summary>
     public const string GroupKeyPrefix = "group:";
-    const int KeepLeft = 100;
+    const int KeepLeft = 500;
 
     public static string GroupKey(string groupId) => GroupKeyPrefix + groupId;
 
@@ -219,6 +230,11 @@ public sealed class ChatStore
 
     readonly string? _path;
     readonly Func<byte[]?>? _storageKey;
+    readonly TimeSpan? _saveDebounce;
+    readonly Action<Action>? _scheduleUi;
+    readonly object _saveTimerGate = new();
+    System.Threading.Timer? _saveTimer;
+    bool _dirty, _disposed;
     bool _locked;
     Data _data = new();
 
@@ -230,10 +246,17 @@ public sealed class ChatStore
     /// The 32-byte key to encrypt the file with (<see cref="ChatCrypto.DeriveStorageKey"/>), asked for on every save, so a
     /// new identity (the Holm account's, say) re-encrypts the history; null while there is none: the file stays plain.
     /// </param>
-    public ChatStore(string? path, Func<byte[]?>? storageKey = null)
+    /// <param name="saveDebounce">
+    /// Optional debounce interval for high-frequency saves (null saves immediately, e.g. in tests).
+    /// When set, <paramref name="scheduleUi"/> dispatches the deferred save onto the UI thread, and <see cref="Flush"/>
+    /// or <see cref="Dispose"/> writes immediately.
+    /// </param>
+    public ChatStore(string? path, Func<byte[]?>? storageKey = null, TimeSpan? saveDebounce = null, Action<Action>? scheduleUi = null)
     {
         _path = path;
         _storageKey = storageKey;
+        _saveDebounce = saveDebounce is { Ticks: > 0 } ? saveDebounce : null;
+        _scheduleUi = scheduleUi;
         if (path == null || !File.Exists(path)) return;
         SecurityGuards.SetPrivatePermissions(path);
         string raw;
@@ -267,7 +290,23 @@ public sealed class ChatStore
             _data = new Data();
             return;
         }
-        if (!encrypted && StorageKey() != null) Save(); // the plain history of an older Holm: encrypted from now on
+        NormalizeLoadedData(_data);
+        if (!encrypted && StorageKey() != null) SaveNow(); // the plain history of an older Holm: encrypted from now on
+    }
+
+    static void NormalizeLoadedData(Data data)
+    {
+        if (data.Groups.Count > MaxGroups)
+            data.Groups.RemoveRange(MaxGroups, data.Groups.Count - MaxGroups);
+        if (data.LeftGroups.Count > KeepLeft)
+            data.LeftGroups.RemoveRange(0, data.LeftGroups.Count - KeepLeft);
+        foreach (var group in data.Groups)
+        {
+            foreach (var member in group.Members)
+                if (SharingGuards.TryCanonicalizeP256Key(member.Key, out string canon)) member.Key = canon;
+            for (int i = 0; i < group.Gone.Count; i++)
+                if (SharingGuards.TryCanonicalizeP256Key(group.Gone[i], out string canon)) group.Gone[i] = canon;
+        }
     }
 
     /// <summary>The key to encrypt with, if there is one and it's a proper 32-byte key.</summary>
@@ -309,18 +348,19 @@ public sealed class ChatStore
             {
                 BackupCorrupt(_path, "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty");
                 _locked = false;
-                Save();
+                SaveNow();
                 return;
             }
+            NormalizeLoadedData(loaded);
             bool hadMemory = MergeMemoryInto(loaded);
             _data = loaded;
             _locked = false;
-            if (hadMemory || !encrypted) Save();
+            if (hadMemory || !encrypted) SaveNow();
             foreach (string conversation in _data.Chats.Keys.Concat(_data.Groups.Select(g => GroupKey(g.Id))).Distinct().ToList())
                 Changed?.Invoke(conversation);
             return;
         }
-        if (File.Exists(_path) || _data.Chats.Count > 0 || _data.Groups.Count > 0) Save();
+        if (File.Exists(_path) || _data.Chats.Count > 0 || _data.Groups.Count > 0) SaveNow();
     }
 
     bool MergeMemoryInto(Data target)
@@ -369,15 +409,23 @@ public sealed class ChatStore
     /// <summary>Whether we left this group: a member list from it doesn't bring us back.</summary>
     public bool HasLeft(string groupId) => _data.LeftGroups.Contains(groupId);
 
-    /// <summary>Adds the group, or puts this one in place of the one with its id.</summary>
-    public void SaveGroup(ChatGroup group)
+    /// <summary>Adds the group, or puts this one in place of the one with its id. Returns false when <see cref="MaxGroups"/> is reached.</summary>
+    public bool TrySaveGroup(ChatGroup group)
     {
         int at = _data.Groups.FindIndex(g => g.Id == group.Id);
         if (at >= 0) _data.Groups[at] = group;
-        else _data.Groups.Add(group);
+        else
+        {
+            if (_data.Groups.Count >= MaxGroups) return false;
+            _data.Groups.Add(group);
+        }
         Save();
         Changed?.Invoke(GroupKey(group.Id));
+        return true;
     }
+
+    /// <summary>Adds the group, or puts this one in place of the one with its id.</summary>
+    public void SaveGroup(ChatGroup group) => TrySaveGroup(group);
 
     /// <summary>We left the group: it goes with its conversation, and it is remembered as left.</summary>
     public void LeaveGroup(string groupId)
@@ -388,7 +436,7 @@ public sealed class ChatStore
         _data.Unread.Remove(key);
         if (!_data.LeftGroups.Contains(groupId)) _data.LeftGroups.Add(groupId);
         if (_data.LeftGroups.Count > KeepLeft) _data.LeftGroups.RemoveRange(0, _data.LeftGroups.Count - KeepLeft);
-        Save();
+        SaveNow();
         Changed?.Invoke(key);
     }
 
@@ -406,6 +454,7 @@ public sealed class ChatStore
         else
         {
             message.GroupReactions ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            if (!message.GroupReactions.ContainsKey(reactorKey) && message.GroupReactions.Count >= ChatGroup.MaxMembers) return false;
             changed = !message.GroupReactions.TryGetValue(reactorKey, out var before) || before != clean;
             message.GroupReactions[reactorKey] = clean;
         }
@@ -509,12 +558,47 @@ public sealed class ChatStore
     {
         bool had = _data.Chats.Remove(key) | _data.Unread.Remove(key);
         if (!had) return;
-        Save();
+        SaveNow();
         Changed?.Invoke(key);
     }
 
     void Save()
     {
+        if (_path == null || AppSettings.ReadOnly || _locked) return;
+        if (_saveDebounce is not { } delay)
+        {
+            SaveNow();
+            return;
+        }
+        _dirty = true;
+        lock (_saveTimerGate)
+        {
+            if (_disposed) return;
+            _saveTimer ??= new System.Threading.Timer(_ => OnSaveTimer(), null, System.Threading.Timeout.InfiniteTimeSpan, System.Threading.Timeout.InfiniteTimeSpan);
+            _saveTimer.Change(delay, System.Threading.Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    void OnSaveTimer()
+    {
+        if (_scheduleUi != null) _scheduleUi(Flush);
+        else Flush();
+    }
+
+    /// <summary>Writes any debounced changes immediately.</summary>
+    public void Flush()
+    {
+        lock (_saveTimerGate)
+        {
+            _saveTimer?.Change(System.Threading.Timeout.InfiniteTimeSpan, System.Threading.Timeout.InfiniteTimeSpan);
+        }
+        if (!_dirty) return;
+        SaveNow();
+    }
+
+    void SaveNow()
+    {
+        _dirty = false;
         if (_path == null || AppSettings.ReadOnly || _locked) return;
         try
         {
@@ -528,6 +612,18 @@ public sealed class ChatStore
         {
             Diag.Log("Couldn't save chats: " + ex.Message);
         }
+    }
+
+    public void Dispose()
+    {
+        lock (_saveTimerGate)
+        {
+            if (_disposed) return;
+            _disposed = true;
+            _saveTimer?.Dispose();
+            _saveTimer = null;
+        }
+        Flush();
     }
 
     static readonly JsonSerializerOptions Json = new() { Converters = { new JsonStringEnumConverter() } };

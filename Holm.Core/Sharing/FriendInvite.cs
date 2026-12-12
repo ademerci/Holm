@@ -80,9 +80,19 @@ public static class FriendInvite
     {
         if (StretchedCache.TryGetValue(code, out var cached)) return cached;
         byte[] stretched = Rfc2898DeriveBytes.Pbkdf2(Encoding.ASCII.GetBytes(code), Salt, KdfIterations, HashAlgorithmName.SHA256, 32);
-        if (StretchedCache.Count >= 32) StretchedCache.Clear();
+        if (StretchedCache.Count >= 32) ClearCache();
         StretchedCache[code] = stretched;
         return stretched;
+    }
+
+    /// <summary>Zeroes and removes cached stretched invite keys from memory.</summary>
+    public static void ClearCache()
+    {
+        foreach (var entry in StretchedCache.ToArray())
+        {
+            if (StretchedCache.TryRemove(entry.Key, out var bytes))
+                CryptographicOperations.ZeroMemory(bytes);
+        }
     }
 
     static byte[] Derive(string code, string purpose, int length)
@@ -100,7 +110,13 @@ public static class FriendInvite
     /// <summary>What a request made with this code carries, so the inviter knows it came from someone with the code.</summary>
     public static string Proof(string code) => Convert.ToHexString(Derive(code, "proof", 16)).ToLowerInvariant();
 
-    public static bool IsProof(string? text) => text is { Length: 32 } && Regex.IsMatch(text, "^[0-9a-f]{32}$");
+    public static bool IsProof(string? text)
+    {
+        if (text is not { Length: 32 }) return false;
+        foreach (char c in text)
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        return true;
+    }
 
     /// <summary>The inviter's friend code, sealed with the invite code's key and good until <paramref name="expires"/> (Unix time).</summary>
     public static string Seal(string code, string friendCode, long expires)
@@ -108,8 +124,17 @@ public static class FriendInvite
         byte[] plain = JsonSerializer.SerializeToUtf8Bytes(new Card { C = friendCode, E = expires });
         var sealedCard = new byte[12 + 16 + plain.Length];
         RandomNumberGenerator.Fill(sealedCard.AsSpan(0, 12));
-        using (var aes = new AesGcm(Derive(code, "key", 32), 16))
+        byte[] key = Derive(code, "key", 32);
+        try
+        {
+            using var aes = new AesGcm(key, 16);
             aes.Encrypt(sealedCard.AsSpan(0, 12), plain, sealedCard.AsSpan(28), sealedCard.AsSpan(12, 16), Encoding.ASCII.GetBytes(Topic(code)));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            CryptographicOperations.ZeroMemory(plain);
+        }
         return Prefix + FriendIdentity.Base64Url(sealedCard);
     }
 
@@ -117,18 +142,27 @@ public static class FriendInvite
     public static Friend? Open(string code, string? text, long now)
     {
         if (text == null || !text.StartsWith(Prefix, StringComparison.Ordinal) || text.Length > 4096) return null;
+        byte[]? key = null;
+        byte[]? plain = null;
         try
         {
             byte[] sealedCard = FriendIdentity.FromBase64Url(text[Prefix.Length..]);
             if (sealedCard.Length < 12 + 16 + 2) return null;
-            var plain = new byte[sealedCard.Length - 28];
-            using (var aes = new AesGcm(Derive(code, "key", 32), 16))
+            plain = new byte[sealedCard.Length - 28];
+            key = Derive(code, "key", 32);
+            using (var aes = new AesGcm(key, 16))
                 aes.Decrypt(sealedCard.AsSpan(0, 12), sealedCard.AsSpan(28), sealedCard.AsSpan(12, 16), plain, Encoding.ASCII.GetBytes(Topic(code)));
             var card = JsonSerializer.Deserialize<Card>(plain);
-            if (card == null || card.E < now) return null;
+            long maxExpires = now + (long)Lifetime.TotalSeconds + 300;
+            if (card == null || card.E < now || card.E > maxExpires) return null;
             return FriendIdentity.ParseFriendCode(card.C);
         }
         catch (Exception ex) when (ex is CryptographicException or FormatException or JsonException or ArgumentException) { return null; }
+        finally
+        {
+            if (key != null) CryptographicOperations.ZeroMemory(key);
+            if (plain != null) CryptographicOperations.ZeroMemory(plain);
+        }
     }
 
     sealed class Card

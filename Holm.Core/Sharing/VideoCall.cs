@@ -136,10 +136,16 @@ public static class CallProtocol
     /// <summary>The caller's answer wait: Accept, No or Busy from the callee.</summary>
     public static async Task<Answer> WaitForAnswerAsync(SecureChannel channel, CancellationToken ct)
     {
+        int ignored = 0;
         while (true)
         {
             byte[] message = await channel.ReceiveAsync(ct).ConfigureAwait(false);
-            if (message.Length == 0 || message[0] == Alive) continue;
+            if (message.Length == 0 || (message[0] == Alive && message.Length <= 8))
+            {
+                if (++ignored > 60) throw new InvalidDataException("Too many keepalive messages before call answer.");
+                continue;
+            }
+            if (message.Length > 16) throw new InvalidDataException("Oversized call answer.");
             return ReadAnswer(message);
         }
     }
@@ -175,15 +181,30 @@ public sealed class CallSession
 {
     /// <summary>Sound waiting to go out beyond this (in pieces) is old: the oldest is dropped.</summary>
     internal const int MaxQueuedAudio = 6;
+    /// <summary>Inbound per-second frame and byte caps to protect against a flooding peer.</summary>
+    internal const int MaxVideoPerSecond = 30;
+    internal const int MaxAudioPerSecond = 60;
+    internal const int MaxStatePerSecond = 15;
+    internal const int MaxReceiptPerSecond = 40;
+    internal const int MaxAlivePerSecond = 15;
+    internal const int MaxOtherPerSecond = 15;
+    internal const int MaxTotalFramesPerSecond = 120;
+    internal const long MaxInboundBytesPerSecond = 8L * 1024 * 1024;
+    const int MaxControlPayloadBytes = 8;
+
     /// <summary>A picture whose receipt hasn't come for this long no longer holds up the next one.</summary>
     internal static TimeSpan ReceiptPatience = TimeSpan.FromSeconds(4);
     static readonly TimeSpan SendPatience = TimeSpan.FromSeconds(8);
+    static readonly byte[] ReceiptFrame = { CallProtocol.Receipt };
 
     readonly SecureChannel _channel;
     readonly Task<byte[]>? _firstReceive;
     readonly object _lock = new();
-    readonly Queue<byte[]> _control = new(), _audio = new();
-    readonly SemaphoreSlim _wake = new(0, int.MaxValue);
+    readonly Queue<byte[]> _audio = new();
+    readonly SemaphoreSlim _wake = new(0, 1);
+    int _signaled;
+    byte[]? _pendingState;
+    bool _receiptPending;
     byte[]? _video;
     bool _videoOnTheWay;
     long _videoSentAt;
@@ -236,7 +257,7 @@ public sealed class CallSession
             _videoOnTheWay = false;
             _video = message;
         }
-        _wake.Release();
+        SignalWriter();
         return true;
     }
 
@@ -254,16 +275,29 @@ public sealed class CallSession
             }
             _audio.Enqueue(message);
         }
-        _wake.Release();
+        SignalWriter();
     }
 
-    /// <summary>Tells them whether our camera and microphone are on.</summary>
-    public void SendState(bool camera, bool microphone) => Control(CallProtocol.StateMessage(camera, microphone));
-
-    void Control(byte[] message)
+    /// <summary>Tells them whether our camera and microphone are on (coalesced to the latest state).</summary>
+    public void SendState(bool camera, bool microphone)
     {
-        lock (_lock) _control.Enqueue(message);
-        _wake.Release();
+        var message = CallProtocol.StateMessage(camera, microphone);
+        lock (_lock) _pendingState = message;
+        SignalWriter();
+    }
+
+    void RequestReceipt()
+    {
+        lock (_lock) _receiptPending = true;
+        SignalWriter();
+    }
+
+    void SignalWriter()
+    {
+        if (Interlocked.Exchange(ref _signaled, 1) == 0)
+        {
+            try { _wake.Release(); } catch (SemaphoreFullException) { }
+        }
     }
 
     /// <summary>
@@ -291,6 +325,9 @@ public sealed class CallSession
     async Task<CallEnd> ReadLoopAsync(CancellationToken ct)
     {
         Task<byte[]>? pending = _firstReceive;
+        long windowStart = System.Diagnostics.Stopwatch.GetTimestamp();
+        int videoInWin = 0, audioInWin = 0, stateInWin = 0, receiptInWin = 0, aliveInWin = 0, otherInWin = 0, totalInWin = 0;
+        long bytesInWin = 0;
         try
         {
             while (true)
@@ -305,20 +342,43 @@ public sealed class CallSession
                     message = await first.WaitAsync(quiet.Token).ConfigureAwait(false);
                 }
                 else message = await _channel.ReceiveAsync(quiet.Token).ConfigureAwait(false);
-                if (message.Length == 0) continue;
+
+                long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                if (System.Diagnostics.Stopwatch.GetElapsedTime(windowStart, now) >= TimeSpan.FromSeconds(1))
+                {
+                    windowStart = now;
+                    videoInWin = audioInWin = stateInWin = receiptInWin = aliveInWin = otherInWin = totalInWin = 0;
+                    bytesInWin = 0;
+                }
+                bytesInWin += message.Length;
+                if (++totalInWin > MaxTotalFramesPerSecond || bytesInWin > MaxInboundBytesPerSecond)
+                {
+                    Diag.Log("Call: peer exceeded inbound rate/bandwidth limits");
+                    return CallEnd.Lost;
+                }
+
+                if (message.Length == 0)
+                {
+                    if (++otherInWin > MaxOtherPerSecond) return CallEnd.Lost;
+                    continue;
+                }
                 switch (message[0])
                 {
                     case CallProtocol.Video when message.Length > 1:
-                        Control(new[] { CallProtocol.Receipt });
+                        if (++videoInWin > MaxVideoPerSecond) return CallEnd.Lost;
+                        RequestReceipt();
                         VideoReceived?.Invoke(message[1..]);
                         break;
                     case CallProtocol.Audio:
+                        if (++audioInWin > MaxAudioPerSecond) return CallEnd.Lost;
                         if (CallProtocol.ReadAudio(message) is { } samples) AudioReceived?.Invoke(samples);
                         break;
                     case CallProtocol.State:
+                        if (message.Length > MaxControlPayloadBytes || ++stateInWin > MaxStatePerSecond) return CallEnd.Lost;
                         if (CallProtocol.ReadState(message) is { } state) StateReceived?.Invoke(state.Camera, state.Microphone);
                         break;
                     case CallProtocol.Receipt:
+                        if (message.Length > MaxControlPayloadBytes || ++receiptInWin > MaxReceiptPerSecond) return CallEnd.Lost;
                         lock (_lock)
                         {
                             if (_videoOnTheWay)
@@ -330,8 +390,14 @@ public sealed class CallSession
                         }
                         break;
                     case CallProtocol.End:
+                        if (message.Length > MaxControlPayloadBytes) return CallEnd.Lost;
                         return CallEnd.HungUp;
-                    // Alive, and anything a newer Holm may send: the call goes on.
+                    case CallProtocol.Alive:
+                        if (message.Length > MaxControlPayloadBytes || ++aliveInWin > MaxAlivePerSecond) return CallEnd.Lost;
+                        break;
+                    default:
+                        if (++otherInWin > MaxOtherPerSecond) return CallEnd.Lost;
+                        break;
                 }
             }
         }
@@ -357,10 +423,17 @@ public sealed class CallSession
             while (true)
             {
                 await _wake.WaitAsync(CallProtocol.AliveEvery, ct).ConfigureAwait(false);
-                while (Next() is { } message)
+                while (true)
                 {
-                    await SendAsync(message, ct).ConfigureAwait(false);
-                    lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
+                    Interlocked.Exchange(ref _signaled, 0);
+                    bool sentAny = false;
+                    while (Next() is { } message)
+                    {
+                        sentAny = true;
+                        await SendAsync(message, ct).ConfigureAwait(false);
+                        lastSent = System.Diagnostics.Stopwatch.GetTimestamp();
+                    }
+                    if (!sentAny || Volatile.Read(ref _signaled) == 0) break;
                 }
                 if (System.Diagnostics.Stopwatch.GetElapsedTime(lastSent) >= CallProtocol.AliveEvery)
                 {
@@ -384,12 +457,13 @@ public sealed class CallSession
         await _channel.SendAsync(message, patience.Token).ConfigureAwait(false);
     }
 
-    /// <summary>Control first, then sound, then the picture.</summary>
+    /// <summary>Control first (coalesced state &amp; receipt), then sound, then the picture.</summary>
     byte[]? Next()
     {
         lock (_lock)
         {
-            if (_control.Count > 0) return _control.Dequeue();
+            if (_pendingState is { } state) { _pendingState = null; return state; }
+            if (_receiptPending) { _receiptPending = false; return ReceiptFrame; }
             if (_audio.Count > 0) return _audio.Dequeue();
             if (_video is { } video)
             {
