@@ -5,6 +5,7 @@ use std::path::{Component, Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
+use crate::security::SecurityGuards;
 use crate::updates::pe_check::{self, VersionTuple};
 use crate::updates::update_service::UpdateError;
 
@@ -213,6 +214,12 @@ impl UpdateInstaller {
                 "Target path has no parent directory.",
             ))
         })?;
+        if SecurityGuards::is_link(directory) {
+            return Err(UpdateError::InvalidData(
+                "Automatic updates cannot replace an executable inside a linked directory."
+                    .to_string(),
+            ));
+        }
 
         let probe = directory.join(format!(".winnotch-write-{:032x}", rand::random::<u128>()));
         let probe_res = OpenOptions::new()
@@ -284,11 +291,9 @@ impl UpdateInstaller {
             ));
         }
         let target = std::env::current_exe()?;
-        let work = std::env::temp_dir()
-            .join("Holm")
-            .join("Updates")
+        let work = SecurityGuards::get_private_temp_directory("Updates")?
             .join(format!("{:032x}", rand::random::<u128>()));
-        fs::create_dir_all(&work)?;
+        SecurityGuards::ensure_private_directory(&work)?;
         let parent_id = std::process::id();
         let parent_ticks = windows_process_start_ticks().unwrap_or(0);
         let mut plan = match Self::create_plan(
@@ -308,8 +313,13 @@ impl UpdateInstaller {
         };
         plan.sync_work_paths();
 
-        let script_path = work.join("install.ps1");
-        fs::write(&script_path, Self::HELPER_SCRIPT)?;
+        SecurityGuards::ensure_private_directory(Path::new(&plan.work_directory))?;
+        let script_path = Path::new(&plan.work_directory).join("install.ps1");
+        {
+            use std::io::Write as _;
+            let mut script = SecurityGuards::open_new_private_file(&script_path)?;
+            script.write_all(Self::HELPER_SCRIPT.as_bytes())?;
+        }
         let json = serde_json::to_vec(&plan)
             .map_err(|e| UpdateError::InvalidData(e.to_string()))?;
         let payload = base64::engine::general_purpose::STANDARD.encode(json);
@@ -381,6 +391,13 @@ function Parent-IsRunning {
 function Check-Cancel {
     if ([IO.File]::Exists($plan.CancelPath)) { throw 'The update was cancelled. The original app was kept.' }
 }
+function Assert-NotLink([string]$path) {
+    if ([IO.File]::Exists($path) -or [IO.Directory]::Exists($path)) {
+        if (([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw 'The update paths are not safe to use.'
+        }
+    }
+}
 function Start-App {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $plan.TargetPath
@@ -391,7 +408,11 @@ function Start-App {
 }
 try {
     $targetDirectory = [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($plan.TargetPath))
+    Assert-NotLink $targetDirectory
+    Assert-NotLink $plan.TargetPath
+    Assert-NotLink $plan.SourcePath
     foreach ($path in @($plan.PendingPath, $plan.BackupPath, $plan.FailedPath)) {
+        Assert-NotLink $path
         if ([IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($path)) -ne $targetDirectory -or [IO.File]::Exists($path)) {
             throw 'The update paths are not safe to use.'
         }
@@ -431,6 +452,10 @@ try {
     $retry = [Diagnostics.Stopwatch]::StartNew()
     while (-not $replaced) {
         Check-Cancel
+        Assert-NotLink $targetDirectory
+        Assert-NotLink $plan.TargetPath
+        Assert-NotLink $plan.PendingPath
+        Assert-NotLink $plan.BackupPath
         try {
             [IO.File]::Replace($plan.PendingPath, $plan.TargetPath, $plan.BackupPath, $true)
             $replaced = $true
@@ -452,6 +477,9 @@ try {
     $message = $_.Exception.Message
     if ($replaced -and [IO.File]::Exists($plan.BackupPath)) {
         try {
+            Assert-NotLink $plan.TargetPath
+            Assert-NotLink $plan.BackupPath
+            Assert-NotLink $plan.FailedPath
             [IO.File]::Replace($plan.BackupPath, $plan.TargetPath, $plan.FailedPath, $true)
             $replaced = $false
             $message += ' The previous version was restored.'
@@ -963,6 +991,49 @@ mod tests {
         assert_eq!(plan.error_path, new_work.join("error.txt").to_string_lossy());
 
         let _ = fs::remove_dir_all(&staged_root);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn helper_script_enforces_reparse_point_checks_before_replace() {
+        let script = UpdateInstaller::HELPER_SCRIPT;
+        assert!(script.contains("Assert-NotLink $plan.TargetPath"));
+        assert!(script.contains("Assert-NotLink $plan.BackupPath"));
+        assert!(script.contains("Assert-NotLink $plan.PendingPath"));
+
+        // Every swap is preceded by its checks, not only the first one.
+        let swap = script.find("[IO.File]::Replace($plan.PendingPath").unwrap();
+        let restore = script.find("[IO.File]::Replace($plan.BackupPath").unwrap();
+        let before = |end: usize, needle: &str| script[..end].rfind(needle).unwrap();
+        assert!(before(swap, "Assert-NotLink $plan.BackupPath") > before(swap, "while (-not $replaced)"));
+        assert!(before(restore, "Assert-NotLink $plan.FailedPath") > swap);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn create_plan_refuses_an_app_inside_a_linked_directory() {
+        let dir = std::env::temp_dir().join(format!(
+            "holm-plan-link-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let real = dir.join("real");
+        let staged_dir = dir.join("staged");
+        fs::create_dir_all(&real).unwrap();
+        fs::create_dir_all(&staged_dir).unwrap();
+        let linked = dir.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+        let v1 = VersionTuple::new(2, 4, 2, 0);
+        let v2 = VersionTuple::new(2, 5, 0, 0);
+        fs::write(real.join("Holm.exe"), build_synthetic_pe(0x8664, 0x0022, 0x020B, 2, v1, "Holm")).unwrap();
+        let staged = staged_dir.join("Holm.exe");
+        fs::write(&staged, build_synthetic_pe(0x8664, 0x0022, 0x020B, 2, v2, "Holm")).unwrap();
+
+        let err = UpdateInstaller::create_plan(&linked.join("Holm.exe"), &staged, &v2, 1, 0, &dir.join("work"), false)
+            .unwrap_err();
+        assert!(matches!(err, UpdateError::InvalidData(ref m) if m.contains("linked directory")), "{err:?}");
+        assert_eq!(fs::read_dir(&real).unwrap().count(), 1, "no probe file was left");
         let _ = fs::remove_dir_all(&dir);
     }
 

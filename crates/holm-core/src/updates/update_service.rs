@@ -1,15 +1,19 @@
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aws_lc_rs::constant_time;
+use aws_lc_rs::signature::{ECDSA_P256_SHA256_ASN1, ECDSA_P256_SHA256_FIXED, UnparsedPublicKey};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
+use url::Url;
 use zip::ZipArchive;
 
 use crate::ensure_rustls_provider;
+use crate::security::{GitHubRequestError, SafeDnsResolver, SecurityGuards};
 use crate::updates::pe_check::{self, PeError, VersionTuple};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,6 +36,15 @@ pub enum UpdateError {
     Io(#[from] io::Error),
 }
 
+impl From<GitHubRequestError> for UpdateError {
+    fn from(err: GitHubRequestError) -> Self {
+        match err {
+            GitHubRequestError::Refused(message) => UpdateError::InvalidData(message.to_string()),
+            GitHubRequestError::Http(e) => UpdateError::Http(e.to_string()),
+        }
+    }
+}
+
 impl From<PeError> for UpdateError {
     fn from(err: PeError) -> Self {
         match err {
@@ -46,6 +59,8 @@ pub struct UpdateService {
     repository_url: String,
     latest_release_url: String,
     client: reqwest::Client,
+    /// A loopback server standing in for GitHub in tests; always `None` in the app.
+    test_origin: Option<url::Origin>,
 }
 
 impl Default for UpdateService {
@@ -68,27 +83,69 @@ impl UpdateService {
         Self {
             repository_url: Self::REPOSITORY_URL.to_string(),
             latest_release_url: Self::LATEST_RELEASE_URL.to_string(),
-            client: Self::build_client(),
+            client: Self::build_client(false),
+            test_origin: None,
         }
     }
 
+    /// For tests: other endpoints. Only a loopback address is then accepted besides GitHub.
     pub fn with_endpoints(
         repository_url: impl Into<String>,
         latest_release_url: impl Into<String>,
     ) -> Self {
+        let latest_release_url = latest_release_url.into();
+        let test_origin = Url::parse(&latest_release_url)
+            .ok()
+            .filter(|uri| match uri.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            })
+            .map(|uri| uri.origin());
         Self {
             repository_url: repository_url.into(),
-            latest_release_url: latest_release_url.into(),
-            client: Self::build_client(),
+            latest_release_url,
+            client: Self::build_client(test_origin.is_some()),
+            test_origin,
         }
     }
 
-    fn build_client() -> reqwest::Client {
+    /// Redirects are followed by hand ([`SecurityGuards::send_with_checked_redirects`]) and every
+    /// resolved address must be public.
+    fn build_client(allow_loopback: bool) -> reqwest::Client {
         ensure_rustls_provider();
         reqwest::Client::builder()
             .user_agent("Holm-Updater/1.0")
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(120))
+            .dns_resolver(Arc::new(SafeDnsResolver::with_loopback_allowed(allow_loopback)))
             .build()
             .expect("reqwest updater client")
+    }
+
+    fn is_allowed_uri(&self, uri: &Url) -> bool {
+        SecurityGuards::is_allowed_github_uri(uri)
+            || self.test_origin.as_ref().is_some_and(|origin| uri.origin() == *origin)
+    }
+
+    /// A GET within what is left of `deadline`, with GitHub's API headers only for its API host.
+    fn request(&self, uri: &Url, deadline: Instant, api: bool) -> reqwest::RequestBuilder {
+        let mut request = self
+            .client
+            .get(uri.clone())
+            .timeout(deadline.saturating_duration_since(Instant::now()));
+        if api || uri.host_str().is_some_and(|host| host.eq_ignore_ascii_case("api.github.com")) {
+            request = request
+                .header("Accept", "application/vnd.github+json")
+                .header("X-GitHub-Api-Version", "2022-11-28");
+        }
+        request
+    }
+
+    fn parse_uri(url: &str) -> Result<Url, UpdateError> {
+        Url::parse(url)
+            .map_err(|_| UpdateError::InvalidData("Refused request to non-GitHub URL.".to_string()))
     }
 
     pub fn asset_name(tag: &str) -> String {
@@ -109,15 +166,13 @@ impl UpdateService {
         &self,
         current_version: &VersionTuple,
     ) -> Result<Option<UpdateRelease>, UpdateError> {
-        let mut resp = self
-            .client
-            .get(&self.latest_release_url)
-            .timeout(Duration::from_secs(30))
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .send()
-            .await
-            .map_err(|e| UpdateError::Http(e.to_string()))?;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let mut resp = SecurityGuards::send_with_checked_redirects(
+            |uri| self.request(uri, deadline, true),
+            &Self::parse_uri(&self.latest_release_url)?,
+            |uri| self.is_allowed_uri(uri),
+        )
+        .await?;
 
         let status = resp.status().as_u16();
         if status == 404 {
@@ -237,6 +292,60 @@ impl UpdateService {
         }))
     }
 
+    /// Verifies an optional detached ECDSA P-256 (SHA-256) signature over `payload` using a strict
+    /// NIST P-256 SubjectPublicKeyInfo public key (64-byte IEEE P1363 or RFC 3279 DER signatures).
+    pub fn verify_detached_signature(payload: &[u8], signature: &[u8], spki_public_key: &[u8]) -> bool {
+        if signature.is_empty() || !SecurityGuards::is_p256_spki(spki_public_key) {
+            return false;
+        }
+        if signature.len() == 64 {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, spki_public_key).verify(payload, signature)
+        } else {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, spki_public_key).verify(payload, signature)
+        }
+        .is_ok()
+    }
+
+    /// Verifies an optional detached ECDSA P-256 (SHA-256) signature over a local non-symlink file.
+    pub fn verify_detached_file_signature(
+        file_path: &Path,
+        signature: &[u8],
+        spki_public_key: &[u8],
+    ) -> bool {
+        if file_path.as_os_str().is_empty()
+            || SecurityGuards::is_link(file_path)
+            || !fs::metadata(file_path).is_ok_and(|meta| !meta.is_dir())
+        {
+            return false;
+        }
+        if signature.is_empty() || !SecurityGuards::is_p256_spki(spki_public_key) {
+            return false;
+        }
+        let digest = (|| -> io::Result<aws_lc_rs::digest::Digest> {
+            let mut file = File::open(file_path)?;
+            let mut context = aws_lc_rs::digest::Context::new(&aws_lc_rs::digest::SHA256);
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = file.read(&mut buf)?;
+                if n == 0 {
+                    return Ok(context.finish());
+                }
+                context.update(&buf[..n]);
+            }
+        })();
+        let Ok(digest) = digest else {
+            return false;
+        };
+        if signature.len() == 64 {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_FIXED, spki_public_key)
+                .verify_digest(&digest, signature)
+        } else {
+            UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, spki_public_key)
+                .verify_digest(&digest, signature)
+        }
+        .is_ok()
+    }
+
     pub fn validate_release(&self, release: &UpdateRelease) -> Result<(), UpdateError> {
         let Some(ver) = VersionTuple::parse_stable_tag(&release.tag) else {
             return Err(UpdateError::InvalidData(
@@ -272,9 +381,16 @@ impl UpdateService {
         mut progress: Option<&mut (dyn FnMut(i32) + Send)>,
     ) -> Result<PathBuf, UpdateError> {
         self.validate_release(release)?;
+        let root = std::path::absolute(staging_directory)?;
+        if SecurityGuards::is_link(&root) {
+            return Err(UpdateError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Refusing to stage updates in a symlinked directory.",
+            )));
+        }
         let op_name = format!("{:032x}", rand::random::<u128>());
-        let op_dir = staging_directory.join(op_name);
-        fs::create_dir_all(&op_dir)?;
+        let op_dir = root.join(op_name);
+        SecurityGuards::ensure_private_directory(&op_dir)?;
         let zip_path = op_dir.join("download.zip");
         let exe_path = op_dir.join("Holm.exe");
 
@@ -282,15 +398,13 @@ impl UpdateService {
             if let Some(cb) = progress.as_deref_mut() {
                 cb(0);
             }
-            let mut resp = self
-                .client
-                .get(&release.download_url)
-                .timeout(Duration::from_secs(15 * 60))
-                .header("Accept", "application/vnd.github+json")
-                .header("X-GitHub-Api-Version", "2022-11-28")
-                .send()
-                .await
-                .map_err(|e| UpdateError::Http(e.to_string()))?;
+            let deadline = Instant::now() + Duration::from_secs(15 * 60);
+            let mut resp = SecurityGuards::send_with_checked_redirects(
+                |uri| self.request(uri, deadline, false),
+                &Self::parse_uri(&release.download_url)?,
+                |uri| self.is_allowed_uri(uri),
+            )
+            .await?;
 
             if !resp.status().is_success() {
                 return Err(UpdateError::Http(format!("HTTP {}", resp.status().as_u16())));
@@ -304,7 +418,7 @@ impl UpdateService {
             }
 
             {
-                let mut out = File::create_new(&zip_path)?;
+                let mut out = SecurityGuards::open_new_private_file(&zip_path)?;
                 let mut hasher = Sha256::new();
                 let mut total: i64 = 0;
                 let mut last_progress = 0i32;
@@ -444,7 +558,7 @@ impl UpdateService {
                 UpdateError::InvalidData("The update archive is corrupt.".to_string())
             })?;
             let expected_len = entry.size();
-            let mut out = File::create_new(exe_path)?;
+            let mut out = SecurityGuards::open_new_private_file(exe_path)?;
             let mut buf = [0u8; 64 * 1024];
             let mut extracted = 0u64;
             loop {
@@ -866,5 +980,199 @@ mod tests {
 
         server.await.unwrap();
         let _ = fs::remove_dir_all(&staging);
+    }
+
+    /// Answers one connection per entry with a redirect to that address (`{base}` is this
+    /// server), or with 404 for an empty entry. Gives back the server and how many it answered.
+    async fn redirecting_server(locations: &[&str]) -> (String, tokio::task::JoinHandle<usize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let answers: Vec<String> = locations
+            .iter()
+            .map(|location| {
+                if location.is_empty() {
+                    "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                        location.replace("{base}", &base)
+                    )
+                }
+            })
+            .collect();
+        let server = tokio::spawn(async move {
+            let mut answered = 0;
+            for answer in answers {
+                let Ok(Ok((mut stream, _))) =
+                    tokio::time::timeout(Duration::from_secs(2), listener.accept()).await
+                else {
+                    break;
+                };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf).await;
+                stream.write_all(answer.as_bytes()).await.unwrap();
+                let _ = stream.shutdown().await;
+                answered += 1;
+            }
+            answered
+        });
+        (base, server)
+    }
+
+    #[tokio::test]
+    async fn update_service_blocks_redirects_to_untrusted_hosts_http_downgrade_and_loops() {
+        let cur = VersionTuple::new(1, 0, 0, 0);
+        let blocked = |err: UpdateError, part: &str| {
+            assert!(matches!(err, UpdateError::InvalidData(ref m) if m.contains(part)), "{err:?}");
+        };
+
+        // Redirect to attacker host, HTTP downgrade, non-443 port -> blocked, nothing further asked
+        for location in [
+            "https://evil.example/Holm.zip",
+            "http://github.com/ademerci/Holm/releases/latest",
+            "https://objects.githubusercontent.com:8443/a.zip",
+        ] {
+            let (base, server) = redirecting_server(&[location, ""]).await;
+            let svc = UpdateService::with_endpoints(&base, format!("{base}/latest"));
+            blocked(svc.check_async(&cur).await.unwrap_err(), "Blocked redirect");
+            assert_eq!(server.await.unwrap(), 1, "{location}");
+        }
+
+        // Infinite redirect loop on the trusted host (> 5 hops) -> blocked
+        let (base, server) = redirecting_server(&["{base}/latest"; 8]).await;
+        let svc = UpdateService::with_endpoints(&base, format!("{base}/latest"));
+        blocked(svc.check_async(&cur).await.unwrap_err(), "Too many redirects");
+        assert_eq!(server.await.unwrap(), 6);
+
+        // A redirect without a usable address -> blocked
+        let (base, server) = redirecting_server(&["http://["]).await;
+        let svc = UpdateService::with_endpoints(&base, format!("{base}/latest"));
+        blocked(svc.check_async(&cur).await.unwrap_err(), "Location header");
+        assert_eq!(server.await.unwrap(), 1);
+
+        // Valid single redirect on the trusted host succeeds
+        let (base, server) = redirecting_server(&["/moved", ""]).await;
+        let svc = UpdateService::with_endpoints(&base, format!("{base}/latest"));
+        assert_eq!(svc.check_async(&cur).await.unwrap(), None);
+        assert_eq!(server.await.unwrap(), 2);
+
+        // The download follows the same rule
+        let (base, server) = redirecting_server(&["https://evil.example/Holm.zip"]).await;
+        let svc = UpdateService::with_endpoints(&base, format!("{base}/latest"));
+        let rel = UpdateRelease {
+            version: VersionTuple::new(99, 0, 0, 0),
+            tag: "v99.0.0".to_string(),
+            release_url: format!("{base}/releases/tag/v99.0.0"),
+            download_url: format!("{base}/releases/download/v99.0.0/Holm-99.0.0-win-x64.zip"),
+            size: 10,
+            sha256: "a".repeat(64),
+        };
+        let staging = std::env::temp_dir().join(format!(
+            "holm-upd-redirect-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&staging).unwrap();
+        blocked(svc.download_async(&rel, &staging, None).await.unwrap_err(), "Blocked redirect");
+        assert_eq!(server.await.unwrap(), 1);
+        assert_eq!(fs::read_dir(&staging).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&staging);
+
+        // Only a loopback address can stand in for GitHub: anything else is refused before sending
+        let svc = UpdateService::with_endpoints("https://evil.example", "https://evil.example/latest");
+        blocked(svc.check_async(&cur).await.unwrap_err(), "non-GitHub");
+        let svc = UpdateService::with_endpoints("http://github.com", "http://api.github.com/latest");
+        blocked(svc.check_async(&cur).await.unwrap_err(), "non-GitHub");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn download_refuses_a_symlinked_staging_folder() {
+        let dir = std::env::temp_dir().join(format!(
+            "holm-upd-link-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        let linked = dir.join("linked");
+        std::os::unix::fs::symlink(&real, &linked).unwrap();
+
+        let svc = UpdateService::new();
+        let rel = UpdateRelease {
+            version: VersionTuple::new(99, 0, 0, 0),
+            tag: "v99.0.0".to_string(),
+            release_url: format!("{}/releases/tag/v99.0.0", UpdateService::REPOSITORY_URL),
+            download_url: format!(
+                "{}/releases/download/v99.0.0/Holm-99.0.0-win-x64.zip",
+                UpdateService::REPOSITORY_URL
+            ),
+            size: 10,
+            sha256: "a".repeat(64),
+        };
+        let err = svc.download_async(&rel, &linked, None).await.unwrap_err();
+        assert!(matches!(err, UpdateError::Io(ref e) if e.to_string().contains("symlinked")), "{err:?}");
+        assert_eq!(fs::read_dir(&real).unwrap().count(), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_detached_signature_accepts_valid_p256_and_rejects_tampering_or_other_curves() {
+        use aws_lc_rs::encoding::{AsDer, PublicKeyX509Der};
+        use aws_lc_rs::rand::SystemRandom;
+        use aws_lc_rs::signature::{
+            ECDSA_P256_SHA256_ASN1_SIGNING, ECDSA_P256_SHA256_FIXED_SIGNING,
+            ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, KeyPair,
+        };
+
+        let rng = SystemRandom::new();
+        let payload = b"Holm-2.9.2-win-x64.zip".to_vec();
+        let fixed = EcdsaKeyPair::generate(&ECDSA_P256_SHA256_FIXED_SIGNING).unwrap();
+        let pkcs8 = fixed.to_pkcs8v1().unwrap();
+        let asn1 = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, pkcs8.as_ref()).unwrap();
+        let spki: PublicKeyX509Der<'_> = fixed.public_key().as_der().unwrap();
+        let public = spki.as_ref();
+
+        let p1363_sig = fixed.sign(&rng, &payload).unwrap();
+        let der_sig = asn1.sign(&rng, &payload).unwrap();
+        assert_eq!(p1363_sig.as_ref().len(), 64);
+
+        assert!(UpdateService::verify_detached_signature(&payload, p1363_sig.as_ref(), public));
+        assert!(UpdateService::verify_detached_signature(&payload, der_sig.as_ref(), public));
+
+        let mut tampered = payload.clone();
+        tampered[0] ^= 0xFF;
+        assert!(!UpdateService::verify_detached_signature(&tampered, p1363_sig.as_ref(), public));
+        assert!(!UpdateService::verify_detached_signature(&tampered, der_sig.as_ref(), public));
+        assert!(!UpdateService::verify_detached_signature(&payload, &[], public));
+        assert!(!UpdateService::verify_detached_signature(&payload, p1363_sig.as_ref(), &[]));
+
+        // P-384 key must be rejected even with a matching P-384 signature
+        let p384 = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING).unwrap();
+        let p384_sig = p384.sign(&rng, &payload).unwrap();
+        let p384_spki: PublicKeyX509Der<'_> = p384.public_key().as_der().unwrap();
+        assert!(!UpdateService::verify_detached_signature(&payload, p384_sig.as_ref(), p384_spki.as_ref()));
+
+        // File overload
+        let folder = std::env::temp_dir().join(format!(
+            "holm-upd-sig-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("Holm.zip");
+        fs::write(&file, &payload).unwrap();
+        assert!(UpdateService::verify_detached_file_signature(&file, p1363_sig.as_ref(), public));
+        assert!(UpdateService::verify_detached_file_signature(&file, der_sig.as_ref(), public));
+        assert!(!UpdateService::verify_detached_file_signature(&file, p1363_sig.as_ref(), &[1, 2, 3]));
+        assert!(!UpdateService::verify_detached_file_signature(&folder, p1363_sig.as_ref(), public));
+        assert!(!UpdateService::verify_detached_file_signature(
+            &folder.join("missing.zip"),
+            p1363_sig.as_ref(),
+            public
+        ));
+        fs::write(&file, &tampered).unwrap();
+        assert!(!UpdateService::verify_detached_file_signature(&file, p1363_sig.as_ref(), public));
+        let _ = fs::remove_dir_all(&folder);
     }
 }
