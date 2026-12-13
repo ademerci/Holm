@@ -19,7 +19,7 @@ use holm_core::sharing::{
     LanAddress, NearbyPeer, NearbyService, OwnDevice, PhoneRequest, PhoneShare,
     PhoneShareCallbacks, RelayError, RelayLink, SecureChannel, SendLater, ShareCode, ShareOffer,
     SharingError, SharingSystem, StreamError, StreamHost, StreamProtocol, TransferError,
-    TransferTimeouts,
+    TransferGuards, TransferTimeouts,
 };
 use holm_core::security::SecurityGuards;
 use holm_core::system::folder_pack::FolderPack;
@@ -52,7 +52,13 @@ const PHONE_LINK_LIFE: Duration = Duration::from_secs(10 * 60);
 const PHONE_FINISHED_LIFE: Duration = Duration::from_secs(15);
 const CLIPBOARD_DEBOUNCE: Duration = Duration::from_millis(150);
 const STREAM_OFFER_TIMEOUT: Duration = Duration::from_secs(45);
-const STREAM_OFFER_PRECONNECT_TIMEOUT: Duration = Duration::from_secs(55);
+/// Bounded pre-offer relay wait so silent senders can't stall resources.
+const STREAM_OFFER_PRECONNECT_TIMEOUT: Duration = Duration::from_secs(25);
+/// Cap on the pre-offer relay wait for a friend's files so a silent peer cannot keep the notch busy for minutes.
+const FRIEND_RECEIVE_PATIENCE: Duration = Duration::from_secs(25);
+/// Caps concurrent outbound relay decline tasks across files and streams.
+static DECLINE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+const DECLINE_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(42); // <= 24 fps
 pub const MAX_STREAM_RECONNECTS: i32 = 5;
 const STREAM_QUIET_PERIOD: Duration = Duration::from_secs(5);
@@ -1753,28 +1759,37 @@ impl BeamController {
         relay_host: String,
         relay_port: u16,
         token: Vec<u8>,
-        key: Vec<u8>,
+        key: impl AsRef<[u8]>,
         downloads: PathBuf,
         sharing_system: Arc<PlatformSharingSystem>,
     ) {
+        let Ok(_slot) = DECLINE_SLOTS.try_acquire() else {
+            return;
+        };
         let cancel = CancelToken::new();
-        if let Ok(stream) = RelayLink::connect(&relay_host, relay_port, &token, &cancel).await
-            && let Ok(ch) = SecureChannel::new(stream, &key, false, None, true)
-        {
-            let decide: holm_core::sharing::file_transfer::DecideCallback =
-                Box::new(|_, _| Box::pin(async { false }));
-            let folder_for: holm_core::sharing::file_transfer::FolderForCallback =
-                Box::new(move |_| downloads.clone());
-            let _ = FileTransfer::receive_with_options(
-                &ch,
-                decide,
-                folder_for,
-                None,
-                sharing_system,
-                TransferTimeouts::default(),
-                &cancel,
-            )
-            .await;
+        let declining = async {
+            if let Ok(stream) = RelayLink::connect(&relay_host, relay_port, &token, &cancel).await
+                && let Ok(ch) = SecureChannel::new(stream, key.as_ref(), false, None, true)
+            {
+                let decide: holm_core::sharing::file_transfer::DecideCallback =
+                    Box::new(|_, _| Box::pin(async { false }));
+                let folder_for: holm_core::sharing::file_transfer::FolderForCallback =
+                    Box::new(move |_| downloads.clone());
+                let _ = FileTransfer::receive_with_options(
+                    &ch,
+                    decide,
+                    folder_for,
+                    None,
+                    sharing_system,
+                    TransferTimeouts::default(),
+                    &cancel,
+                )
+                .await;
+            }
+        };
+        if tokio::time::timeout(DECLINE_TIMEOUT, declining).await.is_err() {
+            cancel.cancel();
+            Diag::log("Couldn't decline: timed out");
         }
     }
 
@@ -1791,6 +1806,7 @@ impl BeamController {
         };
 
         let ctx = self.ctx();
+        // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Beam.cs:700)
         let (beam_on, (relay_host, relay_port)) = {
             let s = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
             (s.beam, Self::relay_endpoint(&s))
@@ -1815,7 +1831,7 @@ impl BeamController {
                         relay_host,
                         relay_port,
                         token.to_vec(),
-                        key.to_vec(),
+                        key,
                         dl,
                         sys,
                     )
@@ -1833,15 +1849,17 @@ impl BeamController {
                 &relay_host,
                 relay_port,
                 &token,
-                FriendsService::SEND_PATIENCE,
+                FRIEND_RECEIVE_PATIENCE,
                 RelayLink::DEFAULT_RETRY_DELAY,
                 &cancel,
             )
             .await
                 && let Ok(ch) = SecureChannel::new(stream, &*key, false, None, true)
             {
+                // Same-account PCs accept non-dangerous files automatically.
                 ctrl.receive_on_channel_with_options(&ch, &friend.name, auto_accept, &cancel)
                     .await;
+                // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Beam.cs:1022)
             }
             let mut g = ctrl.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.busy_transfer = false;
@@ -1898,7 +1916,13 @@ impl BeamController {
 
         let spawned = ctx.clone().spawn_async(async move {
             let cancel = CancelToken::new();
-            ctrl.receive_on_channel(&channel, &peer_name, &cancel).await;
+            let declined = ctrl
+                .receive_on_channel_with_options(&channel, &peer_name, false, &cancel)
+                .await;
+            if declined {
+                // `peer_name` is the address the connection came from.
+                ctrl.ctx().nearby.record_declined_text(&peer_name);
+            }
             let mut g = ctrl.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.busy_transfer = false;
             g.active_transfer_cancel = None;
@@ -1919,13 +1943,14 @@ impl BeamController {
             .await;
     }
 
+    /// Returns true when the offer was turned down here (asked and not accepted).
     pub async fn receive_on_channel_with_options(
         &self,
         channel: &SecureChannel,
         peer_label: &str,
         auto_accept: bool,
         cancel: &CancelToken,
-    ) {
+    ) -> bool {
         let ctx = self.ctx();
         let sas = if !channel.is_authenticated() {
             channel.verification_code().map(str::to_string)
@@ -1943,11 +1968,17 @@ impl BeamController {
         let ctrl_ask = self.clone();
         let peer_owned = peer_label.to_string();
         let sas_clone = sas.clone();
-        let decide: holm_core::sharing::file_transfer::DecideCallback = if auto_accept {
-            Box::new(|_, _| Box::pin(async { true }))
-        } else {
+        let decide: holm_core::sharing::file_transfer::DecideCallback =
             Box::new(move |offer, decision_cancel| {
                 Box::pin(async move {
+                    let require_prompt = !auto_accept
+                        || (!offer.is_text
+                            && offer.files.iter().any(|f| {
+                                TransferGuards::is_dangerous_or_extensionless_file(Some(&f.name))
+                            }));
+                    if !require_prompt {
+                        return true;
+                    }
                     ctrl_ask
                         .ask_async(
                             &offer,
@@ -1958,8 +1989,7 @@ impl BeamController {
                         )
                         .await
                 })
-            })
-        };
+            });
 
         let folder_for: holm_core::sharing::file_transfer::FolderForCallback =
             Box::new(move |offer| {
@@ -2014,6 +2044,7 @@ impl BeamController {
 
         self.clear_task_tag(&prog_tag, false);
 
+        let declined = matches!(res, Ok(None));
         match res {
             Ok(Some(saved)) if !saved.is_empty() => {
                 if saved.len() == 1
@@ -2021,7 +2052,7 @@ impl BeamController {
                     && SendLater::is_holms_own(&saved[0], &ctx.beam_temp_dir())
                 {
                     self.take_beamed_text(&saved[0], peer_label);
-                    return;
+                    return false;
                 }
                 self.finish_received(&saved, peer_label);
             }
@@ -2046,6 +2077,7 @@ impl BeamController {
                 ctx.push_cmd(SocialCommand::HideTask);
             }
         }
+        declined
     }
 
     /// Prompts user via `ShowTask` + `PlayIncomingFileWav` with 60s timeout and 600ms cancel guard.
@@ -2139,7 +2171,9 @@ impl BeamController {
             .first()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str());
-        let dangerous = SecurityGuards::is_dangerous_open_extension(first_name);
+        let dangerous = saved
+            .first()
+            .is_none_or(|first| TransferGuards::is_dangerous_received_file(first));
         let btn_label = if dangerous { "Show" } else { "Open" };
 
         let tag = next_tag("done-recv");
@@ -2311,8 +2345,7 @@ impl BeamController {
             ActionWork::OpenOrReveal(paths) => {
                 ctx.push_cmd(SocialCommand::HideTask);
                 if let Some(first) = paths.first() {
-                    let fname = first.file_name().and_then(|n| n.to_str());
-                    if SecurityGuards::is_dangerous_open_extension(fname) {
+                    if TransferGuards::is_dangerous_received_file(first) {
                         ctx.platform.shell.reveal(first);
                     } else {
                         ctx.platform.shell.open(first);
@@ -4011,9 +4044,11 @@ impl StreamController {
             return;
         }
 
-        let dev_loopback = std::env::var("HOLM_DEV_STREAM")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+        // A debug aid only: release builds never stream to themselves.
+        let dev_loopback = cfg!(debug_assertions)
+            && std::env::var("HOLM_DEV_STREAM")
+                .ok()
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
 
         if dev_loopback {
             let cancel = {
@@ -4372,9 +4407,9 @@ impl StreamController {
         if selftest {
             return;
         }
+        // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Stream.cs:420)
         if quiet_now {
-            Diag::log(&format!("Stream: {name} invites again, declined quietly"));
-            Self::spawn_decline_stream(&ctx, secret, relay_host, relay_port);
+            Diag::log(&format!("Stream: {name} invites again, ignored quietly"));
             return;
         }
 
@@ -4479,6 +4514,7 @@ impl StreamController {
             if !accept {
                 g.stream_quiet_until
                     .insert(friend_key.to_string(), Instant::now() + STREAM_QUIET_PERIOD);
+                // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Stream.cs:474)
             } else {
                 g.stream_quiet_until.remove(friend_key);
             }
@@ -4491,13 +4527,6 @@ impl StreamController {
                 OfferDecision::Decline
             });
         }
-    }
-
-    fn spawn_decline_stream(ctx: &BeamStreamContext, secret: Vec<u8>, host: String, port: u16) {
-        ctx.clone().spawn_async(async move {
-            let cancel = CancelToken::new();
-            Self::decline_stream_with_prelink(&secret, &host, port, None, cancel).await;
-        });
     }
 
     async fn decline_stream_with_prelink(
@@ -4515,34 +4544,42 @@ impl StreamController {
             pre_cancel.cancel();
             return;
         };
-        let stream_res = match pre_link {
-            Some(handle) => match tokio::time::timeout(Duration::from_secs(30), handle).await {
-                Ok(Ok(Ok(s))) => Ok(s),
-                Ok(Ok(Err(e))) => Err(e),
-                _ => {
-                    pre_cancel.cancel();
-                    Err(RelayError::Closed)
+        let Ok(_slot) = DECLINE_SLOTS.try_acquire() else {
+            pre_cancel.cancel();
+            return;
+        };
+        let direct_cancel = CancelToken::new();
+        let declining = async {
+            let stream_res = match pre_link {
+                Some(handle) => match handle.await {
+                    Ok(res) => res,
+                    Err(_) => Err(RelayError::Closed),
+                },
+                None => {
+                    RelayLink::connect_with_retry(
+                        relay_host,
+                        relay_port,
+                        &token,
+                        Duration::from_secs(10),
+                        RelayLink::DEFAULT_RETRY_DELAY,
+                        &direct_cancel,
+                    )
+                    .await
                 }
-            },
-            None => {
-                let c = CancelToken::new();
-                RelayLink::connect_with_retry(
-                    relay_host,
-                    relay_port,
-                    &token,
-                    Duration::from_secs(10),
-                    RelayLink::DEFAULT_RETRY_DELAY,
-                    &c,
-                )
-                .await
+            };
+            if let Ok(stream) = stream_res
+                && let Ok(ch) = SecureChannel::new(stream, &*key, false, None, true)
+            {
+                let _ = StreamProtocol::decline_async(&ch).await;
+                ch.close().await;
             }
         };
-        if let Ok(stream) = stream_res
-            && let Ok(ch) = SecureChannel::new(stream, &*key, false, None, true)
-        {
-            let _ = StreamProtocol::decline_async(&ch).await;
-            ch.close().await;
+        if tokio::time::timeout(DECLINE_TIMEOUT, declining).await.is_err() {
+            Diag::log("Couldn't decline a stream: timed out");
         }
+        // Ends a relay wait that is still running; a finished one is unaffected.
+        pre_cancel.cancel();
+        direct_cancel.cancel();
     }
 
     async fn watch_stream_secret_with_prelink(
@@ -4676,6 +4713,20 @@ impl StreamController {
                                         last_error = None;
                                     }
                                     Err(StreamError::Cancelled) => break,
+                                    Err(
+                                        e @ (StreamError::InvalidData(_)
+                                        | StreamError::FrameTooLarge),
+                                    ) => {
+                                        Diag::log(&format!(
+                                            "Stream aborted due to protocol violation from {friend_name}: {e}"
+                                        ));
+                                        let why =
+                                            format!("Stopped watching {friend_name}'s stream");
+                                        *ended_slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                                            Some(why.clone());
+                                        ctx.push_cmd(SocialCommand::StreamViewerEnded(why));
+                                        break;
+                                    }
                                     Err(e) => {
                                         let desc = describe_stream_error(&e);
                                         Diag::log(&format!(
@@ -5216,5 +5267,49 @@ mod tests {
             name: "hello.txt".to_string(),
             size: 21,
         };
+
+        // A risky file still asks, even from our own other PC.
+        let risky = src_dir.join("tool.exe");
+        fs::write(&risky, b"MZ").unwrap();
+        let (a_stream, b_stream) = tokio::io::duplex(64 * 1024);
+        let sender_ch = SecureChannel::new(a_stream, &ch_key, true, None, true).unwrap();
+        let recv_ch = SecureChannel::new(b_stream, &ch_key, false, None, true).unwrap();
+        let recv_beam = beam.clone();
+        let ask_cancel = CancelToken::new();
+        let recv_cancel = ask_cancel.clone();
+        let recv_task = tokio::spawn(async move {
+            recv_beam
+                .receive_on_channel_with_options(&recv_ch, "MyOtherPC", true, &recv_cancel)
+                .await
+        });
+        let send_task = tokio::spawn(async move {
+            FileTransfer::send_async(
+                &sender_ch,
+                "MyOtherPC",
+                &[risky],
+                None,
+                &CancelToken::new(),
+                false,
+            )
+            .await
+        });
+        let mut asked = false;
+        for _ in 0..300 {
+            asked = ctx.ui_commands.lock().unwrap().iter().any(|c| {
+                matches!(
+                    c,
+                    SocialCommand::ShowTask { primary_label: Some(l), .. } if l == "Accept"
+                )
+            });
+            if asked {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(asked);
+        ask_cancel.cancel();
+        let _ = tokio::time::timeout(Duration::from_secs(5), recv_task).await;
+        let _ = tokio::time::timeout(Duration::from_secs(5), send_task).await;
+        assert!(!dl_dir.join("tool.exe").exists());
     }
 }

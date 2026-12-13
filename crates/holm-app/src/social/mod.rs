@@ -474,9 +474,11 @@ impl SocialContext {
                             .active_add_back_offers
                             .lock()
                             .unwrap_or_else(|e| e.into_inner());
-                        if !offers.iter().any(|f| f.key == friend.key) {
-                            offers.push(friend.clone());
+                        offers.retain(|f| f.key != friend.key);
+                        if offers.len() >= hub_pages::MAX_ADD_BACK {
+                            offers.remove(0);
                         }
+                        offers.push(friend.clone());
                     }
                     hub_pages::record_add_back_offer(&ctx, friend.clone());
                     ctx.push_command(SocialCommand::ShowTask {

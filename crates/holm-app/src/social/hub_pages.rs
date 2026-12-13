@@ -4939,10 +4939,16 @@ pub fn on_files_picked(ctx: &Arc<SocialContext>, tag: &str, paths: Vec<PathBuf>)
     ctx.push_command(SocialCommand::RefreshHubView);
 }
 
+/// People who added us while the notch was busy are kept, capped (C# `MaxAddBack`).
+pub const MAX_ADD_BACK: usize = 32;
+
 pub fn record_add_back_offer(ctx: &Arc<SocialContext>, card: Friend) {
     let rt = runtime_for(ctx);
     let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     if !g.add_back_offers.iter().any(|f| f.key == card.key) {
+        if g.add_back_offers.len() >= MAX_ADD_BACK {
+            g.add_back_offers.remove(0);
+        }
         g.add_back_offers.push(card);
     }
 }
