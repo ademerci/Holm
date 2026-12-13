@@ -7,6 +7,8 @@ members = [
     "crates/holm-platform-linux",
     "crates/holm-platform-windows",
     "crates/holm-ui",
+    "crates/holm-app",
+    "crates/holm-tests",
 ]
 
 [workspace.package]

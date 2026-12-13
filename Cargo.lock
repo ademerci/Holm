@@ -850,6 +850,43 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "holm-app"
+version = "2.9.2"
+dependencies = [
+ "base64",
+ "holm-core",
+ "holm-gif",
+ "holm-platform",
+ "holm-platform-linux",
+ "holm-platform-windows",
+ "holm-ui",
+ "image",
+ "jiff",
+ "libc",
+ "png",
+ "raw-window-handle",
+ "reqwest",
+ "rustc-hash 2.1.3",
+ "rustix 1.1.6",
+ "serde",
+ "serde_json",
+ "taffy",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "wayland-client",
+ "wayland-protocols",
+ "wayland-protocols-wlr",
+ "windows-core",
+ "windows-sys 0.61.2",
+ "winresource",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "holm-core"
 version = "2.9.2"
 dependencies = [
@@ -947,6 +984,41 @@ dependencies = [
  "url",
  "windows-core",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "holm-tests"
+version = "2.9.2"
+dependencies = [
+ "aws-lc-rs",
+ "base64",
+ "der",
+ "hex",
+ "holm-app",
+ "holm-core",
+ "holm-gif",
+ "holm-platform",
+ "holm-platform-linux",
+ "holm-platform-windows",
+ "holm-ui",
+ "http",
+ "httparse",
+ "jiff",
+ "png",
+ "rand",
+ "raw-window-handle",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2",
+ "spki",
+ "taffy",
+ "tokio",
+ "url",
+ "weezl",
+ "wgpu",
+ "zbus",
+ "zip",
 ]
 
 [[package]]
@@ -2465,9 +2537,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 
 [[package]]
 name = "signal-hook-registry"
-version = "1.4.9"
+version = "1.4.8"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
 dependencies = [
  "errno",
  "libc",
@@ -3604,6 +3676,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "winresource"
+version = "0.1.31"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0986a8b1d586b7d3e4fe3d9ea39fb451ae22869dcea4aa109d287a374d866087"
+dependencies = [
+ "version_check",
 ]
 
 [[package]]
