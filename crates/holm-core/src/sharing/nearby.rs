@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,7 @@ use super::crypto::{
     CryptoError, derive_key_from_hash, derive_key_from_hash_ephemeral,
     export_p256_ephemeral_spki_der, generate_p256_ephemeral, is_guid_d, is_guid_n, new_guid_d,
 };
-use super::file_transfer::FileTransfer;
+use super::file_transfer::{FileTransfer, TransferGuards};
 use super::secure_channel::{ChannelError, SecureChannel};
 use super::{CancelToken, SharingSystem};
 
@@ -75,6 +76,35 @@ struct RunningState {
     tcp_port: u16,
 }
 
+/// Per-address bookkeeping: open handshakes, decline cooldowns and the query-reply throttle.
+#[derive(Default)]
+struct IpGuard {
+    handshakes_by_ip: HashMap<IpAddr, usize>,
+    declined_until: HashMap<IpAddr, Instant>,
+    last_query_reply_by_ip: HashMap<IpAddr, Instant>,
+    query_window_start: Option<Instant>,
+    query_replies_in_window: usize,
+}
+
+fn normalize_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
+    }
+}
+
+/// Returns the per-address handshake slot when the incoming connection is done with its key exchange.
+struct HandshakeIpSlot {
+    service: Arc<NearbyService>,
+    ip: IpAddr,
+}
+
+impl Drop for HandshakeIpSlot {
+    fn drop(&mut self) {
+        self.service.release_handshake_ip(self.ip);
+    }
+}
+
 /// Finds other Holm apps on the local network (UDP broadcast) and accepts their transfers (TCP).
 pub struct NearbyService {
     id: String,
@@ -86,6 +116,8 @@ pub struct NearbyService {
     peers: Arc<RwLock<HashMap<String, NearbyPeer>>>,
     incoming_slot: Arc<Semaphore>,
     handshakes: Arc<Semaphore>,
+    ip_guard: Mutex<IpGuard>,
+    enforce_per_ip_on_loopback: AtomicBool,
     state: Mutex<Option<RunningState>>,
     on_peers_changed: RwLock<Option<PeersChangedCallback>>,
     incoming: RwLock<Option<IncomingTransferCallback>>,
@@ -98,6 +130,16 @@ impl NearbyService {
     pub const MAX_PACKET_BYTES: usize = 2048;
     pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(20);
     pub const MAX_CONCURRENT_HANDSHAKES: usize = 4;
+    /// Hard cap on discovered peers in memory and per source IP.
+    pub const MAX_PEERS: usize = 64;
+    pub const MAX_PEERS_PER_IP: usize = 2;
+    /// Maximum simultaneous TCP handshakes allowed from a single LAN IP.
+    pub const MAX_HANDSHAKES_PER_IP: usize = 1;
+    /// Cooldown applied to a remote IP after a transfer is declined.
+    pub const DECLINE_COOLDOWN: Duration = Duration::from_secs(60);
+    const QUERY_REPLY_PER_IP_INTERVAL: Duration = Duration::from_secs(2);
+    const MAX_QUERY_REPLIES_PER_SECOND: usize = 10;
+    const MAX_TRACKED_ADDRESSES: usize = 256;
 
     pub fn new(
         name: impl Into<String>,
@@ -136,6 +178,8 @@ impl NearbyService {
             peers: Arc::new(RwLock::new(HashMap::new())),
             incoming_slot: Arc::new(Semaphore::new(1)),
             handshakes: Arc::new(Semaphore::new(Self::MAX_CONCURRENT_HANDSHAKES)),
+            ip_guard: Mutex::new(IpGuard::default()),
+            enforce_per_ip_on_loopback: AtomicBool::new(false),
             state: Mutex::new(None),
             on_peers_changed: RwLock::new(None),
             incoming: RwLock::new(None),
@@ -295,6 +339,117 @@ impl NearbyService {
         }
     }
 
+    /// Test hook: enforce [`Self::MAX_HANDSHAKES_PER_IP`] on loopback connections too.
+    pub fn set_enforce_per_ip_on_loopback(&self, enforce: bool) {
+        self.enforce_per_ip_on_loopback.store(enforce, Ordering::Release);
+    }
+
+    /// Records a declined transfer from `ip`, silencing follow-up handshakes during cooldown.
+    pub fn record_declined(&self, ip: IpAddr) {
+        let normalized = normalize_ip(ip);
+        let now = Instant::now();
+        let mut guard = self.ip_guard.lock().unwrap_or_else(|p| p.into_inner());
+        Self::prune_ip_map(&mut guard.declined_until, now);
+        guard.declined_until.insert(normalized, now + Self::DECLINE_COOLDOWN);
+    }
+
+    /// [`Self::record_declined`] for the address text an incoming transfer was announced with.
+    pub fn record_declined_text(&self, ip_text: &str) {
+        if let Ok(ip) = ip_text.trim().parse::<IpAddr>() {
+            self.record_declined(ip);
+        }
+    }
+
+    pub fn is_in_decline_cooldown(&self, ip: IpAddr) -> bool {
+        self.is_in_decline_cooldown_at(ip, Instant::now())
+    }
+
+    pub fn is_in_decline_cooldown_at(&self, ip: IpAddr, now: Instant) -> bool {
+        let normalized = normalize_ip(ip);
+        let mut guard = self.ip_guard.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.declined_until.get(&normalized) {
+            None => false,
+            Some(until) if now < *until => true,
+            Some(_) => {
+                guard.declined_until.remove(&normalized);
+                false
+            }
+        }
+    }
+
+    pub fn try_acquire_handshake_ip(&self, ip: IpAddr) -> bool {
+        let normalized = normalize_ip(ip);
+        let cap = if normalized.is_loopback()
+            && !self.enforce_per_ip_on_loopback.load(Ordering::Acquire)
+        {
+            Self::MAX_CONCURRENT_HANDSHAKES
+        } else {
+            Self::MAX_HANDSHAKES_PER_IP
+        };
+        let mut guard = self.ip_guard.lock().unwrap_or_else(|p| p.into_inner());
+        let current = guard.handshakes_by_ip.get(&normalized).copied().unwrap_or(0);
+        if current >= cap {
+            return false;
+        }
+        guard.handshakes_by_ip.insert(normalized, current + 1);
+        true
+    }
+
+    pub fn release_handshake_ip(&self, ip: IpAddr) {
+        let normalized = normalize_ip(ip);
+        let mut guard = self.ip_guard.lock().unwrap_or_else(|p| p.into_inner());
+        match guard.handshakes_by_ip.get(&normalized).copied() {
+            None => {}
+            Some(current) if current <= 1 => {
+                guard.handshakes_by_ip.remove(&normalized);
+            }
+            Some(current) => {
+                guard.handshakes_by_ip.insert(normalized, current - 1);
+            }
+        }
+    }
+
+    pub fn allow_query_reply(&self, ip: IpAddr, now: Instant) -> bool {
+        let normalized = normalize_ip(ip);
+        let mut guard = self.ip_guard.lock().unwrap_or_else(|p| p.into_inner());
+        if guard
+            .query_window_start
+            .is_none_or(|start| now.saturating_duration_since(start) >= Duration::from_secs(1))
+        {
+            guard.query_window_start = Some(now);
+            guard.query_replies_in_window = 0;
+        }
+        if guard.query_replies_in_window >= Self::MAX_QUERY_REPLIES_PER_SECOND {
+            return false;
+        }
+        let recent = |last: Instant| {
+            now.saturating_duration_since(last) < Self::QUERY_REPLY_PER_IP_INTERVAL
+        };
+        if guard.last_query_reply_by_ip.get(&normalized).is_some_and(|last| recent(*last)) {
+            return false;
+        }
+        if guard.last_query_reply_by_ip.len() >= Self::MAX_TRACKED_ADDRESSES {
+            guard.last_query_reply_by_ip.retain(|_, last| recent(*last));
+            if guard.last_query_reply_by_ip.len() >= Self::MAX_TRACKED_ADDRESSES {
+                guard.last_query_reply_by_ip.clear();
+            }
+        }
+        guard.last_query_reply_by_ip.insert(normalized, now);
+        guard.query_replies_in_window += 1;
+        true
+    }
+
+    fn prune_ip_map(map: &mut HashMap<IpAddr, Instant>, now: Instant) {
+        map.retain(|_, until| *until > now);
+        while map.len() >= Self::MAX_TRACKED_ADDRESSES {
+            let Some(oldest) = map.iter().min_by_key(|(_, until)| **until).map(|(ip, _)| *ip)
+            else {
+                break;
+            };
+            map.remove(&oldest);
+        }
+    }
+
     /// Connects to a peer for sending; returns an encrypted `SecureChannel` with a 6-digit SAS.
     pub async fn connect(
         peer: &NearbyPeer,
@@ -430,6 +585,11 @@ impl NearbyService {
             }
 
             let sender_ip: IpAddr = remote.ip();
+            if remote.port() == 0 || !TransferGuards::is_local_lan_address(sender_ip) {
+                continue;
+            }
+            let now = Instant::now();
+            self.prune_expired_peers(now);
             if pkt.t == "bye" {
                 let removed = {
                     let mut peers = self.peers.write().unwrap_or_else(|p| p.into_inner());
@@ -452,7 +612,6 @@ impl NearbyService {
                 continue;
             }
 
-            let now = Instant::now();
             let clean_name = FileTransfer::clean_display_name(Some(&pkt.name), 40);
             let display_name = if clean_name.is_empty() {
                 "Holm".to_string()
@@ -476,11 +635,24 @@ impl NearbyService {
                         last_seen: now,
                         authenticated: false,
                     };
-                    peers.insert(peer_id, peer.clone());
+                    let mut refused = false;
                     if is_new {
+                        // Remove restarted duplicate (same name + same IP) before checking per-IP & global caps.
                         Self::remove_restarted_duplicates(&mut peers, &peer);
+                        let from_ip = peers
+                            .values()
+                            .filter(|p| {
+                                p.id != peer.id
+                                    && now.saturating_duration_since(p.last_seen) < Self::PEER_LIFETIME
+                                    && p.endpoint.ip() == sender_ip
+                            })
+                            .count();
+                        refused = from_ip >= Self::MAX_PEERS_PER_IP || peers.len() >= Self::MAX_PEERS;
                     }
-                    (false, is_new)
+                    if !refused {
+                        peers.insert(peer_id, peer);
+                    }
+                    (refused, is_new)
                 }
             };
 
@@ -491,13 +663,25 @@ impl NearbyService {
                 self.notify_peers_changed();
             }
 
-            if pkt.t == "query" {
+            if pkt.t == "query" && self.allow_query_reply(sender_ip, now) {
                 let tcp_port = self.tcp_port().unwrap_or(0);
                 if tcp_port > 0 {
                     let reply = self.serialize_packet("hello", tcp_port);
                     let _ = udp.send_to(&reply, remote).await;
                 }
             }
+        }
+    }
+
+    fn prune_expired_peers(&self, now: Instant) {
+        let removed = {
+            let mut peers = self.peers.write().unwrap_or_else(|p| p.into_inner());
+            let before = peers.len();
+            peers.retain(|_, p| now.saturating_duration_since(p.last_seen) < Self::PEER_LIFETIME);
+            peers.len() != before
+        };
+        if removed {
+            self.notify_peers_changed();
         }
     }
 
@@ -518,14 +702,31 @@ impl NearbyService {
                     Err(_) => continue,
                 },
             };
+            let remote_ip = remote.ip();
+            if !TransferGuards::is_local_lan_address(remote_ip)
+                || self.is_in_decline_cooldown(remote_ip)
+            {
+                drop(stream);
+                continue;
+            }
+            // Too many half-open connections at once.
             let Ok(hs_permit) = Arc::clone(&self.handshakes).try_acquire_owned() else {
                 drop(stream);
                 continue;
             };
+            if !self.try_acquire_handshake_ip(remote_ip) {
+                drop(hs_permit);
+                drop(stream);
+                continue;
+            }
+            let ip_slot = HandshakeIpSlot {
+                service: Arc::clone(self),
+                ip: remote_ip,
+            };
             let svc = Arc::clone(self);
             let c = cancel.clone();
             tokio::spawn(async move {
-                svc.handle_incoming(stream, remote, hs_permit, c).await;
+                svc.handle_incoming(stream, remote, (hs_permit, ip_slot), c).await;
             });
         }
     }
@@ -534,7 +735,7 @@ impl NearbyService {
         self: &Arc<Self>,
         mut stream: TcpStream,
         remote: SocketAddr,
-        hs_permit: OwnedSemaphorePermit,
+        hs_permit: (OwnedSemaphorePermit, HandshakeIpSlot),
         cancel: CancelToken,
     ) {
         let Some(handler) = self.incoming.read().unwrap_or_else(|p| p.into_inner()).clone() else {
@@ -705,6 +906,63 @@ mod tests {
         let sa = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let sb = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         (sa.local_addr().unwrap().port(), sb.local_addr().unwrap().port())
+    }
+
+    // C# SharingSecurityHardeningTests.NearbyService_enforces_decline_cooldown_per_ip_handshake_cap_and_query_throttle
+    #[tokio::test]
+    async fn enforces_decline_cooldown_per_ip_handshake_cap_and_query_throttle() {
+        let (port, _) = pick_two_free_udp_ports();
+        let service = Arc::new(NearbyService::new_with_handshake_timeout(
+            "Lena",
+            port,
+            Vec::new(),
+            Arc::new(NoopSharingSystem),
+            Duration::from_secs(10),
+        ));
+        service.set_enforce_per_ip_on_loopback(true);
+        service.set_incoming(Some(Arc::new(|_, _| Box::pin(async {}))));
+        service.start().unwrap();
+
+        // Local LAN address filter rejects public/multicast/broadcast.
+        let ip = |text: &str| text.parse::<IpAddr>().unwrap();
+        let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        assert!(TransferGuards::is_local_lan_address(ip("192.168.1.5")));
+        assert!(TransferGuards::is_local_lan_address(ip("10.1.2.3")));
+        assert!(TransferGuards::is_local_lan_address(loopback));
+        assert!(TransferGuards::is_local_lan_address(ip("::ffff:192.168.1.5")));
+        assert!(TransferGuards::is_local_lan_address(ip("fe80::1")));
+        assert!(TransferGuards::is_local_lan_address(ip("fd00::1")));
+        assert!(!TransferGuards::is_local_lan_address(ip("8.8.8.8")));
+        assert!(!TransferGuards::is_local_lan_address(ip("255.255.255.255")));
+        assert!(!TransferGuards::is_local_lan_address(ip("224.0.0.1")));
+        assert!(!TransferGuards::is_local_lan_address(ip("::")));
+        assert!(!TransferGuards::is_local_lan_address(ip("2001:4860:4860::8888")));
+
+        // Query reply throttle allows 1 per IP per 2s.
+        let now = Instant::now();
+        let lan_ip = ip("192.168.1.44");
+        assert!(service.allow_query_reply(lan_ip, now));
+        assert!(!service.allow_query_reply(lan_ip, now + Duration::from_millis(500)));
+        assert!(service.allow_query_reply(lan_ip, now + Duration::from_secs(3)));
+
+        // Per-IP handshake cap (1): holding 1 handshake slot on loopback blocks a 2nd from loopback.
+        assert!(service.try_acquire_handshake_ip(loopback));
+        assert!(!service.try_acquire_handshake_ip(loopback));
+        service.release_handshake_ip(loopback);
+        assert!(service.try_acquire_handshake_ip(loopback));
+        service.release_handshake_ip(loopback);
+
+        // Decline cooldown blocks incoming connections from declined IP, and runs out.
+        service.record_declined(loopback);
+        assert!(service.is_in_decline_cooldown(loopback));
+        assert!(!service.is_in_decline_cooldown_at(
+            loopback,
+            Instant::now() + NearbyService::DECLINE_COOLDOWN + Duration::from_secs(1)
+        ));
+        service.record_declined_text("not an address");
+        service.record_declined_text("10.0.0.9");
+        assert!(service.is_in_decline_cooldown(ip("10.0.0.9")));
+        service.stop();
     }
 
     #[tokio::test]

@@ -270,7 +270,7 @@ mod linux_impl {
     use std::path::Path;
     use std::ptr;
 
-    use holm_core::sharing::LanCandidate;
+    use holm_core::sharing::{LanAddress, LanCandidate};
     use rustix::fs::statvfs;
 
     use super::{
@@ -382,6 +382,13 @@ mod linux_impl {
             if (flags & libc::IFF_UP as u32) == 0 || (flags & libc::IFF_LOOPBACK as u32) != 0 {
                 continue;
             }
+            if !ifa.ifa_name.is_null() {
+                // SAFETY: `ifa_name` is a non-null NUL-terminated C string from `getifaddrs`.
+                let name = unsafe { CStr::from_ptr(ifa.ifa_name) }.to_string_lossy();
+                if LanAddress::is_virtual_adapter(&name, &name) {
+                    continue;
+                }
+            }
             if ifa.ifa_addr.is_null() {
                 continue;
             }
@@ -438,7 +445,7 @@ mod win_impl {
     use std::path::Path;
     use std::ptr;
 
-    use holm_core::sharing::LanCandidate;
+    use holm_core::sharing::{LanAddress, LanCandidate};
     use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
     use windows_sys::Win32::System::LibraryLoader::{
         GetModuleHandleW, GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
@@ -718,6 +725,12 @@ mod win_impl {
                 if adapter.oper_status != IF_OPER_STATUS_UP
                     || adapter.if_type == IF_TYPE_SOFTWARE_LOOPBACK
                 {
+                    continue;
+                }
+                // SAFETY: both are NUL-terminated strings inside the adapter buffer (or null).
+                let name = unsafe { from_wide_ptr(adapter.friendly_name) };
+                let description = unsafe { from_wide_ptr(adapter.description) };
+                if LanAddress::is_virtual_adapter(&name, &description) {
                     continue;
                 }
                 let mut uni = adapter.first_unicast_address;
