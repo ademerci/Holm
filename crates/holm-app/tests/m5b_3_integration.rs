@@ -1901,6 +1901,14 @@ fn gif_picker_preserves_search_caret_across_debounce_and_results_and_key_input_f
         .unwrap();
     let tile_rect = scene.nodes.get(tile_node).unwrap().window_rect;
     scene.dispatch_pointer_move(tile_rect.x + tile_rect.width * 0.5, tile_rect.y + tile_rect.height * 0.5);
+    // The GIF itself loads and decodes in the background; under a busy test run it can lag the results.
+    for _ in 0..100 {
+        if players[0].is_timer_active() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+        state.tick_gifs(900, &mut engine.textures);
+    }
     assert!(players[0].is_timer_active());
 
     // Trigger 401 -> ask_key becomes visible; typing in search_inp while ask_key==true does NOT show "Searching…"
