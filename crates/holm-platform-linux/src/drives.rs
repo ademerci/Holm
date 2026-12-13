@@ -80,10 +80,18 @@ impl LinuxRemovableDrivesPlatform {
             let dev = fields.next()?;
             let mp = fields.next()?;
             if mp.replace("\\040", " ") == path {
-                return Some(dev.to_string());
+                return Self::is_safe_block_device(dev).then(|| dev.to_string());
             }
         }
         None
+    }
+
+    /// Only a device node under `/dev/` goes to `udisksctl -b`, never an option or another path.
+    fn is_safe_block_device(device: &str) -> bool {
+        device.len() > 5
+            && device.starts_with("/dev/")
+            && !device.contains("..")
+            && !device.chars().any(|c| c.is_control() || c.is_whitespace())
     }
 
     fn read_drive(path: &Path) -> Option<RemovableDrive> {
@@ -206,7 +214,10 @@ impl LinuxRemovableDrivesPlatform {
     }
 
     async fn eject_async(id: &str) -> Option<String> {
-        let _ = Self::run_async("gio", &["mount", "-e", id], None).await?;
+        if id.trim().is_empty() || id.chars().any(char::is_control) || !id.starts_with('/') {
+            return Some("Invalid drive path".to_string());
+        }
+        let _ = Self::run_async("gio", &["mount", "-e", "--", id], None).await?;
         let Some(device) = Self::device_of(id, "/proc/self/mounts") else {
             return Some("It's no longer mounted".to_string());
         };
@@ -355,6 +366,26 @@ impl RemovableDrivesPlatform for LinuxRemovableDrivesPlatform {
 mod tests {
     use super::*;
     use tempfile::NamedTempFile;
+
+    #[test]
+    fn device_of_requires_dev_prefix_for_block_devices() {
+        let file = NamedTempFile::new().unwrap();
+        fs::write(
+            file.path(),
+            "/dev/sdb1 /run/media/me/USB vfat rw 0 0\n\
+             --help /run/media/me/EVIL fuse rw 0 0\n\
+             tmpfs /run/media/me/TMP tmpfs rw 0 0\n\
+             /dev/../etc/passwd /run/media/me/TRAV ext4 rw 0 0\n",
+        )
+        .unwrap();
+        let mounts = file.path().to_str().unwrap();
+        let device_of = |path: &str| LinuxRemovableDrivesPlatform::device_of(path, mounts);
+        assert_eq!(device_of("/run/media/me/USB").as_deref(), Some("/dev/sdb1"));
+        assert_eq!(device_of("/run/media/me/EVIL"), None);
+        assert_eq!(device_of("/run/media/me/TMP"), None);
+        assert_eq!(device_of("/run/media/me/TRAV"), None);
+        assert!(!LinuxRemovableDrivesPlatform::is_safe_block_device("/dev/"));
+    }
 
     #[test]
     fn folder_is_drive_once_it_is_mount_point() {

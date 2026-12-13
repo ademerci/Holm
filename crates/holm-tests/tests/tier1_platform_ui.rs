@@ -520,7 +520,7 @@ pub mod f17 {
             "/opt/my apps/Holm".to_string(),
             "a\"b$c".to_string(),
         ]);
-        assert_eq!(escaped, "\"/opt/my apps/Holm\" \"a\\\"b\\$c\"");
+        assert_eq!(escaped.as_deref(), Some("\"/opt/my apps/Holm\" \"a\\\"b\\$c\""));
     }
 
     #[test]

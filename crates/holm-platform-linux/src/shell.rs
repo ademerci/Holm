@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use holm_core::security::SecurityGuards;
 use holm_platform::ShellPlatform;
 
 use crate::bus::Bus;
@@ -83,12 +84,23 @@ impl ShellPlatform for LinuxShellPlatform {
         home.join("Downloads")
     }
 
+    /// Opens only what [`SecurityGuards::try_normalize_open_target`] accepts; anything else is
+    /// refused without a word (the C# app throws, and its callers swallow that).
     fn open(&self, path: &Path) {
-        Self::xdg_open(path);
+        let Some(safe_target) =
+            SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
+        else {
+            return;
+        };
+        Self::xdg_open(Path::new(&safe_target));
     }
 
     fn open_app(&self, app_id: &str) -> bool {
+        if !SecurityGuards::is_safe_linux_app_id(Some(app_id)) {
+            return false;
+        }
         let Ok(mut child) = Command::new("gtk-launch")
+            .arg("--")
             .arg(app_id)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -115,16 +127,15 @@ impl ShellPlatform for LinuxShellPlatform {
     }
 
     fn reveal(&self, path: &Path) {
-        let abs = if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .map(|cwd| cwd.join(path))
-                .unwrap_or_else(|_| path.to_path_buf())
+        let Some(safe_path) =
+            SecurityGuards::try_normalize_reveal_path(Some(&path.to_string_lossy()))
+        else {
+            return;
         };
-        let uri = url::Url::from_file_path(&abs)
-            .map(|u| u.to_string())
-            .unwrap_or_else(|_| format!("file://{}", abs.display()));
+        let abs = PathBuf::from(safe_path);
+        let Ok(uri) = url::Url::from_file_path(&abs).map(|u| u.to_string()) else {
+            return;
+        };
         let fallback_dir = abs.parent().unwrap_or(&abs).to_path_buf();
 
         crate::spawn_task(async move {
@@ -138,8 +149,12 @@ impl ShellPlatform for LinuxShellPlatform {
                     &(uris, ""),
                 )
                 .await;
-            if !ok {
-                Self::xdg_open(&fallback_dir);
+            if !ok
+                && let Some(safe_fallback) = SecurityGuards::try_normalize_open_target(Some(
+                    &fallback_dir.to_string_lossy(),
+                ))
+            {
+                Self::xdg_open(Path::new(&safe_fallback));
             }
         });
     }
@@ -194,6 +209,28 @@ impl ShellPlatform for LinuxShellPlatform {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn open_app_open_and_reveal_refuse_malicious_inputs_before_launching() {
+        let shell = LinuxShellPlatform::new();
+        assert!(!shell.open_app("--gtk-module=/tmp/evil.so"));
+        assert!(!shell.open_app("../evil"));
+        assert!(!shell.open_app("foo=bar"));
+        // `open` and `reveal` return nothing: what they ask must refuse these.
+        for target in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "smb://attacker/share/payload",
+            "ms-msdt:/id PCWDiagnostic",
+            "search-ms:query=evil",
+            "--help",
+        ] {
+            assert_eq!(SecurityGuards::try_normalize_open_target(Some(target)), None, "{target}");
+            shell.open(Path::new(target));
+        }
+        assert_eq!(SecurityGuards::try_normalize_reveal_path(Some("\"injected\"")), None);
+        shell.reveal(Path::new("\"injected\""));
+    }
 
     #[test]
     fn downloads_folder_comes_from_user_dirs() {

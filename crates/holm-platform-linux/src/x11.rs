@@ -17,12 +17,18 @@ pub fn is_wayland_session() -> bool {
 
 /// Searches `$PATH` (default `/usr/bin:/bin`) for an executable file named `name`.
 pub fn find_exe(name: &str) -> Option<PathBuf> {
-    if name.is_empty() || name.contains('/') || name.contains('\0') {
+    let path_var = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
+    find_exe_in(name, &path_var)
+}
+
+/// [`find_exe`] in the folders of `path_env`. A relative folder (`.`, `bin`) is skipped: what it
+/// names depends on where Holm was started.
+pub fn find_exe_in(name: &str, path_env: &str) -> Option<PathBuf> {
+    if name.trim().is_empty() || name.contains(['/', '\\', '\0']) || name.contains("..") {
         return None;
     }
-    let path_var = std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string());
-    for folder in path_var.split(':') {
-        if folder.is_empty() {
+    for folder in path_env.split(':') {
+        if !folder.starts_with('/') {
             continue;
         }
         let candidate = Path::new(folder).join(name);

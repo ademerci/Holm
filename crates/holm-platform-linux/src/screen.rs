@@ -26,6 +26,12 @@ use crate::x11::{self, find_exe};
 
 static TESSERACT_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+pub const MAX_SCREENSHOT_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_SCREENSHOT_SIDE: i32 = 16384;
+pub const MAX_SCREENSHOT_PIXELS: i64 = 64 * 1024 * 1024;
+const MAX_OCR_OUTPUT_BYTES: usize = 1024 * 1024;
+const MAX_OCR_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+
 #[derive(Debug, Default)]
 pub struct LinuxScreenPlatform;
 
@@ -62,7 +68,11 @@ impl LinuxScreenPlatform {
         height: i32,
         allow_scaled_whole: bool,
     ) -> Option<ScreenImage> {
-        if encoded.is_empty() || width <= 0 || height <= 0 {
+        if encoded.is_empty()
+            || encoded.len() > MAX_SCREENSHOT_BYTES
+            || width <= 0
+            || height <= 0
+        {
             return None;
         }
         let mut decoder = png::Decoder::new(Cursor::new(encoded));
@@ -71,7 +81,12 @@ impl LinuxScreenPlatform {
         let info = reader.info();
         let dec_w = i32::try_from(info.width).ok()?;
         let dec_h = i32::try_from(info.height).ok()?;
-        if dec_w <= 0 || dec_h <= 0 {
+        if dec_w <= 0
+            || dec_h <= 0
+            || dec_w > MAX_SCREENSHOT_SIDE
+            || dec_h > MAX_SCREENSHOT_SIDE
+            || i64::from(dec_w) * i64::from(dec_h) > MAX_SCREENSHOT_PIXELS
+        {
             return None;
         }
         let mut raw = vec![0u8; reader.output_buffer_size()?];
@@ -211,10 +226,12 @@ impl LinuxScreenPlatform {
             }
             let mut child = cmd.spawn().ok()?;
             let pgid = child.id() as i32;
-            let mut stdout = child.stdout.take()?;
+            let stdout = child.stdout.take()?;
             let reader = std::thread::spawn(move || {
+                // One byte over the cap shows a flood; nothing more is read.
                 let mut buf = Vec::new();
-                let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
+                let mut limited = std::io::Read::take(stdout, MAX_SCREENSHOT_BYTES as u64 + 1);
+                let _ = std::io::Read::read_to_end(&mut limited, &mut buf);
                 buf
             });
             let deadline = Instant::now() + Duration::from_secs(3);
@@ -236,7 +253,7 @@ impl LinuxScreenPlatform {
                 }
             };
             let bytes = reader.join().ok()?;
-            if !ok || bytes.is_empty() {
+            if !ok || bytes.is_empty() || bytes.len() > MAX_SCREENSHOT_BYTES {
                 return None;
             }
             Self::decode_image(&bytes, 0, 0, width, height, true)
@@ -326,10 +343,58 @@ impl LinuxScreenPlatform {
         if code != 0 || uri.is_empty() {
             return None;
         }
-        let local = url::Url::parse(&uri).ok()?.to_file_path().ok()?;
-        let bytes = tokio::fs::read(&local).await.ok()?;
-        let _ = tokio::fs::remove_file(&local).await;
-        Self::decode_image(&bytes, x, y, width, height, true)
+        let local = Self::validate_portal_file_uri(Some(&uri))?;
+        let bytes = file_checks::read_bounded_file_async(
+            &local,
+            MAX_SCREENSHOT_BYTES,
+            Duration::from_secs(4),
+        )
+        .await;
+        if file_checks::is_regular_file(&local, MAX_SCREENSHOT_BYTES as u64) {
+            let _ = tokio::fs::remove_file(&local).await;
+        }
+        Self::decode_image(&bytes?, x, y, width, height, true)
+    }
+
+    /// The local file a portal screenshot address names: a plain `file:///…` address of a
+    /// regular file, without host, query or fragment.
+    pub fn validate_portal_file_uri(uri: Option<&str>) -> Option<PathBuf> {
+        let uri = uri.filter(|u| !u.trim().is_empty() && u.encode_utf16().count() <= 4096)?;
+        let parsed = url::Url::parse(uri).ok()?;
+        if parsed.scheme() != "file"
+            || parsed.host_str().is_some_and(|host| !host.is_empty())
+            || parsed.query().is_some()
+            || parsed.fragment().is_some()
+        {
+            return None;
+        }
+        let local = parsed.to_file_path().ok()?;
+        if !local.is_absolute() {
+            return None;
+        }
+        file_checks::is_regular_file(&local, MAX_SCREENSHOT_BYTES as u64).then_some(local)
+    }
+
+    /// The picture tesseract may read: an absolute path to a regular file that cannot be taken
+    /// for an option.
+    pub fn validate_ocr_path(path: &Path) -> Option<PathBuf> {
+        let raw = path.to_str()?;
+        if raw.trim().is_empty() || raw.encode_utf16().count() > 4096 {
+            return None;
+        }
+        let trimmed = raw.trim();
+        if trimmed.starts_with('-')
+            || trimmed.chars().any(char::is_control)
+            || !trimmed.starts_with('/')
+        {
+            return None;
+        }
+        let full = SecurityGuards::full_path(trimmed)?;
+        if full.is_empty() || full.starts_with('-') {
+            return None;
+        }
+        let full = PathBuf::from(full);
+        file_checks::is_regular_file(&full, MAX_OCR_INPUT_BYTES).then_some(full)
     }
 
     fn prepare_private_screenshot_path() -> Option<TempScreenshotGuard> {
@@ -402,7 +467,7 @@ impl LinuxScreenPlatform {
                 }
             };
             let bytes = if ok {
-                file_checks::read_bounded_file(&guard.file, 64 * 1024 * 1024)
+                file_checks::read_bounded_file(&guard.file, MAX_SCREENSHOT_BYTES)
             } else {
                 None
             };
@@ -552,18 +617,44 @@ impl ScreenPlatform for LinuxScreenPlatform {
         let owned = path.to_path_buf();
         Box::pin(async move {
             let tesseract = Self::tesseract()?.clone();
+            let safe_path = Self::validate_ocr_path(&owned)?;
             tokio::task::spawn_blocking(move || {
-                let output = Command::new(tesseract)
-                    .arg(&owned)
+                let mut child = Command::new(tesseract)
+                    .arg(&safe_path)
                     .arg("stdout")
                     .stdin(Stdio::null())
+                    .stdout(Stdio::piped())
                     .stderr(Stdio::null())
-                    .output()
+                    .spawn()
                     .ok()?;
-                if !output.status.success() {
+                let stdout = child.stdout.take()?;
+                let reader = std::thread::spawn(move || {
+                    let mut buf = Vec::new();
+                    let mut limited = std::io::Read::take(stdout, MAX_OCR_OUTPUT_BYTES as u64 + 1);
+                    let _ = std::io::Read::read_to_end(&mut limited, &mut buf);
+                    buf
+                });
+                let deadline = Instant::now() + Duration::from_secs(15);
+                let ok = loop {
+                    match child.try_wait() {
+                        Ok(Some(st)) => break st.success(),
+                        Ok(None) if Instant::now() < deadline => {
+                            std::thread::sleep(Duration::from_millis(20));
+                        }
+                        _ => {
+                            // One that hangs mustn't stay behind.
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            let _ = reader.join();
+                            return None;
+                        }
+                    }
+                };
+                let raw = reader.join().ok()?;
+                if !ok || raw.len() > MAX_OCR_OUTPUT_BYTES {
                     return None;
                 }
-                let text = String::from_utf8_lossy(&output.stdout);
+                let text = String::from_utf8_lossy(&raw);
                 let joined = text
                     .lines()
                     .map(str::trim)
@@ -702,6 +793,52 @@ mod tests {
         assert!(LinuxScreenPlatform::decode_image(&png, 0, i32::MAX, 4, 10, false).is_none());
         assert!(
             LinuxScreenPlatform::decode_image(&png, i32::MAX, i32::MAX, 10, 10, false).is_none()
+        );
+    }
+
+    #[test]
+    fn validates_portal_uris_ocr_paths_and_fully_qualified_path_entries() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let shot = root.join("shot.png");
+        fs::write(&shot, [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]).unwrap();
+        let shot_uri = url::Url::from_file_path(&shot).unwrap().to_string();
+        let portal = |uri: &str| LinuxScreenPlatform::validate_portal_file_uri(Some(uri));
+
+        assert_eq!(portal(&shot_uri), Some(shot.clone()));
+        assert_eq!(portal("file://evil.host/tmp/shot.png"), None);
+        assert_eq!(portal("https://example.com/shot.png"), None);
+        assert_eq!(portal(&format!("{shot_uri}?q=1")), None);
+        assert_eq!(portal(&format!("{shot_uri}#frag")), None);
+        assert_eq!(LinuxScreenPlatform::validate_portal_file_uri(None), None);
+
+        assert_eq!(LinuxScreenPlatform::validate_ocr_path(&shot), Some(shot.clone()));
+        assert_eq!(LinuxScreenPlatform::validate_ocr_path(Path::new("-l")), None);
+        assert_eq!(LinuxScreenPlatform::validate_ocr_path(Path::new("--psm=6")), None);
+        assert_eq!(LinuxScreenPlatform::validate_ocr_path(Path::new("relative/shot.png")), None);
+        // A directory, not a regular file
+        assert_eq!(LinuxScreenPlatform::validate_ocr_path(&root), None);
+
+        // Relative PATH entries ('.' or 'relative/dir') are ignored
+        let exe = root.join("fake-tool");
+        fs::write(&exe, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(x11::find_exe_in("fake-tool", ".:relative/dir"), None);
+        assert_eq!(
+            x11::find_exe_in("fake-tool", &format!(".:{}", root.display())),
+            Some(exe)
+        );
+        assert_eq!(x11::find_exe_in("../fake-tool", &root.display().to_string()), None);
+
+        // Oversized screenshot buffer and oversized picture are rejected before decoding
+        let flood = vec![0u8; MAX_SCREENSHOT_BYTES + 1];
+        assert!(LinuxScreenPlatform::decode_image(&flood, 0, 0, 10, 10, true).is_none());
+        let wide = make_png(MAX_SCREENSHOT_SIDE as u32 + 1, 1, [0, 0, 0]);
+        assert!(
+            LinuxScreenPlatform::decode_image(&wide, 0, 0, MAX_SCREENSHOT_SIDE + 1, 1, true)
+                .is_none()
         );
     }
 

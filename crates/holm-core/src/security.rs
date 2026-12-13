@@ -407,7 +407,7 @@ impl SecurityGuards {
     }
 
     /// C# `Path.GetFullPath` of a rooted path: lexical, symlinks are not followed.
-    fn full_path(rooted: &str) -> Option<String> {
+    pub fn full_path(rooted: &str) -> Option<String> {
         #[cfg(windows)]
         {
             std::path::absolute(rooted).ok()?.into_os_string().into_string().ok()

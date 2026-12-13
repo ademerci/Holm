@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 
 use holm_core::diag::Diag;
 use holm_core::notify::messengers::Messengers;
+use holm_core::security::SecurityGuards;
 use holm_platform::{
     BoxFuture, EventHub, NotificationAccess, NotificationSnapshot, NotificationsPlatform,
     Subscription, SystemNotification,
@@ -26,6 +27,7 @@ const KEEP: usize = 60;
 const MAX_LOGO_BYTES: usize = 1024 * 1024;
 const MAX_DESKTOP_FILE_BYTES: usize = 64 * 1024;
 const MAX_LOGOS: usize = 128;
+const MAX_BADGES: usize = 256;
 const MAX_TEXT: usize = 4096;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,6 +176,12 @@ impl LinuxNotificationsPlatform {
                 .find(|k| k.eq_ignore_ascii_case(&app))
                 .cloned()
                 .unwrap_or(app);
+            if !inner.badges.contains_key(&key)
+                && inner.badges.len() >= MAX_BADGES
+                && let Some(old_key) = inner.badges.keys().next().cloned()
+            {
+                inner.badges.remove(&old_key);
+            }
             let shown = if visible { count } else { 0 };
             inner.badges.insert(key, shown.to_string());
         }
@@ -251,40 +259,38 @@ impl LinuxNotificationsPlatform {
             _ => None,
         });
         let visible = props.get("count-visible").and_then(|v| value_bool(v));
-        let mut app = uri.strip_prefix("application://").unwrap_or(uri);
-        app = app.strip_suffix(".desktop").unwrap_or(app);
-        if app.is_empty() || (count.is_none() && visible.is_none()) {
+        let app = Self::parse_badge_app_id(uri)?;
+        if count.is_none() && visible.is_none() {
             return None;
         }
         let clamped = count.unwrap_or(0).clamp(0, 9999) as i32;
         let vis = visible.unwrap_or(count.unwrap_or(0) > 0);
-        Some((app.to_string(), clamped, vis))
+        Some((app, clamped, vis))
+    }
+
+    /// The desktop entry a launcher badge names (`application://<entry>.desktop`), or `None`
+    /// when it is not a safe one.
+    pub fn parse_badge_app_id(uri: &str) -> Option<String> {
+        if uri.is_empty() {
+            return None;
+        }
+        let app = uri.strip_prefix("application://").unwrap_or(uri);
+        let app = app.strip_suffix(".desktop").unwrap_or(app);
+        Self::is_safe_desktop_entry(Some(app)).then(|| app.to_string())
     }
 
     pub fn is_safe_desktop_entry(entry: Option<&str>) -> bool {
-        let Some(s) = entry else {
-            return false;
-        };
-        if s.trim().is_empty() || s.len() > 128 {
-            return false;
-        }
-        if s == "." || s == ".." || s.contains("..") {
-            return false;
-        }
-        if s.contains('/') || s.contains('\\') || Path::new(s).is_absolute() {
-            return false;
-        }
-        s.chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '@'))
+        SecurityGuards::is_safe_linux_app_id(entry)
     }
 
     pub fn safe_app_id(app: &str) -> String {
         if !app.is_empty()
             && app.len() <= 256
+            && !app.starts_with('-')
             && !app.contains("..")
             && !app
                 .chars()
-                .any(|c| c.is_control() || c == '/' || c == '\\')
+                .any(|c| c.is_control() || c == '/' || c == '\\' || c == '=')
         {
             app.to_string()
         } else {
@@ -720,6 +726,28 @@ mod tests {
             );
         }
         assert!(LinuxNotificationsPlatform::is_last_argument(CALL));
+    }
+
+    #[test]
+    fn badge_parser_validates_desktop_entry() {
+        for (uri, expected) in [
+            ("application://org.telegram.desktop.desktop", Some("org.telegram.desktop")),
+            ("application://discord.desktop", Some("discord")),
+            ("application://--gtk-module=evil.desktop", None),
+            ("application://../escape.desktop", None),
+            ("application://a=b.desktop", None),
+            ("application://bad name.desktop", None),
+            ("", None),
+        ] {
+            assert_eq!(
+                LinuxNotificationsPlatform::parse_badge_app_id(uri).as_deref(),
+                expected,
+                "case {uri:?}"
+            );
+        }
+        assert_eq!(LinuxNotificationsPlatform::safe_app_id("-flag"), "");
+        assert_eq!(LinuxNotificationsPlatform::safe_app_id("a=b"), "");
+        assert_eq!(LinuxNotificationsPlatform::safe_app_id("Discord"), "Discord");
     }
 
     #[test]
