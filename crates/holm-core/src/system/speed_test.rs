@@ -13,6 +13,7 @@ use tokio::sync::Notify;
 use tokio::task::JoinSet;
 
 use crate::ensure_rustls_provider;
+use crate::security::{SafeDnsResolver, SecurityGuards};
 
 #[derive(Debug, Error)]
 pub enum SpeedTestError {
@@ -63,9 +64,15 @@ impl SpeedTest {
     pub const DOWN_CHUNK: usize = 25_000_000;
     pub const UP_CHUNK: usize = 8_000_000;
 
-    fn client() -> reqwest::Client {
+    /// Loopback is accepted only for a test server given as `url`, never for [`Self::SERVER`].
+    fn client(url: &str) -> reqwest::Client {
         ensure_rustls_provider();
         reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .pool_idle_timeout(Duration::from_secs(120))
+            .dns_resolver(Arc::new(SafeDnsResolver::with_loopback_allowed(
+                SecurityGuards::is_loopback_literal_url(url),
+            )))
             .connect_timeout(Duration::from_secs(10))
             .pool_max_idle_per_host(Self::STREAMS)
             .user_agent("Holm (+https://github.com/ademerci/Holm)")
@@ -187,7 +194,7 @@ impl SpeedTest {
     async fn ping_async(
         base: &str,
     ) -> Result<(f64, Option<String>, Option<String>), SpeedTestError> {
-        let client = Self::client();
+        let client = Self::client(base);
         let url = format!("{base}__down?bytes=0");
         let mut times = Vec::with_capacity(Self::PINGS);
         let mut ip: Option<String> = None;
@@ -248,7 +255,7 @@ impl SpeedTest {
             let err_slot = Arc::clone(&first_error);
             let u = url.to_string();
             join_set.spawn(async move {
-                let client = Self::client();
+                let client = Self::client(&u);
                 tokio::select! {
                     _ = notify.notified() => {}
                     _ = async {
@@ -271,6 +278,7 @@ impl SpeedTest {
                                 }
                             };
                             let mut resp = resp;
+                            let mut chunk_total = 0usize;
                             loop {
                                 if cancel_flag.load(Ordering::Relaxed)
                                     || c.load(Ordering::Relaxed) >= max_bytes
@@ -279,6 +287,17 @@ impl SpeedTest {
                                 }
                                 match resp.chunk().await {
                                     Ok(Some(chunk)) => {
+                                        chunk_total += chunk.len();
+                                        if chunk_total > Self::DOWN_CHUNK + 1024 * 1024 {
+                                            record_first_error(
+                                                &err_slot,
+                                                SpeedTestError::Message(
+                                                    "Speed test download exceeded chunk limit."
+                                                        .to_string(),
+                                                ),
+                                            );
+                                            return;
+                                        }
                                         let prev = c.fetch_add(chunk.len() as i64, Ordering::Relaxed);
                                         if prev + (chunk.len() as i64) >= max_bytes {
                                             cancel_flag.store(true, Ordering::Relaxed);
@@ -377,7 +396,7 @@ impl SpeedTest {
             let err_slot = Arc::clone(&first_error);
             let u = url.to_string();
             join_set.spawn(async move {
-                let client = Self::client();
+                let client = Self::client(&u);
                 tokio::select! {
                     _ = notify.notified() => {}
                     _ = async {

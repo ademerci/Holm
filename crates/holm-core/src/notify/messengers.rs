@@ -142,6 +142,9 @@ impl Messengers {
         if let Some(id) = app_id
             && !id.is_empty()
         {
+            if !Self::is_safe_match_app_id(id) {
+                return None;
+            }
             return Self::ALL.iter().find(|m| {
                 m.app_ids
                     .iter()
@@ -155,6 +158,15 @@ impl Messengers {
         Self::ALL
             .iter()
             .find(|m| contains_ascii_ignore_case(disp, m.name))
+    }
+
+    fn is_safe_match_app_id(app_id: &str) -> bool {
+        app_id.encode_utf16().count() <= 256
+            && !app_id.starts_with('-')
+            && !app_id.contains("..")
+            && !app_id.chars().any(|c| {
+                c.is_control() || matches!(c, '/' | '\\' | '=' | '"' | '\'' | ';' | '|' | '&' | '$' | '`')
+            })
     }
 
     /// Resolves by process name (without `.exe`), exact ASCII case-insensitive match.
@@ -276,6 +288,26 @@ mod tests {
         ] {
             assert!(Messengers::for_app(Some(ignored), None).is_none());
         }
+
+        // Injection payloads never match, even when they name a messenger
+        for bad in [
+            "--gtk-module=discord",
+            "-whatsapp",
+            "discord=evil",
+            "discord /select,calc",
+            "..\\discord",
+            "discord\nexec",
+            "discord;calc",
+            "discord|calc",
+            "discord&calc",
+            "$discord",
+            "`discord`",
+            "'discord'",
+            "\"discord\"",
+        ] {
+            assert!(Messengers::for_app(Some(bad), Some("Discord")).is_none(), "{bad:?}");
+        }
+        assert!(Messengers::for_app(Some(&format!("discord{}", "a".repeat(250))), None).is_none());
 
         assert_eq!(
             Messengers::for_app(Some(""), Some("WhatsApp")).map(|m| m.key),

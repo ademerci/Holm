@@ -1,11 +1,15 @@
 use std::fs;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
+use crate::bounded_io::BoundedIo;
 use crate::ensure_rustls_provider;
+use crate::security::{SafeDnsResolver, SecurityGuards};
 use crate::system::ai_usage::AiUsageLimit;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +44,8 @@ impl ClaudeLimits {
     pub const FLOOR: SignedDuration = SignedDuration::from_mins(5);
     pub const MAX_BACKOFF: SignedDuration = SignedDuration::from_mins(15);
     const CREDENTIAL_NAMES: &[&'static str] = &[".credentials.json", "credentials.json"];
+    const MAX_RESPONSE_BYTES: usize = 256 * 1024;
+    const MAX_CREDENTIAL_BYTES: u64 = 64 * 1024;
 
     pub fn new(claude_dir: impl AsRef<Path>) -> Self {
         Self {
@@ -48,15 +54,18 @@ impl ClaudeLimits {
             last_attempt: None,
             wait_until: None,
             rate_limited: 0,
-            client: Self::build_client(),
+            client: Self::build_client(false),
             limits: Vec::new(),
             fetched_at: None,
             problem: None,
         }
     }
 
+    /// For tests: another endpoint. A loopback address is accepted only for one given here.
     pub fn with_endpoint(mut self, endpoint: impl Into<String>) -> Self {
         self.const_endpoint = endpoint.into();
+        self.client =
+            Self::build_client(SecurityGuards::is_loopback_literal_url(&self.const_endpoint));
         self
     }
 
@@ -67,10 +76,14 @@ impl ClaudeLimits {
         }
     }
 
-    fn build_client() -> reqwest::Client {
+    fn build_client(allow_loopback: bool) -> reqwest::Client {
         ensure_rustls_provider();
         reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(120))
+            .dns_resolver(Arc::new(SafeDnsResolver::with_loopback_allowed(allow_loopback)))
             .user_agent(format!("Holm/{}", crate::CRATE_VERSION))
             .build()
             .expect("reqwest claude limits client")
@@ -160,7 +173,9 @@ impl ClaudeLimits {
             .and_then(|s| s.trim().parse::<i64>().ok())
             .map(SignedDuration::from_secs);
         let body = if resp.status().is_success() {
-            resp.text().await.ok()
+            BoundedIo::read_response_string_async(resp, Self::MAX_RESPONSE_BYTES)
+                .await
+                .ok()
         } else {
             None
         };
@@ -170,10 +185,27 @@ impl ClaudeLimits {
     fn read_credential(&self) -> Option<Credential> {
         for name in Self::CREDENTIAL_NAMES {
             let path = self.dir.join(name);
-            let Ok(raw) = fs::read_to_string(&path) else {
+            if SecurityGuards::is_link(&path) {
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&path) else {
                 continue;
             };
-            let Ok(doc) = serde_json::from_str::<Value>(&raw) else {
+            if meta.is_dir() || meta.len() == 0 || meta.len() > Self::MAX_CREDENTIAL_BYTES {
+                continue;
+            }
+            let mut raw = Vec::new();
+            let Ok(file) = fs::File::open(&path) else {
+                continue;
+            };
+            // One byte over the cap is enough to see that the file grew meanwhile.
+            if file.take(Self::MAX_CREDENTIAL_BYTES + 1).read_to_end(&mut raw).is_err()
+                || raw.is_empty()
+                || raw.len() as u64 > Self::MAX_CREDENTIAL_BYTES
+            {
+                continue;
+            }
+            let Ok(doc) = serde_json::from_slice::<Value>(&raw) else {
                 continue;
             };
             let oauth = doc.get("claudeAiOauth").unwrap_or(&doc);

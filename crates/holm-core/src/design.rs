@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::diag::Diag;
+use crate::security::SecurityGuards;
 use crate::settings::AppSettings;
 
 /// One look for the notch and the Holm window: its surfaces, ink, accent, corners and type.
@@ -651,6 +652,7 @@ pub struct Designs;
 
 impl Designs {
     pub const MAX_FILE_BYTES: usize = 64 * 1024;
+    pub const MAX_IMPORTED_FILES: usize = 64;
     pub const MAX_JSON_DEPTH: usize = 8;
 
     pub fn folder() -> PathBuf {
@@ -706,8 +708,12 @@ impl Designs {
         Self::load_imported_in(&Self::folder())
     }
 
+    /// The designs imported into `folder`; a broken or symlinked file is skipped.
     pub fn load_imported_in(folder: &Path) -> Vec<Design> {
         let mut list = Vec::new();
+        if SecurityGuards::is_link(folder) {
+            return list;
+        }
         let Ok(entries) = fs::read_dir(folder) else {
             return list;
         };
@@ -721,11 +727,19 @@ impl Designs {
             .collect();
         files.sort_by_key(|a| a.to_string_lossy().to_ascii_lowercase());
 
+        let mut inspected = 0;
         for file in files {
+            if list.len() >= Self::MAX_IMPORTED_FILES || inspected >= Self::MAX_IMPORTED_FILES * 2 {
+                break;
+            }
+            inspected += 1;
+            if SecurityGuards::is_link(&file) {
+                continue;
+            }
             let Ok(meta) = fs::metadata(&file) else {
                 continue;
             };
-            if meta.len() > Self::MAX_FILE_BYTES as u64 {
+            if meta.is_dir() || meta.len() > Self::MAX_FILE_BYTES as u64 {
                 continue;
             }
             let Ok(json) = fs::read_to_string(&file) else {
@@ -744,18 +758,23 @@ impl Designs {
     }
 
     pub fn import_into(path: &Path, designs_folder: &Path) -> Result<Design, String> {
+        if path.to_string_lossy().trim().is_empty() || SecurityGuards::is_link(path) {
+            return Err("Holm couldn't read the file.".to_string());
+        }
         let meta = fs::metadata(path)
-            .map_err(|e| format!("Holm couldn't read the file: {e}"))?;
+            .ok()
+            .filter(|meta| !meta.is_dir())
+            .ok_or_else(|| "Holm couldn't read the file.".to_string())?;
         if meta.len() > Self::MAX_FILE_BYTES as u64 {
             return Err("The file is too big for a design (64 KB at most).".to_string());
         }
         let json = fs::read_to_string(path)
             .map_err(|e| format!("Holm couldn't read the file: {e}"))?;
         let mut design = Self::parse(&json)?;
-        fs::create_dir_all(designs_folder)
+        SecurityGuards::ensure_private_directory(designs_folder)
             .map_err(|e| format!("Holm couldn't read the file: {e}"))?;
         let target = designs_folder.join(format!("{}.json", design.id));
-        fs::write(&target, json)
+        SecurityGuards::write_private_file(&target, json.as_bytes())
             .map_err(|e| format!("Holm couldn't read the file: {e}"))?;
         design.source = Some(target.to_string_lossy().into_owned());
         Ok(design)
@@ -773,10 +792,9 @@ impl Designs {
             return Err("A design is a JSON object: { \"name\": \"…\", … }.".to_string());
         };
 
-        let Some(raw_name) = str_prop(obj, "name").filter(|s| !s.trim().is_empty()) else {
+        let Some(name) = clean_label(str_prop(obj, "name"), 40) else {
             return Err("The design needs a \"name\".".to_string());
         };
-        let name: String = raw_name.trim().chars().take(40).collect();
 
         let base_id = str_prop(obj, "base");
         if let Some(b) = base_id
@@ -802,9 +820,8 @@ impl Designs {
         let slug = slug_raw.trim_matches('-');
         d.id = format!("custom-{}", if slug.is_empty() { "design" } else { slug });
         d.name = name;
-        d.description = str_prop(obj, "description")
-            .map(|s| s.chars().take(80).collect())
-            .unwrap_or_else(|| "Imported".to_string());
+        d.description =
+            clean_label(str_prop(obj, "description"), 80).unwrap_or_else(|| "Imported".to_string());
 
         let mut bad: Option<&str> = None;
 
@@ -939,6 +956,15 @@ impl Designs {
                 "\"{bad_key}\" isn't valid. Colours look like \"#1E1E20\" or \"#CC1E1E20\"."
             ));
         }
+        if (d.ink >> 24) < 0xCC {
+            return Err("\"ink\" is too transparent to read.".to_string());
+        }
+        if (!d.glass && (d.panel >> 24) < 0x80) || (d.glass && (d.panel >> 24) < 0x40) {
+            return Err("\"panel\" is too transparent to read.".to_string());
+        }
+        if d.fill.iter().any(|c| (c >> 24) < 0x80) {
+            return Err("\"fill\" is too transparent to read.".to_string());
+        }
         if Self::contrast(d.ink, d.panel) < 2.5 {
             return Err("\"ink\" and \"panel\" are too alike to read.".to_string());
         }
@@ -1003,6 +1029,50 @@ impl Designs {
 
 fn str_prop<'a>(obj: &'a serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'a str> {
     obj.get(key).and_then(|v| v.as_str())
+}
+
+/// A label without control or invisible formatting characters (bidi overrides, zero-width
+/// marks), cut to `max` UTF-16 units and trimmed; `None` when nothing is left.
+fn clean_label(s: Option<&str>, max: usize) -> Option<String> {
+    let s = s.filter(|s| !s.trim().is_empty())?;
+    let mut clean = String::new();
+    let mut units = 0;
+    for c in s.chars() {
+        if c.is_control() || is_bmp_format_char(c) {
+            continue;
+        }
+        if units + c.len_utf16() > max {
+            break;
+        }
+        clean.push(c);
+        units += c.len_utf16();
+        if units >= max {
+            break;
+        }
+    }
+    let clean = clean.trim();
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// Unicode category Format (Cf) in the basic plane: what .NET's per-`char` check sees.
+fn is_bmp_format_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00AD}'
+            | '\u{0600}'..='\u{0605}'
+            | '\u{061C}'
+            | '\u{06DD}'
+            | '\u{070F}'
+            | '\u{0890}'..='\u{0891}'
+            | '\u{08E2}'
+            | '\u{180E}'
+            | '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{206F}'
+            | '\u{FEFF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+    )
 }
 
 /// Strips `//` and `/* */` comments and trailing commas before `}` / `]`, while enforcing `max_depth`.
@@ -1360,6 +1430,74 @@ mod tests {
         assert_eq!(Designs::on_color(0xFF0A84FF), 0xFFFFFFFF);
         assert_eq!(Designs::on_color(0xFFF2F2F2), 0xFF0B0B0C);
         assert_eq!(Designs::on_color(0xFFFFD60A), 0xFF0B0B0C);
+    }
+
+    #[test]
+    fn parse_rejects_transparent_ink_panel_and_fill_stops() {
+        for json in [
+            r##"{ "name": "Ghost Ink", "ink": "#00FFFFFF", "panel": "#FF000000" }"##,
+            r##"{ "name": "Faint Ink", "ink": "#80FFFFFF", "panel": "#FF000000" }"##,
+            r##"{ "name": "Invisible Panel", "ink": "#FFFFFFFF", "panel": "#00000000" }"##,
+            r##"{ "name": "Invisible Glass Panel", "glass": true, "ink": "#FFFFFFFF", "panel": "#10000000" }"##,
+            r##"{ "name": "Invisible Fill", "fill": ["#FF000000", "#00000000"] }"##,
+        ] {
+            let error = Designs::parse(json).unwrap_err();
+            assert!(error.contains("transparent"), "{json}: {error}");
+        }
+        // Glass may be half as solid as a plain panel
+        assert!(Designs::parse(r##"{ "name": "Glass", "glass": true, "ink": "#FFFFFFFF", "panel": "#40000000" }"##).is_ok());
+    }
+
+    #[test]
+    fn parse_strips_control_and_bidi_override_characters() {
+        let json = "{\"name\":\"Safe\\u202EName\\u0007\",\"description\":\"Clean\\u2066Desc\\r\\nLine\"}";
+        let design = Designs::parse(json).unwrap();
+        assert_eq!(design.name, "SafeName");
+        assert_eq!(design.description, "CleanDescLine");
+
+        assert_eq!(Designs::parse(&format!(r#"{{"name":"  {}  "}}"#, "n".repeat(60))).unwrap().name, "n".repeat(38));
+        assert!(Designs::parse("{\"name\":\"\\u202E\\u200B\"}").unwrap_err().contains("name"));
+        assert_eq!(Designs::parse(r#"{"name":"x","description":" "}"#).unwrap().description, "Imported");
+    }
+
+    #[test]
+    fn load_imported_caps_at_64_files_and_skips_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "holm-design-cap-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let folder = root.join("designs");
+        fs::create_dir_all(&folder).unwrap();
+        for i in 0..75 {
+            fs::write(folder.join(format!("d{i:03}.json")), format!(r#"{{"name":"Theme {i}"}}"#)).unwrap();
+        }
+        assert_eq!(Designs::load_imported_in(&folder).len(), Designs::MAX_IMPORTED_FILES);
+
+        // Broken files count too: after 128 looked at, the rest is left alone
+        let broken = root.join("broken");
+        fs::create_dir_all(&broken).unwrap();
+        for i in 0..128 {
+            fs::write(broken.join(format!("a{i:03}.json")), "nope").unwrap();
+        }
+        fs::write(broken.join("z.json"), r#"{"name":"Late"}"#).unwrap();
+        assert!(Designs::load_imported_in(&broken).is_empty());
+
+        let missing = Designs::import_into(&root.join("missing.json"), &folder).unwrap_err();
+        assert_eq!(missing, "Holm couldn't read the file.");
+
+        #[cfg(unix)]
+        {
+            let link_dir = root.join("links");
+            fs::create_dir_all(&link_dir).unwrap();
+            let outside = root.join("outside.json");
+            fs::write(&outside, r#"{"name":"Outside"}"#).unwrap();
+            let linked = link_dir.join("linked.json");
+            std::os::unix::fs::symlink(&outside, &linked).unwrap();
+            assert!(Designs::load_imported_in(&link_dir).is_empty());
+            assert_eq!(Designs::import_into(&linked, &folder).unwrap_err(), "Holm couldn't read the file.");
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]

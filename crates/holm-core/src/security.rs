@@ -198,6 +198,16 @@ impl SecurityGuards {
         ALLOW_LOOPBACK_FOR_TESTS.store(allow, Ordering::Relaxed);
     }
 
+    /// True for a URL whose host is a loopback address literal. Only tests point a client at one:
+    /// the app's own endpoints are fixed public hosts, so its clients never accept loopback.
+    pub fn is_loopback_literal_url(url: &str) -> bool {
+        match Url::parse(url).ok().as_ref().and_then(Url::host) {
+            Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+            Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+            _ => false,
+        }
+    }
+
     pub fn test_loopback_lock() -> &'static Mutex<()> {
         &TEST_LOOPBACK_LOCK
     }

@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use holm_core::security::SecurityGuards;
 use holm_platform::NotificationSnapshot;
 use libloading::os::windows::Library;
 
@@ -294,12 +295,13 @@ pub fn read_snapshot(folder: Option<&Path>) -> Result<(NotificationSnapshot, Str
         return Err("wpndatabase.db missing".to_string());
     }
 
-    let copy_dir = std::env::temp_dir().join(format!(
-        "Holm-badges-{}-{}",
+    let root = SecurityGuards::get_private_temp_directory("Badges").map_err(|e| e.to_string())?;
+    let copy_dir = root.join(format!(
+        "{}-{}",
         std::process::id(),
         SEQ.fetch_add(1, Ordering::Relaxed)
     ));
-    fs::create_dir_all(&copy_dir).map_err(|e| e.to_string())?;
+    SecurityGuards::ensure_private_directory(&copy_dir).map_err(|e| e.to_string())?;
     let _dir_guard = TempDirGuard(copy_dir.clone());
 
     let dst_db = copy_dir.join(NotificationBadges::DATABASE);

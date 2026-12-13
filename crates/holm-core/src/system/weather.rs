@@ -1,11 +1,15 @@
 use std::collections::HashSet;
+use std::io;
+use std::sync::Arc;
 use std::time::Duration;
 
 use jiff::tz::TimeZone;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 
+use crate::bounded_io::BoundedIo;
 use crate::ensure_rustls_provider;
+use crate::security::SafeDnsResolver;
 use crate::web_search::uri_escape_data_string;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,14 +72,29 @@ pub struct Weather;
 impl Weather {
     pub const EVERY: SignedDuration = SignedDuration::from_mins(30);
     pub const USER_AGENT: &'static str = "Holm (+https://github.com/ademerci/Holm)";
+    const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
     fn client() -> reqwest::Client {
         ensure_rustls_provider();
         reqwest::Client::builder()
             .timeout(Duration::from_secs(15))
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(15))
+            .pool_idle_timeout(Duration::from_secs(120))
+            .dns_resolver(Arc::new(SafeDnsResolver::with_loopback_allowed(false)))
             .user_agent(Self::USER_AGENT)
             .build()
             .expect("reqwest weather client")
+    }
+
+    async fn get_bounded_async(url: String) -> io::Result<String> {
+        let response = Self::client()
+            .get(url)
+            .send()
+            .await
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(io::Error::other)?;
+        BoundedIo::read_response_string_async(response, Self::MAX_RESPONSE_BYTES).await
     }
 
     pub fn geocode_url(name: &str) -> String {
@@ -98,39 +117,21 @@ impl Weather {
         )
     }
 
-    pub async fn find_async(name: &str) -> Result<Option<WeatherPlace>, reqwest::Error> {
-        let body = Self::client()
-            .get(Self::geocode_url(name))
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
+    pub async fn find_async(name: &str) -> io::Result<Option<WeatherPlace>> {
+        let body = Self::get_bounded_async(Self::geocode_url(name)).await?;
         Ok(Self::parse_place(&body))
     }
 
-    pub async fn suggest_async(name: &str, count: i32) -> Result<Vec<WeatherPlace>, reqwest::Error> {
-        let body = Self::client()
-            .get(Self::geocode_url_with_count(name, count))
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
+    pub async fn suggest_async(name: &str, count: i32) -> io::Result<Vec<WeatherPlace>> {
+        let body = Self::get_bounded_async(Self::geocode_url_with_count(name, count)).await?;
         Ok(Self::parse_places(&body))
     }
 
     pub async fn now_async(
         latitude: f64,
         longitude: f64,
-    ) -> Result<Option<WeatherNow>, reqwest::Error> {
-        let body = Self::client()
-            .get(Self::forecast_url(latitude, longitude))
-            .send()
-            .await?
-            .error_for_status()?
-            .text()
-            .await?;
+    ) -> io::Result<Option<WeatherNow>> {
+        let body = Self::get_bounded_async(Self::forecast_url(latitude, longitude)).await?;
         Ok(Self::parse_forecast(&body, Timestamp::now()))
     }
 

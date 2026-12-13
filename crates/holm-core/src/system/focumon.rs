@@ -166,11 +166,19 @@ impl Focumon {
         if raw.trim().is_empty() || raw.len() > Self::MAX_IMAGE_URL {
             return None;
         }
+        if raw.contains(['?', '#', '\\'])
+            || raw.contains("..")
+            || raw.to_ascii_lowercase().contains("%2e")
+        {
+            return None;
+        }
         let uri = Url::parse(raw).ok()?;
         if uri.scheme() != "https"
             || uri.port().is_some()
             || !uri.username().is_empty()
             || uri.password().is_some()
+            || uri.query().is_some()
+            || uri.fragment().is_some()
         {
             return None;
         }
@@ -183,9 +191,12 @@ impl Focumon {
             return None;
         }
         let path_lower = uri.path().to_ascii_lowercase();
-        if path_lower.starts_with("/assets/focumon/mini/")
-            || path_lower.starts_with("/assets/focumon/battle/")
-        {
+        let monster = path_lower.starts_with("/assets/focumon/mini/")
+            || path_lower.starts_with("/assets/focumon/battle/");
+        let allowed_ext = path_lower.ends_with(".png")
+            || path_lower.ends_with(".webp")
+            || path_lower.ends_with(".gif");
+        if monster && allowed_ext {
             Some(uri.to_string())
         } else {
             None
@@ -759,6 +770,19 @@ mod tests {
             ("https://user:pass@www.focumon.com/assets/focumon/mini/1.png", false),
             ("https://www.focumon.com:8443/assets/focumon/mini/1.png", false),
             ("file:///C:/secret.png", false),
+            // Query, fragment, traversal and non-image extensions
+            ("https://www.focumon.com/assets/focumon/mini/124-abc.png", true),
+            ("https://cdn.focumon.com/assets/focumon/battle/99.webp", true),
+            ("https://www.focumon.com/assets/focumon/mini/7.gif", true),
+            ("https://www.focumon.com/assets/focumon/mini/124.png?redirect=evil", false),
+            ("https://www.focumon.com/assets/focumon/mini/124.png#frag", false),
+            ("https://www.focumon.com/assets/focumon/mini/../logo/a.png", false),
+            ("https://www.focumon.com/assets/focumon/mini/%2e%2e/logo/a.png", false),
+            ("https://www.focumon.com/assets/focumon/mini/%2E%2E/logo/a.png", false),
+            ("https://www.focumon.com/assets/focumon/mini\\124.png", false),
+            ("https://www.focumon.com/assets/focumon/mini/124.svg", false),
+            ("https://www.focumon.com/assets/focumon/mini/124.html", false),
+            ("https://www.focumon.com/assets/focumon/mini/124", false),
         ] {
             assert_eq!(Focumon::safe_image(Some(url)).is_some(), ok, "url={url}");
         }
