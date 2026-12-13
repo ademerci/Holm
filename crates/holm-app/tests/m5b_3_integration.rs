@@ -95,6 +95,8 @@ fn make_friend(name: &str, key: &str, status: Option<&str>, color: Option<&str>)
         status: status.map(str::to_string),
         color: color.map(str::to_string),
         profile_sent: None,
+        verified_safety_number: None,
+        key_pinned_at: None,
     }
 }
 

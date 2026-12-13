@@ -116,6 +116,12 @@ pub struct Friend {
     pub color: Option<String>,
     #[serde(default)]
     pub profile_sent: Option<String>,
+    /// Safety number the user explicitly verified for this friend (persisted key pinning).
+    #[serde(default)]
+    pub verified_safety_number: Option<String>,
+    /// Unix time when the user pinned/verified this friend's public key.
+    #[serde(default)]
+    pub key_pinned_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -258,6 +264,10 @@ pub struct AppSettings {
     pub friends_server: Option<String>,
     pub friends_since: Option<i64>,
     pub friends_relay: bool,
+    /// Opt-in compatibility for legacy pre-1.18 friends on unauthenticated ntfy.sh; off by default.
+    pub allow_legacy_ntfy: bool,
+    /// Canonical P-256 public keys of peers blocked locally; all notes from them are dropped immediately.
+    pub blocked_keys: Vec<String>,
     pub friends_relay_since: Option<i64>,
     pub friends_seen: Vec<String>,
     pub friends_seen_times: Vec<i64>,
@@ -394,6 +404,8 @@ impl Default for AppSettings {
             friends_server: None,
             friends_since: None,
             friends_relay: false,
+            allow_legacy_ntfy: false,
+            blocked_keys: Vec::new(),
             friends_relay_since: None,
             friends_seen: Vec::new(),
             friends_seen_times: Vec::new(),
@@ -755,6 +767,9 @@ struct AppSettingsWireIn {
     friends_server: Option<String>,
     friends_since: Option<i64>,
     friends_relay: bool,
+    allow_legacy_ntfy: bool,
+    #[serde(deserialize_with = "null_as_default")]
+    blocked_keys: Vec<String>,
     friends_relay_since: Option<i64>,
     #[serde(deserialize_with = "null_as_default")]
     friends_seen: Vec<String>,
@@ -895,6 +910,8 @@ impl Default for AppSettingsWireIn {
             friends_server: d.friends_server,
             friends_since: d.friends_since,
             friends_relay: d.friends_relay,
+            allow_legacy_ntfy: d.allow_legacy_ntfy,
+            blocked_keys: d.blocked_keys,
             friends_relay_since: d.friends_relay_since,
             friends_seen: d.friends_seen,
             friends_seen_times: d.friends_seen_times,
@@ -1031,6 +1048,8 @@ impl<'de> Deserialize<'de> for AppSettings {
             friends_server: w.friends_server,
             friends_since: w.friends_since,
             friends_relay: w.friends_relay,
+            allow_legacy_ntfy: w.allow_legacy_ntfy,
+            blocked_keys: w.blocked_keys,
             friends_relay_since: w.friends_relay_since,
             friends_seen: w.friends_seen,
             friends_seen_times: w.friends_seen_times,
@@ -1167,6 +1186,8 @@ struct AppSettingsWireOut<'a> {
     friends_server: &'a Option<String>,
     friends_since: Option<i64>,
     friends_relay: bool,
+    allow_legacy_ntfy: bool,
+    blocked_keys: &'a Vec<String>,
     friends_relay_since: Option<i64>,
     friends_seen: &'a Vec<String>,
     friends_seen_times: &'a Vec<i64>,
@@ -1300,6 +1321,8 @@ impl Serialize for AppSettings {
             friends_server: &self.friends_server,
             friends_since: self.friends_since,
             friends_relay: self.friends_relay,
+            allow_legacy_ntfy: self.allow_legacy_ntfy,
+            blocked_keys: &self.blocked_keys,
             friends_relay_since: self.friends_relay_since,
             friends_seen: &self.friends_seen,
             friends_seen_times: &self.friends_seen_times,
@@ -1511,6 +1534,45 @@ mod tests {
     }
 
     #[test]
+    fn blocked_keys_legacy_ntfy_and_pinned_safety_numbers_written_by_csharp_292_round_trip() {
+        let def = read("{}");
+        assert!(!def.allow_legacy_ntfy);
+        assert!(def.blocked_keys.is_empty());
+        assert!(read(r#"{"BlockedKeys": null}"#).blocked_keys.is_empty());
+
+        let json = r#"{
+            "FriendsRelay": true,
+            "AllowLegacyNtfy": true,
+            "BlockedKeys": ["key-a", "key-b"],
+            "Friends": [{
+                "Name": "Noah", "Topic": "wnf-noah", "Key": "k", "Server": null,
+                "VerifiedSafetyNumber": "12345 67890", "KeyPinnedAt": 1700000000
+            }],
+            "FutureField": 7
+        }"#;
+        let s = read(json);
+        assert!(s.allow_legacy_ntfy);
+        assert_eq!(s.blocked_keys, vec!["key-a".to_string(), "key-b".to_string()]);
+        assert_eq!(s.friends[0].verified_safety_number.as_deref(), Some("12345 67890"));
+        assert_eq!(s.friends[0].key_pinned_at, Some(1_700_000_000));
+        assert!(!s.extra_fields.contains_key("AllowLegacyNtfy"));
+        assert!(!s.extra_fields.contains_key("BlockedKeys"));
+
+        let val: serde_json::Value =
+            serde_json::from_str(&serde_json::to_string(&s).unwrap()).unwrap();
+        assert_eq!(val["AllowLegacyNtfy"].as_bool(), Some(true));
+        assert_eq!(val["BlockedKeys"], serde_json::json!(["key-a", "key-b"]));
+        assert_eq!(val["Friends"][0]["VerifiedSafetyNumber"].as_str(), Some("12345 67890"));
+        assert_eq!(val["Friends"][0]["KeyPinnedAt"].as_i64(), Some(1_700_000_000));
+        assert_eq!(val["FutureField"].as_i64(), Some(7));
+        assert_eq!(read(&val.to_string()), s);
+
+        let unpinned: serde_json::Value = serde_json::to_value(Friend::default()).unwrap();
+        assert!(unpinned["VerifiedSafetyNumber"].is_null());
+        assert!(unpinned["KeyPinnedAt"].is_null());
+    }
+
+    #[test]
     fn teams_messages_and_airdrop_json_aliases_and_unknown_fields_preserve_round_trip() {
         let json = r#"{
             "TeamsMessages": false,
@@ -1542,11 +1604,11 @@ mod tests {
         assert!(val.get("Beam").is_none());
         assert_eq!(val["UnknownLegacyPhoneSetting"].as_bool(), Some(true));
         assert_eq!(val["PhoneDeviceId"].as_str(), Some("old-android-123"));
-        assert_eq!(val.as_object().unwrap().len(), 126 + 2);
+        assert_eq!(val.as_object().unwrap().len(), 128 + 2);
 
         let def_val: serde_json::Value =
             serde_json::to_value(AppSettings::default()).unwrap();
-        assert_eq!(def_val.as_object().unwrap().len(), 126);
+        assert_eq!(def_val.as_object().unwrap().len(), 128);
     }
 
     #[test]

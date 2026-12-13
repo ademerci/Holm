@@ -123,6 +123,8 @@ impl SyncedFriend {
             status: self.status.clone(),
             color: self.color.clone(),
             profile_sent: None,
+            verified_safety_number: None,
+            key_pinned_at: None,
         }
     }
 }

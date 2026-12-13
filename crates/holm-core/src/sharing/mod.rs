@@ -17,6 +17,7 @@ pub mod group_chat;
 pub mod inbox;
 pub mod nearby;
 pub mod own_devices;
+pub mod peer_guard;
 pub mod phone_share;
 pub mod relay_link;
 pub mod screen_stream;
@@ -57,6 +58,7 @@ pub use group_chat::{
 };
 pub use inbox::{FriendInbox, InboxEvent};
 pub use nearby::{NearbyError, NearbyPeer, NearbyService};
+pub use peer_guard::{PeerEventKind, PeerGuard, SharingGuards};
 pub use phone_share::{
     LanAddress, PhoneFile, PhoneRequest, PhoneShare, PhoneShareCallbacks, RouteKind, RouteResult,
 };
