@@ -9596,6 +9596,82 @@ mod tests {
         assert!(social_sup.groups().is_empty());
     }
 
+    /// 2.9.2 chat actions: mark a safety number as verified, then block the friend.
+    #[test]
+    fn chat_ui_verify_safety_number_then_block_friend() {
+        use holm_core::sharing::crypto::{
+            base64url_encode, export_p256_spki_der, generate_p256_keypair,
+        };
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let dir = TempDir::new().unwrap();
+        let key = base64url_encode(&export_p256_spki_der(&generate_p256_keypair().unwrap()).unwrap());
+        let bob = Friend {
+            key: key.clone(),
+            name: "Bob".to_string(),
+            topic: "t-bob".to_string(),
+            ..Default::default()
+        };
+        let mut platform = PlatformServices::none_in(dir.path());
+        platform.identity = Arc::new(UnixIdentityPlatform::new(dir.path()));
+        let mut app = AppContext::new(platform, Arc::new(QueueUiDispatcher::new()));
+        app.runtime_handle = Some(rt.handle().clone());
+        app.settings.friends = vec![bob.clone()];
+        let social = SocialContext::new_in_folder(&app, Some(dir.path().to_path_buf()));
+        let _ = social.friends.ensure_me().unwrap();
+        let stored_key = social.friends.friends()[0].key.clone();
+
+        let theme = HubTheme::from_settings(&AppSettings::default());
+        let mut scene = Scene::new();
+        let root = scene.root;
+        let mut ctrl =
+            ChatPageController::build(Arc::clone(&social), &mut scene, root, &theme, Some(bob), None);
+
+        // Verify: the friend keeps a pinned, verified safety number and the dialog says so.
+        ctrl.events
+            .lock()
+            .unwrap()
+            .push_back(ChatUiEvent::MarkSafetyVerified(stored_key.clone()));
+        ctrl.sync_scene(&mut scene, None, 100);
+        let verified = social.friends.find(&stored_key).expect("still a friend");
+        assert!(verified.verified_safety_number.is_some());
+        assert!(verified.key_pinned_at.is_some());
+        ctrl.events
+            .lock()
+            .unwrap()
+            .push_back(ChatUiEvent::ShowSafetyDialog);
+        ctrl.sync_scene(&mut scene, None, 200);
+        let mut texts = Vec::new();
+        collect_texts_vis(&scene, root, &mut texts);
+        assert!(texts.iter().any(|t| t.contains("Verified on")), "{texts:?}");
+
+        // Block: asks first, then the friend is gone and their key is blocked.
+        ctrl.events
+            .lock()
+            .unwrap()
+            .push_back(ChatUiEvent::DismissOverlay);
+        ctrl.events
+            .lock()
+            .unwrap()
+            .push_back(ChatUiEvent::OpenBlockConfirm(stored_key.clone()));
+        ctrl.sync_scene(&mut scene, None, 300);
+        let mut texts = Vec::new();
+        collect_texts_vis(&scene, root, &mut texts);
+        assert!(texts.iter().any(|t| t == "Block Bob?"), "{texts:?}");
+        assert!(social.friends.find(&stored_key).is_some());
+
+        ctrl.events
+            .lock()
+            .unwrap()
+            .push_back(ChatUiEvent::ConfirmBlockFriend(stored_key.clone()));
+        ctrl.sync_scene(&mut scene, None, 400);
+        assert!(social.friends.find(&stored_key).is_none());
+        assert!(social.friends.is_blocked(Some(&stored_key)));
+    }
+
     #[test]
     fn chat_ui_1to1_edit_bar_too_long_esc_and_edited_footer() {
         let rt = tokio::runtime::Builder::new_current_thread()
