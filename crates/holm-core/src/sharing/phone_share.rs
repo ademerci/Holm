@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
@@ -17,9 +17,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Mutex as AsyncMutex, Semaphore, watch};
 
 use crate::diag::Diag;
+use crate::security::SecurityGuards;
 
 use super::crypto::base64url_encode;
-use super::file_transfer::FileTransfer;
+use super::file_transfer::{FileTransfer, TransferGuards};
 use super::{CancelToken, LanCandidate, LanInterfaceType, NoopSharingSystem, SharingError, SharingSystem};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -74,11 +75,24 @@ struct SessionState {
     client_ip: IpAddr,
     answer_rx: watch::Receiver<Option<bool>>,
     approved_first_name: String,
+    /// Every name the phone announced (keyed by [`name_key`]); `None` when it sent no usable list.
+    approved_names: Option<HashSet<String>>,
     approved_files: usize,
     expires_at: Instant,
+    retired_at: Option<Instant>,
     remaining_files: usize,
     remaining_bytes: i64,
     retired: bool,
+}
+
+impl SessionState {
+    /// Answered no, or the question was dropped without an answer.
+    fn declined(&self) -> bool {
+        match *self.answer_rx.borrow() {
+            Some(answer) => !answer,
+            None => self.answer_rx.has_changed().is_err(),
+        }
+    }
 }
 
 struct UploadReservation<'a> {
@@ -113,6 +127,7 @@ impl UploadReservation<'_> {
             && state.remaining_files == 0
         {
             state.retired = true;
+            state.retired_at = Some(Instant::now());
         }
     }
 }
@@ -120,6 +135,9 @@ impl UploadReservation<'_> {
 struct PhoneShareInner {
     token: String,
     url: String,
+    authority: String,
+    port: u16,
+    is_loopback: bool,
     files: Vec<PhoneFile>,
     inbox: Option<PathBuf>,
     system: Arc<dyn SharingSystem>,
@@ -128,7 +146,10 @@ struct PhoneShareInner {
     received: Mutex<Vec<PathBuf>>,
     sessions: Mutex<HashMap<String, SessionState>>,
     asking: Arc<AsyncMutex<()>>,
-    clients_by_ip: Mutex<HashMap<IpAddr, usize>>,
+    /// Connections per address: before a valid token (`.0`) and in all (`.1`).
+    clients_by_ip: Mutex<ClientsByIp>,
+    /// Addresses with a question waiting on the computer; taken while `sessions` is locked.
+    pending_ask_by_ip: Mutex<HashSet<IpAddr>>,
     slots: Arc<Semaphore>,
 }
 
@@ -148,7 +169,14 @@ impl PhoneShare {
     pub const MAX_HEADER: usize = 16 * 1024;
     pub const MAX_CLIENTS: usize = 16;
     pub const MAX_CLIENTS_PER_IP: usize = 4;
+    pub const MAX_CLIENTS_PER_IP_POST_TOKEN: usize = 6;
     pub const MAX_SESSIONS: usize = 32;
+    pub const MAX_SESSIONS_PER_IP: usize = 10;
+    const RETIRED_SESSION_EVICT_AGE: Duration = Duration::from_secs(30);
+    const SINGLE_VALUE_HEADERS: &'static [&'static str] = &[
+        "Host", "Content-Length", "Transfer-Encoding", "Origin", "Sec-Fetch-Site", "X-Session",
+        "X-Name", "X-Names", "X-Count", "X-Size", "Range",
+    ];
     pub const HEADER_TIMEOUT: Duration = Duration::from_secs(5);
     pub const BODY_TIMEOUT: Duration = Duration::from_secs(60);
     pub const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -222,12 +250,16 @@ impl PhoneShare {
             IpAddr::V6(v6) => format!("[{v6}]"),
             IpAddr::V4(v4) => v4.to_string(),
         };
-        let url = format!("http://{host}:{port}/{token}/");
+        let authority = format!("{host}:{port}");
+        let url = format!("http://{authority}/{token}/");
         let delivered = vec![false; files.len()];
 
         let inner = Arc::new(PhoneShareInner {
             token,
             url,
+            authority,
+            port,
+            is_loopback: address.is_loopback(),
             files,
             inbox,
             system,
@@ -236,7 +268,8 @@ impl PhoneShare {
             received: Mutex::new(Vec::new()),
             sessions: Mutex::new(HashMap::new()),
             asking: Arc::new(AsyncMutex::new(())),
-            clients_by_ip: Mutex::new(HashMap::new()),
+            clients_by_ip: Mutex::new((HashMap::new(), HashMap::new())),
+            pending_ask_by_ip: Mutex::new(HashSet::new()),
             slots: Arc::new(Semaphore::new(Self::MAX_CLIENTS)),
         });
 
@@ -331,7 +364,7 @@ impl PhoneShare {
                 let ip_guard = IpSlotGuard {
                     inner: Arc::clone(&inner_cl),
                     ip: remote_ip,
-                    released: AtomicBool::new(false),
+                    pre_token_released: AtomicBool::new(false),
                 };
                 let _permit = permit;
                 if let Err(e) = Self::serve_conn(inner_cl, stream, remote_ip, &ip_guard, c_conn).await
@@ -394,18 +427,48 @@ impl PhoneShare {
             return Ok(());
         }
 
-        let headers: Vec<(String, String)> = req
-            .headers
-            .iter()
-            .map(|h| {
-                (
-                    h.name.to_string(),
-                    String::from_utf8_lossy(h.value).trim().to_string(),
-                )
-            })
-            .collect();
+        let Some(headers) = Self::try_parse_headers(req.headers) else {
+            Self::write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain; charset=utf-8",
+                b"Bad request",
+                false,
+                &cancel,
+            )
+            .await?;
+            return Ok(());
+        };
+        let host_header = header_val(&headers, "Host");
+        let Some(host_header) = host_header.filter(|h| Self::is_allowed_host(&inner, h)) else {
+            Self::write_response(
+                &mut stream,
+                400,
+                "Bad Request",
+                "text/plain; charset=utf-8",
+                b"Bad host",
+                false,
+                &cancel,
+            )
+            .await?;
+            return Ok(());
+        };
 
         let head_only = method == "HEAD";
+        if method == "POST" && !Self::is_allowed_post_origin(&headers, &host_header) {
+            Self::write_response(
+                &mut stream,
+                403,
+                "Forbidden",
+                "text/plain; charset=utf-8",
+                b"Cross-origin request rejected",
+                false,
+                &cancel,
+            )
+            .await?;
+            return Ok(());
+        }
         let route = Self::route(
             target,
             &inner.token,
@@ -413,12 +476,20 @@ impl PhoneShare {
             inner.inbox.is_some(),
         );
         if route.kind != RouteKind::NotFound {
-            // Only pre-token clients need the per-address guard.
-            ip_guard.release();
+            // Promote out of the stricter pre-token cap once token matches, while keeping the post-token per-IP cap active.
+            ip_guard.release_pre_token();
         }
 
         if method == "POST" && route.kind == RouteKind::Ask {
-            let yes = Self::ask_async(&inner, &headers, remote_ip, &cancel).await;
+            let yes = Self::ask_async(
+                &inner,
+                &mut stream,
+                &headers,
+                rest.is_empty(),
+                remote_ip,
+                &cancel,
+            )
+            .await;
             let (status, reason, body): (u16, &str, &[u8]) = if yes {
                 (200, "OK", b"Accepted")
             } else {
@@ -520,9 +591,69 @@ impl PhoneShare {
         Ok(())
     }
 
+    /// Splits duplicate headers the way C# `TryParseHeaders` does: a repeated single-value or `X-` header
+    /// is a bad request, any other repeat keeps its first value.
+    fn try_parse_headers(parsed: &[httparse::Header<'_>]) -> Option<Vec<(String, String)>> {
+        let mut headers: Vec<(String, String)> = Vec::with_capacity(parsed.len());
+        for h in parsed {
+            let name = h.name.trim();
+            if name.is_empty() || name.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                return None;
+            }
+            if headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name)) {
+                if Self::SINGLE_VALUE_HEADERS.iter().any(|s| s.eq_ignore_ascii_case(name))
+                    || name.as_bytes().get(..2).is_some_and(|x| x.eq_ignore_ascii_case(b"x-"))
+                {
+                    return None;
+                }
+                continue;
+            }
+            headers.push((
+                name.to_string(),
+                String::from_utf8_lossy(h.value).trim().to_string(),
+            ));
+        }
+        Some(headers)
+    }
+
+    fn is_allowed_host(inner: &PhoneShareInner, host: &str) -> bool {
+        if host.trim().is_empty() {
+            return false;
+        }
+        if host.eq_ignore_ascii_case(&inner.authority) {
+            return true;
+        }
+        let port = inner.port;
+        inner.is_loopback
+            && [
+                format!("localhost:{port}"),
+                format!("127.0.0.1:{port}"),
+                format!("[::1]:{port}"),
+            ]
+            .iter()
+            .any(|own| host.eq_ignore_ascii_case(own))
+    }
+
+    fn is_allowed_post_origin(headers: &[(String, String)], validated_host: &str) -> bool {
+        if let Some(origin) = header_val(headers, "Origin").filter(|v| !v.is_empty())
+            && !origin.eq_ignore_ascii_case(&format!("http://{validated_host}"))
+        {
+            return false;
+        }
+        if let Some(fetch_site) = header_val(headers, "Sec-Fetch-Site").filter(|v| !v.is_empty())
+            && !fetch_site.eq_ignore_ascii_case("same-origin")
+            && !fetch_site.eq_ignore_ascii_case("none")
+        {
+            return false;
+        }
+        true
+    }
+
     async fn ask_async(
         inner: &Arc<PhoneShareInner>,
+        stream: &mut TcpStream,
         headers: &[(String, String)],
+        empty_body: bool,
         remote_ip: IpAddr,
         cancel: &CancelToken,
     ) -> bool {
@@ -533,8 +664,36 @@ impl PhoneShare {
         let Some(ref ask_cb) = inner.callbacks.ask else {
             return false;
         };
+        let raw_name = header_val(headers, "X-Name").unwrap_or_default();
+        let count = header_val(headers, "X-Count")
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        let bytes = header_val(headers, "X-Size")
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(-1);
+        if !(1..=FileTransfer::MAX_FILES).contains(&count)
+            || !(0..=FileTransfer::MAX_TOTAL_BYTES).contains(&bytes)
+        {
+            return false;
+        }
 
-        let mut rx = {
+        let first_name = FileTransfer::safe_file_name(Some(&percent_decode(&raw_name)));
+        let mut approved_names = None;
+        if let Some(raw_names) = header_val(headers, "X-Names").filter(|v| !v.is_empty()) {
+            let segments: Vec<&str> = raw_names.split(',').filter(|s| !s.is_empty()).collect();
+            if segments.len() == count && count <= 32 {
+                let parsed: HashSet<String> = segments
+                    .iter()
+                    .map(|seg| name_key(&FileTransfer::safe_file_name(Some(&percent_decode(seg)))))
+                    .collect();
+                if parsed.contains(&name_key(&first_name)) {
+                    approved_names = Some(parsed);
+                }
+            }
+        }
+
+        let mut _own_pending = None;
+        let (mut rx, expires_at) = {
             let mut sessions = inner.sessions.lock().unwrap_or_else(|p| p.into_inner());
             let now = Instant::now();
             Self::prune_expired_sessions(&mut sessions, now);
@@ -542,26 +701,29 @@ impl PhoneShare {
                 if existing.client_ip != remote_ip || existing.retired {
                     return false;
                 }
-                existing.answer_rx.clone()
+                (existing.answer_rx.clone(), existing.expires_at)
             } else {
-                if sessions.len() >= Self::MAX_SESSIONS {
+                let from_ip = sessions
+                    .values()
+                    .filter(|s| !s.retired && s.client_ip == remote_ip)
+                    .count();
+                if sessions.len() >= Self::MAX_SESSIONS || from_ip >= Self::MAX_SESSIONS_PER_IP {
                     return false;
                 }
-                let raw_name = header_val(headers, "X-Name").unwrap_or_default();
-                let decoded_name = percent_decode(&raw_name);
-                let count = header_val(headers, "X-Count")
-                    .and_then(|v| v.parse::<usize>().ok())
-                    .unwrap_or(0);
-                let bytes = header_val(headers, "X-Size")
-                    .and_then(|v| v.parse::<i64>().ok())
-                    .unwrap_or(-1);
-                if !(1..=FileTransfer::MAX_FILES).contains(&count)
-                    || !(0..=FileTransfer::MAX_TOTAL_BYTES).contains(&bytes)
+                // At most 1 pending /ask per IP.
+                if !inner
+                    .pending_ask_by_ip
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .insert(remote_ip)
                 {
                     return false;
                 }
+                _own_pending = Some(PendingAskGuard {
+                    inner: Arc::clone(inner),
+                    ip: remote_ip,
+                });
                 let device = Self::device_name(header_val(headers, "User-Agent").as_deref());
-                let first_name = FileTransfer::safe_file_name(Some(&decoded_name));
                 let request = PhoneRequest {
                     first_name: first_name.clone(),
                     count,
@@ -569,6 +731,7 @@ impl PhoneShare {
                     device,
                 };
                 let (tx, rx) = watch::channel(None::<bool>);
+                let expires_at = now + Self::RECEIVE_SESSION_LIFETIME;
                 sessions.insert(
                     session_id.clone(),
                     SessionState {
@@ -576,8 +739,10 @@ impl PhoneShare {
                         client_ip: remote_ip,
                         answer_rx: rx.clone(),
                         approved_first_name: first_name,
+                        approved_names,
                         approved_files: count,
-                        expires_at: now + Self::RECEIVE_SESSION_LIFETIME,
+                        expires_at,
+                        retired_at: None,
                         remaining_files: count,
                         remaining_bytes: bytes,
                         retired: false,
@@ -600,18 +765,51 @@ impl PhoneShare {
                     };
                     let _ = tx.send(Some(ans));
                 });
-                rx
+                (rx, expires_at)
             }
         };
 
+        // The phone left (or the server stops) before anyone answered: the session is over.
+        let retire_unanswered = || {
+            let mut sessions = inner.sessions.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(cur) = sessions.get_mut(&session_id)
+                && cur.expires_at == expires_at
+                && cur.answer_rx.borrow().is_none()
+            {
+                cur.retired = true;
+                cur.retired_at = Some(Instant::now());
+            }
+        };
+        let mut watch_disconnect = empty_body && rx.borrow().is_none();
+        let mut probe = [0u8; 1];
         loop {
-            if let Some(ans) = *rx.borrow_and_update() {
-                return ans;
+            let answered = *rx.borrow_and_update();
+            if let Some(allowed) = answered {
+                if !allowed {
+                    let mut sessions = inner.sessions.lock().unwrap_or_else(|p| p.into_inner());
+                    if let Some(cur) = sessions.get_mut(&session_id)
+                        && cur.expires_at == expires_at
+                    {
+                        cur.retired_at.get_or_insert_with(Instant::now);
+                    }
+                }
+                return allowed;
             }
             tokio::select! {
-                _ = cancel.cancelled() => return false,
+                _ = cancel.cancelled() => {
+                    retire_unanswered();
+                    return false;
+                }
                 res = rx.changed() => {
                     if res.is_err() {
+                        return false;
+                    }
+                }
+                read = stream.read(&mut probe), if watch_disconnect => {
+                    if matches!(read, Ok(n) if n > 0) {
+                        watch_disconnect = false;
+                    } else {
+                        retire_unanswered();
                         return false;
                     }
                 }
@@ -620,7 +818,45 @@ impl PhoneShare {
     }
 
     fn prune_expired_sessions(sessions: &mut HashMap<String, SessionState>, now: Instant) {
-        sessions.retain(|_, state| state.expires_at > now);
+        sessions.retain(|_, state| {
+            state.expires_at > now
+                && !(state.retired
+                    && state.retired_at.is_some_and(|r| {
+                        now.saturating_duration_since(r) >= Self::RETIRED_SESSION_EVICT_AGE
+                    }))
+        });
+        // If still at capacity, evict the oldest retired or declined session so MaxSessions can't stay permanently full.
+        if sessions.len() >= Self::MAX_SESSIONS {
+            let evictable = sessions
+                .values()
+                .filter(|s| s.retired || s.declined())
+                .min_by_key(|s| s.retired_at.unwrap_or(s.expires_at))
+                .map(|s| s.id.clone());
+            if let Some(id) = evictable {
+                sessions.remove(&id);
+            }
+        }
+    }
+
+    fn is_allowed_follow_up_file(name: &str, state: &SessionState) -> bool {
+        if let Some(names) = &state.approved_names
+            && !names.contains(&name_key(name))
+        {
+            return false;
+        }
+        if !TransferGuards::is_dangerous_or_extensionless_file(Some(name)) {
+            return true;
+        }
+        // Never allow sneaking a dangerous or extensionless file behind a safe approved first filename,
+        // nor switching to a different dangerous extension (e.g. approving data.bin and uploading payload.exe).
+        if !TransferGuards::is_dangerous_or_extensionless_file(Some(&state.approved_first_name)) {
+            return false;
+        }
+        fn extension(name: &str) -> String {
+            let name = name.trim_end_matches(['.', ' ']);
+            name.rfind('.').map_or("", |dot| &name[dot..]).to_lowercase()
+        }
+        extension(&state.approved_first_name) == extension(name)
     }
 
     fn try_reserve_upload<'a>(
@@ -652,6 +888,9 @@ impl PhoneShare {
             if !matches {
                 return None;
             }
+        }
+        if !Self::is_allowed_follow_up_file(name, state) {
+            return None;
         }
         if state.remaining_files < 1 || state.remaining_bytes < file_length {
             return None;
@@ -728,6 +967,20 @@ impl PhoneShare {
         });
 
         let folder = inner.inbox.as_ref().expect("upload only in receiving mode");
+        if SecurityGuards::is_link(folder) {
+            deadline_task.abort();
+            Self::write_response(
+                stream,
+                403,
+                "Forbidden",
+                "text/plain; charset=utf-8",
+                b"Invalid destination folder",
+                false,
+                cancel,
+            )
+            .await?;
+            return Ok(());
+        }
         if !FileTransfer::has_room(folder, length as i64, inner.system.as_ref()) {
             deadline_task.abort();
             Self::write_response(
@@ -746,7 +999,10 @@ impl PhoneShare {
         let (path, std_file) = {
             let _lock = inner.received.lock().unwrap_or_else(|p| p.into_inner());
             std::fs::create_dir_all(folder)?;
-            let path = FileTransfer::unique_path(folder, &name);
+            let path = FileTransfer::unique_path(folder, &name)?;
+            if SecurityGuards::is_link(&path) {
+                return Err(io::Error::other("Refusing to write through a symlink."));
+            }
             let f = std::fs::OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -874,6 +1130,16 @@ impl PhoneShare {
                 Self::disposition(&file.name, inline),
             ),
             ("Accept-Ranges".to_string(), "bytes".to_string()),
+            (
+                "Content-Security-Policy".to_string(),
+                "default-src 'none'; sandbox".to_string(),
+            ),
+            ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+            (
+                "Cross-Origin-Resource-Policy".to_string(),
+                "same-origin".to_string(),
+            ),
+            ("X-Frame-Options".to_string(), "DENY".to_string()),
         ];
         if partial {
             hdrs.push((
@@ -958,9 +1224,14 @@ impl PhoneShare {
             ("Content-Length".to_string(), body.len().to_string()),
             (
                 "Content-Security-Policy".to_string(),
-                "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'".to_string(),
+                "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'".to_string(),
             ),
             ("Referrer-Policy".to_string(), "no-referrer".to_string()),
+            (
+                "Cross-Origin-Resource-Policy".to_string(),
+                "same-origin".to_string(),
+            ),
+            ("X-Frame-Options".to_string(), "DENY".to_string()),
         ];
         Self::write_headers(stream, status, reason, &headers, cancel).await?;
         if !head_only && !body.is_empty() {
@@ -1319,9 +1590,12 @@ input.addEventListener('change', () => {
 });
 async function ask(session, files) {
   try {
-    const answer = await fetch(base + 'ask', { method: 'POST', headers: {
+    const headers = {
       'X-Session': session, 'X-Name': encodeURIComponent(files[0].name),
-      'X-Count': String(files.length), 'X-Size': String(files.reduce((sum, f) => sum + f.size, 0)) } });
+      'X-Count': String(files.length), 'X-Size': String(files.reduce((sum, f) => sum + f.size, 0))
+    };
+    if (files.length <= 32) headers['X-Names'] = files.map(f => encodeURIComponent(f.name)).join(',');
+    const answer = await fetch(base + 'ask', { method: 'POST', headers });
     return answer.status === 200;
   } catch { return false; }
 }
@@ -1362,6 +1636,12 @@ impl LanAddress {
         "npcap",
     ];
 
+    /// A virtual, VPN or loopback adapter by its name or description: never a way to the phone or the LAN.
+    pub fn is_virtual_adapter(name: &str, description: &str) -> bool {
+        let combined = format!("{name} {description}").to_ascii_lowercase();
+        Self::VIRTUAL.iter().any(|v| combined.contains(v))
+    }
+
     fn is_physical(kind: LanInterfaceType) -> bool {
         matches!(
             kind,
@@ -1387,8 +1667,7 @@ impl LanAddress {
             if v4.is_loopback() || v4.octets()[0] == 169 && v4.octets()[1] == 254 {
                 continue;
             }
-            let combined = format!("{} {}", c.name, c.description).to_ascii_lowercase();
-            if Self::VIRTUAL.iter().any(|v| combined.contains(v)) {
+            if Self::is_virtual_adapter(&c.name, &c.description) {
                 continue;
             }
             if c.kind == LanInterfaceType::Wireless80211 {
@@ -1419,46 +1698,78 @@ impl Drop for PartialFileGuard {
     }
 }
 
+/// One connection's share of its address's two caps: the stricter one until its token matched, and the total.
 struct IpSlotGuard {
     inner: Arc<PhoneShareInner>,
     ip: IpAddr,
-    released: AtomicBool,
+    pre_token_released: AtomicBool,
+}
+
+fn release_ip_count(map: &mut HashMap<IpAddr, usize>, ip: IpAddr) {
+    if let Some(cur) = map.get_mut(&ip) {
+        if *cur <= 1 {
+            map.remove(&ip);
+        } else {
+            *cur -= 1;
+        }
+    }
 }
 
 impl IpSlotGuard {
-    fn release(&self) {
-        if self.released.swap(true, Ordering::AcqRel) {
+    fn release_pre_token(&self) {
+        if self.pre_token_released.swap(true, Ordering::AcqRel) {
             return;
         }
-        let mut map = self
-            .inner
-            .clients_by_ip
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if let Some(cur) = map.get_mut(&self.ip) {
-            if *cur <= 1 {
-                map.remove(&self.ip);
-            } else {
-                *cur -= 1;
-            }
-        }
+        let mut maps = self.inner.clients_by_ip.lock().unwrap_or_else(|p| p.into_inner());
+        release_ip_count(&mut maps.0, self.ip);
     }
 }
 
 impl Drop for IpSlotGuard {
     fn drop(&mut self) {
-        self.release();
+        self.release_pre_token();
+        let mut maps = self.inner.clients_by_ip.lock().unwrap_or_else(|p| p.into_inner());
+        release_ip_count(&mut maps.1, self.ip);
     }
 }
 
-fn try_acquire_ip_slot(clients_by_ip: &Mutex<HashMap<IpAddr, usize>>, ip: IpAddr) -> bool {
-    let mut map = clients_by_ip.lock().unwrap_or_else(|p| p.into_inner());
-    let cur = map.get(&ip).copied().unwrap_or(0);
-    if cur >= PhoneShare::MAX_CLIENTS_PER_IP {
+type ClientsByIp = (HashMap<IpAddr, usize>, HashMap<IpAddr, usize>);
+
+fn try_acquire_ip_slot(clients_by_ip: &Mutex<ClientsByIp>, ip: IpAddr) -> bool {
+    let mut maps = clients_by_ip.lock().unwrap_or_else(|p| p.into_inner());
+    let pre = maps.0.get(&ip).copied().unwrap_or(0);
+    let total = maps.1.get(&ip).copied().unwrap_or(0);
+    if pre >= PhoneShare::MAX_CLIENTS_PER_IP || total >= PhoneShare::MAX_CLIENTS_PER_IP_POST_TOKEN {
         return false;
     }
-    map.insert(ip, cur + 1);
+    maps.0.insert(ip, pre + 1);
+    maps.1.insert(ip, total + 1);
     true
+}
+
+/// Frees an address's one waiting question when its request ends.
+struct PendingAskGuard {
+    inner: Arc<PhoneShareInner>,
+    ip: IpAddr,
+}
+
+impl Drop for PendingAskGuard {
+    fn drop(&mut self) {
+        self.inner
+            .pending_ask_by_ip
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.ip);
+    }
+}
+
+/// How a file name is compared with the approved ones: without case on Windows.
+fn name_key(name: &str) -> String {
+    if cfg!(windows) {
+        name.to_lowercase()
+    } else {
+        name.to_string()
+    }
 }
 
 async fn read_head(stream: &mut TcpStream) -> io::Result<Option<(Vec<u8>, Vec<u8>)>> {
@@ -2325,6 +2636,198 @@ mod tests {
 
         share.stop();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // C# SharingSecurityHardeningTests.PhoneShare_enforces_headers_origin_manifest_csp_and_post_token_cap
+    #[tokio::test]
+    async fn enforces_headers_origin_manifest_csp_and_follow_up_names() {
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let dir = temp_dir("hardening_send");
+        let safe_file = dir.join("doc.txt");
+        std::fs::write(&safe_file, b"hello world").unwrap();
+        let send_share = PhoneShare::start(
+            std::slice::from_ref(&safe_file),
+            lo,
+            PhoneShareCallbacks::default(),
+        )
+        .await
+        .unwrap();
+        let send_url = url::Url::parse(send_share.url()).unwrap();
+        let send_port = send_url.port().unwrap();
+
+        // A sent file carries the sandbox CSP, X-Frame-Options, CORP and Referrer-Policy.
+        let (file_head, file_body) = raw_http(
+            lo,
+            send_port,
+            format!("GET {}v/0 HTTP/1.1\r\nHost: 127.0.0.1:{send_port}\r\n\r\n", send_url.path())
+                .as_bytes(),
+        )
+        .await;
+        assert!(file_head.starts_with("HTTP/1.1 200"));
+        assert_eq!(file_body, b"hello world");
+        assert!(file_head.contains("Content-Security-Policy: default-src 'none'; sandbox\r\n"));
+        assert!(file_head.contains("X-Frame-Options: DENY"));
+        assert!(file_head.contains("Cross-Origin-Resource-Policy: same-origin"));
+        assert!(file_head.contains("Referrer-Policy: no-referrer"));
+        // The page forbids framing too, and "localhost" names a loopback link as well.
+        let (page_head, _) = raw_http(
+            lo,
+            send_port,
+            format!("GET {} HTTP/1.1\r\nHost: LOCALHOST:{send_port}\r\n\r\n", send_url.path()).as_bytes(),
+        )
+        .await;
+        assert!(page_head.starts_with("HTTP/1.1 200"));
+        assert!(page_head.contains("frame-ancestors 'none'"));
+        assert!(page_head.contains("X-Frame-Options: DENY"));
+        assert!(page_head.contains("Cross-Origin-Resource-Policy: same-origin"));
+
+        // Receive mode security checks.
+        let inbox = temp_dir("hardening_inbox");
+        let recv = PhoneShare::start_receiving(
+            lo,
+            inbox.clone(),
+            Arc::new(MockSystem { free_bytes: None }),
+            PhoneShareCallbacks {
+                ask: Some(Arc::new(|_req| Box::pin(async { true }))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let url = url::Url::parse(recv.url()).unwrap();
+        let port = url.port().unwrap();
+        let base = url.path();
+        let host = format!("127.0.0.1:{port}");
+        let status = |head: String| head[..12].to_string();
+        let request = |text: String| async move { status(raw_http(lo, port, text.as_bytes()).await.0) };
+
+        // Duplicate X-Session or Content-Length rejected with 400.
+        assert_eq!(
+            request(format!("POST {base}ask HTTP/1.1\r\nHost: {host}\r\nX-Session: 1111222233334444\r\nX-Session: 5555666677778888\r\nContent-Length: 0\r\n\r\n")).await,
+            "HTTP/1.1 400"
+        );
+        assert_eq!(
+            request(format!("GET {base} HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\ncontent-length: 0\r\n\r\n")).await,
+            "HTTP/1.1 400"
+        );
+        // Any other repeated header keeps its first value.
+        assert_eq!(
+            request(format!("GET {base} HTTP/1.1\r\nHost: {host}\r\nAccept: a\r\nAccept: b\r\n\r\n")).await,
+            "HTTP/1.1 200"
+        );
+
+        // Wrong or missing Host header rejected with 400.
+        assert_eq!(
+            request(format!("GET {base} HTTP/1.1\r\nHost: evil.example\r\n\r\n")).await,
+            "HTTP/1.1 400"
+        );
+        assert_eq!(request(format!("GET {base} HTTP/1.1\r\n\r\n")).await, "HTTP/1.1 400");
+
+        // Cross-origin POST rejected with 403; the page's own origin passes.
+        let ask = |extra: &str, session: &str, name: &str, count: usize| {
+            format!("POST {base}ask HTTP/1.1\r\nHost: {host}\r\n{extra}X-Session: {session}\r\nX-Name: {name}\r\nX-Count: {count}\r\nX-Size: 10\r\nContent-Length: 0\r\n\r\n")
+        };
+        let upload = |session: &str, name: &str, body: &str| {
+            format!("POST {base}u HTTP/1.1\r\nHost: {host}\r\nX-Session: {session}\r\nX-Name: {name}\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        };
+        assert_eq!(
+            request(ask("Origin: http://evil.example\r\n", "1111222233334444", "a.jpg", 1)).await,
+            "HTTP/1.1 403"
+        );
+        assert_eq!(
+            request(ask("Sec-Fetch-Site: cross-site\r\n", "1111222233334444", "a.jpg", 1)).await,
+            "HTTP/1.1 403"
+        );
+        assert_eq!(
+            request(ask(
+                &format!("Origin: http://{host}\r\nSec-Fetch-Site: same-origin\r\n"),
+                "9999222233334444",
+                "a.jpg",
+                1
+            ))
+            .await,
+            "HTTP/1.1 200"
+        );
+
+        // Approving photo.jpg + 1 more blocks sneaking evil.exe or extensionless payload as file #2.
+        let sess = "aaaa1111bbbb2222";
+        assert_eq!(request(ask("", sess, "photo.jpg", 2)).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(sess, "photo.jpg", "abc")).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(sess, "evil.exe", "MZ")).await, "HTTP/1.1 403");
+        assert_eq!(request(upload(sess, "payload", "#!/bin/sh")).await, "HTTP/1.1 403");
+        assert!(inbox.join("photo.jpg").exists());
+        assert!(!inbox.join("evil.exe").exists() && !inbox.join("payload").exists());
+
+        // A name list (X-Names) pins every follow-up file to a name the computer was shown the count for.
+        let listed = "cccc1111dddd2222";
+        assert_eq!(
+            request(ask("X-Names: one.jpg,two%20b.jpg\r\n", listed, "one.jpg", 2)).await,
+            "HTTP/1.1 200"
+        );
+        assert_eq!(request(upload(listed, "one.jpg", "1")).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(listed, "other.jpg", "2")).await, "HTTP/1.1 403");
+        assert_eq!(request(upload(listed, "two%20b.jpg", "2")).await, "HTTP/1.1 200");
+        assert!(inbox.join("two b.jpg").exists());
+
+        // The same dangerous extension as the approved first file may follow; another one may not.
+        let bins = "eeee1111ffff2222";
+        assert_eq!(request(ask("", bins, "setup.exe", 3)).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(bins, "setup.exe", "1")).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(bins, "more.EXE", "2")).await, "HTTP/1.1 200");
+        assert_eq!(request(upload(bins, "run.bat", "3")).await, "HTTP/1.1 403");
+
+        send_share.stop();
+        recv.stop();
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&inbox);
+    }
+
+    #[tokio::test]
+    async fn ask_ends_when_the_phone_leaves_and_one_question_per_address() {
+        let inbox = temp_dir("ask_leave");
+        let lo = IpAddr::V4(Ipv4Addr::LOCALHOST);
+        let recv = PhoneShare::start_receiving(
+            lo,
+            inbox.clone(),
+            Arc::new(MockSystem { free_bytes: None }),
+            PhoneShareCallbacks {
+                // Nobody answers on the computer.
+                ask: Some(Arc::new(|_req| Box::pin(std::future::pending::<bool>()))),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let url = url::Url::parse(recv.url()).unwrap();
+        let port = url.port().unwrap();
+        let base = url.path();
+        let ask = |session: &str| {
+            format!("POST {base}ask HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Session: {session}\r\nX-Name: a.jpg\r\nX-Count: 1\r\nX-Size: 1\r\nContent-Length: 0\r\n\r\n")
+        };
+
+        let mut waiting = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await.unwrap();
+        waiting.write_all(ask("1111aaaa2222bbbb").as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        // A second question from the same address is refused while the first one waits.
+        let (second, _) = raw_http(lo, port, ask("3333cccc4444dddd").as_bytes()).await;
+        assert!(second.starts_with("HTTP/1.1 403"));
+
+        // The phone leaves: its session is retired and the address may ask again.
+        drop(waiting);
+        let mut retired = false;
+        for _ in 0..100 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let sessions = recv.inner.sessions.lock().unwrap();
+            if sessions.get("1111aaaa2222bbbb").is_some_and(|s| s.retired && s.retired_at.is_some())
+                && recv.inner.pending_ask_by_ip.lock().unwrap().is_empty()
+            {
+                retired = true;
+                break;
+            }
+        }
+        assert!(retired);
+        recv.stop();
+        let _ = std::fs::remove_dir_all(&inbox);
     }
 
     #[tokio::test]

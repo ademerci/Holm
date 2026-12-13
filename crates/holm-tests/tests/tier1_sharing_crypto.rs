@@ -570,15 +570,16 @@ async fn t1_11_03_file_transfer_multifile_empty_file_progress_and_unique_path() 
 
     // Deferred M2 check: FileTransfer::unique_path
     fs::write(dst_dir.join("notes.txt"), b"existing").unwrap();
-    let u1 = FileTransfer::unique_path(&dst_dir, "notes.txt");
+    let u1 = FileTransfer::unique_path(&dst_dir, "notes.txt").unwrap();
     assert_eq!(u1.file_name().unwrap().to_str().unwrap(), "notes (1).txt");
     fs::write(&u1, b"existing-1").unwrap();
-    let u2 = FileTransfer::unique_path(&dst_dir, "notes.txt");
+    let u2 = FileTransfer::unique_path(&dst_dir, "notes.txt").unwrap();
     assert_eq!(u2.file_name().unwrap().to_str().unwrap(), "notes (2).txt");
 
     fs::write(dst_dir.join("README"), b"x").unwrap();
     assert_eq!(
         FileTransfer::unique_path(&dst_dir, "README")
+            .unwrap()
             .file_name()
             .unwrap()
             .to_str()
@@ -588,6 +589,7 @@ async fn t1_11_03_file_transfer_multifile_empty_file_progress_and_unique_path() 
     fs::write(dst_dir.join("dot."), b"x").unwrap();
     assert_eq!(
         FileTransfer::unique_path(&dst_dir, "dot.")
+            .unwrap()
             .file_name()
             .unwrap()
             .to_str()

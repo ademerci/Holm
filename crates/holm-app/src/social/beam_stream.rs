@@ -2399,7 +2399,9 @@ impl BeamController {
         let _ = fs::remove_file(path);
 
         let downloads = ctx.platform.shell.downloads_folder();
-        let fallback_path = FileTransfer::unique_path(&downloads, "Beamed text.txt");
+        // No free name: an empty path has no parent, so nothing is written if the clipboard fails too.
+        let fallback_path =
+            FileTransfer::unique_path(&downloads, "Beamed text.txt").unwrap_or_default();
         let writer = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.clipboard_writer.clone()
@@ -2460,8 +2462,9 @@ impl BeamController {
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("file.zip");
-                let dst = FileTransfer::unique_path(&later_dir, name);
-                if fs::rename(p, &dst).is_ok() || fs::copy(p, &dst).is_ok() {
+                if let Ok(dst) = FileTransfer::unique_path(&later_dir, name)
+                    && (fs::rename(p, &dst).is_ok() || fs::copy(p, &dst).is_ok())
+                {
                     let _ = fs::remove_file(p);
                     stored_paths.push(dst.to_string_lossy().into_owned());
                     continue;

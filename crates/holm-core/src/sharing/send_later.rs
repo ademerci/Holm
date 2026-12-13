@@ -94,7 +94,9 @@ impl SendLater {
                 let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                     continue;
                 };
-                let moved = FileTransfer::unique_path(&own, file_name);
+                let Ok(moved) = FileTransfer::unique_path(&own, file_name) else {
+                    continue;
+                };
                 if moved.exists() {
                     continue;
                 }

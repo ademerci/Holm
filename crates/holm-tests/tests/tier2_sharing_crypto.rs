@@ -2088,18 +2088,19 @@ async fn t2_13_07_phone_share_filename_traversal_and_partial_upload_cleanup() {
     // 2. Half-upload TCP drop deletes partial file and omits from received_files
     let mut s = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
     let head = format!(
-        "POST /{}/u HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Session: {session}\r\nX-Name: partial.bin\r\nContent-Length: 100000\r\n\r\n",
+        "POST /{}/u HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Session: {session}\r\nX-Name: partial.txt\r\nContent-Length: 100000\r\n\r\n",
         srv.token()
     );
     s.write_all(head.as_bytes()).await.unwrap();
     s.write_all(&vec![0xABu8; 5000]).await.unwrap();
     s.flush().await.unwrap();
-    let partial_path = inbox.join("partial.bin");
+    // A .txt follow-up: 2.9.2 refuses a dangerous or extensionless file behind a safe approved first name.
+    let partial_path = inbox.join("partial.txt");
     let create_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
     while !partial_path.exists() && tokio::time::Instant::now() < create_deadline {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
-    assert!(partial_path.exists(), "partial.bin should exist mid-upload");
+    assert!(partial_path.exists(), "partial.txt should exist mid-upload");
     drop(s);
 
     let cleanup_deadline = tokio::time::Instant::now() + Duration::from_secs(1);
@@ -2148,19 +2149,44 @@ async fn t2_13_08_phone_share_deleted_offered_file_410_and_max_sessions_32_cap()
     .await
     .unwrap();
 
-    for i in 0..PhoneShare::MAX_SESSIONS {
-        let sid = format!("session_cap_{i:04}");
-        let r = client
-            .post(format!("{}ask", srv_r.url()))
-            .header("X-Session", sid)
-            .header("X-Count", "1")
-            .header("X-Size", "1")
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(r.status(), 200, "session {i}");
+    // One address holds at most MAX_SESSIONS_PER_IP sessions (2.9.2), so the 32 come from four addresses.
+    let client_from = |last: u8| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .local_address(IpAddr::V4(Ipv4Addr::new(127, 0, 0, last)))
+            .build()
+            .unwrap()
+    };
+    let mut made = 0;
+    for last in 1..=4u8 {
+        let from = client_from(last);
+        for _ in 0..PhoneShare::MAX_SESSIONS_PER_IP {
+            let ask = from
+                .post(format!("{}ask", srv_r.url()))
+                .header("X-Session", format!("session_cap_{made:04}"))
+                .header("X-Count", "1")
+                .header("X-Size", "1");
+            if made == PhoneShare::MAX_SESSIONS {
+                break;
+            }
+            assert_eq!(ask.send().await.unwrap().status(), 200, "session {made}");
+            made += 1;
+        }
+        if last == 1 {
+            // The 11th session from one address is refused.
+            let r11 = from
+                .post(format!("{}ask", srv_r.url()))
+                .header("X-Session", "session_cap_ip11")
+                .header("X-Count", "1")
+                .header("X-Size", "1")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(r11.status(), 403);
+        }
     }
-    let r33 = client
+    assert_eq!(made, PhoneShare::MAX_SESSIONS);
+    let r33 = client_from(5)
         .post(format!("{}ask", srv_r.url()))
         .header("X-Session", "session_cap_0099")
         .header("X-Count", "1")

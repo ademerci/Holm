@@ -40,7 +40,9 @@ pub use crypto::{
     new_guid_n,
 };
 pub use dev_rank::{DevRank, DevRanks};
-pub use file_transfer::{FileTransfer, ShareFile, ShareOffer, TransferError, TransferTimeouts};
+pub use file_transfer::{
+    FileTransfer, ShareFile, ShareOffer, TransferError, TransferGuards, TransferTimeouts,
+};
 pub use friend_invite::FriendInvite;
 pub use friends::{
     FriendActivity, FriendExt, FriendIdentity, FriendNote, FriendNoteKind, FriendNotes,
