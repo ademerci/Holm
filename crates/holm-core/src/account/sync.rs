@@ -3,19 +3,35 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use aws_lc_rs::digest;
 use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
+use base64::alphabet;
+use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Number, Value};
 use zeroize::Zeroizing;
 
 use super::vault::VaultError;
+use crate::security::SecurityGuards;
 use crate::settings::{AppSettings, Friend};
 use crate::sharing::crypto::{
     base64url_encode, export_p256_spki_der, hex_upper, import_p256_private_pkcs8,
 };
 use crate::sharing::friends::{FriendExt, FriendProfile};
 use crate::tools::achievements::AchievementData;
+
+/// C# `Convert.FromBase64String`: standard alphabet, padding required, spaces and line breaks
+/// skipped, loose bits in the last character accepted.
+fn dotnet_from_base64(text: &str) -> Option<Vec<u8>> {
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &alphabet::STANDARD,
+        GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
+    );
+    let compact: String = text
+        .chars()
+        .filter(|c| !matches!(c, ' ' | '\t' | '\r' | '\n'))
+        .collect();
+    LENIENT.decode(compact).ok()
+}
 
 fn null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
@@ -590,6 +606,134 @@ impl SettingsSync {
 pub struct ProfileSync;
 
 impl ProfileSync {
+    pub const MAX_PICTURE_BYTES: usize = 64 * 1024;
+    pub const MAX_PICTURE_SIDE: u32 = 512;
+
+    /// Validates a synced base64 avatar picture: enforces the byte cap, decodes base64, verifies
+    /// PNG/JPEG/WebP/GIF magic bytes, and checks the header dimensions against
+    /// [`Self::MAX_PICTURE_SIDE`].
+    pub fn clean_picture(base64: Option<&str>) -> Option<String> {
+        Self::clean_picture_with_max(base64, Self::MAX_PICTURE_BYTES)
+    }
+
+    pub fn clean_picture_with_max(base64: Option<&str>, max_bytes: usize) -> Option<String> {
+        let trimmed = base64?.trim();
+        if trimmed.is_empty() || trimmed.encode_utf16().count() > max_bytes * 2 {
+            return None;
+        }
+        let bytes = dotnet_from_base64(trimmed)?;
+        if bytes.is_empty() || bytes.len() > max_bytes {
+            return None;
+        }
+        Self::has_safe_image_header(&bytes).then(|| trimmed.to_string())
+    }
+
+    fn side_ok(w: u32, h: u32) -> bool {
+        (1..=Self::MAX_PICTURE_SIDE).contains(&w) && (1..=Self::MAX_PICTURE_SIDE).contains(&h)
+    }
+
+    fn has_safe_image_header(bytes: &[u8]) -> bool {
+        // PNG: 8-byte signature + IHDR chunk (width/height big-endian at bytes 16..23)
+        if bytes.len() >= 24 && bytes.starts_with(b"\x89PNG\r\n\x1A\n") && &bytes[12..16] == b"IHDR" {
+            let w = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            let h = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+            return Self::side_ok(w, h);
+        }
+        // JPEG: SOI followed by markers up to a Start-Of-Frame (SOF) marker with valid dimensions
+        if bytes.len() >= 4 && bytes[0] == 0xFF && bytes[1] == 0xD8 && bytes[2] == 0xFF {
+            return Self::has_safe_jpeg_dimensions(bytes);
+        }
+        // WebP: RIFF....WEBP with VP8 / VP8L / VP8X header dimensions
+        if bytes.len() >= 16 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WEBP" {
+            return Self::has_safe_webp_dimensions(bytes);
+        }
+        // GIF: GIF87a / GIF89a + logical screen dimensions
+        if bytes.len() >= 10 && SecurityGuards::is_gif_header(bytes) {
+            let w = u32::from(u16::from_le_bytes([bytes[6], bytes[7]]));
+            let h = u32::from(u16::from_le_bytes([bytes[8], bytes[9]]));
+            return Self::side_ok(w, h);
+        }
+        false
+    }
+
+    fn has_safe_jpeg_dimensions(bytes: &[u8]) -> bool {
+        let mut i = 2;
+        while i + 1 < bytes.len() {
+            if bytes[i] != 0xFF {
+                return false;
+            }
+            while i < bytes.len() && bytes[i] == 0xFF {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                return false;
+            }
+            let marker = bytes[i];
+            i += 1;
+
+            // Standalone markers with no payload
+            if marker == 0xD8 || marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+                continue;
+            }
+            // EOI or SOS before finding SOF -> missing/malformed dimensions
+            if marker == 0xD9 || marker == 0xDA {
+                return false;
+            }
+
+            if i + 2 > bytes.len() {
+                return false;
+            }
+            let length = usize::from(u16::from_be_bytes([bytes[i], bytes[i + 1]]));
+            if length < 2 || i + length > bytes.len() {
+                return false;
+            }
+
+            // Start of Frame markers (excluding DHT 0xC4, JPG 0xC8, DAC 0xCC)
+            if matches!(marker, 0xC0..=0xC3 | 0xC5..=0xC7 | 0xC9..=0xCB | 0xCD..=0xCF) {
+                if length < 7 {
+                    return false;
+                }
+                let h = u32::from(u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]));
+                let w = u32::from(u16::from_be_bytes([bytes[i + 5], bytes[i + 6]]));
+                return Self::side_ok(w, h);
+            }
+            i += length;
+        }
+        false
+    }
+
+    fn has_safe_webp_dimensions(bytes: &[u8]) -> bool {
+        let kind = &bytes[12..16];
+        // VP8  (lossy keyframe)
+        if bytes.len() >= 30 && kind == b"VP8 " {
+            if bytes[23] != 0x9D || bytes[24] != 0x01 || bytes[25] != 0x2A {
+                return false;
+            }
+            let w = u32::from(u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF);
+            let h = u32::from(u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF);
+            return Self::side_ok(w, h);
+        }
+        // VP8L (lossless)
+        if bytes.len() >= 25 && kind == b"VP8L" {
+            if bytes[20] != 0x2F {
+                return false;
+            }
+            let bits = u32::from_le_bytes([bytes[21], bytes[22], bytes[23], bytes[24]]);
+            return Self::side_ok((bits & 0x3FFF) + 1, ((bits >> 14) & 0x3FFF) + 1);
+        }
+        // VP8X (extended)
+        if bytes.len() >= 30 && kind == b"VP8X" {
+            let chunk_size = u32::from_le_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+            if chunk_size < 10 {
+                return false;
+            }
+            let w = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], 0]) + 1;
+            let h = u32::from_le_bytes([bytes[27], bytes[28], bytes[29], 0]) + 1;
+            return Self::side_ok(w, h);
+        }
+        false
+    }
+
     pub fn capture(s: &AppSettings) -> ProfilePayload {
         ProfilePayload {
             name: s.profile_name.clone(),
@@ -642,7 +786,7 @@ impl ProfileSync {
                 settings.profile_status =
                     FriendProfile::clean_text(rem.status.as_deref(), FriendProfile::MAX_STATUS);
                 settings.profile_color = FriendProfile::clean_color(rem.color.as_deref());
-                settings.profile_picture = rem.picture.clone();
+                settings.profile_picture = Self::clean_picture(rem.picture.as_deref());
                 local = Self::capture(settings);
                 local.stamp = rem.stamp;
                 changed = true;
@@ -742,25 +886,31 @@ impl FriendsSync {
         let mut remote_new_order: Vec<String> = Vec::new();
         if let Some(rem) = remote {
             for theirs in &rem.friends {
-                if theirs.key.trim().is_empty() || theirs.topic.trim().is_empty() {
+                let Some(canonical_key) = Self::canonicalize_friend_key(Some(&theirs.key)) else {
+                    continue;
+                };
+                let topic = theirs.topic.trim();
+                if !Self::is_valid_topic(Some(topic)) {
                     continue;
                 }
-                let prev_added = added.get(&theirs.key).copied().unwrap_or(i64::MIN);
+                let sanitized = Self::sanitize_friend(theirs, &canonical_key, topic);
+                let prev_added = added.get(&canonical_key).copied().unwrap_or(i64::MIN);
                 if theirs.added > prev_added {
-                    added.insert(theirs.key.clone(), theirs.added);
+                    added.insert(canonical_key.clone(), theirs.added);
                 }
-                let card = theirs.to_friend();
-                if let Some(mine) = cards.get_mut(&theirs.key) {
-                    mine.keep_profile_of(&card);
+                if let Some(mine) = cards.get_mut(&canonical_key) {
+                    mine.keep_profile_of(&sanitized);
                 } else {
-                    cards.insert(theirs.key.clone(), card);
-                    remote_new_order.push(theirs.key.clone());
+                    cards.insert(canonical_key.clone(), sanitized);
+                    remote_new_order.push(canonical_key);
                 }
             }
             for (key, &at) in &rem.removed {
-                let prev_rem = removed.get(key).copied().unwrap_or(i64::MIN);
+                let canonical_key =
+                    Self::canonicalize_friend_key(Some(key)).unwrap_or_else(|| key.clone());
+                let prev_rem = removed.get(&canonical_key).copied().unwrap_or(i64::MIN);
                 if at > prev_rem {
-                    removed.insert(key.clone(), at);
+                    removed.insert(canonical_key, at);
                 }
             }
         }
@@ -810,6 +960,74 @@ impl FriendsSync {
         state.friends_known = result.iter().map(|f| f.key.clone()).collect();
 
         (result, merged, changed)
+    }
+
+    /// `\A[A-Za-z0-9_-]{1,64}\z`
+    pub fn is_valid_topic(topic: Option<&str>) -> bool {
+        topic.is_some_and(|t| {
+            (1..=64).contains(&t.len())
+                && t.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        })
+    }
+
+    /// The friend key as unpadded base64url of a strict NIST P-256 SPKI, or `None`.
+    pub fn canonicalize_friend_key(key: Option<&str>) -> Option<String> {
+        let key = key?.trim();
+        if key.is_empty() {
+            return None;
+        }
+        // C# FriendIdentity.FromBase64Url: either alphabet, padding optional.
+        let mut standard = key.replace('-', "+").replace('_', "/");
+        let padding = (4 - standard.encode_utf16().count() % 4) % 4;
+        standard.push_str(&"=".repeat(padding));
+        let spki = dotnet_from_base64(&standard)?;
+        SecurityGuards::is_p256_spki(&spki).then(|| base64url_encode(&spki))
+    }
+
+    pub fn is_valid_friend_key(key: Option<&str>) -> bool {
+        Self::canonicalize_friend_key(key).is_some()
+    }
+
+    /// The friend's inbox server if it is a public HTTPS root on port 443, else `None`.
+    pub fn clean_server(server: Option<&str>) -> Option<String> {
+        let server = server?;
+        if server.trim().is_empty() {
+            return None;
+        }
+        let trimmed = server.trim().trim_end_matches('/');
+        if !SecurityGuards::is_safe_public_https_uri(Some(trimmed), true) {
+            return None;
+        }
+        let uri = url::Url::parse(trimmed).ok()?;
+        let is_loopback_test = SecurityGuards::allow_loopback_for_tests()
+            && match uri.host() {
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                Some(url::Host::Domain(name)) => name.eq_ignore_ascii_case("localhost"),
+                None => false,
+            };
+        if !is_loopback_test && (uri.scheme() != "https" || uri.port().is_some()) {
+            return None;
+        }
+        if !matches!(uri.path(), "" | "/") {
+            return None;
+        }
+        Some(trimmed.to_string())
+    }
+
+    fn sanitize_friend(theirs: &SyncedFriend, canonical_key: &str, topic: &str) -> Friend {
+        Friend {
+            name: FriendProfile::clean_text(Some(&theirs.name), FriendProfile::MAX_NAME)
+                .unwrap_or_else(|| "Friend".to_string()),
+            topic: topic.to_string(),
+            key: canonical_key.to_string(),
+            server: Self::clean_server(theirs.server.as_deref()),
+            added_by_request_id: None,
+            picture: ProfileSync::clean_picture(theirs.picture.as_deref()),
+            status: FriendProfile::clean_text(theirs.status.as_deref(), FriendProfile::MAX_STATUS),
+            color: FriendProfile::clean_color(theirs.color.as_deref()),
+            profile_sent: None,
+        }
     }
 }
 
@@ -861,12 +1079,28 @@ impl IdentitySync {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sharing::crypto::generate_p256_keypair;
     use crate::sharing::friends::FriendIdentity;
+
+    // Valid 1x1 PNG (67 bytes)
+    const TINY_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    fn make_p256_key() -> String {
+        base64url_encode(&export_p256_spki_der(&generate_p256_keypair().unwrap()).unwrap())
+    }
+
+    fn make_p384_key() -> String {
+        use aws_lc_rs::encoding::AsDer;
+        use aws_lc_rs::signature::{ECDSA_P384_SHA384_ASN1_SIGNING, EcdsaKeyPair, KeyPair};
+        let pair = EcdsaKeyPair::generate(&ECDSA_P384_SHA384_ASN1_SIGNING).unwrap();
+        let spki: aws_lc_rs::encoding::PublicKeyX509Der<'_> = pair.public_key().as_der().unwrap();
+        base64url_encode(spki.as_ref())
+    }
 
     fn friend(key: &str, name: &str) -> Friend {
         Friend {
             key: key.to_string(),
-            topic: format!("t-{key}"),
+            topic: format!("t-{}", &key[..8]),
             name: name.to_string(),
             ..Default::default()
         }
@@ -1106,9 +1340,12 @@ mod tests {
 
     #[test]
     fn friends_merge_unions_propagates_removals_fills_profiles_and_prunes_one_year() {
+        let (lena, max, sam) = (make_p256_key(), make_p256_key(), make_p256_key());
+        let keys = |list: &[Friend]| list.iter().map(|f| f.key.clone()).collect::<Vec<_>>();
+
         let mut state_a = SyncState::default();
         let (mut list_a, account, _) = FriendsSync::merge(
-            &[friend("lena", "Lena"), friend("max", "Max")],
+            &[friend(&lena, "Lena"), friend(&max, "Max")],
             &mut state_a,
             None,
             100,
@@ -1117,52 +1354,46 @@ mod tests {
 
         let mut state_b = SyncState::default();
         let (list_b, account2, changed_b) =
-            FriendsSync::merge(&[friend("sam", "Sam")], &mut state_b, Some(&account), 200);
+            FriendsSync::merge(&[friend(&sam, "Sam")], &mut state_b, Some(&account), 200);
         assert!(changed_b);
-        assert_eq!(
-            list_b.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
-            vec!["sam", "lena", "max"]
-        );
+        assert_eq!(keys(&list_b), vec![sam.clone(), lena.clone(), max.clone()]);
 
         // PC A removes Max -> Max removed on PC B too
-        list_a.retain(|f| f.key != "max");
+        list_a.retain(|f| f.key != max);
         let (list_a2, account3, _) =
             FriendsSync::merge(&list_a, &mut state_a, Some(&account2), 300);
-        assert_eq!(
-            list_a2.iter().map(|f| f.key.as_str()).collect::<Vec<_>>(),
-            vec!["lena", "sam"]
-        );
-        assert!(account3.removed.contains_key("max"));
+        assert_eq!(keys(&list_a2), vec![lena.clone(), sam.clone()]);
+        assert!(account3.removed.contains_key(&max));
 
         let (mut list_b2, _, _) =
             FriendsSync::merge(&list_b, &mut state_b, Some(&account3), 400);
-        assert!(!list_b2.iter().any(|f| f.key == "max"));
+        assert!(!list_b2.iter().any(|f| f.key == max));
 
         // Max re-added on PC B counts again everywhere
-        list_b2.push(friend("max", "Max"));
+        list_b2.push(friend(&max, "Max"));
         let (_, account4, _) = FriendsSync::merge(&list_b2, &mut state_b, Some(&account3), 500);
-        assert!(account4.friends.iter().any(|f| f.key == "max"));
-        assert!(!account4.removed.contains_key("max"));
+        assert!(account4.friends.iter().any(|f| f.key == max));
+        assert!(!account4.removed.contains_key(&max));
         let (list_a3, _, _) = FriendsSync::merge(&list_a2, &mut state_a, Some(&account4), 600);
-        assert!(list_a3.iter().any(|f| f.key == "max"));
+        assert!(list_a3.iter().any(|f| f.key == max));
 
         // Profile fill-in sets changed = true so Rust persists it
         let mut state_p = SyncState::default();
         let remote_p = FriendsPayload {
             friends: vec![SyncedFriend {
-                key: "lena".into(),
+                key: lena.clone(),
                 topic: "t".into(),
                 name: "Lena".into(),
-                picture: Some("abc".into()),
+                picture: Some(TINY_PNG_BASE64.into()),
                 added: 5,
                 ..Default::default()
             }],
             removed: BTreeMap::new(),
         };
         let (list_p, _, changed_p) =
-            FriendsSync::merge(&[friend("lena", "Lena")], &mut state_p, Some(&remote_p), 10);
+            FriendsSync::merge(&[friend(&lena, "Lena")], &mut state_p, Some(&remote_p), 10);
         assert!(changed_p);
-        assert_eq!(list_p[0].picture.as_deref(), Some("abc"));
+        assert_eq!(list_p[0].picture.as_deref(), Some(TINY_PNG_BASE64));
 
         // 365-day removal pruning & saturating subtraction on tiny/negative timestamps
         let mut state_prune = SyncState::default();
@@ -1221,6 +1452,184 @@ mod tests {
         assert!(changed);
         assert_eq!(mine.profile_name.as_deref(), Some("Alice"));
         assert_eq!(mine.profile_color, None);
+    }
+
+    #[test]
+    fn account_sync_validates_profile_picture_friend_key_and_server_url() {
+        let b64 = |bytes: &[u8]| STANDARD.encode(bytes);
+
+        // Valid tiny 1x1 PNG accepted
+        assert_eq!(
+            ProfileSync::clean_picture(Some(TINY_PNG_BASE64)).as_deref(),
+            Some(TINY_PNG_BASE64)
+        );
+        assert_eq!(ProfileSync::clean_picture(None), None);
+        assert_eq!(ProfileSync::clean_picture(Some("  ")), None);
+        assert_eq!(
+            ProfileSync::clean_picture_with_max(Some(TINY_PNG_BASE64), 66),
+            None,
+            "67 bytes are over a cap of 66"
+        );
+
+        // Non-image, malformed base64, and oversized PNG (> 512px header) rejected
+        assert_eq!(ProfileSync::clean_picture(Some("not-valid-base64!!!")), None);
+        assert_eq!(
+            ProfileSync::clean_picture(Some(&b64(b"<script>alert(1)</script>"))),
+            None
+        );
+        let mut giant_png_header = [0u8; 32];
+        giant_png_header[..24].copy_from_slice(&[
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 13, b'I', b'H', b'D', b'R', 0,
+            0, 0x04, 0x00, 0, 0, 0x04, 0x00,
+        ]); // 1024x1024 > 512
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(&giant_png_header))), None);
+
+        // JPEG: valid 64x64 SOF0 accepted; malformed/truncated/oversized (1024x1024) JPEG rejected
+        let valid_jpeg: [u8; 23] = [
+            0xFF, 0xD8, // SOI
+            0xFF, 0xE0, 0x00, 0x04, 0x00, 0x00, // APP0 dummy
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x40, 0x00, 0x40, 0x01, 0x01, 0x11, 0x00, // SOF0 64x64
+            0xFF, 0xD9, // EOI
+        ];
+        assert!(ProfileSync::clean_picture(Some(&b64(&valid_jpeg))).is_some());
+        assert_eq!(
+            ProfileSync::clean_picture(Some(&b64(&[0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x02, 0xFF, 0xD9]))),
+            None
+        ); // no SOF
+        let mut giant_jpeg = valid_jpeg;
+        giant_jpeg[13..17].copy_from_slice(&[0x04, 0x00, 0x04, 0x00]); // 1024x1024 > 512
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(&giant_jpeg))), None);
+
+        // WebP: valid VP8/VP8L/VP8X (64x64) accepted; truncated/oversized (1024x1024) WebP rejected
+        let mut valid_vp8 = [0u8; 30];
+        valid_vp8[..4].copy_from_slice(b"RIFF");
+        valid_vp8[8..16].copy_from_slice(b"WEBPVP8 ");
+        valid_vp8[23..26].copy_from_slice(&[0x9D, 0x01, 0x2A]);
+        valid_vp8[26] = 64;
+        valid_vp8[28] = 64; // 64x64
+        assert!(ProfileSync::clean_picture(Some(&b64(&valid_vp8))).is_some());
+        let mut giant_vp8 = valid_vp8;
+        giant_vp8[26..30].copy_from_slice(&[0x00, 0x04, 0x00, 0x04]); // 1024x1024 > 512
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(&giant_vp8))), None);
+        assert_eq!(
+            ProfileSync::clean_picture(Some(&b64(b"RIFF\x10\x00\x00\x00WEBPJUNK"))),
+            None
+        );
+
+        let mut valid_vp8l = [0u8; 25];
+        valid_vp8l[..4].copy_from_slice(b"RIFF");
+        valid_vp8l[8..16].copy_from_slice(b"WEBPVP8L");
+        valid_vp8l[20] = 0x2F;
+        valid_vp8l[21..25].copy_from_slice(&(63u32 | (63u32 << 14)).to_le_bytes()); // 64x64
+        assert!(ProfileSync::clean_picture(Some(&b64(&valid_vp8l))).is_some());
+        let mut giant_vp8l = valid_vp8l;
+        giant_vp8l[21..25].copy_from_slice(&(1023u32 | (1023u32 << 14)).to_le_bytes()); // 1024x1024 > 512
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(&giant_vp8l))), None);
+
+        let mut valid_vp8x = [0u8; 30];
+        valid_vp8x[..4].copy_from_slice(b"RIFF");
+        valid_vp8x[8..16].copy_from_slice(b"WEBPVP8X");
+        valid_vp8x[16..20].copy_from_slice(&10u32.to_le_bytes());
+        valid_vp8x[24] = 63;
+        valid_vp8x[27] = 63; // 64x64
+        assert!(ProfileSync::clean_picture(Some(&b64(&valid_vp8x))).is_some());
+        let mut giant_vp8x = valid_vp8x;
+        giant_vp8x[24] = 0xFF;
+        giant_vp8x[25] = 0x03; // 1024 > 512
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(&giant_vp8x))), None);
+
+        // GIF: logical screen 1x1 accepted, 513 wide rejected
+        assert!(ProfileSync::clean_picture(Some(&b64(b"GIF89a\x01\x00\x01\x00"))).is_some());
+        assert_eq!(ProfileSync::clean_picture(Some(&b64(b"GIF89a\x01\x02\x01\x00"))), None);
+
+        // ProfileSync::merge drops invalid remote picture while keeping safe profile fields
+        let mut settings = AppSettings {
+            profile_name: Some("Local".into()),
+            ..Default::default()
+        };
+        let mut p_state = SyncState::default();
+        ProfileSync::merge(
+            &mut settings,
+            &mut p_state,
+            Some(&ProfilePayload {
+                name: Some("Remote".into()),
+                picture: Some(b64(b"not-an-image")),
+                stamp: 100,
+                ..Default::default()
+            }),
+            200,
+        );
+        assert_eq!(settings.profile_name.as_deref(), Some("Remote"));
+        assert_eq!(settings.profile_picture, None);
+
+        // FriendsSync: rejects non-P256 keys and unsafe/non-443/path servers
+        let good_key = make_p256_key();
+        let p384_key = make_p384_key();
+
+        assert!(FriendsSync::is_valid_friend_key(Some(&good_key)));
+        assert!(!FriendsSync::is_valid_friend_key(Some(&p384_key)));
+        assert!(!FriendsSync::is_valid_friend_key(Some("not-a-key")));
+        assert!(!FriendsSync::is_valid_friend_key(None));
+        // The standard alphabet reads too and comes out as base64url
+        let standard_key = good_key.replace('-', "+").replace('_', "/");
+        assert_eq!(
+            FriendsSync::canonicalize_friend_key(Some(&format!(" {standard_key} "))),
+            Some(good_key.clone())
+        );
+
+        assert_eq!(
+            FriendsSync::clean_server(Some("https://relay.holmnotch.ch/")).as_deref(),
+            Some("https://relay.holmnotch.ch")
+        );
+        assert_eq!(FriendsSync::clean_server(Some("https://relay.holmnotch.ch:8443")), None);
+        assert_eq!(FriendsSync::clean_server(Some("https://relay.holmnotch.ch/subpath")), None);
+        assert_eq!(FriendsSync::clean_server(Some("https://192.168.1.5")), None);
+        assert_eq!(FriendsSync::clean_server(Some("http://relay.holmnotch.ch")), None);
+        assert_eq!(FriendsSync::clean_server(None), None);
+
+        assert!(FriendsSync::is_valid_topic(Some("wnf-good_1")));
+        assert!(!FriendsSync::is_valid_topic(Some("")));
+        assert!(!FriendsSync::is_valid_topic(None));
+
+        let mut f_state = SyncState::default();
+        let padded_good_key = format!("{good_key}==");
+        let synced = |key: &str, topic: &str, name: &str| SyncedFriend {
+            key: key.into(),
+            topic: topic.into(),
+            name: name.into(),
+            added: 10,
+            ..Default::default()
+        };
+        let remote_friends = FriendsPayload {
+            friends: vec![
+                synced(&p384_key, "wnf-bad", "Mallory"),
+                synced("garbage", "wnf-bad2", "Evil"),
+                synced(&good_key, "../evil/topic", "BadTopic1"),
+                synced(&good_key, "wnf-bad?x=1", "BadTopic2"),
+                synced(&good_key, &"a".repeat(65), "TooLongTopic"),
+                SyncedFriend {
+                    server: Some("https://relay.holmnotch.ch:8443/evil".into()),
+                    picture: Some("abc".into()),
+                    ..synced(&padded_good_key, "wnf-good", "Alice")
+                },
+            ],
+            removed: BTreeMap::new(),
+        };
+        let (merged, payload, _) = FriendsSync::merge(&[], &mut f_state, Some(&remote_friends), 20);
+        assert_eq!(merged.len(), 1);
+        let alice = &merged[0];
+        assert_eq!(alice.key, good_key); // padded key canonicalized on ingress
+        assert_eq!(alice.topic, "wnf-good");
+        assert_eq!(alice.server, None); // unsafe non-443/subpath stripped
+        assert_eq!(alice.picture, None); // invalid non-image stripped
+        assert_eq!(payload.friends.len(), 1);
+        assert_eq!(f_state.friends_known, vec![good_key.clone()]);
+
+        // A removal under the padded spelling removes the canonical friend
+        let mut removal = FriendsPayload::default();
+        removal.removed.insert(padded_good_key, 30);
+        let (after, _, _) = FriendsSync::merge(&merged, &mut f_state, Some(&removal), 40);
+        assert!(after.is_empty());
     }
 
     #[test]

@@ -17,7 +17,7 @@ use url::{Host, Url};
 use zeroize::{Zeroize, Zeroizing};
 
 use super::firebase::{
-    AccountError, FirebaseClient, FirebaseDocument, FirebaseProject, FirebaseSession,
+    AccountError, FirebaseClient, FirebaseDocument, FirebaseProject, FirebaseSession, uri_escape,
 };
 use super::keys::AccountKeys;
 use super::sync::{
@@ -1439,11 +1439,11 @@ fn map_account_err(err: AccountError) -> SyncFail {
 }
 
 fn user_path(uid: &str) -> String {
-    format!("users/{uid}")
+    format!("users/{}", uri_escape(uid))
 }
 
 fn section_path(uid: &str, section: &str) -> String {
-    format!("users/{uid}/sync/{section}")
+    format!("users/{}/sync/{}", uri_escape(uid), uri_escape(section))
 }
 
 fn is_loopback_server(url: Option<&str>) -> bool {

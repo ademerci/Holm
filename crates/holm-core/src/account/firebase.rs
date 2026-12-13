@@ -104,6 +104,7 @@ impl FirebaseClient {
     pub const POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
     pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
     pub const USER_AGENT: &'static str = "Holm-Account/1";
+    pub const MAX_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
     pub fn new(
         api_key: impl Into<String>,
@@ -277,7 +278,8 @@ impl FirebaseClient {
         path: &str,
         id_token: &str,
     ) -> Result<Option<FirebaseDocument>, AccountError> {
-        let url = format!("{}/{}", self.documents_url(), path.trim_start_matches('/'));
+        let safe_path = Self::safe_document_path(path)?;
+        let url = format!("{}/{}", self.documents_url(), safe_path);
         match self
             .send_json(reqwest::Method::GET, &url, None, Some(id_token))
             .await
@@ -298,6 +300,7 @@ impl FirebaseClient {
         update_time: Option<&str>,
         id_token: &str,
     ) -> Result<bool, AccountError> {
+        let safe_path = Self::safe_document_path(path)?;
         let mut map = Map::new();
         for (name, value) in fields {
             map.insert(
@@ -312,7 +315,7 @@ impl FirebaseClient {
         let url = format!(
             "{}/{}?{}",
             self.documents_url(),
-            path.trim_start_matches('/'),
+            safe_path,
             precondition
         );
         let body = Value::Object(Map::from_iter([("fields".to_string(), Value::Object(map))]));
@@ -334,7 +337,8 @@ impl FirebaseClient {
     }
 
     pub async fn delete_doc(&self, path: &str, id_token: &str) -> Result<(), AccountError> {
-        let url = format!("{}/{}", self.documents_url(), path.trim_start_matches('/'));
+        let safe_path = Self::safe_document_path(path)?;
+        let url = format!("{}/{}", self.documents_url(), safe_path);
         match self
             .send_json(reqwest::Method::DELETE, &url, None, Some(id_token))
             .await
@@ -343,6 +347,60 @@ impl FirebaseClient {
             Err(err) if err.code.as_deref() == Some("NOT_FOUND") => Ok(()),
             Err(err) => Err(err),
         }
+    }
+
+    /// A document path whose segments are each decoded once, checked and encoded again, so no
+    /// segment can climb out (`..`, also as `%2e%2e`) or smuggle a delimiter into the request URL.
+    pub(crate) fn safe_document_path(path: &str) -> Result<String, AccountError> {
+        let invalid = || AccountError::new("Invalid account document path.", None);
+        if path.trim().is_empty() || path.encode_utf16().count() > 1024 {
+            return Err(invalid());
+        }
+        if path
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\'))
+        {
+            return Err(invalid());
+        }
+
+        let mut segments = Vec::new();
+        for seg in path.split('/') {
+            if seg.is_empty() {
+                return Err(invalid());
+            }
+            // Verify every '%' begins a valid two-hex-digit escape before unescaping once.
+            let raw = seg.as_bytes();
+            let mut decoded = Vec::with_capacity(raw.len());
+            let mut j = 0;
+            while j < raw.len() {
+                if raw[j] != b'%' {
+                    decoded.push(raw[j]);
+                    j += 1;
+                    continue;
+                }
+                let hex = raw.get(j + 1..j + 3).and_then(|h| std::str::from_utf8(h).ok());
+                let Some(byte) = hex
+                    .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+                else {
+                    return Err(invalid());
+                };
+                decoded.push(byte);
+                j += 3;
+            }
+            // .NET leaves escapes that are not UTF-8 as they are; their '%' is then refused below.
+            let decoded = String::from_utf8(decoded).map_err(|_| invalid())?;
+            if decoded.is_empty() || decoded == "." || decoded.contains("..") {
+                return Err(invalid());
+            }
+            if decoded.chars().any(|c| {
+                c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '?' | '#' | '%')
+            }) {
+                return Err(invalid());
+            }
+            segments.push(uri_escape(&decoded));
+        }
+        Ok(segments.join("/"))
     }
 
     // ───────────── HTTP ─────────────
@@ -365,19 +423,34 @@ impl FirebaseClient {
     }
 
     async fn send_request(&self, req: reqwest::RequestBuilder) -> Result<Option<Value>, AccountError> {
-        let resp = req.send().await.map_err(|_| {
+        let mut resp = req.send().await.map_err(|_| {
             AccountError::new(
                 "Couldn't reach the Holm account service. Check the internet connection.",
                 None,
             )
         })?;
         let status = resp.status();
-        let text = resp.text().await.map_err(|_| {
+        let too_much =
+            || AccountError::new("The Holm account service answered with too much data.", None);
+        if resp
+            .content_length()
+            .is_some_and(|len| len > Self::MAX_RESPONSE_BYTES as u64)
+        {
+            return Err(too_much());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|_| {
             AccountError::new(
                 "Couldn't reach the Holm account service. Check the internet connection.",
                 None,
             )
-        })?;
+        })? {
+            if body.len() + chunk.len() > Self::MAX_RESPONSE_BYTES {
+                return Err(too_much());
+            }
+            body.extend_from_slice(&chunk);
+        }
+        let text = String::from_utf8_lossy(&body);
         let json = if text.is_empty() {
             None
         } else {
@@ -1004,6 +1077,45 @@ pub(crate) mod mock {
 mod tests {
     use super::*;
     use mock::MockFirebaseServer;
+
+    #[test]
+    fn firebase_client_validates_document_paths() {
+        let ok = |path: &str| FirebaseClient::safe_document_path(path).unwrap();
+        let refused = |path: &str| {
+            let err = FirebaseClient::safe_document_path(path).unwrap_err();
+            assert_eq!(err.message, "Invalid account document path.", "{path:?}");
+        };
+        assert_eq!(ok("users/uid123/sync/profile"), "users/uid123/sync/profile");
+        assert_eq!(ok("users/a%2Bb/sync/profile"), "users/a%2Bb/sync/profile");
+        assert_eq!(ok("users/a%2bb"), "users/a%2Bb");
+        assert_eq!(ok("users/%C3%A9"), "users/%C3%A9");
+        refused("users/../other/sync/profile");
+        refused("users/uid?key=evil");
+        refused("users/uid#frag");
+        // Percent-encoded traversal, delimiter injection, whitespace/CRLF, double-encoding, and malformed %XX must be rejected
+        refused("users/%2e%2e/other/doc");
+        refused("users/%2E%2E/other/doc");
+        refused("users/a%2fb");
+        refused("users/a%5cb");
+        refused("users/a%3fb");
+        refused("users/a%23b");
+        refused("users/a%20b");
+        refused("users/a%0d%0ab");
+        refused("users/a\r\nb");
+        refused("users/%252e%252e/doc");
+        refused("users/%ZZ/doc");
+        refused("users/%2");
+        refused("users/%FF");
+        refused("users/./doc");
+        refused("users/%2e/doc");
+        refused("users//doc");
+        refused("/users/doc");
+        refused("users/doc/");
+        refused("users\\doc");
+        refused("");
+        refused("   ");
+        refused(&format!("users/{}", "a".repeat(1024)));
+    }
 
     #[test]
     fn firebase_project_is_configured() {
