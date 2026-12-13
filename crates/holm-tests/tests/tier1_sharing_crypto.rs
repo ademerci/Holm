@@ -38,7 +38,7 @@ use holm_core::sharing::{
 use holm_core::tools::achievements::{AchievementBook, AchievementData};
 use holm_gif::{GifCache, GifDecoder, GifInspector, GifPlaybackState, PixelFormat};
 use holm_tests::{
-    EnvVarGuard, LoopbackFirebaseServer, LoopbackHttpServer, LoopbackInboxServer,
+    EnvVarGuard, LoopbackFirebaseServer, LoopbackGuard, LoopbackHttpServer, LoopbackInboxServer,
     LoopbackTcpServer, ReadOnlyGuard, ScriptedResponse, TempDir, TestSharingSystem,
     UnixIdentitySeal, load_golden_crypto,
 };
@@ -181,7 +181,9 @@ fn t1_10_02_share_code_key_separation_and_determinism() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn t1_10_03_relay_link_loopback_handshake_piping_and_unbuffered_leftover() {
+    let _lg = LoopbackGuard::enabled();
     let secret = ShareCode::new_secret();
     let token = ShareCode::relay_token(&secret).unwrap();
     let token_hex = hex::encode(token);
@@ -286,7 +288,9 @@ async fn t1_10_03_relay_link_loopback_handshake_piping_and_unbuffered_leftover()
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn t1_10_04_relay_link_localhost_ipv4_first_and_connect_with_retry() {
+    let _lg = LoopbackGuard::enabled();
     let token = [0x42u8; 32];
     let cancel = CancelToken::new();
 
@@ -1228,10 +1232,12 @@ async fn t1_12_04_friends_service_request_resend_restart_cancel_and_invite_auto_
 
     let set_a = Arc::new(Mutex::new(AppSettings {
         profile_name: Some("Alice".to_string()),
+        allow_legacy_ntfy: true,
         ..Default::default()
     }));
     let set_b = Arc::new(Mutex::new(AppSettings {
         profile_name: Some("Bob".to_string()),
+        allow_legacy_ntfy: true,
         ..Default::default()
     }));
 

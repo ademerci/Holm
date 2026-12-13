@@ -146,7 +146,9 @@
         "FriendsSeenTimes": [],
         "Lyrics": false,
         "SettingsLockEnabled": false,
-        "SettingsLockHash": null
+        "SettingsLockHash": null,
+        "AllowLegacyNtfy": false,
+        "BlockedKeys": []
       }
     },
     "modern_canonical": {
@@ -317,7 +319,9 @@
           "Picture": null,
           "Status": null,
           "Color": "#FF375F",
-          "ProfileSent": null
+          "ProfileSent": null,
+          "VerifiedSafetyNumber": "12345 67890",
+          "KeyPinnedAt": 1761566400
         }
       ],
       "FriendsTopic": "wnf-234567abcdefghijklmnopqr",
@@ -361,7 +365,11 @@
       ],
       "Lyrics": true,
       "SettingsLockEnabled": false,
-      "SettingsLockHash": null
+      "SettingsLockHash": null,
+      "AllowLegacyNtfy": true,
+      "BlockedKeys": [
+        "2Yy1mDqk0n0oN1sQeW8rJ5f3uHc7pLxVbA9tZgK4iE0"
+      ]
     },
     "legacy_winnotch_payload": {
       "input_json": "{\"Animations\":false,\"TeamsMessages\":false,\"AirDrop\":false,\"Scale\":1.15,\"Verity\":true,\"UnknownLegacyPhoneSetting\":true,\"PhoneDeviceId\":\"old-android-123\",\"HomeTools\":[\"phone\",\"notes\",\"beam\"],\"HomeHiddenTools\":[\"phone\"]}",

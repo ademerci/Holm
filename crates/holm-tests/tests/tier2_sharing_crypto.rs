@@ -35,7 +35,7 @@ use holm_core::tools::achievements::AchievementBook;
 use holm_gif::{DecodeOptions, GifCache, GifDecoder, GifInspector, GifSearch, PixelFormat};
 use holm_platform::{IdentityPlatform, UnixIdentityPlatform};
 use holm_tests::{
-    LoopbackFirebaseServer, LoopbackInboxServer, LoopbackTcpServer, LoopbackUdpSocket,
+    LoopbackFirebaseServer, LoopbackGuard, LoopbackInboxServer, LoopbackTcpServer, LoopbackUdpSocket,
     ReadOnlyGuard, ScriptedResponse, TempDir, TestSharingSystem, UnixIdentitySeal,
     generate_p384_spki, load_golden_crypto, secp256k1_sample_spki, send_raw_http,
 };
@@ -114,7 +114,9 @@ fn t2_10_01_share_code_invalid_inputs_and_over_10k_dos_guard() {
 }
 
 #[tokio::test]
+#[allow(clippy::await_holding_lock)]
 async fn t2_10_02_relay_link_malformed_token_and_protocol_errors() {
+    let _lg = LoopbackGuard::enabled();
     let cancel = CancelToken::new();
     assert!(matches!(
         RelayLink::connect("127.0.0.1", 1, &[0u8; 31], &cancel).await,
@@ -1138,7 +1140,10 @@ async fn t2_12_03_friends_service_replay_protection_across_restarts_and_500_cap(
     for i in 0..520 {
         let w = FriendNotes::seal(&bob, &me.as_friend(), &base_note).unwrap();
         svc2.handle_note_for_test(&format!("cap-{i}"), 0, &w);
+        // One friend may not send this many pings in a row; the cap is what is tested here.
+        svc2.guard().clear_peer(&bob.public_key);
     }
+    svc2.flush_pending_save();
     let after = AppSettings::load_in(dir.path());
     assert!(after.friends_seen.len() > 500);
     assert!(after.friends_seen.len() <= FriendsService::SEEN_LIMIT);
@@ -1163,6 +1168,7 @@ async fn t2_12_03_friends_service_replay_protection_across_restarts_and_500_cap(
         let w = FriendNotes::seal(&bob, &me3.as_friend(), &base_note).unwrap();
         svc3.handle_note_for_test(&format!("overflow-{i}"), 0, &w);
     }
+    svc3.flush_pending_save();
     let capped = AppSettings::load_in(dir.path());
     assert_eq!(capped.friends_seen.len(), FriendsService::SEEN_LIMIT);
     assert!(!capped.friends_seen.iter().any(|x| x == "seed-0"));

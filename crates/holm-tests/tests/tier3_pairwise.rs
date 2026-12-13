@@ -403,6 +403,7 @@ fn t3_03_media_cover_math_album_design_and_notch_state_media() {
 
 #[test]
 fn t3_04_share_code_relay_link_secure_channel_and_file_transfer() {
+    let _lg = LoopbackGuard::enabled();
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
