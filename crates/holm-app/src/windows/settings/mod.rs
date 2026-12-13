@@ -14,9 +14,11 @@ pub mod updates_page;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use holm_core::design::Designs;
 use holm_core::layout::HomeLayout;
+use holm_core::security::SecurityGuards;
 use holm_core::settings::AppSettings;
 use holm_core::settings_lock::SettingsLock;
 use holm_core::totp::TotpStore;
@@ -150,6 +152,49 @@ struct NavItemWidget {
     icon_node: NodeId,
     badge_node: NodeId,
     badge_text: NodeId,
+}
+
+/// Wrong settings passwords in a row, and the wait they earn
+/// ([`SecurityGuards::progressive_lockout_delay`]).
+#[derive(Default)]
+struct UnlockThrottle {
+    failures: i32,
+    locked_until: Option<Instant>,
+}
+
+impl UnlockThrottle {
+    /// The whole seconds left to wait, while a wait is on.
+    fn wait_seconds(&self, now: Instant) -> Option<u64> {
+        let left = self.locked_until?.checked_duration_since(now)?;
+        (left > Duration::ZERO).then(|| (left.as_secs_f64().ceil() as u64).max(1))
+    }
+
+    fn succeeded(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Counts a wrong password; the seconds to wait when that starts a wait.
+    fn failed(&mut self, now: Instant) -> Option<u64> {
+        self.failures += 1;
+        let delay = SecurityGuards::progressive_lockout_delay(self.failures);
+        (delay > Duration::ZERO).then(|| {
+            self.locked_until = Some(now + delay);
+            delay.as_secs()
+        })
+    }
+}
+
+/// One for the app, as in the C# app: closing and reopening the window does not start over.
+static UNLOCK_THROTTLE: Mutex<UnlockThrottle> = Mutex::new(UnlockThrottle {
+    failures: 0,
+    locked_until: None,
+});
+
+fn too_many_attempts(seconds: u64) -> String {
+    crate::l10n::L10n::format_str(
+        "Too many attempts. Try again in {0}s.",
+        &[&seconds.to_string()],
+    )
 }
 
 pub struct SettingsWindow {
@@ -2711,7 +2756,24 @@ impl SettingsWindow {
         if !self.locked {
             return true;
         }
+        let waiting = UNLOCK_THROTTLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .wait_seconds(Instant::now());
+        if let Some(wait_seconds) = waiting {
+            if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
+                && let Some(err_id) = self.lock_error_node
+            {
+                scene.set_text(err_id, too_many_attempts(wait_seconds));
+                scene.set_visible(err_id, true);
+            }
+            return false;
+        }
         if SettingsLock::verify(settings.settings_lock_hash.as_deref(), Some(password)) {
+            UNLOCK_THROTTLE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .succeeded();
             self.locked = false;
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(overlay) = self.lock_overlay.take() {
@@ -2737,9 +2799,16 @@ impl SettingsWindow {
             self.refresh_badges(engine, sharing);
             true
         } else {
+            let lockout = UNLOCK_THROTTLE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .failed(Instant::now());
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(err_id) = self.lock_error_node {
-                    scene.set_text(err_id, tr("Incorrect password."));
+                    match lockout {
+                        Some(seconds) => scene.set_text(err_id, too_many_attempts(seconds)),
+                        None => scene.set_text(err_id, tr("Incorrect password.")),
+                    }
                     scene.set_visible(err_id, true);
                 }
                 if let Some(pw_id) = self.lock_pw_input {
@@ -3916,5 +3985,35 @@ impl SettingsLockPageController {
             }
         }
         changed
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unlock_throttle_waits_after_five_wrong_passwords_and_resets_on_success() {
+        let start = Instant::now();
+        let mut throttle = UnlockThrottle::default();
+        for _ in 0..4 {
+            assert_eq!(throttle.failed(start), None);
+        }
+        assert_eq!(throttle.wait_seconds(start), None);
+
+        assert_eq!(throttle.failed(start), Some(5));
+        assert_eq!(throttle.wait_seconds(start), Some(5));
+        assert_eq!(throttle.wait_seconds(start + Duration::from_millis(4100)), Some(1));
+        assert_eq!(throttle.wait_seconds(start + Duration::from_secs(5)), None);
+        assert_eq!(throttle.failed(start + Duration::from_secs(5)), Some(10));
+        for _ in 0..10 {
+            throttle.failed(start);
+        }
+        assert_eq!(throttle.failed(start), Some(300), "the wait never grows past 5 minutes");
+
+        throttle.succeeded();
+        assert_eq!(throttle.wait_seconds(start), None);
+        assert_eq!(throttle.failed(start), None);
+        assert_eq!(too_many_attempts(5), "Too many attempts. Try again in 5s.");
     }
 }
