@@ -56,8 +56,8 @@ const STREAM_OFFER_TIMEOUT: Duration = Duration::from_secs(45);
 const STREAM_OFFER_PRECONNECT_TIMEOUT: Duration = Duration::from_secs(25);
 /// Cap on the pre-offer relay wait for a friend's files so a silent peer cannot keep the notch busy for minutes.
 const FRIEND_RECEIVE_PATIENCE: Duration = Duration::from_secs(25);
-/// Caps concurrent outbound relay decline tasks across files and streams.
-static DECLINE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Caps concurrent outbound relay decline tasks across files, streams and video calls.
+pub(crate) static DECLINE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 const DECLINE_TIMEOUT: Duration = Duration::from_secs(5);
 const STREAM_FRAME_INTERVAL: Duration = Duration::from_millis(42); // <= 24 fps
 pub const MAX_STREAM_RECONNECTS: i32 = 5;

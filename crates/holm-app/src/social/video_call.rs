@@ -36,7 +36,7 @@ pub const CALL_RING_INTERVAL: Duration = Duration::from_secs(3);
 const PRE_OFFER_WAIT: Duration = Duration::from_secs(20);
 /// Saying no takes at most this long, and at most two of them run at once.
 const DECLINE_TIMEOUT: Duration = Duration::from_secs(5);
-static DECLINE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+use super::beam_stream::DECLINE_SLOTS;
 
 /// Shared busy / UI emission adapter passed by `SocialContext` into [`VideoCallController`].
 #[derive(Clone)]
