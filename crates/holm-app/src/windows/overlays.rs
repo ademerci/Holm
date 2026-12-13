@@ -1,5 +1,5 @@
 //! Overlay windows: `ColorPickerWindow`, `StreamViewerWindow`, `StreamBadgeWindow`,
-//! bounded JPEG frame decoding (`MAX_SIDE = 8192`, `DEFAULT_MAX_PIXELS = 33_554_432`),
+//! bounded JPEG frame decoding (`MAX_SIDE = 2560`, `DEFAULT_MAX_PIXELS = 4_194_304`),
 //! and under-notch `StreamBadge` positioning (`ColorPickerWindow.cs`, `StreamWindows.cs`).
 
 use std::io::Cursor;
@@ -542,8 +542,10 @@ fn bgra_to_opaque_rgba(bgra: &[u8]) -> Vec<u8> {
 
 // ─── StreamViewerWindow ──────────────────────────────────────────────────────
 
-pub const MAX_STREAM_SIDE: u32 = 8192;
-pub const DEFAULT_MAX_STREAM_PIXELS: u64 = 33_554_432;
+/// A picture bigger than this on a side (or total pixel budget) isn't shown: prevents pixel-bomb OOMs.
+pub const MAX_STREAM_SIDE: u32 = 2560;
+/// 4.19 MP (~16 MB RGBA) cap per decoded frame.
+pub const DEFAULT_MAX_STREAM_PIXELS: u64 = 4_194_304;
 
 #[derive(Debug, Clone)]
 pub struct DecodedStreamFrame {
@@ -552,8 +554,8 @@ pub struct DecodedStreamFrame {
     pub rgba_premul: Vec<u8>,
 }
 
-/// Validates dimensions before decoding, enforcing `MAX_STREAM_SIDE = 8192`
-/// and `DEFAULT_MAX_STREAM_PIXELS = 33_554_432`.
+/// Validates dimensions before decoding, enforcing `MAX_STREAM_SIDE = 2560`
+/// and `DEFAULT_MAX_STREAM_PIXELS = 4_194_304`.
 pub fn decode_bounded_jpeg(bytes: &[u8]) -> Result<DecodedStreamFrame, String> {
     if bytes.is_empty() {
         return Err("empty frame".to_string());

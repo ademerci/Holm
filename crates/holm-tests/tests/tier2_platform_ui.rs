@@ -1814,9 +1814,9 @@ pub mod f21 {
         let err_side = decode_bounded_jpeg(&over_side).unwrap_err();
         assert!(err_side.contains("exceed max side"), "unexpected: {err_side}");
 
-        // 6000 * 6000 = 36_000_000 > DEFAULT_MAX_STREAM_PIXELS (33_554_432)
-        let over_pixels = jpeg_with_sof0_dimensions(6000, 6000);
-        assert!(u64::from(6000u32) * u64::from(6000u32) > DEFAULT_MAX_STREAM_PIXELS);
+        // 2500 * 2500 = 6_250_000 > DEFAULT_MAX_STREAM_PIXELS (4_194_304), each side within MAX_STREAM_SIDE
+        let over_pixels = jpeg_with_sof0_dimensions(2500, 2500);
+        assert!(u64::from(2500u32) * u64::from(2500u32) > DEFAULT_MAX_STREAM_PIXELS);
         let err_px = decode_bounded_jpeg(&over_pixels).unwrap_err();
         assert!(err_px.contains("exceeds cap"), "unexpected: {err_px}");
 

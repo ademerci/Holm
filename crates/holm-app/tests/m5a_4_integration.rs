@@ -1576,7 +1576,7 @@ fn stream_viewer_bounded_jpeg_single_in_flight_and_fullscreen_keys() {
     assert_eq!((decoded.width, decoded.height), (16, 12));
     assert_eq!(decoded.rgba_premul.len(), 16 * 12 * 4);
 
-    // Oversized JPEG header (> MAX_STREAM_SIDE = 8192 or > DEFAULT_MAX_STREAM_PIXELS = 33_554_432)
+    // Oversized JPEG header (> MAX_STREAM_SIDE = 2560 or > DEFAULT_MAX_STREAM_PIXELS = 4_194_304)
     // Patch a real baseline JPEG's SOF0 (0xFF, 0xC0) height/width fields so the JPEG header parser
     // reads the dimensions cleanly and decode_bounded_jpeg rejects before allocating pixels.
     let patch_sof0_dims = |base: &[u8], w: u16, h: u16| -> Vec<u8> {
@@ -1593,11 +1593,11 @@ fn stream_viewer_bounded_jpeg_single_in_flight_and_fullscreen_keys() {
     };
     let bad_side_jpg = patch_sof0_dims(&valid_jpg, 9000, 10);
     let err_side = decode_bounded_jpeg(&bad_side_jpg).unwrap_err();
-    assert!(err_side.contains("8192") || err_side.contains("too large"), "unexpected err: {err_side}");
-    assert_eq!(MAX_STREAM_SIDE, 8192);
-    assert_eq!(DEFAULT_MAX_STREAM_PIXELS, 33_554_432);
+    assert!(err_side.contains("2560") || err_side.contains("too large"), "unexpected err: {err_side}");
+    assert_eq!(MAX_STREAM_SIDE, 2560);
+    assert_eq!(DEFAULT_MAX_STREAM_PIXELS, 4_194_304);
 
-    let bad_pixels_jpg = patch_sof0_dims(&valid_jpg, 6000, 6000);
+    let bad_pixels_jpg = patch_sof0_dims(&valid_jpg, 2500, 2500);
     assert!(decode_bounded_jpeg(&bad_pixels_jpg).is_err());
 
     let stop_calls = Arc::new(AtomicUsize::new(0));
