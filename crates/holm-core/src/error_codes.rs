@@ -154,7 +154,7 @@ impl ErrorCodes {
 
     pub fn of_stream(err: &StreamError) -> ErrorInfo {
         match err {
-            StreamError::FrameTooLarge => Self::protocol(),
+            StreamError::FrameTooLarge | StreamError::InvalidData(_) => Self::protocol(),
             StreamError::Cancelled => Self::partner_no_show(),
             StreamError::Channel(c) => Self::of_channel(c),
         }

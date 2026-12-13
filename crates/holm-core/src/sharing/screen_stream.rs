@@ -16,6 +16,9 @@ use super::secure_channel::{ChannelError, SecureChannel};
 pub enum StreamError {
     #[error("frame too large")]
     FrameTooLarge,
+    /// The other side broke the protocol or flooded us (C# `InvalidDataException`).
+    #[error("{0}")]
+    InvalidData(&'static str),
     #[error("operation cancelled")]
     Cancelled,
     #[error("channel error: {0}")]
@@ -45,6 +48,12 @@ impl StreamProtocol {
     pub const ALIVE_EVERY: Duration = Duration::from_secs(3);
     pub const SEND_PATIENCE: Duration = Duration::from_secs(15);
     pub const RECEIPT_PATIENCE: Duration = Duration::from_secs(15);
+
+    /// Hard per-second inbound caps protecting viewers from a flooding streamer.
+    pub const MAX_WATCH_FRAMES_PER_SECOND: usize = 45;
+    pub const MAX_WATCH_CONTROL_PER_SECOND: usize = 20;
+    pub const MAX_WATCH_CONTROL_BYTES: usize = 16;
+    pub const MAX_WATCH_BYTES_PER_SECOND: u64 = 24 * 1024 * 1024;
 
     /// Derives a deterministic 32-byte reconnect secret for attempt `1..=N` so both sides meet without a new invite.
     pub fn reconnect_secret(original_secret: &[u8], attempt: i32) -> [u8; 32] {
@@ -106,6 +115,15 @@ impl StreamProtocol {
     {
         channel.send(&[Self::WATCH, Self::RECEIPTS]).await?;
         let mut paced = false;
+        let mut window_start = Instant::now();
+        let (mut frames_in_window, mut control_in_window, mut bytes_in_window) = (0usize, 0usize, 0u64);
+        fn control(count: &mut usize, limit_text: &'static str) -> Result<(), StreamError> {
+            *count += 1;
+            if *count > StreamProtocol::MAX_WATCH_CONTROL_PER_SECOND {
+                return Err(StreamError::InvalidData(limit_text));
+            }
+            Ok(())
+        }
         loop {
             let recv_half = channel.recv_half();
             let mut read_handle = tokio::spawn(async move { recv_half.receive().await });
@@ -119,11 +137,28 @@ impl StreamProtocol {
                     res.map_err(|_| StreamError::Channel(ChannelError::Closed))??
                 }
             };
+
+            if window_start.elapsed() >= Duration::from_secs(1) {
+                window_start = Instant::now();
+                frames_in_window = 0;
+                control_in_window = 0;
+                bytes_in_window = 0;
+            }
+            bytes_in_window += msg.len() as u64;
+            if bytes_in_window > Self::MAX_WATCH_BYTES_PER_SECOND {
+                return Err(StreamError::InvalidData("Stream peer exceeded bandwidth limits."));
+            }
+
             if msg.is_empty() {
+                control(&mut control_in_window, "Stream peer exceeded control rate limits.")?;
                 continue;
             }
             match msg[0] {
                 Self::FRAME if msg.len() > 1 => {
+                    frames_in_window += 1;
+                    if frames_in_window > Self::MAX_WATCH_FRAMES_PER_SECOND {
+                        return Err(StreamError::InvalidData("Stream peer exceeded frame rate limits."));
+                    }
                     on_frame(&msg[1..]);
                     if paced {
                         tokio::select! {
@@ -135,9 +170,29 @@ impl StreamProtocol {
                         }
                     }
                 }
-                Self::PACED => paced = true,
-                Self::END => return Ok(true),
-                _ => {}
+                Self::PACED => {
+                    if msg.len() > Self::MAX_WATCH_CONTROL_BYTES {
+                        return Err(StreamError::InvalidData("Stream peer exceeded control limits."));
+                    }
+                    control(&mut control_in_window, "Stream peer exceeded control limits.")?;
+                    paced = true;
+                }
+                Self::END => {
+                    if msg.len() > Self::MAX_WATCH_CONTROL_BYTES {
+                        return Err(StreamError::InvalidData("Malformed End message."));
+                    }
+                    return Ok(true);
+                }
+                Self::ALIVE => {
+                    if msg.len() > Self::MAX_WATCH_CONTROL_BYTES {
+                        return Err(StreamError::InvalidData("Stream peer exceeded keepalive limits."));
+                    }
+                    control(&mut control_in_window, "Stream peer exceeded keepalive limits.")?;
+                }
+                _ => control(
+                    &mut control_in_window,
+                    "Stream peer exceeded unknown control limits.",
+                )?,
             }
         }
     }
@@ -174,11 +229,24 @@ struct Viewer {
     name: String,
     channel: Arc<SecureChannel>,
     paced: bool,
-    busy: AtomicBool,
+    /// Set once the initial Paced handshake has been sent (or immediately for unpaced viewers).
+    ready: AtomicBool,
+    /// Set while a send task is actively writing to this viewer's channel.
+    sending: AtomicBool,
+    /// Set while awaiting an Ack for a sent paced frame; unsolicited Acks when clear are ignored.
+    awaiting_receipt: AtomicBool,
     last_hash: Mutex<Option<u64>>,
     last_sent: Mutex<Option<Instant>>,
     sent_at_ns: AtomicU64,
     round_trip_ms: Mutex<f64>,
+}
+
+impl Viewer {
+    fn is_busy(&self) -> bool {
+        !self.ready.load(Ordering::Acquire)
+            || self.sending.load(Ordering::Acquire)
+            || self.awaiting_receipt.load(Ordering::Acquire)
+    }
 }
 
 struct HostInner {
@@ -208,6 +276,12 @@ impl Default for StreamHost {
 }
 
 impl StreamHost {
+    /// Hard cap on simultaneous stream viewers.
+    pub const MAX_VIEWERS: usize = 16;
+    pub const MAX_VIEWER_MESSAGES_PER_SECOND: usize = 45;
+    pub const MAX_UNSOLICITED_MESSAGES_PER_SECOND: usize = 15;
+    pub const MAX_VIEWER_CONTROL_BYTES: usize = 16;
+
     pub fn new() -> Self {
         Self::with_receipt_patience(StreamProtocol::RECEIPT_PATIENCE)
     }
@@ -276,7 +350,7 @@ impl StreamHost {
 
     pub fn any_ready(&self) -> bool {
         let guard = self.inner.viewers.lock().unwrap_or_else(|p| p.into_inner());
-        guard.is_empty() || guard.iter().any(|v| !v.busy.load(Ordering::Acquire))
+        guard.is_empty() || guard.iter().any(|v| !v.is_busy())
     }
 
     pub fn slowest_round_trip_ms(&self) -> f64 {
@@ -301,7 +375,9 @@ impl StreamHost {
             name: name.into(),
             channel,
             paced,
-            busy: AtomicBool::new(paced),
+            ready: AtomicBool::new(!paced),
+            sending: AtomicBool::new(false),
+            awaiting_receipt: AtomicBool::new(false),
             last_hash: Mutex::new(None),
             last_sent: Mutex::new(None),
             sent_at_ns: AtomicU64::new(now_ns),
@@ -309,7 +385,7 @@ impl StreamHost {
         });
         {
             let mut guard = self.inner.viewers.lock().unwrap_or_else(|p| p.into_inner());
-            if self.inner.ended.load(Ordering::Acquire) {
+            if self.inner.ended.load(Ordering::Acquire) || guard.len() >= Self::MAX_VIEWERS {
                 let ch = Arc::clone(&viewer.channel);
                 tokio::spawn(async move {
                     ch.close().await;
@@ -337,7 +413,8 @@ impl StreamHost {
                 .iter()
                 .filter(|v| {
                     v.paced
-                        && v.busy.load(Ordering::Acquire)
+                        && (!v.ready.load(Ordering::Acquire)
+                            || v.awaiting_receipt.load(Ordering::Acquire))
                         && now_ns.saturating_sub(v.sent_at_ns.load(Ordering::Acquire)) > patience_ns
                 })
                 .cloned()
@@ -364,8 +441,8 @@ impl StreamHost {
         let mut frame_msg: Option<Arc<Vec<u8>>> = None;
 
         for viewer in viewers {
-            if viewer.busy.load(Ordering::Acquire) {
-                continue;
+            if viewer.is_busy() {
+                continue; // still sending or awaiting receipt
             }
             let same = {
                 let mut lh = viewer.last_hash.lock().unwrap_or_else(|p| p.into_inner());
@@ -380,23 +457,39 @@ impl StreamHost {
                     continue;
                 }
                 if viewer
-                    .busy
+                    .sending
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_err()
                 {
                     continue;
+                }
+                if !viewer.ready.load(Ordering::Acquire)
+                    || viewer.awaiting_receipt.load(Ordering::Acquire)
+                {
+                    viewer.sending.store(false, Ordering::Release);
+                    continue;
+                }
+                if !is_same && viewer.paced {
+                    // Refresh sent_at before setting awaiting_receipt so a concurrent drop_silent() after a
+                    // static screen never drops a healthy viewer.
+                    viewer
+                        .sent_at_ns
+                        .store(self.inner.epoch.elapsed().as_nanos() as u64, Ordering::Release);
+                    viewer.awaiting_receipt.store(true, Ordering::Release);
                 }
                 *lh = Some(hash);
                 *viewer.last_sent.lock().unwrap_or_else(|p| p.into_inner()) = Some(now);
                 is_same
             };
 
+            let wait_for_receipt = !same && viewer.paced;
             let msg = if same {
                 Arc::new(vec![StreamProtocol::ALIVE])
             } else {
                 if frame_msg.is_none() {
                     let Ok(built) = StreamProtocol::frame_message(jpeg) else {
-                        viewer.busy.store(false, Ordering::Release);
+                        viewer.awaiting_receipt.store(false, Ordering::Release);
+                        viewer.sending.store(false, Ordering::Release);
                         continue;
                     };
                     frame_msg = Some(Arc::new(built));
@@ -404,7 +497,6 @@ impl StreamHost {
                 Arc::clone(frame_msg.as_ref().unwrap())
             };
 
-            let wait_for_receipt = !same && viewer.paced;
             Self::start_tracked_send(&self.inner, viewer, msg, wait_for_receipt);
         }
     }
@@ -419,7 +511,10 @@ impl StreamHost {
         {
             let mut inf = inner.in_flight.lock().unwrap_or_else(|p| p.into_inner());
             if inner.ended.load(Ordering::Acquire) {
-                viewer.busy.store(false, Ordering::Release);
+                if wait_for_receipt {
+                    viewer.awaiting_receipt.store(false, Ordering::Release);
+                }
+                viewer.sending.store(false, Ordering::Release);
                 return;
             }
             inf.insert(task_id);
@@ -434,16 +529,13 @@ impl StreamHost {
                 _ = tokio::time::sleep(StreamProtocol::SEND_PATIENCE) => Err(ChannelError::Closed),
                 r = send_fut => r,
             };
-            match res {
-                Ok(()) => {
-                    if !wait_for_receipt {
-                        viewer.busy.store(false, Ordering::Release);
-                    }
+            if res.is_err() {
+                if wait_for_receipt {
+                    viewer.awaiting_receipt.store(false, Ordering::Release);
                 }
-                Err(_) => {
-                    Self::remove_viewer(&inner_cl, &viewer, false);
-                }
+                Self::remove_viewer(&inner_cl, &viewer, false); // they closed the window or the connection died
             }
+            viewer.sending.store(false, Ordering::Release);
             {
                 let mut inf = inner_cl.in_flight.lock().unwrap_or_else(|p| p.into_inner());
                 inf.remove(&task_id);
@@ -476,7 +568,9 @@ impl StreamHost {
             Self::remove_viewer(&inner, &viewer, false);
             return;
         }
-        viewer.busy.store(false, Ordering::Release);
+        viewer.ready.store(true, Ordering::Release);
+        let mut window_start = Instant::now();
+        let (mut inbound_count, mut unsolicited_count) = (0usize, 0usize);
 
         loop {
             let recv_half = viewer.channel.recv_half();
@@ -496,14 +590,35 @@ impl StreamHost {
                     }
                 }
             };
-            if msg.is_empty() {
-                continue;
+            if window_start.elapsed() >= Duration::from_secs(1) {
+                window_start = Instant::now();
+                inbound_count = 0;
+                unsolicited_count = 0;
             }
-            if msg[0] == StreamProtocol::END {
+            inbound_count += 1;
+            if msg.len() > Self::MAX_VIEWER_CONTROL_BYTES
+                || inbound_count > Self::MAX_VIEWER_MESSAGES_PER_SECOND
+            {
+                Self::remove_viewer(&inner, &viewer, false);
+                return;
+            }
+            if msg.first() == Some(&StreamProtocol::END) {
                 Self::remove_viewer(&inner, &viewer, true);
                 return;
             }
-            if msg[0] != StreamProtocol::ACK {
+            // Only accept an Ack when we actually sent a paced frame awaiting one; ignore and throttle
+            // unsolicited Acks, empty messages and anything else.
+            if msg.first() != Some(&StreamProtocol::ACK)
+                || viewer
+                    .awaiting_receipt
+                    .compare_exchange(true, false, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                unsolicited_count += 1;
+                if unsolicited_count > Self::MAX_UNSOLICITED_MESSAGES_PER_SECOND {
+                    Self::remove_viewer(&inner, &viewer, false);
+                    return;
+                }
                 continue;
             }
             let now_ns = inner.epoch.elapsed().as_nanos() as u64;
@@ -521,7 +636,6 @@ impl StreamHost {
                 };
             }
             inner.receipts.fetch_add(1, Ordering::AcqRel);
-            viewer.busy.store(false, Ordering::Release);
         }
     }
 
@@ -756,6 +870,119 @@ mod tests {
             .unwrap();
         assert!(!watch);
         assert!(!receipts);
+    }
+
+    // C# SharingSecurityHardeningTests.StreamHost_ignores_unsolicited_Acks_and_disconnects_ack_flooder
+    #[tokio::test]
+    async fn host_ignores_unsolicited_acks_and_disconnects_ack_flooder() {
+        let (a_stream, b_stream) = duplex(64 * 1024);
+        let key = [0x91u8; 32];
+        let host_ch = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let viewer_ch = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        let host = StreamHost::new();
+        let (drop_tx, drop_rx) = tokio::sync::oneshot::channel();
+        let cell = Mutex::new(Some(drop_tx));
+        host.set_on_viewer_dropped(Some(Arc::new(move |_, _, clean| {
+            if let Some(tx) = cell.lock().unwrap().take() {
+                let _ = tx.send(clean);
+            }
+        })));
+
+        host.add("viewer-1", "Mallory", host_ch, true);
+        let first = viewer_ch.receive().await.unwrap();
+        assert_eq!(first[0], StreamProtocol::PACED);
+
+        // Unsolicited Acks without any published frame must not count as receipts, and flooding disconnects the viewer.
+        for _ in 0..StreamHost::MAX_UNSOLICITED_MESSAGES_PER_SECOND + 5 {
+            if viewer_ch.send(&[StreamProtocol::ACK]).await.is_err() {
+                break;
+            }
+        }
+        let clean_end = tokio::time::timeout(Duration::from_secs(5), drop_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(!clean_end);
+        assert_eq!(host.receipts(), 0);
+        assert!(!host.has("viewer-1"));
+    }
+
+    // C# SharingSecurityHardeningTests.StreamHost_static_screen_then_new_frame_does_not_drop_healthy_viewer
+    #[tokio::test]
+    async fn host_static_screen_then_new_frame_does_not_drop_healthy_viewer() {
+        let (a_stream, b_stream) = duplex(64 * 1024);
+        let key = [0x92u8; 32];
+        let host_ch = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let viewer_ch = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        let host = StreamHost::with_receipt_patience(Duration::from_millis(150));
+        host.add("viewer-ok", "Lena", host_ch, true);
+
+        let paced = viewer_ch.receive().await.unwrap();
+        assert_eq!(paced[0], StreamProtocol::PACED);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Frame 1 + Ack.
+        host.publish(&[0xFF, 0xD8, 1, 2, 3]);
+        let f1 = viewer_ch.receive().await.unwrap();
+        assert_eq!(f1[0], StreamProtocol::FRAME);
+        viewer_ch.send(&[StreamProtocol::ACK]).await.unwrap();
+        for _ in 0..50 {
+            if host.any_ready() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(host.any_ready());
+
+        // A static screen lasting longer than the receipt patience.
+        tokio::time::sleep(Duration::from_millis(220)).await;
+
+        // Publishing a new frame refreshes sent_at before awaiting its receipt, so drop_silent keeps the viewer.
+        host.publish(&[0xFF, 0xD8, 4, 5, 6]);
+        host.drop_silent();
+        assert!(host.has("viewer-ok"));
+
+        let f2 = viewer_ch.receive().await.unwrap();
+        assert_eq!(f2[0], StreamProtocol::FRAME);
+    }
+
+    // C# SharingSecurityHardeningTests.StreamProtocol_WatchAsync_rejects_control_flood
+    #[tokio::test]
+    async fn watch_async_rejects_control_flood() {
+        let (a_stream, b_stream) = duplex(64 * 1024);
+        let key = [0x93u8; 32];
+        let host_ch = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let viewer_ch = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        let watch = tokio::spawn(async move {
+            StreamProtocol::watch_async(&viewer_ch, |_| {}, Duration::from_secs(5), &CancelToken::new())
+                .await
+        });
+        let _ = host_ch.receive().await.unwrap(); // Watch + Receipts
+        for _ in 0..StreamProtocol::MAX_WATCH_CONTROL_PER_SECOND + 5 {
+            if host_ch.send(&[StreamProtocol::ALIVE]).await.is_err() {
+                break;
+            }
+        }
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(5), watch).await.unwrap().unwrap(),
+            Err(StreamError::InvalidData(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn host_caps_viewers() {
+        let host = StreamHost::new();
+        let key = [0x94u8; 32];
+        let mut far_ends = Vec::new();
+        for i in 0..StreamHost::MAX_VIEWERS + 2 {
+            let (a_stream, b_stream) = duplex(1024);
+            far_ends.push(b_stream);
+            let channel = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+            host.add(format!("v{i}"), "Viewer", channel, false);
+        }
+        assert_eq!(host.names().len(), StreamHost::MAX_VIEWERS);
+        assert!(!host.has(&format!("v{}", StreamHost::MAX_VIEWERS)));
+        host.shutdown().await;
     }
 
     #[test]
