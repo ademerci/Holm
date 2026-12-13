@@ -1807,7 +1807,18 @@ impl BeamController {
         };
 
         let ctx = self.ctx();
-        // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Beam.cs:700)
+        if !ctx.friends.is_me(&friend)
+            && ctx
+                .friends
+                .guard()
+                .is_offer_in_cooldown(&friend.key, Timestamp::now().as_second())
+        {
+            Diag::log(&format!(
+                "Ignoring file offer from {}: in offer cooldown",
+                friend.name
+            ));
+            return;
+        }
         let (beam_on, (relay_host, relay_port)) = {
             let s = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
             (s.beam, Self::relay_endpoint(&s))
@@ -1858,9 +1869,15 @@ impl BeamController {
                 && let Ok(ch) = SecureChannel::new(stream, &*key, false, None, true)
             {
                 // Same-account PCs accept non-dangerous files automatically.
-                ctrl.receive_on_channel_with_options(&ch, &friend.name, auto_accept, &cancel)
-                    .await;
-                // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Beam.cs:1022)
+                if ctrl
+                    .receive_on_channel_with_options(&ch, &friend.name, auto_accept, &cancel)
+                    .await
+                {
+                    ctrl.ctx()
+                        .friends
+                        .guard()
+                        .record_offer_declined(&friend.key, Timestamp::now().as_second());
+                }
             }
             let mut g = ctrl.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.busy_transfer = false;
@@ -4409,7 +4426,16 @@ impl StreamController {
         if selftest {
             return;
         }
-        // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Stream.cs:420)
+        if ctx
+            .friends
+            .guard()
+            .is_offer_in_cooldown(&key, Timestamp::now().as_second())
+        {
+            Diag::log(&format!(
+                "Stream: {name} is in offer cooldown, ignoring silently"
+            ));
+            return;
+        }
         if quiet_now {
             Diag::log(&format!("Stream: {name} invites again, ignored quietly"));
             return;
@@ -4516,7 +4542,10 @@ impl StreamController {
             if !accept {
                 g.stream_quiet_until
                     .insert(friend_key.to_string(), Instant::now() + STREAM_QUIET_PERIOD);
-                // shortcut: PeerGuard check goes here once ported (C# NotchWindow.Stream.cs:474)
+                g.ctx
+                    .friends
+                    .guard()
+                    .record_offer_declined(friend_key, Timestamp::now().as_second());
             } else {
                 g.stream_quiet_until.remove(friend_key);
             }

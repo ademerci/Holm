@@ -1029,6 +1029,8 @@ impl FriendsSync {
             status: FriendProfile::clean_text(theirs.status.as_deref(), FriendProfile::MAX_STATUS),
             color: FriendProfile::clean_color(theirs.color.as_deref()),
             profile_sent: None,
+            verified_safety_number: None,
+            key_pinned_at: None,
         }
     }
 }
