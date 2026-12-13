@@ -31,6 +31,12 @@ pub const CALL_PHONE_GLYPH: &str = "\u{E717}";
 pub const CALL_TASK_OUTGOING_PREFIX: &str = "call-outgoing:";
 pub const CALL_TASK_OFFER_PREFIX: &str = "call-offer:";
 pub const CALL_RING_INTERVAL: Duration = Duration::from_secs(3);
+/// How long we wait on the relay for a caller before their offer rang: bounded, so a silent caller can't keep the
+/// notch busy.
+const PRE_OFFER_WAIT: Duration = Duration::from_secs(20);
+/// Saying no takes at most this long, and at most two of them run at once.
+const DECLINE_TIMEOUT: Duration = Duration::from_secs(5);
+static DECLINE_SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// Shared busy / UI emission adapter passed by `SocialContext` into [`VideoCallController`].
 #[derive(Clone)]
@@ -232,9 +238,9 @@ impl VideoCallController {
             .notch_hidden = hidden;
     }
 
-    /// Starts the `HOLM_DEV_CALL=1` loopback echo call if enabled and supported.
+    /// Starts the `HOLM_DEV_CALL=1` loopback echo call if enabled and supported. A debug aid: debug builds only.
     pub fn start_dev_call_echo_if_enabled(&self) {
-        if std::env::var("HOLM_DEV_CALL").ok().as_deref() != Some("1") {
+        if !cfg!(debug_assertions) || std::env::var("HOLM_DEV_CALL").ok().as_deref() != Some("1") {
             return;
         }
         let ctx = {
@@ -687,6 +693,17 @@ impl VideoCallController {
                 .ctx
                 .clone()
         };
+        if ctx
+            .friends
+            .guard()
+            .is_offer_in_cooldown(&friend.key, Timestamp::now().as_second())
+        {
+            Diag::log(&format!(
+                "Call from {}: in offer cooldown, ignoring silently",
+                friend.name
+            ));
+            return;
+        }
         let beam_on = ctx
             .settings
             .lock()
@@ -786,13 +803,14 @@ impl VideoCallController {
         };
         let (host, port) = ctx.relay_endpoint();
         let timeout_tok = offer.link_cancel.child_token();
+        // Meet the caller on the relay with a bounded connect timeout so silent callers cannot lock the notch.
         let res = tokio::time::timeout(
-            FriendsService::CALL_PATIENCE,
+            PRE_OFFER_WAIT,
             RelayLink::connect_with_retry(
                 &host,
                 port,
                 &token,
-                FriendsService::CALL_PATIENCE,
+                PRE_OFFER_WAIT,
                 RelayLink::DEFAULT_RETRY_DELAY,
                 &timeout_tok,
             ),
@@ -869,6 +887,11 @@ impl VideoCallController {
             offer.friend.name,
             if accept { "accepted" } else { "declined" }
         ));
+        if !accept {
+            ctx.friends
+                .guard()
+                .record_offer_declined(&offer.friend.key, Timestamp::now().as_second());
+        }
 
         if let Some(ref rt) = ctx.runtime_handle {
             let ctrl = self.clone();
@@ -981,8 +1004,12 @@ impl VideoCallController {
     }
 
     async fn decline_offer_async(offer: Arc<CallOffer>, reason: u8) {
+        let Ok(_slot) = DECLINE_SLOTS.try_acquire() else {
+            offer.link_cancel.cancel();
+            return;
+        };
         let ready = {
-            let deadline = tokio::time::Instant::now() + FriendsService::CALL_PATIENCE;
+            let deadline = tokio::time::Instant::now() + DECLINE_TIMEOUT;
             loop {
                 {
                     let mut slot = offer.ready_slot.lock().unwrap_or_else(|e| e.into_inner());
@@ -1001,7 +1028,7 @@ impl VideoCallController {
             && let Some(ch) = rc.channel.take()
         {
             let _ = tokio::time::timeout(
-                Duration::from_secs(10),
+                DECLINE_TIMEOUT,
                 ch.send(&CallProtocol::decline_message(reason)),
             )
             .await;
@@ -1021,6 +1048,9 @@ impl VideoCallController {
             return;
         };
         rt.spawn(async move {
+            let Ok(_slot) = DECLINE_SLOTS.try_acquire() else {
+                return;
+            };
             let Ok(token) = ShareCode::relay_token(&secret) else {
                 return;
             };
@@ -1030,7 +1060,7 @@ impl VideoCallController {
             let (host, port) = ctx.relay_endpoint();
             let cancel = CancelToken::new();
             let cancel_fut = cancel.clone();
-            let res = tokio::time::timeout(Duration::from_secs(30), async move {
+            let res = tokio::time::timeout(DECLINE_TIMEOUT, async move {
                 let stream = RelayLink::connect(&host, port, &token, &cancel_fut).await?;
                 let ch = SecureChannel::new(stream, &*key, false, None, true)
                     .map_err(|_| holm_core::sharing::RelayError::Closed)?;
@@ -1093,6 +1123,9 @@ impl VideoCallController {
             return;
         };
         offer.answered_notify.notify_waiters();
+        ctx.friends
+            .guard()
+            .record_offer_declined(&offer.friend.key, Timestamp::now().as_second());
         if let Some(ref rt) = ctx.runtime_handle {
             let o = Arc::clone(&offer);
             rt.spawn(async move {
@@ -1466,8 +1499,14 @@ mod tests {
             )));
         }
 
-        // Task action decline path + discard path
+        // A call that wasn't answered puts the caller's next offers on hold: they are ignored silently.
         cmds.lock().unwrap().clear();
+        ctrl.on_call_offered(bob.clone(), ShareCode::new_secret().to_vec());
+        assert!(!ctrl.in_a_call());
+        assert!(cmds.lock().unwrap().is_empty());
+        vctx.friends.guard().clear_peer(&bob.key);
+
+        // Task action decline path + discard path
         ctrl.on_call_offered(bob, ShareCode::new_secret().to_vec());
         assert!(ctrl.in_a_call());
         assert!(ctrl.on_task_action("call-offer:k_bob", 1));

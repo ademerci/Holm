@@ -1379,6 +1379,69 @@ fn pua_icons_exist_in_icons_txt_and_offscreen_cpu_png_renders_all_layouts() {
 }
 
 #[test]
+fn friend_menu_blocks_a_friend_after_asking() {
+    let dir = TempDir::new().unwrap();
+    let bob = make_friend("Bob", "k_bob", None, None);
+    let (_ev_loop, social) = build_social_ctx(&dir, None, vec![bob.clone()]);
+    {
+        let mut chats = social.chats.lock().unwrap();
+        chats.add(
+            &bob.key,
+            make_msg("m1", false, "Hello", 1_700_000_000, ChatState::Received, None),
+            false,
+        );
+    }
+
+    let mut engine = UiEngine::new_headless(RenderBackend::ForceCpu);
+    let mut scene = Scene::new();
+    let root = scene.root;
+    scene.set_style(
+        root,
+        Style {
+            flex_direction: FlexDirection::Column,
+            size: Size {
+                width: length(740.0),
+                height: length(620.0),
+            },
+            ..Default::default()
+        },
+    );
+    let theme = HubTheme::from_design(Designs::find(Some("classic"), &[]));
+    let mut ctrl = ChatPageController::build(
+        Arc::clone(&social),
+        &mut scene,
+        root,
+        &theme,
+        Some(bob.clone()),
+        None,
+    );
+    ctrl.sync_scene(&mut scene, Some(&mut engine.textures), 0);
+    layout_and_paint(&mut engine, &mut scene, 740.0, 620.0);
+
+    // Right-click the friend -> Block friend… -> the question -> Block
+    let bob_txt = find_text_node(&scene, ctrl.list_container, "Bob").unwrap();
+    click_node_at(&mut scene, bob_txt, PointerButton::Right);
+    ctrl.sync_scene(&mut scene, Some(&mut engine.textures), 10);
+    layout_and_paint(&mut engine, &mut scene, 740.0, 620.0);
+    let block_item = find_text_node(&scene, ctrl.overlay_host, "Block friend…").unwrap();
+    click_parent_of(&mut scene, block_item, PointerButton::Left);
+    ctrl.sync_scene(&mut scene, Some(&mut engine.textures), 20);
+    layout_and_paint(&mut engine, &mut scene, 740.0, 620.0);
+    assert_eq!(ctrl.overlay_kind(), "block_confirm");
+    assert!(find_text_node(&scene, ctrl.overlay_host, "Block Bob?").is_some());
+    assert!(social.friends.find(&bob.key).is_some());
+
+    let block_btn = find_text_node(&scene, ctrl.overlay_host, "Block").unwrap();
+    click_parent_of(&mut scene, block_btn, PointerButton::Left);
+    ctrl.sync_scene(&mut scene, Some(&mut engine.textures), 30);
+    layout_and_paint(&mut engine, &mut scene, 740.0, 620.0);
+    assert_eq!(ctrl.overlay_kind(), "none");
+    assert!(social.friends.find(&bob.key).is_none());
+    assert!(social.friends.is_blocked(Some(&bob.key)));
+    assert!(social.chats.lock().unwrap().with(&bob.key).is_empty());
+}
+
+#[test]
 fn overlay_dismiss_all_kinds_then_layout_and_paint_does_not_panic_taffy() {
     let dir = TempDir::new().unwrap();
     let bob = make_friend("Bob", "k_bob", None, None);

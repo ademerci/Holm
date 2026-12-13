@@ -3,7 +3,7 @@
 //! [`CallProtocol::reconnect_secret`] up to [`CallProtocol::MAX_RECONNECTS`] consecutive drops,
 //! and tears down all devices cleanly when the call ends.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle as StdJoinHandle;
 use std::time::{Duration, Instant};
@@ -33,7 +33,7 @@ struct DeviceProblems {
 /// An accepted video call from the first connection to hang-up (`LiveCall.cs`).
 pub struct LiveCall {
     friend: Friend,
-    secret: Vec<u8>,
+    secret: Mutex<Vec<u8>>,
     initiator: bool,
     media: Arc<dyn CallMediaPlatform>,
     relay_fn: Arc<dyn Fn() -> (String, u16) + Send + Sync>,
@@ -91,7 +91,7 @@ impl LiveCall {
             );
             Self {
                 friend,
-                secret,
+                secret: Mutex::new(secret),
                 initiator,
                 media,
                 relay_fn,
@@ -178,11 +178,26 @@ impl LiveCall {
                 })));
 
                 // Wire remote camera/mic state updates
+                // A burst of state messages is one update on the UI thread, with the last state.
                 let win_s = Arc::clone(&self.window);
                 let disp_s = Arc::clone(&self.dispatcher);
+                let hang_s = self.hang_up.clone();
+                let pending_state = Arc::new(AtomicI32::new(-1));
+                let state_posted = Arc::new(AtomicBool::new(false));
                 session.set_on_state_received(Some(Arc::new(move |cam, mic| {
-                    win_s.show_theirs(cam, mic);
-                    disp_s.post(Box::new(|| {}));
+                    pending_state.store(i32::from(cam) | (i32::from(mic) << 1), Ordering::Release);
+                    if state_posted.swap(true, Ordering::AcqRel) {
+                        return;
+                    }
+                    let (win, hang) = (Arc::clone(&win_s), hang_s.clone());
+                    let (pending, posted) = (Arc::clone(&pending_state), Arc::clone(&state_posted));
+                    disp_s.post(Box::new(move || {
+                        posted.store(false, Ordering::Release);
+                        let state = pending.swap(-1, Ordering::AcqRel);
+                        if state >= 0 && !hang.is_cancelled() {
+                            win.show_theirs(state & 1 != 0, state & 2 != 0);
+                        }
+                    }));
                 })));
 
                 let cam_now = self.camera_on.load(Ordering::Acquire) && self.has_camera.load(Ordering::Acquire);
@@ -239,16 +254,19 @@ impl LiveCall {
             leftover.close().await;
         }
         self.close_devices();
+        self.secret.lock().unwrap_or_else(|e| e.into_inner()).fill(0);
         self.window.ended(&why);
         why
     }
 
     async fn reconnect_async(&self, attempt: i32) -> Option<SecureChannel> {
-        let secret = CallProtocol::reconnect_secret(&self.secret, attempt);
-        let Ok(token) = ShareCode::relay_token(&secret) else {
-            return None;
+        let mut secret = {
+            let own = self.secret.lock().unwrap_or_else(|e| e.into_inner());
+            CallProtocol::reconnect_secret(&own, attempt)
         };
-        let Ok(key) = ShareCode::key(&secret) else {
+        let derived = (ShareCode::relay_token(&secret), ShareCode::key(&secret));
+        secret.fill(0);
+        let (Ok(token), Ok(key)) = derived else {
             return None;
         };
         let (host, port) = (self.relay_fn)();
@@ -809,6 +827,8 @@ mod tests {
 
     #[tokio::test]
     async fn live_call_reconnects_over_relay_with_deterministic_secret() {
+        // The relay of this test is on this computer.
+        holm_core::security::SecurityGuards::set_allow_loopback_for_tests(true);
         let secret = *b"0123456789abcdef";
         let reconnect_sec = CallProtocol::reconnect_secret(&secret, 1);
         let token = ShareCode::relay_token(&reconnect_sec).unwrap();
