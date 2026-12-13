@@ -7,18 +7,23 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::security::SecurityGuards;
+use crate::sharing::file_transfer::TransferGuards;
 
-/// Packs folders dropped onto a Beam target into a temporary ZIP without following symlinks
-/// or Windows reparse points.
+/// Packs folders dropped onto a Beam target into a temporary ZIP. Links inside (or at) the folder aren't
+/// followed, and depth, file count, and byte totals are strictly bounded.
 pub struct FolderPack;
 
 impl FolderPack {
+    pub const MAX_DEPTH: usize = 32;
+    pub const MAX_FILES: usize = 10_000;
+    pub const MAX_TOTAL_BYTES: u64 = 10 * 1024 * 1024 * 1024;
+
     pub fn temp_folder() -> io::Result<PathBuf> {
         SecurityGuards::get_private_temp_directory("Beam")
     }
 
     /// `"Holiday photos.zip"` for `C:\...\Holiday photos`, `"E.zip"` for a drive; `"(2)"` and on if taken.
-    pub fn zip_path_for(folder: &Path, temp_folder: &Path) -> PathBuf {
+    pub fn zip_path_for(folder: &Path, temp_folder: &Path) -> io::Result<PathBuf> {
         let raw = folder.to_string_lossy();
         let trimmed = raw.trim_end_matches(['\\', '/']);
         let base = match trimmed.rfind(['\\', '/']) {
@@ -37,17 +42,31 @@ impl FolderPack {
             .chars()
             .map(|c| if c.is_control() || INVALID.contains(&c) { '_' } else { c })
             .collect();
-        if name.is_empty() {
+        name = TransferGuards::strip_unsafe_text(Some(&name), false, false);
+        name = name.trim().trim_end_matches(['.', ' ']).to_string();
+        if name.is_empty() || name.chars().all(|c| c == '.') {
             name = "Folder".to_string();
         }
 
         let mut candidate = temp_folder.join(format!("{name}.zip"));
         let mut n = 2usize;
-        while candidate.exists() {
+        while candidate.exists() || SecurityGuards::is_link(&candidate) {
+            if n > 10_000 {
+                return Err(io::Error::other("Couldn't pick a unique archive path."));
+            }
             candidate = temp_folder.join(format!("{name} ({n}).zip"));
             n += 1;
         }
-        candidate
+        Ok(candidate)
+    }
+
+    fn clean_segment(segment: &str) -> String {
+        let cleaned =
+            TransferGuards::strip_unsafe_text(Some(&segment.replace(['\\', '/'], "_")), false, false);
+        if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
+            return "_".to_string();
+        }
+        cleaned
     }
 
     fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
@@ -61,24 +80,35 @@ impl FolderPack {
             Some(pos) => &trimmed[pos + 1..],
             None => trimmed,
         };
-        if name.is_empty() {
-            "Folder".to_string()
-        } else {
-            name.to_string()
-        }
+        Self::clean_segment(name)
     }
 
     /// Files inside `folder` without following symlinks or junctions, prefixed with the folder's own name.
-    pub fn files_of(folder: &Path) -> Vec<(PathBuf, String)> {
+    pub fn files_of(folder: &Path) -> io::Result<Vec<(PathBuf, String)>> {
+        Self::files_of_with_limits(folder, Self::MAX_DEPTH, Self::MAX_FILES)
+    }
+
+    pub(crate) fn files_of_with_limits(
+        folder: &Path,
+        max_depth: usize,
+        max_files: usize,
+    ) -> io::Result<Vec<(PathBuf, String)>> {
+        if SecurityGuards::is_link(folder) {
+            return Err(io::Error::other("Refusing to pack a symlinked folder."));
+        }
+        if !fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir() && !Self::is_reparse_or_symlink(&m)) {
+            return Err(io::Error::other("Folder does not exist or is a link."));
+        }
         let top = Self::folder_top_name(folder);
         let mut files = Vec::new();
-        if let Ok(meta) = fs::symlink_metadata(folder)
-            && Self::is_reparse_or_symlink(&meta)
-        {
-            return files;
-        }
-        let mut pending = vec![(folder.to_path_buf(), top)];
-        while let Some((dir, prefix)) = pending.pop() {
+        let canonical = |path: &Path| {
+            let full = normalize_lexical_abs(path).unwrap_or_else(|_| path.to_path_buf());
+            let text = full.to_string_lossy().into_owned();
+            if cfg!(windows) { text.to_lowercase() } else { text }
+        };
+        let mut visited = std::collections::HashSet::from([canonical(folder)]);
+        let mut pending = vec![(folder.to_path_buf(), top, 0usize)];
+        while let Some((dir, prefix, depth)) = pending.pop() {
             let Ok(read_dir) = fs::read_dir(&dir) else {
                 continue;
             };
@@ -99,10 +129,23 @@ impl FolderPack {
             // Collect dirs to push in reverse so LIFO stack visits ascending order, matching DFS.
             let mut subdirs = Vec::new();
             for (child_name, child_path, meta) in children {
-                let entry_name = format!("{prefix}/{child_name}");
+                let entry_name = format!("{prefix}/{}", Self::clean_segment(&child_name));
                 if meta.is_dir() {
-                    subdirs.push((child_path, entry_name));
+                    if depth + 1 > max_depth {
+                        return Err(io::Error::other(format!(
+                            "Folder nesting exceeds maximum depth ({max_depth})."
+                        )));
+                    }
+                    if !visited.insert(canonical(&child_path)) {
+                        continue; // loop protection
+                    }
+                    subdirs.push((child_path, entry_name, depth + 1));
                 } else if meta.is_file() {
+                    if files.len() >= max_files {
+                        return Err(io::Error::other(format!(
+                            "Folder contains more than {max_files} files."
+                        )));
+                    }
                     files.push((child_path, entry_name));
                 }
             }
@@ -110,7 +153,7 @@ impl FolderPack {
                 pending.push(sub);
             }
         }
-        files
+        Ok(files)
     }
 
     /// Packs `folder` into `temp_folder` and returns `(zip_path, skipped_count)`.
@@ -118,17 +161,43 @@ impl FolderPack {
     pub fn pack(
         folder: &Path,
         temp_folder: &Path,
-        mut progress: Option<&mut dyn FnMut(f64)>,
+        progress: Option<&mut dyn FnMut(f64)>,
         cancel: Option<&AtomicBool>,
     ) -> io::Result<(PathBuf, usize)> {
+        Self::pack_with_limits(
+            folder,
+            temp_folder,
+            progress,
+            cancel,
+            Self::MAX_DEPTH,
+            Self::MAX_FILES,
+            Self::MAX_TOTAL_BYTES,
+        )
+    }
+
+    pub(crate) fn pack_with_limits(
+        folder: &Path,
+        temp_folder: &Path,
+        mut progress: Option<&mut dyn FnMut(f64)>,
+        cancel: Option<&AtomicBool>,
+        max_depth: usize,
+        max_files: usize,
+        max_total_bytes: u64,
+    ) -> io::Result<(PathBuf, usize)> {
         SecurityGuards::ensure_private_directory(temp_folder)?;
-        let zip_path = Self::zip_path_for(folder, temp_folder);
-        let files = Self::files_of(folder);
+        if SecurityGuards::is_link(folder) {
+            return Err(io::Error::other("Refusing to pack a symlinked folder."));
+        }
+        let zip_path = Self::zip_path_for(folder, temp_folder)?;
+        let files = Self::files_of_with_limits(folder, max_depth, max_files)?;
         let total: u64 = files
             .iter()
             .map(|(p, _)| fs::symlink_metadata(p).map(|m| m.len()).unwrap_or(0))
             .sum::<u64>()
             .max(1);
+        if total > max_total_bytes {
+            return Err(io::Error::other("Folder exceeds maximum packing size."));
+        }
         let mut done: u64 = 0;
         let mut skipped: usize = 0;
 
@@ -153,6 +222,10 @@ impl FolderPack {
                             "Packing cancelled.",
                         ));
                     }
+                    if SecurityGuards::is_link(path) {
+                        skipped += 1;
+                        continue;
+                    }
                     match File::open(path) {
                         Ok(mut input) => {
                             let file_opts = file_options_with_mtime(options, path);
@@ -170,8 +243,13 @@ impl FolderPack {
                                 match input.read(&mut buf) {
                                     Ok(0) => break,
                                     Ok(n) => {
-                                        writer.write_all(&buf[..n])?;
                                         done += n as u64;
+                                        if done > max_total_bytes {
+                                            return Err(io::Error::other(
+                                                "Folder exceeds maximum packing size.",
+                                            ));
+                                        }
+                                        writer.write_all(&buf[..n])?;
                                     }
                                     Err(_) => {
                                         entry_failed = true;
@@ -413,22 +491,62 @@ mod tests {
         let root = make_temp("winpath");
         assert_eq!(
             FolderPack::zip_path_for(Path::new(r"C:\Users\me\Holiday photos"), &root)
+                .unwrap()
                 .file_name()
                 .unwrap(),
             "Holiday photos.zip"
         );
         assert_eq!(
             FolderPack::zip_path_for(Path::new(r"C:\Users\me\Holiday photos\"), &root)
+                .unwrap()
                 .file_name()
                 .unwrap(),
             "Holiday photos.zip"
         );
         assert_eq!(
             FolderPack::zip_path_for(Path::new(r"E:\"), &root)
+                .unwrap()
                 .file_name()
                 .unwrap(),
             "E.zip"
         );
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    // C# SharingSecurityHardeningTests.FolderPack_enforces_depth_file_count_and_byte_limits (FolderPack part).
+    #[test]
+    fn enforces_depth_file_count_and_byte_limits() {
+        let root = make_temp("limits");
+        let temp = root.join("temp");
+        let zips = |temp: &Path| fs::read_dir(temp).unwrap().count();
+
+        let deep = root.join("deep");
+        let mut cur = deep.clone();
+        for i in 0..6 {
+            cur = cur.join(format!("d{i}"));
+        }
+        fs::create_dir_all(&cur).unwrap();
+        fs::write(cur.join("x.txt"), b"hi").unwrap();
+        assert!(FolderPack::pack_with_limits(&deep, &temp, None, None, 3, 100, 1024 * 1024).is_err());
+        assert_eq!(zips(&temp), 0);
+
+        let many = root.join("many");
+        fs::create_dir_all(&many).unwrap();
+        for i in 0..5 {
+            fs::write(many.join(format!("f{i}.txt")), b"a").unwrap();
+        }
+        assert!(FolderPack::pack_with_limits(&many, &temp, None, None, 10, 3, 1024 * 1024).is_err());
+        assert_eq!(zips(&temp), 0);
+
+        let heavy = root.join("heavy");
+        fs::create_dir_all(&heavy).unwrap();
+        fs::write(heavy.join("big.bin"), vec![0u8; 2048]).unwrap();
+        assert!(FolderPack::pack_with_limits(&heavy, &temp, None, None, 10, 10, 1024).is_err());
+        assert_eq!(zips(&temp), 0);
+
+        // The same folders pack under the default limits.
+        assert!(FolderPack::pack(&deep, &temp, None, None).is_ok());
+
         let _ = fs::remove_dir_all(&root);
     }
 
