@@ -727,12 +727,11 @@ impl Designs {
             .collect();
         files.sort_by_key(|a| a.to_string_lossy().to_ascii_lowercase());
 
-        let mut inspected = 0;
-        for file in files {
-            if list.len() >= Self::MAX_IMPORTED_FILES || inspected >= Self::MAX_IMPORTED_FILES * 2 {
+        // Broken files count too: at most twice the cap is looked at.
+        for file in files.into_iter().take(Self::MAX_IMPORTED_FILES * 2) {
+            if list.len() >= Self::MAX_IMPORTED_FILES {
                 break;
             }
-            inspected += 1;
             if SecurityGuards::is_link(&file) {
                 continue;
             }
