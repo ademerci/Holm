@@ -2233,33 +2233,43 @@ fn t1_14_05_achievements_sync_and_friends_sync_merge() {
     assert_eq!(merged.streak_day.as_deref(), Some("2026-12-01"));
 
     // FriendsSync: add / remove / re-add
+    // Since 2.9.2 friends sync keeps only real P-256 friend keys.
+    let p256_key = || {
+        holm_core::sharing::crypto::base64url_encode(
+            &holm_core::sharing::crypto::export_p256_spki_der(
+                &holm_core::sharing::crypto::generate_p256_keypair().unwrap(),
+            )
+            .unwrap(),
+        )
+    };
+    let (key_a, key_b) = (p256_key(), p256_key());
     let f1 = Friend {
         name: "Alice".to_string(),
         topic: "wnf-a".to_string(),
-        key: "key-a".to_string(),
+        key: key_a.clone(),
         ..Default::default()
     };
     let f2 = Friend {
         name: "Bob".to_string(),
         topic: "wnf-b".to_string(),
-        key: "key-b".to_string(),
+        key: key_b.clone(),
         ..Default::default()
     };
     let mut state = SyncState {
-        friends_known: vec!["key-a".to_string()],
-        friends_added: BTreeMap::from([("key-a".to_string(), 100)]),
+        friends_known: vec![key_a.clone()],
+        friends_added: BTreeMap::from([(key_a.clone(), 100)]),
         ..Default::default()
     };
     let remote_friends = holm_core::account::FriendsPayload {
         friends: vec![holm_core::account::SyncedFriend::from_friend(&f2, 200)],
-        removed: BTreeMap::from([("key-a".to_string(), 300)]),
+        removed: BTreeMap::from([(key_a.clone(), 300)]),
     };
     let (new_list, payload, changed) =
         FriendsSync::merge(&[f1], &mut state, Some(&remote_friends), 400);
     assert!(changed);
     assert_eq!(new_list.len(), 1);
-    assert_eq!(new_list[0].key, "key-b");
-    assert!(payload.removed.contains_key("key-a"));
+    assert_eq!(new_list[0].key, key_b);
+    assert!(payload.removed.contains_key(&key_a));
 }
 
 #[tokio::test]

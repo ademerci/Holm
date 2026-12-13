@@ -1745,7 +1745,13 @@ fn t4_11_cloud_account_vault_e2ee_sync_conflict_retry_and_wipe() {
         );
         f1.ensure_me().unwrap();
         let peer_friend = Friend {
-            key: "peer-public-key-t411".into(),
+            // Since 2.9.2 friends sync keeps only real P-256 friend keys.
+            key: holm_core::sharing::crypto::base64url_encode(
+                &holm_core::sharing::crypto::export_p256_spki_der(
+                    &holm_core::sharing::crypto::generate_p256_keypair().unwrap(),
+                )
+                .unwrap(),
+            ),
             name: "Peer11".into(),
             topic: "peer-topic-11".into(),
             server: Some(inbox.base_url()),

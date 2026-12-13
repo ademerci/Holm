@@ -2619,6 +2619,13 @@ fn t2_14_07_settings_sync_note_local_changes_ignores_local_churn() {
 
 #[test]
 fn t2_14_08_friends_sync_skips_garbage_and_prunes_old_removed() {
+    // Since 2.9.2 friends sync keeps only real P-256 friend keys.
+    let valid_key = holm_core::sharing::crypto::base64url_encode(
+        &holm_core::sharing::crypto::export_p256_spki_der(
+            &holm_core::sharing::crypto::generate_p256_keypair().unwrap(),
+        )
+        .unwrap(),
+    );
     let now_ms = 2_000_000_000_000i64;
     let mut state = SyncState {
         friends_removed: BTreeMap::from([
@@ -2644,7 +2651,7 @@ fn t2_14_08_friends_sync_skips_garbage_and_prunes_old_removed() {
             SyncedFriend {
                 name: "Valid".to_string(),
                 topic: "wnf-valid".to_string(),
-                key: "k-valid".to_string(),
+                key: valid_key.clone(),
                 added: now_ms - 500,
                 ..Default::default()
             },
@@ -2657,7 +2664,7 @@ fn t2_14_08_friends_sync_skips_garbage_and_prunes_old_removed() {
 
     let (friends, payload, _) = FriendsSync::merge(&[], &mut state, Some(&remote), now_ms);
     assert_eq!(friends.len(), 1);
-    assert_eq!(friends[0].key, "k-valid");
+    assert_eq!(friends[0].key, valid_key);
     assert!(!payload.removed.contains_key("expired-key"));
     assert!(!payload.removed.contains_key("remote-expired"));
     assert!(payload.removed.contains_key("fresh-key"));
@@ -2692,10 +2699,9 @@ fn t2_15_02_gif_inspector_1000_frame_and_120m_pixel_work_bomb_cap() {
     assert!(dec_1000.frames.len() <= 120);
 
     let bomb = hex::decode(capped[2]["input_hex"].as_str().unwrap()).unwrap();
-    let insp_bomb = GifInspector::check(&bomb).unwrap();
-    assert_eq!(insp_bomb.frames, 29);
-    let dec_bomb = GifDecoder::decode(&bomb, 320, 120).unwrap();
-    assert!(dec_bomb.bytes <= GifDecoder::MAX_BYTES);
+    // Since 2.9.2 a 2048x2048 canvas is over the limit: refused, no longer capped.
+    assert!(GifInspector::check(&bomb).is_none());
+    assert!(GifDecoder::decode(&bomb, 320, 120).is_none());
 }
 
 #[test]
