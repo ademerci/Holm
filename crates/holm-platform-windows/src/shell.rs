@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
 
+use holm_core::security::SecurityGuards;
 use holm_platform::ShellPlatform;
 use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -63,27 +64,62 @@ impl ShellPlatform for WindowsShellPlatform {
         downloads_folder()
     }
 
+    /// Opens only what [`SecurityGuards::try_normalize_open_target`] accepts; anything else is
+    /// refused without a word (the C# app throws, and its callers swallow that).
     fn open(&self, path: &Path) {
-        let s = path.to_string_lossy();
-        let _ = shell_execute(&s, None);
+        let Some(safe_target) =
+            SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
+        else {
+            return;
+        };
+        let _ = shell_execute(&safe_target, None);
     }
 
     fn open_app(&self, app_id: &str) -> bool {
+        if !SecurityGuards::is_safe_windows_app_id(Some(app_id)) {
+            return false;
+        }
         let Ok(exe) = explorer_exe() else {
             return false;
         };
-        let uri = apps_folder_uri(app_id);
-        shell_execute(&exe.to_string_lossy(), Some(&uri))
+        unsafe {
+            AllowSetForegroundWindow(u32::MAX);
+        }
+        // One argument, quoted by the standard library: nothing in the id can add another.
+        Command::new(exe)
+            .arg(apps_folder_uri(app_id))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .is_ok()
     }
 
     fn reveal(&self, path: &Path) {
+        let Some(safe_path) =
+            SecurityGuards::try_normalize_reveal_path(Some(&path.to_string_lossy()))
+        else {
+            return;
+        };
         let Ok(exe) = explorer_exe() else {
             return;
         };
         unsafe {
             AllowSetForegroundWindow(u32::MAX);
         }
-        let args = explorer_select_args(&path.to_string_lossy());
+        if safe_path.ends_with('\\') {
+            // A drive root: quoted, its backslash would swallow the closing quote.
+            let _ = Command::new(exe)
+                .arg(&safe_path)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+            return;
+        }
+        // Explorer wants exactly /select,"path" (quotes around the path only); safe_path has no
+        // quotes, control chars, or trailing '\'.
+        let args = explorer_select_args(&safe_path);
         let _ = Command::new(exe)
             .raw_arg(args)
             .stdin(Stdio::null())
@@ -128,5 +164,35 @@ mod tests {
         assert!(drive.ends_with(":\\"));
         assert!(!shell.downloads_folder().as_os_str().is_empty());
         assert!(shell.is_screenshot(Path::new("x.png")));
+    }
+
+    #[test]
+    fn shell_enforces_uri_app_id_and_reveal_guards() {
+        // Refused before anything is launched.
+        let shell = WindowsShellPlatform::new();
+        assert!(!shell.open_app("evil /select,C:\\Windows\\System32\\calc.exe"));
+        assert!(!shell.open_app("..\\cmd.exe"));
+        assert!(!shell.open_app(""));
+        shell.open(Path::new("ms-msdt:/id PCWDiagnostic"));
+        shell.open(Path::new("file:///C:/Windows/win.ini"));
+        shell.open(Path::new(r"\\evil.example\share\payload.exe"));
+        shell.reveal(Path::new("C:\\Windows\\\" /c calc"));
+
+        // The guards `open` and `reveal` ask.
+        for target in [
+            "ms-msdt:/id PCWDiagnostic",
+            "file:///C:/Windows/win.ini",
+            r"\\evil.example\share\payload.exe",
+        ] {
+            assert_eq!(SecurityGuards::try_normalize_open_target(Some(target)), None, "{target}");
+        }
+        assert_eq!(
+            SecurityGuards::try_normalize_reveal_path(Some("C:\\Windows\\\" /c calc")),
+            None
+        );
+        assert_eq!(
+            SecurityGuards::try_normalize_open_target(Some("ms-settings:storagesense")).as_deref(),
+            Some("ms-settings:storagesense")
+        );
     }
 }

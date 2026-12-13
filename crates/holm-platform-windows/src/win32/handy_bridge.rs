@@ -13,7 +13,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
-use holm_core::security::SecurityGuards;
+use holm_core::security::{GitHubRequestError, SafeDnsResolver, SecurityGuards};
 use sha2::{Digest, Sha256};
 use windows_sys::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -172,6 +172,7 @@ pub fn find_install() -> Option<String> {
         let display_icon = query_reg_string(&key, "DisplayIcon");
         if let Some(path) = parse_install_location(install_loc.as_deref(), display_icon.as_deref())
             && Path::new(&path).is_file()
+            && !SecurityGuards::is_link(Path::new(&path))
         {
             return Some(path);
         }
@@ -179,7 +180,7 @@ pub fn find_install() -> Option<String> {
 
     if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()) {
         let fallback = PathBuf::from(local).join("Handy").join("handy.exe");
-        if fallback.is_file() {
+        if fallback.is_file() && !SecurityGuards::is_link(&fallback) {
             return Some(fallback.to_string_lossy().into_owned());
         }
     }
@@ -217,6 +218,13 @@ pub fn launch(program: &str) {
     if program.trim().is_empty() || is_handy_running() {
         return;
     }
+    if !is_verified_install_path(Some(program), find_install().as_deref()) {
+        holm_core::diag::Diag::log("Handy launch refused: path did not match verified installation.");
+        return;
+    }
+    let Ok(program) = std::path::absolute(program) else {
+        return;
+    };
     let _ = Command::new(program)
         .arg("--start-hidden")
         .stdin(Stdio::null())
@@ -225,27 +233,87 @@ pub fn launch(program: &str) {
         .spawn();
 }
 
+/// True only when `candidate` is the detected Handy installation itself: an existing file that
+/// is not a link.
+pub fn is_verified_install_path(candidate: Option<&str>, detected_install: Option<&str>) -> bool {
+    let (Some(candidate), Some(detected)) = (
+        candidate.filter(|s| !s.trim().is_empty()),
+        detected_install.filter(|s| !s.trim().is_empty()),
+    ) else {
+        return false;
+    };
+    let (Ok(full_candidate), Ok(full_install)) =
+        (std::path::absolute(candidate), std::path::absolute(detected))
+    else {
+        return false;
+    };
+    full_candidate
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&full_install.to_string_lossy())
+        && full_candidate.is_file()
+        && !SecurityGuards::is_link(&full_candidate)
+}
+
+/// Follows no redirect by itself ([`github_get`] checks each one) and connects only to public
+/// addresses.
 pub fn build_http_client() -> Result<reqwest::Client, String> {
     holm_core::ensure_rustls_provider();
     reqwest::Client::builder()
         .user_agent("Holm/1.0")
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(Duration::from_secs(15))
+        .pool_idle_timeout(Duration::from_secs(120))
+        .dns_resolver(std::sync::Arc::new(SafeDnsResolver::with_loopback_allowed(false)))
         .build()
         .map_err(|e| e.to_string())
+}
+
+/// A GET that follows redirects only to addresses `allowed` accepts (GitHub's, outside tests),
+/// within `timeout` in all. GitHub's API headers go only with `api`.
+async fn github_get(
+    http: &reqwest::Client,
+    url: &str,
+    api: bool,
+    timeout: Duration,
+    allowed: impl Fn(&url::Url) -> bool,
+) -> Result<reqwest::Response, String> {
+    let initial = url::Url::parse(url).map_err(|e| e.to_string())?;
+    let deadline = std::time::Instant::now() + timeout;
+    let response = SecurityGuards::send_with_checked_redirects(
+        |uri| {
+            let request = http
+                .get(uri.clone())
+                .timeout(deadline.saturating_duration_since(std::time::Instant::now()));
+            if api {
+                request
+                    .header("Accept", "application/vnd.github+json")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+            } else {
+                request
+            }
+        },
+        &initial,
+        allowed,
+    )
+    .await
+    .map_err(|e| match e {
+        GitHubRequestError::Refused(message) => message.to_string(),
+        GitHubRequestError::Http(e) => e.to_string(),
+    })?;
+    response.error_for_status().map_err(|e| e.to_string())
 }
 
 pub async fn find_installer_url_async(
     http: &reqwest::Client,
 ) -> Result<Option<(String, String)>, String> {
-    let mut response = http
-        .get(LATEST_RELEASE_URL)
-        .header("Accept", "application/vnd.github+json")
-        .header("X-GitHub-Api-Version", "2022-11-28")
-        .timeout(Duration::from_secs(30))
-        .send()
-        .await
-        .map_err(|e| e.to_string())?
-        .error_for_status()
-        .map_err(|e| e.to_string())?;
+    let mut response = github_get(
+        http,
+        LATEST_RELEASE_URL,
+        true,
+        Duration::from_secs(30),
+        SecurityGuards::is_allowed_github_uri,
+    )
+    .await?;
 
     if let Some(len) = response.content_length()
         && len > MAX_METADATA_BYTES as u64
@@ -285,16 +353,14 @@ pub async fn download_installer_async(
     let path = folder.join("Handy-x64-setup.exe");
 
     let download_res: Result<(), String> = async {
-        let mut response = http
-            .get(url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28")
-            .timeout(Duration::from_secs(15 * 60))
-            .send()
-            .await
-            .map_err(|e| e.to_string())?
-            .error_for_status()
-            .map_err(|e| e.to_string())?;
+        let mut response = github_get(
+            http,
+            url,
+            false,
+            Duration::from_secs(15 * 60),
+            SecurityGuards::is_allowed_github_uri,
+        )
+        .await?;
 
         if let Some(len) = response.content_length()
             && len > MAX_INSTALLER_BYTES
@@ -414,7 +480,7 @@ fn verify_authenticode_handle(handle: HANDLE) -> HandySignature {
         fdwRevocationChecks: 0, // WTD_REVOKE_NONE: offline install support
         dwUnionChoice: 1, // WTD_CHOICE_FILE
         pFile: &mut file_info,
-        dwStateAction: 0, // WTD_STATEACTION_IGNORE
+        dwStateAction: 1, // WTD_STATEACTION_VERIFY
         hWVTStateData: ptr::null_mut(),
         pwszURLReference: ptr::null(),
         dwProvFlags: 0,
@@ -505,5 +571,85 @@ mod tests {
             ))
             .expect_err("missing digest must fail immediately");
         assert!(err.contains("SHA-256"));
+    }
+
+    #[test]
+    fn install_path_is_verified_against_the_detected_installation() {
+        let dir = std::env::temp_dir().join(format!("holm-handy-path-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let handy = dir.join("handy.exe");
+        let other = dir.join("other.exe");
+        fs::write(&handy, b"MZ").unwrap();
+        fs::write(&other, b"MZ").unwrap();
+        let (handy, other) = (handy.to_string_lossy(), other.to_string_lossy());
+
+        assert!(is_verified_install_path(Some(&handy), Some(&handy)));
+        assert!(is_verified_install_path(Some(&handy.to_uppercase()), Some(&handy)));
+        assert!(!is_verified_install_path(Some(&other), Some(&handy)));
+        assert!(!is_verified_install_path(Some(&handy), None));
+        assert!(!is_verified_install_path(None, Some(&handy)));
+        assert!(!is_verified_install_path(Some(" "), Some(" ")));
+        let missing = dir.join("missing.exe");
+        let missing = missing.to_string_lossy();
+        assert!(!is_verified_install_path(Some(&missing), Some(&missing)));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn github_get_blocks_untrusted_redirects() {
+        use std::net::TcpListener;
+
+        // A loopback server stands in for GitHub and sends everyone to another host.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://127.0.0.1:{}", listener.local_addr().unwrap().port());
+        let server = std::thread::spawn(move || {
+            let mut answered = 0;
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 2048];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(
+                    b"HTTP/1.1 302 Found\r\nLocation: https://evil.example/Handy_x64-setup.exe\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+                answered += 1;
+            }
+            answered
+        });
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("tokio runtime");
+        holm_core::ensure_rustls_provider();
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+        let origin = url::Url::parse(&base).unwrap().origin();
+        for api in [true, false] {
+            let err = rt
+                .block_on(github_get(
+                    &client,
+                    &format!("{base}/latest"),
+                    api,
+                    Duration::from_secs(10),
+                    |uri| SecurityGuards::is_allowed_github_uri(uri) || uri.origin() == origin,
+                ))
+                .expect_err("the redirect must be refused");
+            assert!(err.contains("Blocked redirect"), "{err}");
+        }
+        assert_eq!(server.join().unwrap(), 2);
+
+        // Outside tests only GitHub's addresses are asked at all.
+        let err = rt
+            .block_on(github_get(
+                &client,
+                "http://127.0.0.1:9/latest",
+                true,
+                Duration::from_secs(10),
+                SecurityGuards::is_allowed_github_uri,
+            ))
+            .expect_err("a non-GitHub address must be refused");
+        assert!(err.contains("non-GitHub"), "{err}");
     }
 }

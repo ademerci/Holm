@@ -3,7 +3,7 @@
 //! Windows notification listener (`UserNotificationListener`) and `wpndatabase.db` badge/fingerprint
 //! watcher (`WindowsNotificationsPlatform.cs`).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,6 +43,8 @@ use crate::win32::winrt_abi::{
 
 const MAX_LOGO_BYTES: usize = 1024 * 1024;
 const LOGO_READ_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_LOGOS: usize = 128;
+const MAX_LOGO_TRIED: usize = 256;
 const SETTLE_MS: u64 = 700;
 const POLL_MS: u64 = 2000;
 const WAIT_OBJECT_0: u32 = 0;
@@ -81,9 +83,68 @@ struct NotificationsInner {
     toast_print: Option<String>,
     logos: HashMap<String, Vec<u8>>,
     logo_bytes: usize,
+    logo_order: VecDeque<String>,
     logo_tried: HashSet<String>,
+    logo_tried_order: VecDeque<String>,
     watcher_thread: Option<JoinHandle<()>>,
     stop_event: Option<SendHandle>,
+}
+
+impl NotificationsInner {
+    /// True the first time an app's logo is asked for; only the last [`MAX_LOGO_TRIED`] apps
+    /// are remembered.
+    fn try_reserve_logo_load(&mut self, app_id: &str) -> bool {
+        if !self.logo_tried.insert(app_id.to_string()) {
+            return false;
+        }
+        self.logo_tried_order.push_back(app_id.to_string());
+        while self.logo_tried_order.len() > MAX_LOGO_TRIED {
+            if let Some(oldest) = self.logo_tried_order.pop_front() {
+                self.logo_tried.remove(&oldest);
+            }
+        }
+        true
+    }
+
+    /// Keeps at most [`MAX_LOGOS`] logos, the oldest making room, and none once stopped.
+    fn store_logo(&mut self, running: bool, app_id: String, bytes: Vec<u8>) {
+        if !running {
+            return;
+        }
+        let known = match self.logos.remove(&app_id) {
+            Some(old) => {
+                self.logo_bytes -= old.len();
+                true
+            }
+            None => false,
+        };
+        while !known && self.logos.len() >= MAX_LOGOS {
+            let Some(oldest) = self.logo_order.pop_front() else {
+                break;
+            };
+            if let Some(old) = self.logos.remove(&oldest) {
+                self.logo_bytes -= old.len();
+            }
+        }
+        // All logos together stay within the size of one.
+        if self.logo_bytes + bytes.len() > MAX_LOGO_BYTES {
+            self.logo_order.retain(|id| *id != app_id);
+            return;
+        }
+        if !known {
+            self.logo_order.push_back(app_id.clone());
+        }
+        self.logo_bytes += bytes.len();
+        self.logos.insert(app_id, bytes);
+    }
+
+    fn clear_logos(&mut self) {
+        self.logos.clear();
+        self.logo_bytes = 0;
+        self.logo_order.clear();
+        self.logo_tried.clear();
+        self.logo_tried_order.clear();
+    }
 }
 
 impl Default for NotificationsInner {
@@ -96,7 +157,9 @@ impl Default for NotificationsInner {
             toast_print: None,
             logos: HashMap::new(),
             logo_bytes: 0,
+            logo_order: VecDeque::new(),
             logo_tried: HashSet::new(),
+            logo_tried_order: VecDeque::new(),
             watcher_thread: None,
             stop_event: None,
         }
@@ -469,6 +532,7 @@ impl NotificationsPlatform for WindowsNotificationsPlatform {
             let listener = guard.listener.take();
             let token = guard.listener_token;
             guard.listener_token = 0;
+            guard.clear_logos();
             guard.access = NotificationAccess::Off;
             guard.stamp = None;
             guard.toast_print = None;
@@ -490,6 +554,7 @@ impl NotificationsPlatform for WindowsNotificationsPlatform {
 
     fn read_async(&self) -> BoxFuture<'_, NotificationSnapshot> {
         let inner = Arc::clone(&self.inner);
+        let running = Arc::clone(&self.running);
 
         spawn_mta_future(move || {
             let pre_stamp = NotificationBadges::stamp(None);
@@ -532,8 +597,7 @@ impl NotificationsPlatform for WindowsNotificationsPlatform {
                                 let should_try = inner
                                     .lock()
                                     .unwrap_or_else(|e| e.into_inner())
-                                    .logo_tried
-                                    .insert(lower.clone());
+                                    .try_reserve_logo_load(&lower);
                                 if should_try
                                     && let Some(info) = app_info
                                     && let Ok(display) = info.DisplayInfo()
@@ -549,11 +613,11 @@ impl NotificationsPlatform for WindowsNotificationsPlatform {
                                             LOGO_READ_TIMEOUT,
                                         )
                                 {
-                                    let mut guard = inner.lock().unwrap_or_else(|e| e.into_inner());
-                                    if guard.logo_bytes + bytes.len() <= MAX_LOGO_BYTES {
-                                        guard.logo_bytes += bytes.len();
-                                        guard.logos.insert(lower, bytes);
-                                    }
+                                    inner.lock().unwrap_or_else(|e| e.into_inner()).store_logo(
+                                        running.load(Ordering::Acquire),
+                                        lower,
+                                        bytes,
+                                    );
                                 }
                             }
                             toasts.push(toast);
@@ -602,5 +666,37 @@ impl NotificationsPlatform for WindowsNotificationsPlatform {
                 SW_SHOWNORMAL,
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn logo_cache_keeps_128_logos_and_remembers_256_apps() {
+        let mut inner = NotificationsInner::default();
+        for i in 0..300 {
+            let id = format!("app{i}");
+            assert!(inner.try_reserve_logo_load(&id));
+            inner.store_logo(true, id, vec![0u8; 10]);
+        }
+        assert_eq!(inner.logos.len(), MAX_LOGOS);
+        assert_eq!(inner.logo_order.len(), MAX_LOGOS);
+        assert_eq!(inner.logo_bytes, MAX_LOGOS * 10);
+        assert_eq!(inner.logo_tried.len(), MAX_LOGO_TRIED);
+        assert!(!inner.logos.contains_key("app0") && inner.logos.contains_key("app299"));
+        assert!(!inner.try_reserve_logo_load("app299"));
+        assert!(inner.try_reserve_logo_load("app0"), "a forgotten app is asked again");
+
+        // A known app's logo is replaced in place; nothing is kept once stopped.
+        inner.store_logo(true, "app299".into(), vec![0u8; 4]);
+        assert_eq!(inner.logos.len(), MAX_LOGOS);
+        assert_eq!(inner.logo_bytes, MAX_LOGOS * 10 - 6);
+        inner.store_logo(false, "late".into(), vec![0u8; 4]);
+        assert!(!inner.logos.contains_key("late"));
+
+        inner.clear_logos();
+        assert!(inner.logos.is_empty() && inner.logo_tried.is_empty() && inner.logo_bytes == 0);
     }
 }
