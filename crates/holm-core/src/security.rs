@@ -796,19 +796,6 @@ impl SecurityGuards {
         Self::is_blocked_fork_server(server)
     }
 
-    /// True when `meta` describes a symbolic link or Windows reparse point.
-    pub fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-            meta.file_type().is_symlink()
-                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-        }
-        #[cfg(not(windows))]
-        {
-            meta.file_type().is_symlink()
-        }
     pub const MAX_GITHUB_REDIRECTS: usize = 5;
 
     /// True only for HTTPS URIs on default port 443 without userinfo targeting `api.github.com`,
@@ -888,6 +875,21 @@ impl SecurityGuards {
             current = next;
         }
         Err(GitHubRequestError::Refused("Too many redirects while contacting GitHub."))
+    }
+
+    /// True when `meta` describes a symbolic link or Windows reparse point.
+    pub fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+            meta.file_type().is_symlink()
+                || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+        }
+        #[cfg(not(windows))]
+        {
+            meta.file_type().is_symlink()
+        }
     }
 
     /// True when `path` is a symbolic link or reparse point (including a dangling link).
