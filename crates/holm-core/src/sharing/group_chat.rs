@@ -7,8 +7,9 @@ use unicode_segmentation::UnicodeSegmentation;
 use crate::security::SecurityGuards;
 use crate::settings::Friend;
 
-use super::crypto::{base64url_decode, is_guid_n, new_guid_n};
-use super::friends::{FriendIdentity, FriendProfile, InboxEndpoints};
+use super::crypto::{is_guid_n, new_guid_n};
+use super::friends::{FriendProfile, InboxEndpoints};
+use super::peer_guard::SharingGuards;
 
 fn default_version() -> i32 {
     1
@@ -54,27 +55,15 @@ impl GroupMember {
     }
 
     pub fn is_valid_in(&self, endpoints: &InboxEndpoints, allow_loopback: bool) -> bool {
-        if self.key.trim().is_empty()
-            || self.key.encode_utf16().count() > 200
-            || self.topic.trim().is_empty()
-            || !GroupInvite::is_valid_topic(&self.topic)
+        if !SharingGuards::is_valid_topic(Some(&self.topic))
+            || SharingGuards::try_canonicalize_p256_key(Some(&self.key)).is_none()
         {
-            return false;
-        }
-        let Ok(spki) = base64url_decode(&self.key) else {
-            return false;
-        };
-        if !SecurityGuards::is_p256_spki(&spki) {
             return false;
         }
         if let Some(ref srv) = self.server {
             let normalized = endpoints.normalize_server(Some(srv));
             if normalized.encode_utf16().count() > 200
-                || FriendIdentity::is_blocked_server(Some(&normalized))
-                || !SecurityGuards::is_safe_public_https_uri_with_loopback(
-                    Some(&normalized),
-                    allow_loopback,
-                )
+                || !SharingGuards::is_safe_inbox_server_uri(Some(&normalized), allow_loopback)
             {
                 return false;
             }
@@ -186,11 +175,7 @@ impl GroupInvite {
     pub const MAX_PART_BYTES: usize = 1600;
 
     pub fn is_valid_topic(topic: &str) -> bool {
-        !topic.is_empty()
-            && topic.len() <= 64
-            && topic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        SharingGuards::is_valid_topic(Some(topic))
     }
 
     /// Splits the group's member list into JSON parts each <= [`Self::MAX_PART_BYTES`].
@@ -285,7 +270,7 @@ impl GroupInvite {
         if !(1..=ChatGroup::MAX_MEMBERS as i32).contains(&dto.q)
             || dto.p < 0
             || dto.p >= dto.q
-            || dto.v < 1
+            || !(1..=GroupRules::MAX_VERSION).contains(&dto.v)
         {
             return None;
         }
@@ -318,23 +303,16 @@ impl GroupInvite {
     ) -> Option<GroupMember> {
         let key = m.k.as_deref()?;
         let topic = m.t.as_deref()?;
-        if !Self::is_valid_topic(topic) || key.encode_utf16().count() > 200 {
+        if !Self::is_valid_topic(topic) {
             return None;
         }
-        let spki = base64url_decode(key).ok()?;
-        if !SecurityGuards::is_p256_spki(&spki) {
-            return None;
-        }
+        let key = SharingGuards::try_canonicalize_p256_key(Some(key))?;
         let server = match m.s.as_deref() {
             None => None,
             Some(s) => {
                 let norm = endpoints.normalize_server(Some(s));
                 if norm.encode_utf16().count() > 200
-                    || FriendIdentity::is_blocked_server(Some(&norm))
-                    || !SecurityGuards::is_safe_public_https_uri_with_loopback(
-                        Some(&norm),
-                        allow_loopback,
-                    )
+                    || !SharingGuards::is_safe_inbox_server_uri(Some(&norm), allow_loopback)
                 {
                     return None;
                 }
@@ -344,7 +322,7 @@ impl GroupInvite {
         let name = FriendProfile::clean_text(m.n.as_deref(), FriendProfile::MAX_NAME)
             .unwrap_or_else(|| "Friend".to_string());
         Some(GroupMember {
-            key: key.to_string(),
+            key,
             name,
             topic: topic.to_string(),
             server,
@@ -352,15 +330,17 @@ impl GroupInvite {
     }
 }
 
-/// Reassembles multi-part group invites by sender, group id, and version.
+/// Reassembles multi-part group invites by sender, group id, and version. Bounded globally and per sender so
+/// one peer cannot evict others.
 #[derive(Debug, Default)]
 pub struct GroupInviteAssembler {
-    pending: HashMap<String, (Vec<Option<GroupInvitePart>>, Timestamp)>,
+    pending: HashMap<String, (String, Vec<Option<GroupInvitePart>>, Timestamp)>,
 }
 
 impl GroupInviteAssembler {
     const PATIENCE_SECS: i64 = 10 * 60;
     const MAX_PENDING: usize = 32;
+    pub const MAX_PENDING_PER_SENDER: usize = 4;
 
     pub fn new() -> Self {
         Self::default()
@@ -373,37 +353,54 @@ impl GroupInviteAssembler {
         part: GroupInvitePart,
         now: Timestamp,
     ) -> Option<ChatGroup> {
+        let canonical_sender = SharingGuards::try_canonicalize_p256_key(Some(sender_key));
+        let sender_key = canonical_sender.as_deref().unwrap_or(sender_key);
         let patience = SignedDuration::from_secs(Self::PATIENCE_SECS);
         self.pending
-            .retain(|_, (_, since)| now.duration_since(*since) <= patience);
+            .retain(|_, (_, _, since)| now.duration_since(*since) <= patience);
 
         let key = format!("{sender_key}|{}|{}", part.id, part.version);
         let needs_new = self
             .pending
             .get(&key)
-            .is_none_or(|(parts, _)| parts.len() != part.count);
+            .is_none_or(|(_, parts, _)| parts.len() != part.count);
         if needs_new {
-            if self.pending.len() >= Self::MAX_PENDING
-                && let Some(oldest_key) = self
+            if !self.pending.contains_key(&key) {
+                let mut sender_entries: Vec<(&String, Timestamp)> = self
                     .pending
                     .iter()
-                    .min_by_key(|(_, (_, since))| *since)
-                    .map(|(k, _)| k.clone())
-            {
-                self.pending.remove(&oldest_key);
+                    .filter(|(_, (sender, _, _))| sender == sender_key)
+                    .map(|(k, (_, _, since))| (k, *since))
+                    .collect();
+                if sender_entries.len() >= Self::MAX_PENDING_PER_SENDER {
+                    sender_entries.sort_by_key(|(_, since)| *since);
+                    let oldest_of_sender = sender_entries[0].0.clone();
+                    self.pending.remove(&oldest_of_sender);
+                }
+                if self.pending.len() >= Self::MAX_PENDING
+                    && let Some(oldest_key) = self
+                        .pending
+                        .iter()
+                        .min_by_key(|(_, (_, _, since))| *since)
+                        .map(|(k, _)| k.clone())
+                {
+                    self.pending.remove(&oldest_key);
+                }
             }
-            self.pending
-                .insert(key.clone(), (vec![None; part.count], now));
+            self.pending.insert(
+                key.clone(),
+                (sender_key.to_string(), vec![None; part.count], now),
+            );
         }
 
         let entry = self.pending.get_mut(&key)?;
         let idx = part.index;
-        entry.0[idx] = Some(part);
-        if entry.0.iter().any(Option::is_none) {
+        entry.1[idx] = Some(part);
+        if entry.1.iter().any(Option::is_none) {
             return None;
         }
 
-        let (parts, _) = self.pending.remove(&key)?;
+        let (_, parts, _) = self.pending.remove(&key)?;
         let mut members: Vec<GroupMember> = Vec::new();
         let mut first_meta: Option<(String, String, Option<String>, i32)> = None;
         for part_opt in parts {
@@ -439,7 +436,13 @@ impl GroupInviteAssembler {
 /// Authorization and monotonic merge rules for group memberships.
 pub struct GroupRules;
 
+/// Looks a key up among our own friends, for [`GroupRules::merge_with_known_friends`].
+pub type KnownFriendResolver<'a> = dyn Fn(&str) -> Option<Friend> + 'a;
+
 impl GroupRules {
+    pub const MAX_VERSION: i32 = 1_000_000;
+    pub const MAX_VERSION_JUMP: i32 = 100;
+
     /// Merges an incoming group invite/update with `existing`; returns `None` if ignored.
     pub fn merge(
         existing: Option<&ChatGroup>,
@@ -450,9 +453,56 @@ impl GroupRules {
         left: bool,
         now: i64,
     ) -> Option<ChatGroup> {
+        Self::merge_with_known_friends(
+            existing,
+            incoming,
+            sender_key,
+            my_key,
+            sender_is_friend,
+            left,
+            now,
+            None,
+        )
+    }
+
+    /// [`Self::merge`], with a member who is a friend of ours taken from our own card of them
+    /// (`resolve_known_friend`) instead of the name, inbox and server the member list claims.
+    #[allow(clippy::too_many_arguments)]
+    pub fn merge_with_known_friends(
+        existing: Option<&ChatGroup>,
+        incoming: &ChatGroup,
+        sender_key: &str,
+        my_key: &str,
+        sender_is_friend: bool,
+        left: bool,
+        now: i64,
+        resolve_known_friend: Option<&KnownFriendResolver<'_>>,
+    ) -> Option<ChatGroup> {
+        let canon_sender = SharingGuards::try_canonicalize_p256_key(Some(sender_key));
+        let sender_key = canon_sender.as_deref().unwrap_or(sender_key);
+        let canon_me = SharingGuards::try_canonicalize_p256_key(Some(my_key));
+        let my_key = canon_me.as_deref().unwrap_or(my_key);
+        if !(1..=Self::MAX_VERSION).contains(&incoming.version) {
+            return None;
+        }
         if !incoming.has(my_key) || !incoming.has(sender_key) || left {
             return None;
         }
+
+        let resolve_member = |m: &GroupMember| -> GroupMember {
+            let key = SharingGuards::try_canonicalize_p256_key(Some(&m.key))
+                .unwrap_or_else(|| m.key.clone());
+            if let Some(known) = resolve_known_friend.and_then(|resolve| resolve(&key)) {
+                return GroupMember::from_friend(&known);
+            }
+            GroupMember {
+                key,
+                name: m.name.clone(),
+                topic: m.topic.clone(),
+                server: m.server.clone(),
+            }
+        };
+
         let Some(existing) = existing else {
             if sender_key != my_key && !sender_is_friend {
                 return None;
@@ -466,7 +516,7 @@ impl GroupRules {
                     .members
                     .iter()
                     .take(ChatGroup::MAX_MEMBERS)
-                    .cloned()
+                    .map(resolve_member)
                     .collect(),
                 gone: Vec::new(),
                 created: now,
@@ -476,19 +526,23 @@ impl GroupRules {
         if sender_key != my_key && !existing.has(sender_key) {
             return None;
         }
+        // Prevent any member from freezing metadata permanently with a huge version.
+        if incoming.version > existing.version.saturating_add(Self::MAX_VERSION_JUMP) {
+            return None;
+        }
         let gone_set: HashSet<&str> = existing.gone.iter().map(String::as_str).collect();
         let added: Vec<GroupMember> = incoming
             .members
             .iter()
+            .map(resolve_member)
             .filter(|m| !existing.has(&m.key) && !gone_set.contains(m.key.as_str()))
-            .cloned()
             .collect();
         let newer = incoming.version > existing.version;
         let room = ChatGroup::MAX_MEMBERS.saturating_sub(existing.members.len());
         if !newer && (added.is_empty() || room == 0) {
             return None;
         }
-        let mut members = existing.members.clone();
+        let mut members: Vec<GroupMember> = existing.members.iter().map(resolve_member).collect();
         members.extend(added.into_iter().take(room));
         Some(ChatGroup {
             id: existing.id.clone(),
@@ -511,8 +565,14 @@ impl GroupRules {
 
     /// Removes `member_key` and records a tombstone so stale invites cannot re-add them.
     pub fn leave(group: &mut ChatGroup, member_key: &str) -> bool {
+        let canonical = SharingGuards::try_canonicalize_p256_key(Some(member_key));
+        let member_key = canonical.as_deref().unwrap_or(member_key);
         let before = group.members.len();
-        group.members.retain(|m| m.key != member_key);
+        group.members.retain(|m| {
+            m.key != member_key
+                && SharingGuards::try_canonicalize_p256_key(Some(&m.key)).as_deref()
+                    != Some(member_key)
+        });
         if group.members.len() == before {
             return false;
         }
@@ -814,5 +874,156 @@ mod tests {
         let parts = GroupInvite::parts(&poisoned_group);
         assert_eq!(parts.len(), 1);
         assert!(GroupInvite::parse_part(Some(&parts[0])).is_none());
+    }
+
+    #[test]
+    fn group_rules_blocks_version_freeze_and_prefers_local_friends() {
+        let me = FriendIdentity::create("Alice", Some(FriendIdentity::RELAY_SERVER)).unwrap();
+        let bob = FriendIdentity::create("Bob", Some(FriendIdentity::RELAY_SERVER)).unwrap();
+        let carol = FriendIdentity::create("Carol", Some(FriendIdentity::RELAY_SERVER)).unwrap();
+        let two = || {
+            vec![
+                GroupMember::from_friend(&me.as_friend()),
+                GroupMember::from_friend(&bob.as_friend()),
+            ]
+        };
+
+        let existing = ChatGroup {
+            id: ChatGroup::new_id(),
+            name: "Team".into(),
+            color: None,
+            version: 1,
+            members: two(),
+            gone: Vec::new(),
+            created: 0,
+        };
+
+        // Huge version jump (i32::MAX) must be rejected.
+        let mut freeze_attempt = existing.clone();
+        freeze_attempt.name = "Hijacked".into();
+        freeze_attempt.version = i32::MAX;
+        assert!(
+            GroupRules::merge(
+                Some(&existing),
+                &freeze_attempt,
+                &bob.public_key,
+                &me.public_key,
+                true,
+                false,
+                1000
+            )
+            .is_none()
+        );
+        // So must a jump of more than MAX_VERSION_JUMP; one within it goes through.
+        freeze_attempt.version = existing.version + GroupRules::MAX_VERSION_JUMP + 1;
+        assert!(
+            GroupRules::merge(
+                Some(&existing),
+                &freeze_attempt,
+                &bob.public_key,
+                &me.public_key,
+                true,
+                false,
+                1000
+            )
+            .is_none()
+        );
+        freeze_attempt.version = existing.version + GroupRules::MAX_VERSION_JUMP;
+        assert_eq!(
+            GroupRules::merge(
+                Some(&existing),
+                &freeze_attempt,
+                &bob.public_key,
+                &me.public_key,
+                true,
+                false,
+                1000
+            )
+            .unwrap()
+            .name,
+            "Hijacked"
+        );
+
+        // GroupInviteAssembler caps pending per sender at 4 (evicting oldest pending for that sender).
+        let mut assembler = GroupInviteAssembler::new();
+        let now = Timestamp::now();
+        let member_list = two();
+        let ids: Vec<String> = (0..GroupInviteAssembler::MAX_PENDING_PER_SENDER + 2)
+            .map(|_| ChatGroup::new_id())
+            .collect();
+        let part = |id: &str, name: String, index: usize| GroupInvitePart {
+            id: id.to_string(),
+            name,
+            color: None,
+            version: 1,
+            index,
+            count: 2,
+            members: vec![member_list[index].clone()],
+        };
+        for (i, id) in ids.iter().enumerate() {
+            let at = now + SignedDuration::from_secs(i as i64);
+            assert!(assembler.add(&bob.public_key, part(id, format!("G{i}"), 0), at).is_none());
+        }
+        // Oldest partial group (ids[0]) was evicted when bob exceeded the cap; the newest completes.
+        assert!(
+            assembler
+                .add(&bob.public_key, part(&ids[0], "G0".into(), 1), now + SignedDuration::from_secs(20))
+                .is_none()
+        );
+        let last = ids.len() - 1;
+        assert!(
+            assembler
+                .add(
+                    &bob.public_key,
+                    part(&ids[last], format!("G{last}"), 1),
+                    now + SignedDuration::from_secs(21)
+                )
+                .is_some()
+        );
+
+        // Local friend card takes precedence over untrusted group-supplied server/topic/name.
+        let mut local_bob = bob.as_friend();
+        local_bob.name = "Real Bob".into();
+        local_bob.server = Some(FriendIdentity::RELAY_SERVER.to_string());
+        let spoofed_group = ChatGroup {
+            id: ChatGroup::new_id(),
+            name: "Group2".into(),
+            color: None,
+            version: 1,
+            members: vec![
+                GroupMember::from_friend(&me.as_friend()),
+                GroupMember {
+                    key: bob.public_key.clone(),
+                    name: "Spoofed Bob".into(),
+                    topic: "wnf-spoofedtopic123456".into(),
+                    server: Some("https://evil.example".into()),
+                },
+                GroupMember::from_friend(&carol.as_friend()),
+            ],
+            gone: Vec::new(),
+            created: 0,
+        };
+        let resolve = |k: &str| (k == local_bob.key).then(|| local_bob.clone());
+        let merged = GroupRules::merge_with_known_friends(
+            None,
+            &spoofed_group,
+            &carol.public_key,
+            &me.public_key,
+            true,
+            false,
+            1000,
+            Some(&resolve),
+        )
+        .unwrap();
+        let bob_member = merged.member(&bob.public_key).unwrap();
+        assert_eq!(bob_member.name, "Real Bob");
+        assert_eq!(bob_member.topic, local_bob.topic);
+        assert_eq!(bob_member.server.as_deref(), Some(FriendIdentity::RELAY_SERVER));
+
+        // A padded copy of a member's key still names that member when they leave.
+        let mut group = existing.clone();
+        assert!(GroupRules::leave(&mut group, &format!("{}==", bob.public_key)));
+        assert!(!group.has(&bob.public_key));
+        assert_eq!(group.gone, vec![bob.public_key.clone()]);
     }
 }

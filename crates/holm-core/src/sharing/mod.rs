@@ -28,9 +28,9 @@ pub mod video_call;
 pub mod waves;
 
 pub use chat::{
-    ChatMessageMeta, ChatReaction, ChatState, ChatStorageKeyFn, ChatStore, ChatText,
-    FriendMessage, StoredChatGroup, StoredGroupMember, clamp_server_timestamp, clean_gif_url,
-    from_typed_gif_url, is_trusted_gif_host,
+    ChatMessageMeta, ChatReaction, ChatSaveScheduler, ChatState, ChatStorageKeyFn, ChatStore,
+    ChatText, FriendMessage, StoredChatGroup, StoredGroupMember, clamp_server_timestamp,
+    clean_gif_url, from_typed_gif_url, is_trusted_gif_host,
 };
 pub use chat_crypto::ChatCrypto;
 pub use crypto::{

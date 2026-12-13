@@ -12,6 +12,7 @@ use zeroize::Zeroizing;
 
 use super::crypto::{CryptoError, export_p256_private_scalar_d};
 use super::friends::FriendIdentity;
+use super::peer_guard::SharingGuards;
 
 struct KeyLen32;
 
@@ -55,6 +56,10 @@ impl ChatCrypto {
     /// Computes the symmetric 60-digit safety number (two lines of six 5-digit groups)
     /// for a 1:1 conversation between `key_a` and `key_b`.
     pub fn safety_number(key_a: &str, key_b: &str) -> String {
+        let canon_a = SharingGuards::try_canonicalize_p256_key(Some(key_a));
+        let canon_b = SharingGuards::try_canonicalize_p256_key(Some(key_b));
+        let key_a = canon_a.as_deref().unwrap_or(key_a);
+        let key_b = canon_b.as_deref().unwrap_or(key_b);
         let (first, second) = if OrdinalStr(key_a) <= OrdinalStr(key_b) {
             (key_a, key_b)
         } else {
@@ -73,9 +78,14 @@ impl ChatCrypto {
         I: IntoIterator<Item = S>,
         S: AsRef<str>,
     {
-        let owned: Vec<S> = member_keys.into_iter().collect();
-        let sorted: BTreeSet<OrdinalStr<'_>> =
-            owned.iter().map(|s| OrdinalStr(s.as_ref())).collect();
+        let owned: Vec<String> = member_keys
+            .into_iter()
+            .map(|k| {
+                SharingGuards::try_canonicalize_p256_key(Some(k.as_ref()))
+                    .unwrap_or_else(|| k.as_ref().to_string())
+            })
+            .collect();
+        let sorted: BTreeSet<OrdinalStr<'_>> = owned.iter().map(|s| OrdinalStr(s)).collect();
         let mut input = format!("Holm-GroupE2E-v1|{group_id}");
         for key in sorted {
             input.push('|');

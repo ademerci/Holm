@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -16,9 +18,13 @@ use crate::security::SecurityGuards;
 use crate::settings::AppSettings;
 
 use super::chat_crypto::ChatCrypto;
+use super::group_chat::ChatGroup;
+use super::peer_guard::SharingGuards;
 
 pub type ChatChangedCallback = Arc<dyn Fn(&str) + Send + Sync>;
 pub type ChatStorageKeyFn = Arc<dyn Fn() -> Option<Vec<u8>> + Send + Sync>;
+/// Called when a debounced save starts waiting; see [`ChatStore::open_debounced`].
+pub type ChatSaveScheduler = Arc<dyn Fn() + Send + Sync>;
 
 /// Clamps a sender's message timestamp against server arrival time (`min(note_sent, now - max(0, server_age))`),
 /// matching C# `FriendsService.Handle` / `FriendsService.Chat`.
@@ -32,6 +38,8 @@ pub struct ChatText;
 
 impl ChatText {
     pub const MAX_BYTES: usize = 1500;
+    /// Maximum line breaks in one message to prevent tall-bubble rendering DoS.
+    pub const MAX_NEWLINES: usize = 40;
 
     /// Decodes the base64 UTF-8 text a note carries; `None` if missing, >2000 base64 chars, or invalid base64.
     pub fn from_note(base64_str: Option<&str>) -> Option<String> {
@@ -43,44 +51,43 @@ impl ChatText {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// Keeps `\n` (normalizing `\r\n` -> `\n`), drops other control chars, trims, enforces `<= MAX_BYTES`.
+    /// Keeps `\n` (normalizing `\r\n` -> `\n`), drops control/bidi/format spoof chars, trims; `None` if empty,
+    /// over `MAX_BYTES`, or over `MAX_NEWLINES` line breaks.
     pub fn clean(text: Option<&str>) -> Option<String> {
-        let text = text?;
-        let replaced = text.replace("\r\n", "\n");
-        let cleaned: String = replaced
-            .chars()
-            .filter(|&c| c == '\n' || !c.is_control())
-            .collect();
+        let cleaned = SharingGuards::strip_unsafe_text(Some(text?), true, true);
         let trimmed = cleaned.trim();
         if trimmed.is_empty() || trimmed.len() > Self::MAX_BYTES {
+            return None;
+        }
+        if trimmed.matches('\n').count() > Self::MAX_NEWLINES {
             return None;
         }
         Some(trimmed.to_string())
     }
 
-    /// Splits a long text into chunks of at most `MAX_BYTES`, along grapheme boundaries, preferring whitespace.
+    /// Splits a long text into chunks of at most `MAX_BYTES` and `MAX_NEWLINES` line breaks, along grapheme
+    /// boundaries, preferring whitespace.
     pub fn split(text: &str) -> Vec<String> {
-        let replaced = text.replace("\r\n", "\n");
-        let cleaned: String = replaced
-            .chars()
-            .filter(|&c| c == '\n' || !c.is_control())
-            .collect();
+        let cleaned = SharingGuards::strip_unsafe_text(Some(text), true, true);
         let mut rest = cleaned.trim().to_string();
         let mut parts = Vec::new();
 
         while !rest.is_empty() {
-            if rest.len() <= Self::MAX_BYTES {
+            if rest.len() <= Self::MAX_BYTES && rest.matches('\n').count() <= Self::MAX_NEWLINES {
                 parts.push(rest);
                 break;
             }
             let mut bytes = 0usize;
+            let mut newlines = 0usize;
             let mut cut = 0usize;
             let mut last_space: Option<usize> = None;
             for (idx, g) in rest.grapheme_indices(true) {
-                if bytes + g.len() > Self::MAX_BYTES {
+                let nl = usize::from(g == "\n");
+                if bytes + g.len() > Self::MAX_BYTES || newlines + nl > Self::MAX_NEWLINES {
                     break;
                 }
                 bytes += g.len();
+                newlines += nl;
                 cut = idx + g.len();
                 if g.chars().next().is_some_and(char::is_whitespace) {
                     last_space = Some(cut);
@@ -96,6 +103,7 @@ impl ChatText {
                     .unwrap_or(1);
             } else if let Some(sp) = last_space
                 && sp > cut / 2
+                && newlines < Self::MAX_NEWLINES
             {
                 cut = sp;
             }
@@ -107,6 +115,11 @@ impl ChatText {
         }
         parts
     }
+}
+
+/// `char.IsPunctuation` for an ASCII character: the general categories P*, which leave out `$+<=>^`|~` (symbols).
+fn is_dotnet_ascii_punctuation(c: char) -> bool {
+    c.is_ascii_punctuation() && !matches!(c, '$' | '+' | '<' | '=' | '>' | '^' | '`' | '|' | '~')
 }
 
 /// Reactions to a message: single grapheme emoji, up to 16 UTF-16 code units.
@@ -129,7 +142,9 @@ impl ChatReaction {
         if utf16_len == 0 || utf16_len > 16 {
             return None;
         }
-        if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        if text.chars().any(|c| {
+            c.is_control() || c.is_whitespace() || SharingGuards::is_unsafe_format_char(c, true)
+        }) {
             return None;
         }
         if text.graphemes(true).count() != 1 {
@@ -140,6 +155,10 @@ impl ChatReaction {
             return None;
         }
         if first.is_alphabetic() {
+            return None;
+        }
+        // Block ASCII punctuation + excessive combining marks (Zalgo spoof reactions).
+        if is_dotnet_ascii_punctuation(first) && utf16_len > 3 {
             return None;
         }
         Some(text.to_string())
@@ -519,6 +538,11 @@ where
 pub struct ChatStore {
     path: Option<PathBuf>,
     storage_key: Option<ChatStorageKeyFn>,
+    /// The debounce for high-frequency saves and what arms the timer that ends in [`Self::flush_due`]; `None`
+    /// saves immediately (in tests, say).
+    save_debounce: Option<(Duration, ChatSaveScheduler)>,
+    dirty: AtomicBool,
+    flush_at: Mutex<Option<Instant>>,
     locked: bool,
     unreadable: bool,
     data: ChatData,
@@ -527,7 +551,9 @@ pub struct ChatStore {
 
 impl ChatStore {
     pub const KEEP: usize = 300;
-    pub const KEEP_LEFT: usize = 100;
+    /// Hard upper bound on total saved groups so a malicious friend cannot bloat chats.json.
+    pub const MAX_GROUPS: usize = 64;
+    pub const KEEP_LEFT: usize = 500;
     pub const GROUP_KEY_PREFIX: &'static str = "group:";
 
     pub fn group_key(group_id: &str) -> String {
@@ -543,10 +569,24 @@ impl ChatStore {
     }
 
     pub fn open_with_key(path: Option<&Path>, storage_key: Option<ChatStorageKeyFn>) -> Self {
+        Self::open_debounced(path, storage_key, None)
+    }
+
+    /// [`Self::open_with_key`], with high-frequency saves held back by `save_debounce`'s interval. Its scheduler is
+    /// called when a save starts waiting: it must call [`Self::flush_due`] after the wait that returns, until that
+    /// returns `None`. [`Self::flush`] and dropping the store write immediately.
+    pub fn open_debounced(
+        path: Option<&Path>,
+        storage_key: Option<ChatStorageKeyFn>,
+        save_debounce: Option<(Duration, ChatSaveScheduler)>,
+    ) -> Self {
         let path_buf = path.map(Path::to_path_buf);
         let mut store = Self {
             path: path_buf,
             storage_key,
+            save_debounce: save_debounce.filter(|(delay, _)| !delay.is_zero()),
+            dirty: AtomicBool::new(false),
+            flush_at: Mutex::new(None),
             locked: false,
             unreadable: false,
             data: ChatData::default(),
@@ -600,10 +640,11 @@ impl ChatStore {
         };
 
         match serde_json::from_str::<ChatData>(&json) {
-            Ok(parsed) => {
+            Ok(mut parsed) => {
+                Self::normalize_loaded_data(&mut parsed);
                 self.data = parsed;
                 if !encrypted && self.storage_key().is_some() {
-                    self.save();
+                    self.save_now();
                 }
             }
             Err(e) => {
@@ -613,6 +654,26 @@ impl ChatStore {
                 );
                 self.unreadable = true;
                 self.data = ChatData::default();
+            }
+        }
+    }
+
+    fn normalize_loaded_data(data: &mut ChatData) {
+        data.groups.truncate(Self::MAX_GROUPS);
+        if data.left_groups.len() > Self::KEEP_LEFT {
+            let excess = data.left_groups.len() - Self::KEEP_LEFT;
+            data.left_groups.drain(0..excess);
+        }
+        for group in &mut data.groups {
+            for member in &mut group.members {
+                if let Some(canon) = SharingGuards::try_canonicalize_p256_key(Some(&member.key)) {
+                    member.key = canon;
+                }
+            }
+            for gone in &mut group.gone {
+                if let Some(canon) = SharingGuards::try_canonicalize_p256_key(Some(gone)) {
+                    *gone = canon;
+                }
             }
         }
     }
@@ -655,7 +716,7 @@ impl ChatStore {
             if !p.exists() && !SecurityGuards::is_link(&p) {
                 self.locked = false;
                 if !self.data.chats.is_empty() || !self.data.groups.is_empty() {
-                    self.save();
+                    self.save_now();
                 }
                 return;
             }
@@ -683,12 +744,13 @@ impl ChatStore {
                 self.unreadable = true;
                 return;
             };
+            Self::normalize_loaded_data(&mut loaded);
             let had_memory = self.merge_memory_into(&mut loaded);
             self.data = loaded;
             self.locked = false;
             self.unreadable = false;
             if had_memory || !encrypted {
-                self.save();
+                self.save_now();
             }
             let conversations = self.all_conversation_keys();
             for conv in conversations {
@@ -699,7 +761,7 @@ impl ChatStore {
         if !self.unreadable
             && (p.exists() || !self.data.chats.is_empty() || !self.data.groups.is_empty())
         {
-            self.save();
+            self.save_now();
         }
     }
 
@@ -817,15 +879,26 @@ impl ChatStore {
         self.data.left_groups.iter().any(|id| id == group_id)
     }
 
-    pub fn save_group(&mut self, group: StoredChatGroup) {
+    /// Adds the group, or puts this one in place of the one with its id. Returns false when
+    /// [`Self::MAX_GROUPS`] is reached.
+    pub fn try_save_group(&mut self, group: StoredChatGroup) -> bool {
         let key = Self::group_key(&group.id);
         if let Some(existing) = self.data.groups.iter_mut().find(|g| g.id == group.id) {
             *existing = group;
         } else {
+            if self.data.groups.len() >= Self::MAX_GROUPS {
+                return false;
+            }
             self.data.groups.push(group);
         }
         self.save();
         self.emit_changed(&key);
+        true
+    }
+
+    /// Adds the group, or puts this one in place of the one with its id.
+    pub fn save_group(&mut self, group: StoredChatGroup) {
+        self.try_save_group(group);
     }
 
     pub fn leave_group(&mut self, group_id: &str) {
@@ -841,7 +914,7 @@ impl ChatStore {
             let excess = self.data.left_groups.len() - Self::KEEP_LEFT;
             self.data.left_groups.drain(0..excess);
         }
-        self.save();
+        self.save_now();
         self.emit_changed(&key);
     }
 
@@ -861,11 +934,20 @@ impl ChatStore {
             return false;
         };
         let clean = ChatReaction::clean(emoji);
-        let meta = self
-            .data
-            .meta
-            .entry((key.clone(), message_id.to_string()))
-            .or_default();
+        let meta_key = (key.clone(), message_id.to_string());
+        if clean.is_some()
+            && self
+                .data
+                .meta
+                .get(&meta_key)
+                .and_then(|m| m.group_reactions.as_ref())
+                .is_some_and(|map| {
+                    !map.contains_key(reactor_key) && map.len() >= ChatGroup::MAX_MEMBERS
+                })
+        {
+            return false;
+        }
+        let meta = self.data.meta.entry(meta_key).or_default();
         let mut changed = match &clean {
             None => meta
                 .group_reactions
@@ -1087,7 +1169,7 @@ impl ChatStore {
         if !had {
             return;
         }
-        self.save();
+        self.save_now();
         self.emit_changed(key);
     }
 
@@ -1108,6 +1190,46 @@ impl ChatStore {
     }
 
     fn save(&self) {
+        if self.path.is_none() || AppSettings::is_read_only() || self.locked || self.unreadable {
+            return;
+        }
+        let Some((delay, schedule)) = &self.save_debounce else {
+            self.save_now();
+            return;
+        };
+        self.dirty.store(true, Ordering::Release);
+        let was_waiting = self
+            .flush_at
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .replace(Instant::now() + *delay)
+            .is_some();
+        if !was_waiting {
+            schedule();
+        }
+    }
+
+    /// Writes the debounced changes if their wait is over; otherwise how much longer to wait before asking again.
+    pub fn flush_due(&self) -> Option<Duration> {
+        let at = (*self.flush_at.lock().unwrap_or_else(|p| p.into_inner()))?;
+        let left = at.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        self.flush();
+        None
+    }
+
+    /// Writes any debounced changes immediately.
+    pub fn flush(&self) {
+        *self.flush_at.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        if self.dirty.load(Ordering::Acquire) {
+            self.save_now();
+        }
+    }
+
+    fn save_now(&self) {
+        self.dirty.store(false, Ordering::Release);
         let Some(path) = &self.path else {
             return;
         };
@@ -1139,6 +1261,12 @@ impl ChatStore {
             }
             Err(e) => Diag::log(&format!("Couldn't save chats: {e}")),
         }
+    }
+}
+
+impl Drop for ChatStore {
+    fn drop(&mut self) {
+        self.flush();
     }
 }
 
@@ -1452,6 +1580,89 @@ mod tests {
         );
         wrong.add("k", msg("3", 30, "must not overwrite"), false);
         assert_eq!(fs::read_to_string(&path).unwrap(), disk_b);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn chat_text_bounds_newlines_and_reactions_reject_spoof_characters() {
+        // ChatText rejects >40 newlines in clean and bounds each chunk to <=40 newlines in split.
+        let flood = vec!["a"; 100].join("\n");
+        assert!(ChatText::clean(Some(&flood)).is_none());
+        let parts = ChatText::split(&flood);
+        assert!(parts.len() >= 3);
+        assert!(parts.iter().all(|p| p.matches('\n').count() <= ChatText::MAX_NEWLINES));
+        assert_eq!(parts.join("\n"), flood);
+        let forty = vec!["a"; 41].join("\n");
+        assert_eq!(ChatText::clean(Some(&forty)).as_deref(), Some(forty.as_str()));
+
+        // Bidi and invisible format characters go; line breaks and ZWJ emoji stay.
+        assert_eq!(
+            ChatText::clean(Some("\u{202E}hi\u{200B}\r\nthere 👨\u{200D}👩\u{200D}👧")).as_deref(),
+            Some("hi\nthere 👨\u{200D}👩\u{200D}👧")
+        );
+
+        assert_eq!(ChatReaction::clean(Some("👨\u{200D}👩\u{200D}👧")).as_deref(), Some("👨\u{200D}👩\u{200D}👧"));
+        assert!(ChatReaction::clean(Some("👍\u{202E}")).is_none());
+        assert!(ChatReaction::clean(Some("!\u{0301}\u{0302}\u{0303}")).is_none());
+        assert!(ChatReaction::clean(Some("!\u{0301}\u{0302}")).is_some());
+        assert!(ChatReaction::clean(Some("#\u{FE0F}\u{20E3}")).is_some());
+    }
+
+    #[test]
+    fn chat_store_caps_groups_and_flushes_debounced_saves() {
+        let dir = std::env::temp_dir().join(format!(
+            "holm-chat-cap-test-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("chats.json");
+        let group = |name: String| StoredChatGroup {
+            id: new_guid_n(),
+            name,
+            ..Default::default()
+        };
+
+        let scheduled = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&scheduled);
+        let mut store = ChatStore::open_debounced(
+            Some(&path),
+            None,
+            Some((
+                Duration::from_secs(5),
+                Arc::new(move || {
+                    count.fetch_add(1, Ordering::SeqCst);
+                }),
+            )),
+        );
+        for i in 0..ChatStore::MAX_GROUPS {
+            assert!(store.try_save_group(group(format!("G{i}"))));
+        }
+        assert!(!store.try_save_group(group("Overflow".into())));
+        // Nothing is written while the saves wait, and the wait was started once.
+        assert!(!path.exists());
+        assert_eq!(scheduled.load(Ordering::SeqCst), 1);
+        assert!(store.flush_due().is_some_and(|left| left <= Duration::from_secs(5)));
+        store.flush();
+        assert!(store.flush_due().is_none());
+        assert_eq!(ChatStore::open(Some(&path)).groups().len(), ChatStore::MAX_GROUPS);
+
+        // Leaving is written at once; a later change waits again and is written when the store goes.
+        let first = store.groups()[0].id.clone();
+        store.leave_group(&first);
+        assert_eq!(ChatStore::open(Some(&path)).groups().len(), ChatStore::MAX_GROUPS - 1);
+        assert!(store.try_save_group(group("Again".into())));
+        assert_eq!(scheduled.load(Ordering::SeqCst), 2);
+        drop(store);
+        assert_eq!(ChatStore::open(Some(&path)).groups().len(), ChatStore::MAX_GROUPS);
+
+        // A file with more groups than the cap is cut down when it is read.
+        let many: Vec<serde_json::Value> = (0..ChatStore::MAX_GROUPS + 5)
+            .map(|i| serde_json::json!({ "Id": new_guid_n(), "Name": format!("G{i}"), "Version": 1 }))
+            .collect();
+        fs::write(&path, serde_json::json!({ "Groups": many }).to_string()).unwrap();
+        assert_eq!(ChatStore::open(Some(&path)).groups().len(), ChatStore::MAX_GROUPS);
 
         let _ = fs::remove_dir_all(&dir);
     }

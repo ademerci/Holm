@@ -974,8 +974,17 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
     // 1. Relay 503 falls back to ntfy preserving Cache: no; ntfy 429 fails without fallback
     let lena = FriendIdentity::create_in("Lena", Some(&ep.relay_server), ep.clone()).unwrap();
     let cancel = CancelToken::new();
+    // Default: never silently fall back from authenticated relay to unauthenticated ntfy.
     relay_srv.queue_post_error(503, "unavailable");
-    FriendInbox::post_async(&lena.as_friend(), "wnf1 fallback", false, &ep, true, &cancel)
+    assert!(
+        FriendInbox::post_async(&lena.as_friend(), "wnf1 fallback", false, false, &ep, true, &cancel)
+            .await
+            .is_err()
+    );
+    assert!(ntfy_srv.post_requests_for(&lena.topic).is_empty());
+    // Legacy opt-in fallback still reaches ntfy when explicitly requested.
+    relay_srv.queue_post_error(503, "unavailable");
+    FriendInbox::post_async(&lena.as_friend(), "wnf1 fallback", false, true, &ep, true, &cancel)
         .await
         .unwrap();
     let ntfy_posts = ntfy_srv.post_requests_for(&lena.topic);
@@ -987,7 +996,7 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
     ntfy_srv.queue_post_error(429, "rate limit");
     let relay_before = relay_srv.request_count();
     assert!(
-        FriendInbox::post_async(&lena_ntfy, "wnf1 rate", true, &ep, true, &cancel)
+        FriendInbox::post_async(&lena_ntfy, "wnf1 rate", true, false, &ep, true, &cancel)
             .await
             .is_err()
     );
@@ -1024,7 +1033,7 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
         )
         .await;
     });
-    FriendInbox::post_async(&carol.as_friend(), "wnf1 hello-ndjson", true, &ep, true, &cancel)
+    FriendInbox::post_async(&carol.as_friend(), "wnf1 hello-ndjson", true, false, &ep, true, &cancel)
         .await
         .unwrap();
     let carol_posts = ntfy_srv.post_requests_for(&carol.topic);
@@ -1077,7 +1086,7 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
         .await;
     });
 
-    FriendInbox::post_async(&bob.as_friend(), "wnf1 hello-ws", true, &ep, true, &cancel)
+    FriendInbox::post_async(&bob.as_friend(), "wnf1 hello-ws", true, false, &ep, true, &cancel)
         .await
         .unwrap();
     let bob_posts = relay_srv.post_requests_for(&bob.topic);
@@ -1114,8 +1123,10 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
     let dir = TempDir::new_private("t1-12-03-svc");
     let bob2 = FriendIdentity::create_in("Bob2", Some(&ep.relay_server), ep.clone()).unwrap();
     let friend_bob2 = bob2.as_friend();
+    // Opting in to allow_legacy_ntfy keeps the legacy ntfy channel open alongside the relay.
     let mut settings = AppSettings {
         friends_relay: false,
+        allow_legacy_ntfy: true,
         friends: vec![friend_bob2.clone()],
         ..Default::default()
     };
@@ -1167,7 +1178,7 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
     ntfy_chat.text = Some("via-ntfy-after-move".to_string());
     ntfy_chat.message_id = Some(new_guid_n());
     let w_ntfy = FriendNotes::seal(&bob2, &me_ntfy_card, &ntfy_chat).unwrap();
-    FriendInbox::post_async(&me_ntfy_card, &w_ntfy, true, &ep, true, &cancel)
+    FriendInbox::post_async(&me_ntfy_card, &w_ntfy, true, false, &ep, true, &cancel)
         .await
         .unwrap();
 
@@ -1175,7 +1186,7 @@ async fn t1_12_03_friend_inbox_and_service_relay_migration_and_503_fallback() {
     relay_chat.text = Some("via-relay-after-move".to_string());
     relay_chat.message_id = Some(new_guid_n());
     let w_relay = FriendNotes::seal(&bob2, &me_relay_card, &relay_chat).unwrap();
-    FriendInbox::post_async(&me_relay_card, &w_relay, true, &ep, true, &cancel)
+    FriendInbox::post_async(&me_relay_card, &w_relay, true, false, &ep, true, &cancel)
         .await
         .unwrap();
 
@@ -2642,6 +2653,7 @@ async fn t1_m2_def_safe_dns_resolver_http_loopback_client() {
         FriendInbox::post_async(
             &f,
             "wnf1 x",
+            false,
             false,
             &InboxEndpoints::default(),
             false,

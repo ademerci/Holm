@@ -216,6 +216,7 @@ struct ActiveShare {
     picking: bool,
 }
 
+#[allow(clippy::large_enum_variant)] // a friend card with its pinned safety number
 enum TaskActionEntry {
     Decision {
         shown_at: Instant,
@@ -2230,6 +2231,7 @@ impl BeamController {
     // ─── Task Actions (with 600ms Cancel Guard & Dangerous Ext Guard) ────────
 
     pub fn on_task_action(&self, tag: &str, action_index: usize) {
+        #[allow(clippy::large_enum_variant)] // a friend card with its pinned safety number
         enum ActionWork {
             None,
             OpenOrReveal(Vec<PathBuf>),
@@ -5106,6 +5108,8 @@ mod tests {
 
     #[tokio::test]
     async fn stream_quiet_debounce_and_viewer_reconnect_over_local_relay() {
+        // The relay of this test is on this computer.
+        holm_core::security::SecurityGuards::set_allow_loopback_for_tests(true);
         let dir = TempDir::new().unwrap();
         let (ctx, _) = test_bs_ctx(dir.path(), Some(tokio::runtime::Handle::current()));
         let stream_ctrl = StreamController::new(ctx.clone());

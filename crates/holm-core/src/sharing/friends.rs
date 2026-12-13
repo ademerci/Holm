@@ -25,6 +25,7 @@ use super::crypto::{
 use super::friend_invite::FriendInvite;
 use super::group_chat::{ChatGroup, GroupInvite};
 pub use super::own_devices::{OwnDevice, OwnDevices};
+use super::peer_guard::SharingGuards;
 use super::share_code::ShareCode;
 
 /// Configurable inbox base URLs (`DefaultServer` = ntfy.sh, `RelayServer` = Holm's relay).
@@ -76,6 +77,12 @@ impl FriendExt for Friend {
         if self.profile_sent.is_none() {
             self.profile_sent = older.profile_sent.clone();
         }
+        if self.verified_safety_number.is_none() {
+            self.verified_safety_number = older.verified_safety_number.clone();
+        }
+        if self.key_pinned_at.is_none() {
+            self.key_pinned_at = older.key_pinned_at;
+        }
     }
 
     fn take_profile(&mut self, profile: &FriendProfile) {
@@ -120,10 +127,10 @@ impl FriendProfile {
         encoded[..22].to_string()
     }
 
-    /// One line of plain text: no control characters, cut to `max` whole grapheme clusters.
+    /// One line of plain text: no control or bidi/format spoof characters, cut to `max` whole grapheme clusters.
     pub fn clean_text(text: Option<&str>, max: usize) -> Option<String> {
         let text = text?;
-        let clean: String = text.chars().filter(|c| !c.is_control()).collect();
+        let clean = SharingGuards::strip_unsafe_text(Some(text), false, true);
         let trimmed = clean.trim();
         let cut: String = trimmed.graphemes(true).take(max).collect();
         let final_trimmed = cut.trim();
@@ -136,14 +143,7 @@ impl FriendProfile {
 
     pub fn clean_color(color: Option<&str>) -> Option<String> {
         let c = color?;
-        if c.len() == 7
-            && c.starts_with('#')
-            && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
-        {
-            Some(c.to_ascii_uppercase())
-        } else {
-            None
-        }
+        SharingGuards::is_valid_color(Some(c)).then(|| c.to_ascii_uppercase())
     }
 
     /// A JPEG or PNG no larger than [`Self::MAX_PICTURE_BYTES`].
@@ -298,24 +298,13 @@ impl FriendIdentity {
         let Some(friend) = friend else {
             return false;
         };
-        if friend.topic.trim().is_empty()
-            || friend.key.trim().is_empty()
-            || !GroupInvite::is_valid_topic(&friend.topic)
+        if !SharingGuards::is_valid_topic(Some(&friend.topic))
+            || SharingGuards::try_canonicalize_p256_key(Some(&friend.key)).is_none()
         {
             return false;
         }
-        let Ok(spki) = base64url_decode(&friend.key) else {
-            return false;
-        };
-        if !SecurityGuards::is_p256_spki(&spki) {
-            return false;
-        }
         let normalized = endpoints.normalize_server(friend.server.as_deref());
-        !Self::is_blocked_server(Some(&normalized))
-            && SecurityGuards::is_safe_public_https_uri_with_loopback(
-                Some(&normalized),
-                allow_loopback,
-            )
+        SharingGuards::is_safe_inbox_server_uri(Some(&normalized), allow_loopback)
     }
 
     /// The inbox a read token owns: `"wnf-"` and 26 base32 chars from its SHA-256 (`relay/src/notes.js`).
@@ -439,42 +428,20 @@ impl FriendIdentity {
         allow_loopback: bool,
     ) -> Option<Friend> {
         let topic = card.t?;
-        if topic.is_empty()
-            || topic.len() > 64
-            || !topic
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-        {
+        if !SharingGuards::is_valid_topic(Some(&topic)) {
             return None;
         }
-        let key_b64 = card.k?;
-        if key_b64.trim().is_empty() {
-            return None;
-        }
-        let spki = base64url_decode(&key_b64).ok()?;
-        if !SecurityGuards::is_p256_spki(&spki) {
-            return None;
-        }
+        let key_b64 = SharingGuards::try_canonicalize_p256_key(card.k.as_deref())?;
         let server = card
             .s
             .as_deref()
             .map(|s| endpoints.normalize_server(Some(s)));
         if let Some(ref srv) = server
-            && (Self::is_blocked_server(Some(srv))
-                || !SecurityGuards::is_safe_public_https_uri_with_loopback(
-                    Some(srv),
-                    allow_loopback,
-                ))
+            && !SharingGuards::is_safe_inbox_server_uri(Some(srv), allow_loopback)
         {
             return None;
         }
-        let cleaned_name: String = card
-            .n
-            .as_deref()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_control())
-            .collect();
+        let cleaned_name = SharingGuards::strip_unsafe_text(card.n.as_deref(), false, true);
         let trimmed = cleaned_name.trim();
         let name = if trimmed.is_empty() {
             "Friend".to_string()
@@ -704,7 +671,8 @@ impl FriendNotes {
         if let Some(rest) = text.strip_prefix(Self::PREFIX) {
             let mut parts = rest.split(' ');
             if let (Some(p0), Some(p1)) = (parts.next(), parts.next())
-                && let (Ok(b0), Ok(b1)) = (base64url_decode(p0), base64url_decode(p1))
+                && let (Some(b0), Some(b1)) =
+                    (SharingGuards::from_base64_url(p0), SharingGuards::from_base64_url(p1))
             {
                 let canonical = format!(
                     "{}{} {}",
@@ -720,12 +688,14 @@ impl FriendNotes {
         format!("h:{}", base64url_encode(hash.as_ref()))
     }
 
+    /// The key two friends share, and their public key in its canonical form.
     fn shared_key(
         mine: &PrivateKey,
         their_public_key_b64: &str,
-    ) -> Result<Zeroizing<[u8; 32]>, SharingError> {
-        let spki = base64url_decode(their_public_key_b64)?;
-        Ok(derive_key_from_hash(mine, &spki, Self::KEY_LABEL, b"")?)
+    ) -> Result<(Zeroizing<[u8; 32]>, String), SharingError> {
+        let (spki, canonical) =
+            SharingGuards::import_canonical_p256_public_key(their_public_key_b64)?;
+        Ok((derive_key_from_hash(mine, &spki, Self::KEY_LABEL, b"")?, canonical))
     }
 
     fn new_note_nonce() -> String {
@@ -875,7 +845,7 @@ impl FriendNotes {
         to: &Friend,
         plain: &mut Zeroizing<Vec<u8>>,
     ) -> Result<String, SharingError> {
-        let shared = Self::shared_key(me.private_key(), &to.key)?;
+        let (shared, _) = Self::shared_key(me.private_key(), &to.key)?;
         let unbound = UnboundKey::new(&AES_256_GCM, shared.as_ref())
             .map_err(|_| SharingError::InvalidInput("invalid shared key".into()))?;
         let aes = LessSafeKey::new(unbound);
@@ -929,7 +899,7 @@ impl FriendNotes {
             return None;
         }
 
-        let sealed = base64url_decode(sealed_b64).ok()?;
+        let sealed = SharingGuards::from_base64_url(sealed_b64)?;
         if sealed.len() < Self::NONCE_SIZE + Self::TAG_SIZE + 2 {
             return None;
         }
@@ -937,7 +907,7 @@ impl FriendNotes {
         let tag_slice = &sealed[Self::NONCE_SIZE..Self::NONCE_SIZE + Self::TAG_SIZE];
         let mut ct = Zeroizing::new(sealed[Self::NONCE_SIZE + Self::TAG_SIZE..].to_vec());
 
-        let shared = Self::shared_key(me.private_key(), sender_b64).ok()?;
+        let (shared, canonical_sender) = Self::shared_key(me.private_key(), sender_b64).ok()?;
         let unbound = UnboundKey::new(&AES_256_GCM, shared.as_ref()).ok()?;
         let aes = LessSafeKey::new(unbound);
 
@@ -974,16 +944,21 @@ impl FriendNotes {
         {
             return None;
         }
-        let from: String = dto
-            .f
-            .as_deref()
-            .unwrap_or("")
-            .chars()
-            .filter(|c| !c.is_control())
-            .take(40)
-            .collect::<String>()
-            .trim()
-            .to_string();
+        let from = SharingGuards::strip_unsafe_text(dto.f.as_deref(), false, true);
+        let mut from = from.trim().to_string();
+        if from.encode_utf16().count() > 40 {
+            // The C# build cuts at 40 UTF-16 units.
+            let mut units = 0;
+            from = from
+                .chars()
+                .take_while(|c| {
+                    units += c.len_utf16();
+                    units <= 40
+                })
+                .collect::<String>()
+                .trim()
+                .to_string();
+        }
 
         let mut note = match dto.k.as_deref()? {
             "files" => {
@@ -1002,7 +977,7 @@ impl FriendNotes {
                     endpoints,
                     allow_loopback,
                 )?;
-                if card.key != sender_b64 {
+                if card.key != canonical_sender {
                     return None;
                 }
                 let mut n = FriendNote::new(FriendNoteKind::AddedYou, from, dto.t);
@@ -1015,7 +990,7 @@ impl FriendNotes {
                     endpoints,
                     allow_loopback,
                 )?;
-                if card.key != sender_b64 {
+                if card.key != canonical_sender {
                     return None;
                 }
                 let req_id = dto.r.as_deref()?;
@@ -1049,7 +1024,7 @@ impl FriendNotes {
                     endpoints,
                     allow_loopback,
                 )?;
-                if card.key != sender_b64 {
+                if card.key != canonical_sender {
                     return None;
                 }
                 let req_id = dto.r.as_deref()?;
@@ -1268,7 +1243,7 @@ impl FriendNotes {
         note.device = dto.d.filter(|d| OwnDevice::is_id(Some(d)));
         note.for_device = dto.n.filter(|n_id| OwnDevice::is_id(Some(n_id)));
         note.nonce = Self::clean_nonce(dto.j.as_deref());
-        Some((note, sender_b64.to_string()))
+        Some((note, canonical_sender))
     }
 }
 
@@ -1313,6 +1288,44 @@ mod tests {
     use aws_lc_rs::rand::SystemRandom;
     use der::{Decode, Encode};
     use spki::{AlgorithmIdentifierRef, ObjectIdentifier, SubjectPublicKeyInfoRef};
+
+    #[test]
+    fn canonical_p256_keys_normalize_padding_and_base64_variants() {
+        use base64::Engine;
+        let alice = FriendIdentity::create("Alice", None).unwrap();
+        let bob = FriendIdentity::create("Bob", None).unwrap();
+        let spki = super::super::crypto::base64url_decode(&alice.public_key).unwrap();
+        let canonical = alice.public_key.clone();
+        let standard_b64 = base64::engine::general_purpose::STANDARD.encode(&spki);
+        let padded_url = format!("{canonical}==");
+
+        for variant in [&canonical, &standard_b64, &padded_url] {
+            assert_eq!(
+                SharingGuards::try_canonicalize_p256_key(Some(variant)).as_deref(),
+                Some(canonical.as_str()),
+                "{variant}"
+            );
+        }
+
+        // Safety numbers match regardless of padding/variant.
+        assert_eq!(
+            super::super::chat_crypto::ChatCrypto::safety_number(&canonical, &bob.public_key),
+            super::super::chat_crypto::ChatCrypto::safety_number(&padded_url, &bob.public_key)
+        );
+
+        // A padded sender key from a legacy sender still opens, and comes out canonical.
+        let now = jiff::Timestamp::now().as_second();
+        let sealed = FriendNotes::seal(
+            &alice,
+            &bob.as_friend(),
+            &FriendNote::new(FriendNoteKind::Wave, "Alice", now),
+        )
+        .unwrap();
+        let parts: Vec<&str> = sealed.split(' ').collect();
+        let padded_note = format!("{} {}== {}", parts[0], parts[1], parts[2]);
+        let (_, sender) = FriendNotes::open(&bob, &padded_note).unwrap();
+        assert_eq!(sender, canonical);
+    }
 
     #[test]
     fn inbox_for_matches_csharp_vector() {

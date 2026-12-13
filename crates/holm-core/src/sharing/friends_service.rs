@@ -1,7 +1,7 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -25,6 +25,7 @@ use super::friends::{
 use super::group_chat::{ChatGroup, GroupInvite, GroupInviteAssembler};
 use super::inbox::{ConnectedFn, FriendInbox, LogFn, NoteReceivedFn, TimeHandledFn};
 use super::own_devices::{OwnDevice, OwnDevices};
+use super::peer_guard::{BoundedLruSet, PeerEventKind, PeerGuard, SharingGuards};
 use super::waves::WaveLimit;
 use super::{CancelToken, IdentitySeal, SharingError};
 
@@ -58,6 +59,8 @@ pub type OwnChatSyncCallback =
 pub type ReactionCallback = Arc<dyn Fn(Friend, String, Option<String>) + Send + Sync>;
 pub type ChatEditCallback = Arc<dyn Fn(Friend, String, String) + Send + Sync>;
 pub type GroupInviteCallback = Arc<dyn Fn(ChatGroup, String, bool) + Send + Sync>;
+/// Whether a key (second argument) is a member of the group with an id (first argument).
+pub type GroupMemberCheck = Arc<dyn Fn(&str, &str) -> bool + Send + Sync>;
 pub type GroupChatCallback =
     Arc<dyn Fn(String, String, String, String, String, i64, Option<String>) + Send + Sync>;
 pub type GroupReactionCallback =
@@ -107,6 +110,8 @@ pub struct FriendsCallbacks {
     pub on_invite_accepted: Option<Arc<dyn Fn(Friend) + Send + Sync>>,
     pub on_late_answer: Option<Arc<dyn Fn(Friend, bool) + Send + Sync>>,
     pub on_invites_changed: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Optional check whether a key (second argument) is already a member of an existing group (first argument).
+    pub is_group_member: Option<GroupMemberCheck>,
     pub on_log: Option<FriendsLogCallback>,
 }
 
@@ -114,9 +119,18 @@ struct RuntimeState {
     me: Option<FriendIdentity>,
     loaded: bool,
     follow: Option<CancelToken>,
+    ntfy_follow: Option<CancelToken>,
     follow_gen: u64,
+    save_dirty: bool,
+    /// When the debounced save is due; `None` while none waits.
+    save_at: Option<Instant>,
     friend_requests: HashMap<String, oneshot::Sender<FriendRequestResult>>,
-    cancelled_friend_requests: HashSet<String>,
+    cancelled_friend_requests: BoundedLruSet,
+    blocked_keys: HashSet<String>,
+    seen_transport_ids: BoundedLruSet,
+    /// Per sender, the replay ids we keep for them, oldest first; senders in the order they came.
+    seen_by_sender: Vec<(String, VecDeque<String>)>,
+    last_device_reply_at: i64,
     presence: FriendPresence,
     waves_out: WaveLimit,
     waves_in: WaveLimit,
@@ -137,9 +151,16 @@ impl RuntimeState {
             me: None,
             loaded: false,
             follow: None,
+            ntfy_follow: None,
             follow_gen: 0,
+            save_dirty: false,
+            save_at: None,
             friend_requests: HashMap::new(),
-            cancelled_friend_requests: HashSet::new(),
+            cancelled_friend_requests: BoundedLruSet::new(256),
+            blocked_keys: HashSet::new(),
+            seen_transport_ids: BoundedLruSet::new(8192),
+            seen_by_sender: Vec::new(),
+            last_device_reply_at: 0,
             presence: FriendPresence::default(),
             waves_out: WaveLimit::new(),
             waves_in: WaveLimit::new(),
@@ -164,6 +185,7 @@ struct FriendsInner {
     allow_loopback: bool,
     callbacks: FriendsCallbacks,
     proof_attempts: FriendProofAttempts,
+    guard: PeerGuard,
     rt: Mutex<RuntimeState>,
 }
 
@@ -182,6 +204,15 @@ impl FriendsService {
     pub const CALL_FRESH_SECONDS: i64 = 30;
     pub const FRESH_SECONDS: i64 = 30;
     pub const WAITING_SECONDS: i64 = 24 * 60 * 60;
+    /// Maximum authenticated sender age tolerated when the server age is fresh (blocks stale re-POST bypasses).
+    pub const MAX_LIVE_SENDER_AGE_SECONDS: i64 = 600 + 45;
+    /// Maximum backdate below server arrival allowed for chat timestamps (blocks past-timeline injection).
+    pub const MAX_CHAT_BACKDATE_SECONDS: i64 = 600;
+    pub const MAX_INCOMING_REQUESTS: usize = 32;
+    pub const MAX_SEEN_PER_SENDER: usize = 1_500;
+    pub const MAX_TRACKED_SEEN_SENDERS: usize = 256;
+    const DEVICE_QUERY_REPLY_COOLDOWN_SECONDS: i64 = 10;
+    const SAVE_DEBOUNCE: Duration = Duration::from_millis(1500);
     pub const MAX_CLOCK_SKEW_SECONDS: i64 = FriendNotes::MAX_CLOCK_SKEW_SECONDS;
     /// Legacy 2.8.x FIFO cap constant; retained for downstream test compilation while 2.9.1 enforces [`Self::SEEN_LIMIT`].
     pub const MAX_SEEN_ENTRIES: usize = 500;
@@ -224,6 +255,7 @@ impl FriendsService {
                 allow_loopback,
                 callbacks,
                 proof_attempts: FriendProofAttempts::new(),
+                guard: PeerGuard::new(Some(Arc::new(Diag::log))),
                 rt: Mutex::new(RuntimeState::new()),
             }),
         };
@@ -238,8 +270,7 @@ impl FriendsService {
             if let Some(ref srv) = s.friends_server {
                 let norm = svc.inner.endpoints.normalize_server(Some(srv));
                 if (!svc.inner.allow_loopback && is_loopback_server(Some(srv)))
-                    || FriendIdentity::is_blocked_server(Some(srv))
-                    || !SecurityGuards::is_safe_public_https_uri_with_loopback(
+                    || !SharingGuards::is_safe_inbox_server_uri(
                         Some(&norm),
                         svc.inner.allow_loopback,
                     )
@@ -253,6 +284,12 @@ impl FriendsService {
                     );
                 }
             }
+            {
+                let mut rt = svc.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                if Self::load_blocked_keys_locked(&mut s, &mut rt) {
+                    dirty = true;
+                }
+            }
 
             let removed = Self::remove_duplicate_friend_cards(&mut s.friends);
             if removed > 0 {
@@ -260,6 +297,12 @@ impl FriendsService {
                 logs.push(format!(
                     "Friends: removed {removed} duplicate or invalid saved entries"
                 ));
+            }
+
+            if s.incoming_friend_requests.len() > Self::MAX_INCOMING_REQUESTS {
+                let excess = s.incoming_friend_requests.len() - Self::MAX_INCOMING_REQUESTS;
+                s.incoming_friend_requests.drain(0..excess);
+                dirty = true;
             }
 
             let now = Self::now_secs();
@@ -320,6 +363,284 @@ impl FriendsService {
         }
     }
 
+    /// Writes the settings as they are now; a debounced save that waits is done with it.
+    fn save_settings_now(&self) {
+        let snap = {
+            let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.save_dirty = false;
+            rt.save_at = None;
+            s.clone()
+        };
+        self.save_snapshot(&snap);
+    }
+
+    /// Saves the settings 1.5 seconds after the last change that asked for it: notes that come in a burst
+    /// (or a flood) are one write, not one each.
+    fn schedule_save(&self) {
+        if AppSettings::is_read_only() {
+            return;
+        }
+        let was_waiting = {
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.save_dirty = true;
+            rt.save_at.replace(Instant::now() + Self::SAVE_DEBOUNCE).is_some()
+        };
+        if was_waiting {
+            return;
+        }
+        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
+            // Nothing to wait on (a plain thread): write at once.
+            self.flush_pending_save();
+            return;
+        };
+        let svc = self.clone();
+        runtime.spawn(async move {
+            loop {
+                let left = {
+                    let rt = svc.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                    match rt.save_at {
+                        None => return,
+                        Some(at) => at.saturating_duration_since(Instant::now()),
+                    }
+                };
+                if left.is_zero() {
+                    svc.flush_pending_save();
+                    return;
+                }
+                tokio::time::sleep(left).await;
+            }
+        });
+    }
+
+    /// Writes a debounced save that still waits.
+    pub fn flush_pending_save(&self) {
+        let dirty = {
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.save_at = None;
+            rt.save_dirty
+        };
+        if dirty {
+            self.save_settings_now();
+        }
+    }
+
+    /// Per-peer rate limiter, offer cooldown tracker, and escalating auto-quarantine circuit breaker.
+    pub fn guard(&self) -> &PeerGuard {
+        &self.inner.guard
+    }
+
+    /// How many senders have replay ids kept for them.
+    pub fn tracked_seen_sender_count(&self) -> usize {
+        self.inner.rt.lock().unwrap_or_else(|p| p.into_inner()).seen_by_sender.len()
+    }
+
+    /// Brings the saved blocked keys to their canonical form, without doubles; true if the list changed.
+    fn load_blocked_keys_locked(s: &mut AppSettings, rt: &mut RuntimeState) -> bool {
+        rt.blocked_keys.clear();
+        let mut canonical = Vec::new();
+        let mut changed = false;
+        for raw in &s.blocked_keys {
+            match SharingGuards::try_canonicalize_p256_key(Some(raw)) {
+                Some(key) => {
+                    if &key != raw {
+                        changed = true;
+                    }
+                    if rt.blocked_keys.insert(key.clone()) {
+                        canonical.push(key);
+                    } else {
+                        changed = true;
+                    }
+                }
+                None => changed = true,
+            }
+        }
+        if changed {
+            s.blocked_keys = canonical;
+        }
+        changed
+    }
+
+    pub fn blocked_keys(&self) -> Vec<String> {
+        self.inner.settings.lock().unwrap_or_else(|p| p.into_inner()).blocked_keys.clone()
+    }
+
+    pub fn is_blocked(&self, public_key: Option<&str>) -> bool {
+        let Some(public_key) = public_key.filter(|k| !k.trim().is_empty()) else {
+            return false;
+        };
+        let rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+        if rt.blocked_keys.contains(public_key) {
+            return true;
+        }
+        SharingGuards::try_canonicalize_p256_key(Some(public_key))
+            .is_some_and(|canon| rt.blocked_keys.contains(&canon))
+    }
+
+    /// Blocks a peer locally by key, removes them from friends/requests, and silently drops all future notes.
+    pub fn block_key(&self, public_key: &str) -> bool {
+        let key = SharingGuards::try_canonicalize_p256_key(Some(public_key))
+            .unwrap_or_else(|| public_key.to_string());
+        if key.trim().is_empty() || self.me().is_some_and(|me| me.public_key == key) {
+            return false;
+        }
+        let (added, removed_friend, removed_req) = {
+            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            let added = rt.blocked_keys.insert(key.clone());
+            if added {
+                s.blocked_keys.push(key.clone());
+            }
+            let friends = s.friends.len();
+            s.friends.retain(|f| f.key != key);
+            let requests = s.incoming_friend_requests.len() + s.pending_friend_requests.len();
+            s.incoming_friend_requests.retain(|p| p.card.key != key);
+            s.pending_friend_requests.retain(|p| p.card.key != key);
+            rt.presence.forget(&key);
+            rt.activities.remove(&key);
+            rt.trophies.remove(&key);
+            (
+                added,
+                s.friends.len() != friends,
+                s.incoming_friend_requests.len() + s.pending_friend_requests.len() != requests,
+            )
+        };
+        if added || removed_friend || removed_req {
+            self.save_settings_now();
+            if removed_friend && let Some(ref cb) = self.inner.callbacks.on_list_changed {
+                cb();
+            }
+            if removed_req && let Some(ref cb) = self.inner.callbacks.on_invites_changed {
+                cb();
+            }
+        }
+        added || removed_friend
+    }
+
+    pub fn block_friend(&self, friend: &Friend) -> bool {
+        self.block_key(&friend.key)
+    }
+
+    pub fn unblock_key(&self, public_key: &str) -> bool {
+        let key = SharingGuards::try_canonicalize_p256_key(Some(public_key))
+            .unwrap_or_else(|| public_key.to_string());
+        let removed = {
+            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            let mut removed = rt.blocked_keys.remove(&key);
+            let before = s.blocked_keys.len();
+            s.blocked_keys.retain(|k| k != &key);
+            if s.blocked_keys.len() != before {
+                removed = true;
+            }
+            removed
+        };
+        self.inner.guard.clear_peer(&key);
+        if removed {
+            self.save_settings_now();
+        }
+        removed
+    }
+
+    /// Pins and marks a friend's current safety number as verified.
+    pub fn verify_safety_number(&self, friend: &Friend) -> bool {
+        let Some(me) = self.me() else {
+            return false;
+        };
+        let Some(stored) = self.find(&friend.key) else {
+            return false;
+        };
+        {
+            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            let Some(cur) = s.friends.iter_mut().find(|f| f.key == stored.key) else {
+                return false;
+            };
+            cur.verified_safety_number = Some(ChatCrypto::safety_number(&me.public_key, &cur.key));
+            cur.key_pinned_at = Some(Self::now_secs());
+        }
+        self.save_settings_now();
+        if let Some(ref cb) = self.inner.callbacks.on_list_changed {
+            cb();
+        }
+        true
+    }
+
+    pub fn is_safety_number_verified(&self, friend: &Friend) -> bool {
+        let Some(me) = self.me() else {
+            return false;
+        };
+        match friend.verified_safety_number.as_deref() {
+            Some(pinned) if !pinned.is_empty() => {
+                pinned == ChatCrypto::safety_number(&me.public_key, &friend.key)
+            }
+            _ => false,
+        }
+    }
+
+    /// True when another existing friend already uses this display name under a different public key.
+    pub fn has_name_collision(&self, name: Option<&str>, public_key: Option<&str>) -> bool {
+        let clean = name.unwrap_or("").trim();
+        if clean.is_empty() {
+            return false;
+        }
+        let public_key = public_key.unwrap_or("");
+        let canonical = SharingGuards::try_canonicalize_p256_key(Some(public_key))
+            .unwrap_or_else(|| public_key.to_string());
+        let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+        s.friends
+            .iter()
+            .any(|f| f.key != canonical && f.name.trim().to_lowercase() == clean.to_lowercase())
+    }
+
+    fn is_trusted_target_server_in(&self, s: &AppSettings, server: Option<&str>) -> bool {
+        SharingGuards::is_trusted_inbox_server_in(
+            server,
+            s.friends_server.as_deref(),
+            s.allow_legacy_ntfy || !s.friends_relay,
+            &self.inner.endpoints,
+            self.inner.allow_loopback,
+        )
+    }
+
+    /// Whether we write to an inbox on this server: Holm's relay, our own custom server, or ntfy while
+    /// legacy ntfy is allowed (or we haven't moved to the relay yet).
+    pub fn is_trusted_target_server(&self, server: Option<&str>) -> bool {
+        let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+        self.is_trusted_target_server_in(&s, server)
+    }
+
+    /// Leaves a sealed note in a friend's inbox, on a trusted server only. A `sensitive` note (a request, its
+    /// answer, an offer with a secret) never falls back to ntfy.
+    async fn post_to_friend_async(
+        &self,
+        to: &Friend,
+        sealed_note: &str,
+        keep: bool,
+        sensitive: bool,
+        cancel: &CancelToken,
+    ) -> Result<(), SharingError> {
+        let fallback = {
+            let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.is_trusted_target_server_in(&s, to.server.as_deref()) {
+                return Err(SharingError::Io(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "Refused untrusted inbox server URL.",
+                )));
+            }
+            s.allow_legacy_ntfy && !sensitive
+        };
+        FriendInbox::post_async(
+            to,
+            sealed_note,
+            keep,
+            fallback,
+            &self.inner.endpoints,
+            self.inner.allow_loopback,
+            cancel,
+        )
+        .await
+    }
+
     fn prune_locked(s: &mut AppSettings, rt: &mut RuntimeState, now: i64) -> bool {
         let mut changed = Self::prune_seen_lists(
             &mut s.friends_seen,
@@ -327,6 +648,7 @@ impl FriendsService {
             &mut rt.seen_ids,
             now,
         );
+        Self::compact_seen_by_sender(rt);
         rt.last_seen_prune = now;
         let n1 = s.friend_invites.len();
         s.friend_invites
@@ -423,6 +745,7 @@ impl FriendsService {
                 &mut rt.seen_ids,
                 now,
             );
+            Self::compact_seen_by_sender(rt);
             rt.last_seen_prune = now;
             changed
         } else {
@@ -442,7 +765,40 @@ impl FriendsService {
             rt.seen_ids.remove(&id);
             changed = true;
         }
+        if changed {
+            Self::compact_seen_by_sender(rt);
+        }
         changed
+    }
+
+    /// Drops, per sender, the replay ids that are no longer kept, and the senders left with none.
+    fn compact_seen_by_sender(rt: &mut RuntimeState) {
+        let RuntimeState { seen_ids, seen_by_sender, .. } = rt;
+        seen_by_sender.retain_mut(|(_, queue)| {
+            queue.retain(|id| seen_ids.contains(id));
+            !queue.is_empty()
+        });
+    }
+
+    fn is_known_trusted_sender(
+        friends: &[Friend],
+        me: Option<&FriendIdentity>,
+        sender_key: &str,
+    ) -> bool {
+        me.is_some_and(|me| me.public_key == sender_key)
+            || friends.iter().any(|f| f.key == sender_key)
+    }
+
+    fn remove_seen_by_id(s: &mut AppSettings, seen_ids: &mut HashSet<String>, id: &str) {
+        if !seen_ids.remove(id) {
+            return;
+        }
+        if let Some(at) = s.friends_seen.iter().position(|x| x == id) {
+            s.friends_seen.remove(at);
+            if at < s.friends_seen_times.len() {
+                s.friends_seen_times.remove(at);
+            }
+        }
     }
 
     fn remember_seen_locked(
@@ -450,17 +806,66 @@ impl FriendsService {
         rt: &mut RuntimeState,
         id: &str,
         now: i64,
+        sender_key: Option<&str>,
     ) -> bool {
         Self::maintain_seen_locked(s, rt, now);
         if !Self::is_seen_id(id) || rt.seen_ids.contains(id) {
             return false;
         }
-        while s.friends_seen.len() >= Self::SEEN_LIMIT {
-            let oldest = s.friends_seen.remove(0);
-            if !s.friends_seen_times.is_empty() {
-                s.friends_seen_times.remove(0);
+
+        // Per-sender fairness: one noisy peer can only evict their own oldest entries, never another peer's.
+        if let Some(sender) = sender_key.filter(|k| !k.is_empty()) {
+            let known = rt.seen_by_sender.iter().position(|(k, _)| k == sender);
+            let at = match known {
+                Some(at) => at,
+                None => {
+                    if rt.seen_by_sender.len() >= Self::MAX_TRACKED_SEEN_SENDERS {
+                        Self::compact_seen_by_sender(rt);
+                        if rt.seen_by_sender.len() >= Self::MAX_TRACKED_SEEN_SENDERS {
+                            let me = rt.me.as_ref();
+                            let evict = rt
+                                .seen_by_sender
+                                .iter()
+                                .position(|(k, _)| !Self::is_known_trusted_sender(&s.friends, me, k))
+                                .or_else(|| {
+                                    rt.seen_by_sender
+                                        .iter()
+                                        .enumerate()
+                                        .min_by_key(|(_, (_, queue))| queue.len())
+                                        .map(|(i, _)| i)
+                                });
+                            if let Some(evict) = evict {
+                                rt.seen_by_sender.remove(evict);
+                            }
+                        }
+                    }
+                    rt.seen_by_sender.push((sender.to_string(), VecDeque::new()));
+                    rt.seen_by_sender.len() - 1
+                }
+            };
+            let RuntimeState { seen_ids, seen_by_sender, .. } = rt;
+            let queue = &mut seen_by_sender[at].1;
+            while queue.front().is_some_and(|front| !seen_ids.contains(front)) {
+                queue.pop_front();
             }
-            rt.seen_ids.remove(&oldest);
+            while queue.len() >= Self::MAX_SEEN_PER_SENDER {
+                if let Some(own_oldest) = queue.pop_front() {
+                    Self::remove_seen_by_id(s, seen_ids, &own_oldest);
+                }
+            }
+            queue.push_back(id.to_string());
+        }
+
+        while s.friends_seen.len() >= Self::SEEN_LIMIT {
+            if let Some(victim) = Self::pick_fair_eviction_victim(s, rt) {
+                Self::remove_seen_by_id(s, &mut rt.seen_ids, &victim);
+            } else {
+                let oldest = s.friends_seen.remove(0);
+                if !s.friends_seen_times.is_empty() {
+                    s.friends_seen_times.remove(0);
+                }
+                rt.seen_ids.remove(&oldest);
+            }
         }
         s.friends_seen.push(id.to_string());
         s.friends_seen_times.push(now);
@@ -468,15 +873,55 @@ impl FriendsService {
         true
     }
 
-    /// Deduplicates old saved friend cards, keeping the latest card for each public key.
+    /// The replay id to drop when the list is full: a stranger's oldest before any friend's, else the oldest of
+    /// the sender who holds the most.
+    fn pick_fair_eviction_victim(s: &AppSettings, rt: &mut RuntimeState) -> Option<String> {
+        let RuntimeState { seen_ids, seen_by_sender, me, .. } = rt;
+        let mut non_friend_sender: Option<usize> = None;
+        let mut heavy_sender: Option<usize> = None;
+        let mut heavy_count = Self::MAX_SEEN_PER_SENDER / 2;
+        seen_by_sender.retain_mut(|(_, queue)| {
+            while queue.front().is_some_and(|front| !seen_ids.contains(front)) {
+                queue.pop_front();
+            }
+            !queue.is_empty()
+        });
+        for (i, (sender, queue)) in seen_by_sender.iter().enumerate() {
+            // Always prefer evicting non-friend/stranger entries before evicting real friends' replay history.
+            if non_friend_sender.is_none()
+                && !Self::is_known_trusted_sender(&s.friends, me.as_ref(), sender)
+            {
+                non_friend_sender = Some(i);
+            }
+            if queue.len() > heavy_count {
+                heavy_count = queue.len();
+                heavy_sender = Some(i);
+            }
+        }
+        let chosen = non_friend_sender.or(heavy_sender)?;
+        let id = seen_by_sender[chosen].1.pop_front()?;
+        if seen_by_sender[chosen].1.is_empty() {
+            seen_by_sender.remove(chosen);
+        }
+        Some(id)
+    }
+
+    /// Deduplicates and canonicalizes saved friend cards, keeping the latest valid card for each public key.
     pub fn remove_duplicate_friend_cards(friends: &mut Vec<Friend>) -> usize {
         let mut seen = HashSet::new();
         let mut removed = 0usize;
         let mut i = friends.len();
         while i > 0 {
             i -= 1;
-            let keep = !friends[i].key.trim().is_empty() && seen.insert(friends[i].key.clone());
-            if !keep {
+            if friends[i].key.trim().is_empty() {
+                friends.remove(i);
+                removed += 1;
+                continue;
+            }
+            if let Some(canonical) = SharingGuards::try_canonicalize_p256_key(Some(&friends[i].key)) {
+                friends[i].key = canonical;
+            }
+            if !seen.insert(friends[i].key.clone()) {
                 friends.remove(i);
                 removed += 1;
             }
@@ -659,7 +1104,9 @@ impl FriendsService {
         let profile = self.my_profile();
         let version = profile.version();
         for friend in friends {
-            if friend.profile_sent.as_deref() == Some(version.as_str()) {
+            if friend.profile_sent.as_deref() == Some(version.as_str())
+                || !self.is_trusted_target_server(friend.server.as_deref())
+            {
                 continue;
             }
             {
@@ -692,14 +1139,7 @@ impl FriendsService {
             let ver = version.clone();
             tokio::spawn(async move {
                 let cancel = CancelToken::new();
-                let sent = FriendInbox::post_async(
-                    &friend,
-                    &text,
-                    true,
-                    &svc.inner.endpoints,
-                    svc.inner.allow_loopback,
-                    &cancel,
-                )
+                let sent = svc.post_to_friend_async(&friend, &text, true, false, &cancel)
                 .await
                 .is_ok();
                 {
@@ -709,17 +1149,17 @@ impl FriendsService {
                     }
                 }
                 if sent {
-                    let snap = {
+                    let found = {
                         let mut s = svc.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
                         if let Some(cur) = s.friends.iter_mut().find(|f| f.key == friend.key) {
                             cur.profile_sent = Some(ver);
-                            Some(s.clone())
+                            true
                         } else {
-                            None
+                            false
                         }
                     };
-                    if let Some(snap) = snap {
-                        svc.save_snapshot(&snap);
+                    if found {
+                        svc.schedule_save();
                     }
                 } else {
                     svc.log(&format!(
@@ -752,6 +1192,11 @@ impl FriendsService {
     }
 
     pub fn adopt_identity(&self, identity: &ExportedIdentity) -> Result<(), SharingError> {
+        if !SharingGuards::is_valid_topic(Some(&identity.topic)) {
+            return Err(SharingError::InvalidInput(
+                "Adopted identity has an invalid inbox topic.".to_string(),
+            ));
+        }
         let pkcs8 = Zeroizing::new(
             STANDARD
                 .decode(&identity.key)
@@ -769,8 +1214,7 @@ impl FriendsService {
             if let Some(ref srv) = identity.server {
                 let norm = self.inner.endpoints.normalize_server(Some(srv));
                 if (!self.inner.allow_loopback && is_loopback_server(Some(srv)))
-                    || FriendIdentity::is_blocked_server(Some(srv))
-                    || !SecurityGuards::is_safe_public_https_uri_with_loopback(
+                    || !SharingGuards::is_safe_inbox_server_uri(
                         Some(&norm),
                         self.inner.allow_loopback,
                     )
@@ -796,6 +1240,7 @@ impl FriendsService {
                     &mut rt.seen_ids,
                     now,
                 );
+                Self::compact_seen_by_sender(rt);
                 rt.last_seen_prune = now;
             }
             s.incoming_friend_requests.clear();
@@ -845,6 +1290,9 @@ impl FriendsService {
         let code = me.friend_code();
         let now = Self::now_secs();
         for friend in friends {
+            if !self.is_trusted_target_server(friend.server.as_deref()) {
+                continue;
+            }
             let friend = friend.clone();
             let mut note = FriendNote::new(FriendNoteKind::AddedYou, me.name.clone(), now);
             note.code = Some(code.clone());
@@ -854,14 +1302,7 @@ impl FriendsService {
             let svc = self.clone();
             tokio::spawn(async move {
                 let cancel = CancelToken::new();
-                if let Err(e) = FriendInbox::post_async(
-                    &friend,
-                    &text,
-                    true,
-                    &svc.inner.endpoints,
-                    svc.inner.allow_loopback,
-                    &cancel,
-                )
+                if let Err(e) = svc.post_to_friend_async(&friend, &text, true, false, &cancel)
                 .await
                 {
                     svc.log(&format!(
@@ -917,14 +1358,15 @@ impl FriendsService {
     }
 
     pub fn find(&self, public_key: &str) -> Option<Friend> {
-        self.inner
-            .settings
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .friends
-            .iter()
-            .find(|f| f.key == public_key)
-            .cloned()
+        if public_key.is_empty() {
+            return None;
+        }
+        let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(direct) = s.friends.iter().find(|f| f.key == public_key) {
+            return Some(direct.clone());
+        }
+        let canon = SharingGuards::try_canonicalize_p256_key(Some(public_key))?;
+        s.friends.iter().find(|f| f.key == canon).cloned()
     }
 
     /// Returns the unique friend whose trimmed name matches `name`, or `None` if none or ambiguous.
@@ -1115,22 +1557,31 @@ impl FriendsService {
     /// Checked variant of [`Self::add_async`] that validates the friend card before saving or networking.
     pub async fn try_add_async(
         &self,
-        friend: Friend,
+        mut friend: Friend,
         tell_them: bool,
     ) -> Result<bool, SharingError> {
         if !FriendIdentity::is_valid_friend_in(
             Some(&friend),
             &self.inner.endpoints,
             self.inner.allow_loopback,
-        ) {
+        ) || !self.is_trusted_target_server(friend.server.as_deref())
+        {
             return Err(SharingError::InvalidInput(
                 "That friend card is not valid.".to_string(),
             ));
+        }
+        if let Some(canon) = SharingGuards::try_canonicalize_p256_key(Some(&friend.key)) {
+            friend.key = canon;
         }
         if self.find(&friend.key).is_some() {
             return Ok(true);
         }
         let me = self.ensure_me()?;
+        if friend.topic == me.topic {
+            return Err(SharingError::InvalidInput(
+                "That friend card points to our own inbox.".to_string(),
+            ));
+        }
         let snap = {
             let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
             if s.friends.iter().any(|f| f.key == friend.key) {
@@ -1155,14 +1606,7 @@ impl FriendsService {
         note.code = Some(me.friend_code());
         let sealed = FriendNotes::seal(&me, &friend, &note)?;
         let cancel = CancelToken::new();
-        match FriendInbox::post_async(
-            &friend,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            &cancel,
-        )
+        match self.post_to_friend_async(&friend, &sealed, true, false, &cancel)
         .await
         {
             Ok(()) => Ok(true),
@@ -1175,7 +1619,7 @@ impl FriendsService {
 
     pub async fn request_add_async(
         &self,
-        friend: Friend,
+        mut friend: Friend,
         timeout: Duration,
         cancel: &CancelToken,
         invite: Option<&str>,
@@ -1184,35 +1628,26 @@ impl FriendsService {
             Some(&friend),
             &self.inner.endpoints,
             self.inner.allow_loopback,
-        ) {
+        ) || !self.is_trusted_target_server(friend.server.as_deref())
+        {
             return Err(SharingError::InvalidInput(
                 "That friend card is not valid.".to_string(),
             ));
         }
+        if let Some(canon) = SharingGuards::try_canonicalize_p256_key(Some(&friend.key)) {
+            friend.key = canon;
+        }
         if self.find(&friend.key).is_some() {
-            let snap = {
-                let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
-                let mut updated = None;
-                if let Some(pos) = s.friends.iter().position(|f| f.key == friend.key)
-                    && self.has_safe_server(&friend)
-                {
-                    let mut card = friend.clone();
-                    if card.added_by_request_id.is_none() {
-                        card.added_by_request_id = s.friends[pos].added_by_request_id.clone();
-                    }
-                    card.keep_profile_of(&s.friends[pos]);
-                    s.friends[pos] = card;
-                    updated = Some(s.clone());
-                }
-                updated
-            };
-            if let Some(snap) = snap {
-                self.save_snapshot(&snap);
-            }
+            self.update_friend_card(friend);
             return Ok(FriendRequestResult::Accepted);
         }
 
-        let me = self.ensure_me()?;
+        let me = self.ensure_me()?; // starts our inbox before the request is posted
+        if friend.topic == me.topic {
+            return Err(SharingError::InvalidInput(
+                "That friend card points to our own inbox.".to_string(),
+            ));
+        }
         let (tx, rx) = oneshot::channel();
         let (request_id, had_previous, pending, snap) = {
             let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
@@ -1272,15 +1707,9 @@ impl FriendsService {
             }
         };
 
-        let post_res = FriendInbox::post_async(
-            &friend,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
-        .await;
+        let post_res = self
+            .post_to_friend_async(&friend, &sealed, true, true, cancel)
+            .await;
 
         if let Err(err) = post_res {
             self.inner
@@ -1340,7 +1769,7 @@ impl FriendsService {
         let Some(me) = self.me() else {
             return;
         };
-        self.remove_friend_added_by_request(&pending.request_id);
+        self.remove_friend_added_by_request(&pending.card.key, &pending.request_id);
         let mut cancel_note = FriendNote::new(
             FriendNoteKind::FriendRequestCancelled,
             me.name.clone(),
@@ -1352,15 +1781,9 @@ impl FriendsService {
             return;
         };
         let cancel = CancelToken::new();
-        if let Err(e) = FriendInbox::post_async(
-            &pending.card,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            &cancel,
-        )
-        .await
+        if let Err(e) = self
+            .post_to_friend_async(&pending.card, &sealed, true, true, &cancel)
+            .await
         {
             self.log(&format!(
                 "Couldn't withdraw the request to {}: {e}",
@@ -1376,6 +1799,12 @@ impl FriendsService {
         accepted: bool,
         cancel: &CancelToken,
     ) -> Result<(), SharingError> {
+        if !self.is_trusted_target_server(friend.server.as_deref()) {
+            return Err(SharingError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Refused untrusted inbox server URL.",
+            )));
+        }
         let me = self.ensure_me()?;
         let mut note = FriendNote::new(
             FriendNoteKind::FriendResponse,
@@ -1385,18 +1814,11 @@ impl FriendsService {
         note.request_id = Some(request_id.to_string());
         note.accepted = Some(accepted);
         let sealed = FriendNotes::seal(&me, &friend, &note)?;
-        FriendInbox::post_async(
-            &friend,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
-        .await?;
+        self.post_to_friend_async(&friend, &sealed, true, true, cancel)
+            .await?;
 
         let not_cancelled = {
-            let rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
             !rt.cancelled_friend_requests.contains(request_id)
         };
         if accepted && not_cancelled {
@@ -1423,79 +1845,99 @@ impl FriendsService {
         }
     }
 
-    fn add_or_update_friend(&self, mut card: Friend, request_id: Option<String>) {
-        let (added, snap) = {
-            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(pos) = s.friends.iter().position(|f| f.key == card.key) {
-                if !self.has_safe_server(&card) {
-                    return;
-                }
-                if card.added_by_request_id.is_none() {
-                    card.added_by_request_id = s.friends[pos].added_by_request_id.clone();
-                }
-                card.keep_profile_of(&s.friends[pos]);
-                s.friends[pos] = card;
-                (false, s.clone())
-            } else {
-                card.added_by_request_id = request_id;
-                s.friends.push(card);
-                (true, s.clone())
-            }
-        };
-        self.save_snapshot(&snap);
-        if added {
-            if let Some(ref cb) = self.inner.callbacks.on_list_changed {
-                cb();
-            }
-            self.sync_profiles();
-        }
+    /// The inbox topic of the identity we hold now, without loading one.
+    fn loaded_topic(&self) -> Option<String> {
+        let rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+        rt.me.as_ref().map(|me| me.topic.clone())
     }
 
-    fn has_safe_server(&self, card: &Friend) -> bool {
-        match card.server.as_deref() {
-            None => true,
-            Some(srv) => {
-                let norm = self.inner.endpoints.normalize_server(Some(srv));
-                !FriendIdentity::is_blocked_server(Some(srv))
-                    && SecurityGuards::is_safe_public_https_uri_with_loopback(
-                        Some(&norm),
-                        self.inner.allow_loopback,
-                    )
-            }
+    fn add_or_update_friend(&self, mut card: Friend, request_id: Option<String>) {
+        if let Some(canon) = SharingGuards::try_canonicalize_p256_key(Some(&card.key)) {
+            card.key = canon;
         }
+        if self.find(&card.key).is_some() {
+            self.update_friend_card(card);
+            return;
+        }
+        let my_topic = self.loaded_topic();
+        {
+            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.is_trusted_target_server_in(&s, card.server.as_deref()) {
+                return;
+            }
+            if my_topic.as_deref() == Some(card.topic.as_str()) {
+                return;
+            }
+            if s.friends.iter().any(|f| f.key == card.key) {
+                return;
+            }
+            card.added_by_request_id = request_id;
+            s.friends.push(card);
+        }
+        self.save_settings_now();
+        if let Some(ref cb) = self.inner.callbacks.on_list_changed {
+            cb();
+        }
+        self.sync_profiles();
+    }
+
+    fn has_trusted_server(&self, card: &Friend) -> bool {
+        self.is_trusted_target_server(card.server.as_deref())
     }
 
     fn update_friend_card(&self, mut card: Friend) {
-        if !self.has_safe_server(&card) {
-            return;
-        }
-        let snap = {
+        let my_topic = self.loaded_topic();
+        {
             let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if !self.is_trusted_target_server_in(&s, card.server.as_deref()) {
+                return;
+            }
+            if my_topic.as_deref() == Some(card.topic.as_str()) {
+                return;
+            }
             let Some(pos) = s.friends.iter().position(|f| f.key == card.key) else {
                 return;
             };
+            // Prevent silent migration of an existing friend card from Holm's relay to an unrelated custom host.
+            if s.friends[pos].server != card.server
+                && !SharingGuards::is_trusted_inbox_server_in(
+                    card.server.as_deref(),
+                    s.friends_server.as_deref(),
+                    s.allow_legacy_ntfy,
+                    &self.inner.endpoints,
+                    self.inner.allow_loopback,
+                )
+            {
+                return;
+            }
             if card.added_by_request_id.is_none() {
                 card.added_by_request_id = s.friends[pos].added_by_request_id.clone();
             }
             card.keep_profile_of(&s.friends[pos]);
             s.friends[pos] = card;
-            s.clone()
-        };
-        self.save_snapshot(&snap);
+        }
+        self.save_settings_now();
     }
 
-    fn remove_friend_added_by_request(&self, request_id: &str) {
-        let snap = {
+    fn remove_friend_added_by_request(&self, sender_key: &str, request_id: &str) -> bool {
+        if sender_key.is_empty() || request_id.is_empty() {
+            return false;
+        }
+        {
             let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
             let before = s.friends.len();
-            s.friends
-                .retain(|f| f.added_by_request_id.as_deref() != Some(request_id));
+            s.friends.retain(|f| {
+                !(f.key == sender_key && f.added_by_request_id.as_deref() == Some(request_id))
+            });
             if s.friends.len() == before {
-                return;
+                return false;
             }
-            s.clone()
-        };
-        self.save_snapshot(&snap);
+        }
+        self.save_settings_now();
+        if let Some(ref cb) = self.inner.callbacks.on_list_changed {
+            cb();
+        }
+        true
     }
 
     pub async fn remove_async(&self, friend: &Friend) -> bool {
@@ -1530,14 +1972,7 @@ impl FriendsService {
             return false;
         };
         let cancel = CancelToken::new();
-        match FriendInbox::post_async(
-            friend,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            &cancel,
-        )
+        match self.post_to_friend_async(friend, &sealed, true, false, &cancel)
         .await
         {
             Ok(()) => true,
@@ -1579,6 +2014,7 @@ impl FriendsService {
         what: &str,
         to: &Friend,
         sealed: &str,
+        sensitive: bool,
         cancel: &CancelToken,
     ) -> Result<(), SharingError> {
         if Diag::is_enabled() {
@@ -1588,15 +2024,9 @@ impl FriendsService {
                 to.name, to.topic
             ));
         }
-        match FriendInbox::post_async(
-            to,
-            sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
-        .await
+        match self
+            .post_to_friend_async(to, sealed, true, sensitive, cancel)
+            .await
         {
             Ok(()) => {
                 if Diag::is_enabled() {
@@ -1621,7 +2051,7 @@ impl FriendsService {
         let mut note = FriendNote::new(FriendNoteKind::Files, me.name.clone(), Self::now_secs());
         note.secret = Some(secret.to_vec());
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        self.post_logged_async("file offer", to, &sealed, cancel)
+        self.post_logged_async("file offer", to, &sealed, true, cancel)
             .await
     }
 
@@ -1635,7 +2065,7 @@ impl FriendsService {
         let mut note = FriendNote::new(FriendNoteKind::Stream, me.name.clone(), Self::now_secs());
         note.secret = Some(secret.to_vec());
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        self.post_logged_async("stream invitation", to, &sealed, cancel)
+        self.post_logged_async("stream invitation", to, &sealed, true, cancel)
             .await
     }
 
@@ -1651,7 +2081,7 @@ impl FriendsService {
             FriendNote::new(FriendNoteKind::VideoCall, me.name.clone(), Self::now_secs());
         note.secret = Some(secret.to_vec());
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        self.post_logged_async("call", to, &sealed, cancel).await
+        self.post_logged_async("call", to, &sealed, true, cancel).await
     }
 
     pub fn wave(&self, to: &Friend) -> bool {
@@ -1689,14 +2119,7 @@ impl FriendsService {
         note.message_id = Some(id.to_string());
         note.gif = gif.map(str::to_string);
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        FriendInbox::post_async(
-            to,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
+        self.post_to_friend_async(to, &sealed, true, false, cancel)
         .await?;
         if to.key != me.public_key {
             let mut echo = FriendNote::new(FriendNoteKind::Chat, self.inner.seal.device_name(), sent);
@@ -1724,14 +2147,7 @@ impl FriendsService {
         note.text = emoji.map(str::to_string);
         note.message_id = Some(message_id.to_string());
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        FriendInbox::post_async(
-            to,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
+        self.post_to_friend_async(to, &sealed, true, false, cancel)
         .await?;
         if to.key != me.public_key {
             let mut echo =
@@ -1760,14 +2176,7 @@ impl FriendsService {
         note.text = Some(new_text.to_string());
         note.message_id = Some(message_id.to_string());
         let sealed = FriendNotes::seal(&me, to, &note)?;
-        FriendInbox::post_async(
-            to,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            cancel,
-        )
+        self.post_to_friend_async(to, &sealed, true, false, cancel)
         .await?;
         if to.key != me.public_key {
             let mut echo =
@@ -1790,7 +2199,7 @@ impl FriendsService {
         let me = self.ensure_me()?;
         let device_id = self.device_id();
         let sent = Self::now_secs();
-        let targets = Self::group_targets(group, &me);
+        let targets = self.group_targets(group, &me);
         let dev_name = self.inner.seal.device_name();
         for part in GroupInvite::parts(group) {
             let mut note = FriendNote::new(FriendNoteKind::GroupInvite, me.name.clone(), sent);
@@ -1819,7 +2228,7 @@ impl FriendsService {
     ) -> Result<(), SharingError> {
         let me = self.ensure_me()?;
         let device_id = self.device_id();
-        let targets = Self::group_targets(group, &me);
+        let targets = self.group_targets(group, &me);
         let body = gif.unwrap_or(text).to_string();
         let mut note = FriendNote::new(FriendNoteKind::GroupChat, me.name.clone(), sent);
         note.text = Some(body.clone());
@@ -1850,7 +2259,7 @@ impl FriendsService {
         let me = self.ensure_me()?;
         let device_id = self.device_id();
         let sent = Self::now_secs();
-        let targets = Self::group_targets(group, &me);
+        let targets = self.group_targets(group, &me);
         let mut note = FriendNote::new(FriendNoteKind::GroupReaction, me.name.clone(), sent);
         note.text = emoji.map(str::to_string);
         note.message_id = Some(message_id.to_string());
@@ -1879,7 +2288,7 @@ impl FriendsService {
         let me = self.ensure_me()?;
         let device_id = self.device_id();
         let sent = Self::now_secs();
-        let targets = Self::group_targets(group, &me);
+        let targets = self.group_targets(group, &me);
         if !targets.is_empty() {
             let mut note = FriendNote::new(FriendNoteKind::GroupLeave, me.name.clone(), sent);
             note.group_id = Some(group.id.clone());
@@ -1912,7 +2321,7 @@ impl FriendsService {
         let me = self.ensure_me()?;
         let device_id = self.device_id();
         let sent = Self::now_secs();
-        let targets = Self::group_targets(group, &me);
+        let targets = self.group_targets(group, &me);
         let mut note = FriendNote::new(FriendNoteKind::GroupChatEdit, me.name.clone(), sent);
         note.text = Some(new_text.to_string());
         note.message_id = Some(message_id.to_string());
@@ -1932,12 +2341,15 @@ impl FriendsService {
         Ok(())
     }
 
-    fn group_targets(group: &ChatGroup, me: &FriendIdentity) -> Vec<Friend> {
+    /// Who a group note goes to: every other valid member, by our own card of them when they are a friend, and
+    /// only on a server we write to.
+    fn group_targets(&self, group: &ChatGroup, me: &FriendIdentity) -> Vec<Friend> {
         group
             .members
             .iter()
             .filter(|m| m.key != me.public_key && m.is_valid())
-            .map(|m| m.to_friend())
+            .map(|m| self.find(&m.key).unwrap_or_else(|| m.to_friend()))
+            .filter(|f| self.is_trusted_target_server(f.server.as_deref()))
             .collect()
     }
 
@@ -1964,13 +2376,13 @@ impl FriendsService {
                     continue;
                 }
             };
-            let ep = self.inner.endpoints.clone();
-            let allow_loop = self.inner.allow_loopback;
+            let svc = self.clone();
             let cancel = cancel.clone();
             let name = member.name.clone();
             join_set.spawn(async move {
-                let res =
-                    FriendInbox::post_async(&member, &sealed, true, &ep, allow_loop, &cancel).await;
+                let res = svc
+                    .post_to_friend_async(&member, &sealed, true, false, &cancel)
+                    .await;
                 (name, res)
             });
         }
@@ -2005,14 +2417,7 @@ impl FriendsService {
             let cancel = CancelToken::new();
             let res = tokio::time::timeout(
                 Duration::from_secs(20),
-                FriendInbox::post_async(
-                    &own,
-                    &sealed,
-                    true,
-                    &svc.inner.endpoints,
-                    svc.inner.allow_loopback,
-                    &cancel,
-                ),
+                svc.post_to_friend_async(&own, &sealed, true, false, &cancel),
             )
             .await;
             match res {
@@ -2170,7 +2575,7 @@ impl FriendsService {
         note.for_device = Some(device.id.clone());
         let card = Self::own_card(&me, &device.name);
         let sealed = FriendNotes::seal(&me, &card, &note)?;
-        self.post_logged_async("device file offer", &card, &sealed, cancel)
+        self.post_logged_async("device file offer", &card, &sealed, false, cancel)
             .await
     }
 
@@ -2211,14 +2616,7 @@ impl FriendsService {
         let svc = self.clone();
         tokio::spawn(async move {
             let cancel = CancelToken::new();
-            if let Err(e) = FriendInbox::post_async(
-                &card,
-                &sealed,
-                false,
-                &svc.inner.endpoints,
-                svc.inner.allow_loopback,
-                &cancel,
-            )
+            if let Err(e) = svc.post_to_friend_async(&card, &sealed, false, false, &cancel)
             .await
             {
                 svc.log(&format!("Friends: couldn't reach our own inbox: {e}"));
@@ -2230,13 +2628,16 @@ impl FriendsService {
 
     pub fn restart(&self) {
         self.stop();
-        let (beam, friends_server, friends_since, friends_relay_since) = {
+        let (beam, friends_server, friends_since, friends_relay_since, follow_http_inbox) = {
             let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
             (
                 s.beam,
                 s.friends_server.clone(),
                 s.friends_since,
                 s.friends_relay_since,
+                // Follow custom server always; follow unauthenticated ntfy.sh ONLY when opted in or pre-relay
+                // initial migration.
+                s.friends_server.is_some() || s.allow_legacy_ntfy || !s.friends_relay,
             )
         };
         if !beam {
@@ -2247,10 +2648,12 @@ impl FriendsService {
         };
 
         let cts = CancelToken::new();
+        let ntfy_cts = follow_http_inbox.then(|| cts.child_token());
         let my_gen = {
             let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
             rt.follow_gen += 1;
             rt.follow = Some(cts.clone());
+            rt.ntfy_follow = ntfy_cts.clone();
             rt.follow_gen
         };
 
@@ -2270,7 +2673,7 @@ impl FriendsService {
 
         let svc_ntfy = self.clone();
         let handled_ntfy: TimeHandledFn = Arc::new(move |time| {
-            let snap = {
+            {
                 let rt = svc_ntfy.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
                 if rt.follow_gen != my_gen || rt.follow.is_none() {
                     return;
@@ -2282,9 +2685,8 @@ impl FriendsService {
                     .lock()
                     .unwrap_or_else(|p| p.into_inner());
                 s.friends_since = Some(time);
-                s.clone()
-            };
-            svc_ntfy.save_snapshot(&snap);
+            }
+            svc_ntfy.schedule_save();
         });
 
         let log_fn: LogFn = {
@@ -2298,26 +2700,27 @@ impl FriendsService {
         let server_ntfy = friends_server.clone();
         let recv_ntfy = Arc::clone(&received);
         let log_ntfy = Arc::clone(&log_fn);
-        let cts_ntfy = cts.clone();
-        tokio::spawn(async move {
-            FriendInbox::follow_async(
-                server_ntfy,
-                topic_ntfy,
-                friends_since,
-                ep,
-                allow_loop,
-                recv_ntfy,
-                handled_ntfy,
-                Some(log_ntfy),
-                cts_ntfy,
-            )
-            .await;
-        });
+        if let Some(cts_ntfy) = ntfy_cts {
+            tokio::spawn(async move {
+                FriendInbox::follow_async(
+                    server_ntfy,
+                    topic_ntfy,
+                    friends_since,
+                    ep,
+                    allow_loop,
+                    recv_ntfy,
+                    handled_ntfy,
+                    Some(log_ntfy),
+                    cts_ntfy,
+                )
+                .await;
+            });
+        }
 
         if friends_server.is_none() {
             let svc_rel = self.clone();
             let handled_relay: TimeHandledFn = Arc::new(move |time| {
-                let snap = {
+                {
                     let rt = svc_rel.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
                     if rt.follow_gen != my_gen || rt.follow.is_none() {
                         return;
@@ -2329,9 +2732,8 @@ impl FriendsService {
                         .lock()
                         .unwrap_or_else(|p| p.into_inner());
                     s.friends_relay_since = Some(time);
-                    s.clone()
-                };
-                svc_rel.save_snapshot(&snap);
+                }
+                svc_rel.schedule_save();
             });
             let svc_conn = self.clone();
             let connected: ConnectedFn = Arc::new(move || {
@@ -2397,18 +2799,20 @@ impl FriendsService {
         });
     }
 
+    /// The relay let us in for the first time: from now on our friend code names it, and every friend gets the
+    /// new code. Unless legacy ntfy compatibility is opted in, the unauthenticated ntfy listener stops
+    /// immediately so relay security controls cannot be bypassed.
     pub fn move_to_relay(&self) {
         let Some(me) = self.me() else {
             return;
         };
-        let (snap, friends) = {
-            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+        {
+            let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
             if s.friends_relay || s.friends_server.is_some() {
                 return;
             }
-            s.friends_relay = true;
-            (s.clone(), s.friends.clone())
-        };
+        }
+        // Our identity names the relay before the setting says so and is saved.
         if let Ok(pkcs8) = me.export_pkcs8()
             && let Ok(priv_key) = import_p256_private_pkcs8(&pkcs8)
             && let Ok(updated_me) = FriendIdentity::new_in(
@@ -2422,23 +2826,59 @@ impl FriendsService {
             let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
             rt.me = Some(updated_me);
         }
-        self.save_snapshot(&snap);
+        let (friends, legacy_ntfy) = {
+            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+            if s.friends_relay || s.friends_server.is_some() {
+                return;
+            }
+            s.friends_relay = true;
+            (s.friends.clone(), s.allow_legacy_ntfy)
+        };
+        self.save_settings_now();
+        if !legacy_ntfy {
+            let ntfy = {
+                let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                rt.ntfy_follow.take()
+            };
+            if let Some(ntfy) = ntfy {
+                ntfy.cancel();
+            }
+        }
         self.log("Friends: our inbox moved to the relay");
         self.reintroduce(&friends);
     }
 
     pub fn stop(&self) {
-        let old = {
+        let (ntfy, old) = {
             let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
             rt.follow_gen += 1;
-            rt.follow.take()
+            (rt.ntfy_follow.take(), rt.follow.take())
         };
+        if let Some(c) = ntfy {
+            c.cancel();
+        }
         if let Some(c) = old {
             c.cancel();
         }
+        self.flush_pending_save();
+    }
+
+    /// Stops following, writes what still waits and forgets the keys held in memory.
+    pub fn dispose(&self) {
+        self.stop();
+        {
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.storage_key = None; // zeroed as it goes
+            rt.storage_key_owner_ptr = 0;
+            rt.me = None;
+        }
+        FriendInvite::clear_cache();
     }
 
     fn tell(&self, me: &FriendIdentity, to: &Friend, kind: FriendNoteKind) {
+        if !self.is_trusted_target_server(to.server.as_deref()) {
+            return;
+        }
         let presence = matches!(kind, FriendNoteKind::Ping | FriendNoteKind::Here);
         let activity = if presence {
             self.inner
@@ -2468,14 +2908,7 @@ impl FriendsService {
         let svc = self.clone();
         tokio::spawn(async move {
             let cancel = CancelToken::new();
-            if let Err(e) = FriendInbox::post_async(
-                &to,
-                &sealed,
-                !presence,
-                &svc.inner.endpoints,
-                svc.inner.allow_loopback,
-                &cancel,
-            )
+            if let Err(e) = svc.post_to_friend_async(&to, &sealed, !presence, false, &cancel)
             .await
             {
                 svc.log(&format!("Friends: couldn't reach {}'s inbox: {e}", to.name));
@@ -2503,72 +2936,96 @@ impl FriendsService {
         };
         let now = Self::now_secs();
         let server_age = age.max(0);
-        let (pruned, changed, snap_before_open) = {
+        let transport_id = Self::is_seen_id(id);
+        // In-memory transport dedup first: never persist unauthenticated transport ids or thrash disk on garbage notes.
+        let (pruned, duplicate) = {
             let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
             let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
             let pruned = Self::maintain_seen_locked(&mut s, &mut rt, now);
-            if Self::is_seen_id(id) && rt.seen_ids.contains(id) {
-                let snap = if pruned { Some(s.clone()) } else { None };
-                drop(rt);
-                drop(s);
-                if let Some(snap) = snap {
-                    self.save_snapshot(&snap);
-                }
-                return;
-            }
-            let changed = Self::remember_seen_locked(&mut s, &mut rt, id, now);
-            let snap = if changed || pruned {
-                Some(s.clone())
-            } else {
-                None
-            };
-            (pruned, changed, snap)
+            let duplicate =
+                transport_id && (rt.seen_transport_ids.contains(id) || rt.seen_ids.contains(id));
+            (pruned, duplicate)
         };
-
-        let Some((note, sender)) =
-            FriendNotes::open_in(&me, text, &self.inner.endpoints, self.inner.allow_loopback)
-        else {
-            if let Some(snap) = snap_before_open {
-                self.save_snapshot(&snap);
+        if duplicate {
+            if pruned {
+                self.schedule_save();
             }
+            return;
+        }
+
+        let opened =
+            FriendNotes::open_in(&me, text, &self.inner.endpoints, self.inner.allow_loopback);
+        if transport_id {
+            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.seen_transport_ids.add(id);
+        }
+        let Some((note, sender)) = opened else {
             self.log("Friends: a note that isn't for us");
             return;
         };
 
-        let replay_id = FriendNotes::replay_id(text, &note);
-        let plausible = FriendNotes::is_sent_time_plausible(note.sent, now);
-        let (fresh_note, snap) = {
-            let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
-            let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
-            let fresh_note = Self::remember_seen_locked(&mut s, &mut rt, &replay_id, now);
-            let snap = if changed || fresh_note || pruned {
-                Some(s.clone())
-            } else {
-                None
-            };
-            (fresh_note, snap)
-        };
-        if let Some(snap) = snap {
-            self.save_snapshot(&snap);
+        self.handle_opened(&me, text, note, &sender, now, server_age);
+        // Whatever became of the note, what the pruning dropped gets written.
+        if pruned {
+            self.schedule_save();
         }
-        if !plausible {
-            self.log("Friends: ignored a note with an implausible sender timestamp");
+    }
+
+    /// Keeps a note's replay id (for its sender); true if it wasn't kept yet.
+    fn remember_replay(&self, replay_id: &str, now: i64, sender: &str) -> bool {
+        let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+        let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+        Self::remember_seen_locked(&mut s, &mut rt, replay_id, now, Some(sender))
+    }
+
+    /// A note we act on: its replay id is kept across restarts, saved with the next debounced write.
+    fn persist_replay(&self, replay_id: &str, now: i64, sender: &str) {
+        if self.remember_replay(replay_id, now, sender) {
+            self.schedule_save();
+        }
+    }
+
+    fn is_group_member(&self, group_id: &str, key: &str) -> bool {
+        self.inner
+            .callbacks
+            .is_group_member
+            .as_ref()
+            .is_some_and(|check| check(group_id, key))
+    }
+
+    /// A note that opened: who it is from is certain. The order of the checks is the C# build's.
+    fn handle_opened(
+        &self,
+        me: &FriendIdentity,
+        text: &str,
+        note: FriendNote,
+        sender: &str,
+        now: i64,
+        server_age: i64,
+    ) {
+        let guard = &self.inner.guard;
+        // Hard drop blocked peers immediately after cryptographic sender identification (zero UI/disk impact).
+        let is_own = sender == me.public_key;
+        if !is_own && self.is_blocked(Some(sender)) {
             return;
         }
-        if !fresh_note {
-            self.log("Friends: ignored replayed note");
+
+        if !FriendNotes::is_sent_time_plausible(note.sent, now) {
+            self.log("Friends: ignored a note with an implausible sender timestamp");
             return;
         }
 
         let sender_age = now.saturating_sub(note.sent).max(0);
-        let live_age = sender_age.min(server_age);
-        let friend = if sender == me.public_key {
-            None
+        // Live notes tolerate bounded sender clock skew, but never allow hours/days-old notes to look fresh via
+        // a server age of 0.
+        let live_age = if sender_age <= Self::MAX_LIVE_SENDER_AGE_SECONDS {
+            sender_age.min(server_age)
         } else {
-            self.find(&sender)
+            sender_age
         };
+        let friend = if is_own { None } else { self.find(sender) };
         if Diag::is_enabled() {
-            let from_desc = if sender == me.public_key {
+            let from_desc = if is_own {
                 format!("own device {}", note.device.as_deref().unwrap_or(""))
             } else {
                 friend
@@ -2582,15 +3039,65 @@ impl FriendsService {
             ));
         }
 
-        if sender == me.public_key {
-            self.handle_own(&me, &note, live_age, server_age);
-            return;
-        }
         if let Some(ref f) = friend
             && FriendIdentity::is_blocked_server(f.server.as_deref())
         {
             self.log("Friends: ignored note from blocked server");
             return;
+        }
+        if !is_own && guard.is_quarantined(sender, now) {
+            return;
+        }
+
+        // Read-only replay check first so replayed notes never consume PeerGuard quota or re-dispatch.
+        let replay_id = FriendNotes::replay_id(text, &note);
+        let replayed = {
+            let rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+            rt.seen_ids.contains(&replay_id)
+        };
+        if replayed {
+            self.log("Friends: ignored replayed note");
+            return;
+        }
+        let persist_replay = || self.persist_replay(&replay_id, now, sender);
+
+        if is_own {
+            persist_replay();
+            self.handle_own(me, &note, live_age, server_age);
+            return;
+        }
+
+        // Reject friend-only note kinds from non-friends BEFORE touching persistent FriendsSeen or disk.
+        if friend.is_none() {
+            match note.kind {
+                FriendNoteKind::AddedYou
+                | FriendNoteKind::FriendRequest
+                | FriendNoteKind::FriendResponse
+                | FriendNoteKind::FriendRequestCancelled => {}
+                FriendNoteKind::GroupInvite => {
+                    if !note
+                        .group_id
+                        .as_deref()
+                        .is_some_and(|gid| self.is_group_member(gid, sender))
+                    {
+                        guard.record_violation(sender, now, "stranger group-invite part");
+                        return;
+                    }
+                }
+                FriendNoteKind::GroupChat
+                | FriendNoteKind::GroupReaction
+                | FriendNoteKind::GroupLeave
+                | FriendNoteKind::GroupChatEdit => {
+                    if !note
+                        .group_id
+                        .as_deref()
+                        .is_some_and(|gid| self.is_group_member(gid, sender))
+                    {
+                        return;
+                    }
+                }
+                _ => return,
+            }
         }
 
         match note.kind {
@@ -2606,6 +3113,10 @@ impl FriendsService {
                     ));
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Offer, now, true) {
+                    return;
+                }
+                persist_replay();
                 if let (Some(cb), Some(sec)) = (&self.inner.callbacks.on_files_offered, note.secret)
                 {
                     cb(f, sec);
@@ -2619,13 +3130,21 @@ impl FriendsService {
                 ) else {
                     return;
                 };
-                if !self.has_safe_server(&card) {
+                if !self.has_trusted_server(&card) {
                     return;
                 }
                 if friend.is_some() {
+                    if !guard.allow(sender, PeerEventKind::Profile, now, true) {
+                        return;
+                    }
+                    persist_replay();
+                    // Already friends: keep their name and inbox current (trusted servers only).
                     self.update_friend_card(card);
-                } else if let Some(ref cb) = self.inner.callbacks.on_added_us {
-                    cb(card);
+                } else if guard.allow(sender, PeerEventKind::StrangerRequest, now, false) {
+                    persist_replay();
+                    if let Some(ref cb) = self.inner.callbacks.on_added_us {
+                        cb(card);
+                    }
                 }
             }
             FriendNoteKind::FriendRequest => {
@@ -2636,7 +3155,7 @@ impl FriendsService {
                 ) else {
                     return;
                 };
-                if !self.has_safe_server(&card) {
+                if !self.has_trusted_server(&card) {
                     return;
                 }
                 let Some(request_id) = note.request_id else {
@@ -2645,16 +3164,23 @@ impl FriendsService {
                 if sender_age > Self::PENDING_FOR || server_age > Self::PENDING_FOR {
                     return;
                 }
-                if friend.is_some() {
-                    self.update_friend_card(card.clone());
+                if let Some(f) = friend {
+                    if !guard.allow(sender, PeerEventKind::Profile, now, true) {
+                        return;
+                    }
+                    persist_replay();
+                    // Repair an older one-sided relationship automatically when the other person requests us.
+                    self.update_friend_card(card);
+                    let reply_to = self.find(sender).unwrap_or(f);
                     let svc = self.clone();
+                    let me = me.clone();
                     tokio::spawn(async move {
-                        svc.reply_to_request_async(&me, &card, &request_id, true)
+                        svc.reply_to_request_async(&me, &reply_to, &request_id, true)
                             .await;
                     });
                 } else {
                     let is_cancelled = {
-                        let rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                        let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
                         rt.cancelled_friend_requests.contains(&request_id)
                     };
                     if is_cancelled {
@@ -2662,10 +3188,10 @@ impl FriendsService {
                     }
                     let arrival = now.saturating_sub(server_age);
                     enum ReqAction {
-                        AlreadyKnown,
+                        Ignored,
                         Throttled,
-                        AutoAccept(AppSettings),
-                        Manual(AppSettings),
+                        AutoAccept,
+                        Manual,
                     }
                     let action = {
                         let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
@@ -2674,11 +3200,14 @@ impl FriendsService {
                             .iter()
                             .any(|p| p.request_id == request_id && p.card.key == sender);
                         if !is_new {
-                            ReqAction::AlreadyKnown
+                            ReqAction::Ignored
                         } else {
+                            // Enforce arrival time AND authenticated note.sent against invite expiry so a
+                            // backdated time cannot bypass expiry (HOLM-SEC-006). Constant-time comparison for
+                            // invite proofs; the invite is consumed on redemption (single-use, HOLM-SEC-028).
                             let matched_idx = note.invite.as_deref().and_then(|proof| {
                                 s.friend_invites.iter().position(|i| {
-                                    i.proof == proof
+                                    SharingGuards::fixed_time_equals(Some(&i.proof), Some(proof))
                                         && arrival <= i.expires.saturating_add(300)
                                         && note.sent <= i.expires.saturating_add(300)
                                         && note.sent.abs_diff(arrival) <= 600
@@ -2686,10 +3215,31 @@ impl FriendsService {
                             });
                             if note.invite.is_some()
                                 && matched_idx.is_none()
-                                && !self.inner.proof_attempts.allow(&sender, now)
+                                && !self.inner.proof_attempts.allow(sender, now)
                             {
+                                guard.record_violation(sender, now, "invalid invite proof flood");
                                 ReqAction::Throttled
+                            } else if matched_idx.is_none()
+                                && (!guard.allow(sender, PeerEventKind::StrangerRequest, now, false)
+                                    || s.incoming_friend_requests.len() >= Self::MAX_INCOMING_REQUESTS)
+                            {
+                                // Too many from strangers, or the list is full and no invite vouches for this one.
+                                ReqAction::Ignored
                             } else {
+                                if s.incoming_friend_requests.len() >= Self::MAX_INCOMING_REQUESTS {
+                                    s.incoming_friend_requests.remove(0);
+                                }
+                                {
+                                    let mut rt =
+                                        self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                                    Self::remember_seen_locked(
+                                        &mut s,
+                                        &mut rt,
+                                        &replay_id,
+                                        now,
+                                        Some(sender),
+                                    );
+                                }
                                 s.incoming_friend_requests.push(PendingFriendRequest {
                                     request_id: request_id.clone(),
                                     card: card.clone(),
@@ -2698,22 +3248,22 @@ impl FriendsService {
                                 });
                                 if let Some(idx) = matched_idx {
                                     s.friend_invites.remove(idx);
-                                    ReqAction::AutoAccept(s.clone())
+                                    ReqAction::AutoAccept
                                 } else {
-                                    ReqAction::Manual(s.clone())
+                                    ReqAction::Manual
                                 }
                             }
                         }
                     };
                     match action {
-                        ReqAction::AlreadyKnown => {}
+                        ReqAction::Ignored => {}
                         ReqAction::Throttled => {
                             self.log(
                                 "Friends: throttled requests carrying an unknown, expired or revoked invite proof",
                             );
                         }
-                        ReqAction::AutoAccept(snap) => {
-                            self.save_snapshot(&snap);
+                        ReqAction::AutoAccept => {
+                            self.save_settings_now();
                             if let Some(ref cb) = self.inner.callbacks.on_invites_changed {
                                 cb();
                             }
@@ -2722,8 +3272,8 @@ impl FriendsService {
                                 svc.accept_invite_async(card, request_id).await;
                             });
                         }
-                        ReqAction::Manual(snap) => {
-                            self.save_snapshot(&snap);
+                        ReqAction::Manual => {
+                            self.save_settings_now();
                             if let Some(ref cb) = self.inner.callbacks.on_invites_changed {
                                 cb();
                             }
@@ -2750,6 +3300,7 @@ impl FriendsService {
                     rt.friend_requests.remove(&response_id)
                 };
                 if let Some(card) = pending_card {
+                    persist_replay();
                     self.forget_pending(&response_id);
                     if accepted {
                         self.add_or_update_friend(card.clone(), Some(response_id));
@@ -2776,24 +3327,45 @@ impl FriendsService {
                 let Some(cancelled_id) = note.request_id else {
                     return;
                 };
+                let (had_incoming, had_added_friend) = {
+                    let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
+                    (
+                        s.incoming_friend_requests
+                            .iter()
+                            .any(|p| p.request_id == cancelled_id && p.card.key == sender),
+                        s.friends.iter().any(|f| {
+                            f.key == sender
+                                && f.added_by_request_id.as_deref() == Some(cancelled_id.as_str())
+                        }),
+                    )
+                };
+                if !had_incoming && !had_added_friend {
+                    // Never allow unauthenticated strangers to spam cancellation toasts or grow state without a
+                    // real request.
+                    if friend.is_none() {
+                        guard.allow(sender, PeerEventKind::StrangerRequest, now, false);
+                    }
+                    return;
+                }
+                persist_replay();
                 {
                     let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
-                    rt.cancelled_friend_requests.insert(cancelled_id.clone());
+                    rt.cancelled_friend_requests.add(&cancelled_id);
                 }
-                self.forget_incoming(&sender, &cancelled_id);
-                self.remove_friend_added_by_request(&cancelled_id);
+                self.forget_incoming(sender, &cancelled_id);
+                self.remove_friend_added_by_request(sender, &cancelled_id);
                 if let Some(ref cb) = self.inner.callbacks.on_friend_request_cancelled {
                     cb(card, cancelled_id);
                 }
             }
             FriendNoteKind::RemovedYou => {
                 if let Some(f) = friend {
-                    let snap = {
+                    self.remember_replay(&replay_id, now, sender);
+                    {
                         let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
                         s.friends.retain(|x| x.key != f.key);
-                        s.clone()
-                    };
-                    self.save_snapshot(&snap);
+                    }
+                    self.save_settings_now();
                     self.log(&format!("Friends: {} removed us", f.name));
                     if let Some(ref cb) = self.inner.callbacks.on_removed_us {
                         cb(f);
@@ -2810,6 +3382,10 @@ impl FriendsService {
                 if live_age > Self::FRESH_SECONDS {
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Presence, now, true) {
+                    return;
+                }
+                persist_replay();
                 self.took(&f, note.activity, note.trophies);
                 self.saw_online(&f);
                 let should_answer = {
@@ -2817,7 +3393,7 @@ impl FriendsService {
                     rt.presence.should_answer(&f.key, Timestamp::now())
                 };
                 if should_answer {
-                    self.tell(&me, &f, FriendNoteKind::Here);
+                    self.tell(me, &f, FriendNoteKind::Here);
                 }
             }
             FriendNoteKind::Here => {
@@ -2825,6 +3401,10 @@ impl FriendsService {
                 if live_age > Self::FRESH_SECONDS {
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Presence, now, true) {
+                    return;
+                }
+                persist_replay();
                 self.took(&f, note.activity, note.trophies);
                 self.saw_online(&f);
             }
@@ -2833,6 +3413,10 @@ impl FriendsService {
                 if live_age > Self::WAITING_SECONDS {
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Presence, now, true) {
+                    return;
+                }
+                persist_replay();
                 if live_age <= Self::FRESH_SECONDS {
                     self.saw_online(&f);
                 }
@@ -2841,7 +3425,7 @@ impl FriendsService {
                     rt.presence.should_answer(&f.key, Timestamp::now())
                 };
                 if should_answer {
-                    self.tell(&me, &f, FriendNoteKind::Here);
+                    self.tell(me, &f, FriendNoteKind::Here);
                 }
             }
             FriendNoteKind::Wave => {
@@ -2849,6 +3433,7 @@ impl FriendsService {
                 if live_age > WaveLimit::FRESH_SECONDS {
                     return;
                 }
+                persist_replay();
                 self.saw_online(&f);
                 let (waves_on, allowed) = {
                     let s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
@@ -2869,6 +3454,10 @@ impl FriendsService {
                 if live_age > Self::STREAM_PATIENCE.as_secs() as i64 {
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Offer, now, true) {
+                    return;
+                }
+                persist_replay();
                 self.saw_online(&f);
                 if let (Some(cb), Some(sec)) =
                     (&self.inner.callbacks.on_stream_offered, note.secret)
@@ -2881,6 +3470,10 @@ impl FriendsService {
                 if live_age > Self::CALL_FRESH_SECONDS {
                     return;
                 }
+                if !guard.allow(sender, PeerEventKind::Offer, now, true) {
+                    return;
+                }
+                persist_replay();
                 self.saw_online(&f);
                 if let (Some(cb), Some(sec)) =
                     (&self.inner.callbacks.on_call_offered, note.secret)
@@ -2893,13 +3486,22 @@ impl FriendsService {
                     self.log("Friends: a chat message from someone who isn't a friend");
                     return;
                 };
+                if !guard.allow(sender, PeerEventKind::Chat, now, true) {
+                    return;
+                }
+                persist_replay();
                 if live_age <= Self::FRESH_SECONDS {
                     self.saw_online(&f);
                 }
                 let Some(msg_id) = note.message_id else {
                     return;
                 };
-                let sent = note.sent.min(now.saturating_sub(server_age));
+                // Clamp both ahead-of-arrival and excessive backdating so a peer cannot inject messages into
+                // past dates.
+                let arrival = now.saturating_sub(server_age);
+                let sent = note
+                    .sent
+                    .clamp(arrival.saturating_sub(Self::MAX_CHAT_BACKDATE_SECONDS), arrival);
                 if let Some(gif) = note.gif {
                     if let Some(ref cb) = self.inner.callbacks.on_gif_received {
                         cb(f, msg_id, gif, sent);
@@ -2912,6 +3514,10 @@ impl FriendsService {
             }
             FriendNoteKind::Reaction => {
                 let Some(f) = friend else { return };
+                if !guard.allow(sender, PeerEventKind::ReactionOrEdit, now, true) {
+                    return;
+                }
+                persist_replay();
                 if live_age <= Self::FRESH_SECONDS {
                     self.saw_online(&f);
                 }
@@ -2924,20 +3530,24 @@ impl FriendsService {
             FriendNoteKind::Profile => {
                 let Some(f) = friend else { return };
                 let Some(profile) = note.profile else { return };
-                let (updated, snap) = {
+                if !guard.allow(sender, PeerEventKind::Profile, now, true) {
+                    return;
+                }
+                persist_replay();
+                let updated = {
                     let mut s = self.inner.settings.lock().unwrap_or_else(|p| p.into_inner());
                     if let Some(cur) = s.friends.iter_mut().find(|x| x.key == f.key) {
                         cur.take_profile(&profile);
-                        (cur.clone(), s.clone())
+                        cur.clone()
                     } else {
                         return;
                     }
                 };
-                self.save_snapshot(&snap);
+                self.schedule_save();
                 if let Some(ref cb) = self.inner.callbacks.on_profile_received {
                     cb(updated);
                 }
-                self.sync_profiles();
+                self.sync_profiles(); // they may not have ours yet, e.g. added before profiles existed
             }
             FriendNoteKind::Device => {}
             FriendNoteKind::GroupInvite
@@ -2946,34 +3556,48 @@ impl FriendsService {
             | FriendNoteKind::GroupLeave
             | FriendNoteKind::ChatEdit
             | FriendNoteKind::GroupChatEdit => {
-                self.handle_chat_note(&sender, friend.as_ref(), note, live_age, server_age);
+                if self.handle_chat_note(sender, friend.as_ref(), note, now, live_age, server_age) {
+                    persist_replay();
+                }
             }
         }
     }
 
+    /// The chat notes of groups and edits; true if the note was taken (its replay id is then kept).
     fn handle_chat_note(
         &self,
         sender: &str,
         friend: Option<&Friend>,
         note: FriendNote,
+        now: i64,
         live_age: i64,
         server_age: i64,
-    ) {
-        let now = Self::now_secs();
+    ) -> bool {
+        let guard = &self.inner.guard;
+        let is_friend = friend.is_some();
         match note.kind {
             FriendNoteKind::GroupInvite => {
                 let Some(inv_grp_id) = note.group_id.as_deref() else {
-                    return;
+                    return false;
                 };
                 let Some(part) = GroupInvite::parse_part_in(
                     note.text.as_deref(),
                     &self.inner.endpoints,
                     self.inner.allow_loopback,
                 ) else {
-                    return;
+                    return false;
                 };
                 if part.id != inv_grp_id {
-                    return;
+                    return false;
+                }
+                // Reject group invite parts from strangers who are neither a friend nor already a member of
+                // this group.
+                if !is_friend && !self.is_group_member(inv_grp_id, sender) {
+                    guard.record_violation(sender, now, "stranger group-invite part");
+                    return false;
+                }
+                if !guard.allow(sender, PeerEventKind::GroupInvite, now, is_friend) {
+                    return false;
                 }
                 let assembled = {
                     let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
@@ -2986,22 +3610,32 @@ impl FriendsService {
                         self.saw_online(f);
                     }
                     if let Some(ref cb) = self.inner.callbacks.on_group_invite_received {
-                        cb(invited_group, sender.to_string(), friend.is_some());
+                        cb(invited_group, sender.to_string(), is_friend);
                     }
                 }
+                true
             }
             FriendNoteKind::GroupChat => {
                 let (Some(grp_id), Some(msg_id), Some(text)) =
                     (note.group_id, note.message_id, note.text)
                 else {
-                    return;
+                    return false;
                 };
+                if !is_friend && !self.is_group_member(&grp_id, sender) {
+                    return false;
+                }
+                if !guard.allow(sender, PeerEventKind::GroupChat, now, is_friend) {
+                    return false;
+                }
                 if let Some(f) = friend
                     && live_age <= Self::FRESH_SECONDS
                 {
                     self.saw_online(f);
                 }
-                let sent = note.sent.min(now.saturating_sub(server_age));
+                let arrival = now.saturating_sub(server_age);
+                let sent = note
+                    .sent
+                    .clamp(arrival.saturating_sub(Self::MAX_CHAT_BACKDATE_SECONDS), arrival);
                 let sender_name = friend.map(|f| f.name.clone()).unwrap_or(note.from);
                 if let Some(ref cb) = self.inner.callbacks.on_group_chat_received {
                     cb(
@@ -3014,11 +3648,18 @@ impl FriendsService {
                         note.gif,
                     );
                 }
+                true
             }
             FriendNoteKind::GroupReaction => {
                 let (Some(grp_id), Some(msg_id)) = (note.group_id, note.message_id) else {
-                    return;
+                    return false;
                 };
+                if !is_friend && !self.is_group_member(&grp_id, sender) {
+                    return false;
+                }
+                if !guard.allow(sender, PeerEventKind::ReactionOrEdit, now, is_friend) {
+                    return false;
+                }
                 if let Some(f) = friend
                     && live_age <= Self::FRESH_SECONDS
                 {
@@ -3027,11 +3668,18 @@ impl FriendsService {
                 if let Some(ref cb) = self.inner.callbacks.on_group_reaction_received {
                     cb(grp_id, sender.to_string(), msg_id, note.text);
                 }
+                true
             }
             FriendNoteKind::GroupLeave => {
                 let Some(grp_id) = note.group_id else {
-                    return;
+                    return false;
                 };
+                if !is_friend && !self.is_group_member(&grp_id, sender) {
+                    return false;
+                }
+                if !guard.allow(sender, PeerEventKind::ReactionOrEdit, now, is_friend) {
+                    return false;
+                }
                 if let Some(f) = friend
                     && live_age <= Self::FRESH_SECONDS
                 {
@@ -3041,26 +3689,37 @@ impl FriendsService {
                 if let Some(ref cb) = self.inner.callbacks.on_group_leave_received {
                     cb(grp_id, sender.to_string(), member_name);
                 }
+                true
             }
             FriendNoteKind::ChatEdit => {
                 let (Some(f), Some(edit_id), Some(edited_body)) =
                     (friend, note.message_id, note.text)
                 else {
-                    return;
+                    return false;
                 };
+                if !guard.allow(sender, PeerEventKind::ReactionOrEdit, now, true) {
+                    return false;
+                }
                 if live_age <= Self::FRESH_SECONDS {
                     self.saw_online(f);
                 }
                 if let Some(ref cb) = self.inner.callbacks.on_chat_edit_received {
                     cb(f.clone(), edit_id, edited_body);
                 }
+                true
             }
             FriendNoteKind::GroupChatEdit => {
                 let (Some(eg_id), Some(eg_msg_id), Some(eg_text)) =
                     (note.group_id, note.message_id, note.text)
                 else {
-                    return;
+                    return false;
                 };
+                if !is_friend && !self.is_group_member(&eg_id, sender) {
+                    return false;
+                }
+                if !guard.allow(sender, PeerEventKind::ReactionOrEdit, now, is_friend) {
+                    return false;
+                }
                 if let Some(f) = friend
                     && live_age <= Self::FRESH_SECONDS
                 {
@@ -3069,8 +3728,9 @@ impl FriendsService {
                 if let Some(ref cb) = self.inner.callbacks.on_group_chat_edit_received {
                     cb(eg_id, sender.to_string(), eg_msg_id, eg_text);
                 }
+                true
             }
-            _ => {}
+            _ => false,
         }
     }
 
@@ -3099,7 +3759,17 @@ impl FriendsService {
                 if changed && let Some(ref cb) = self.inner.callbacks.on_own_devices_changed {
                     cb();
                 }
-                if note.query == Some(true) {
+                let now = Self::now_secs();
+                let reply = note.query == Some(true) && {
+                    let mut rt = self.inner.rt.lock().unwrap_or_else(|p| p.into_inner());
+                    let due = now.saturating_sub(rt.last_device_reply_at)
+                        >= Self::DEVICE_QUERY_REPLY_COOLDOWN_SECONDS;
+                    if due {
+                        rt.last_device_reply_at = now;
+                    }
+                    due
+                };
+                if reply {
                     self.announce_device(false);
                 }
             }
@@ -3322,15 +3992,9 @@ impl FriendsService {
             return;
         };
         let cancel = CancelToken::new();
-        if let Err(e) = FriendInbox::post_async(
-            card,
-            &sealed,
-            true,
-            &self.inner.endpoints,
-            self.inner.allow_loopback,
-            &cancel,
-        )
-        .await
+        if let Err(e) = self
+            .post_to_friend_async(card, &sealed, true, true, &cancel)
+            .await
         {
             self.log(&format!(
                 "Couldn't confirm {}'s friend request: {e}",
@@ -3455,6 +4119,9 @@ impl FriendPresence {
 
 #[cfg(test)]
 mod tests {
+    use super::super::crypto::base64url_encode;
+    use super::super::group_chat::GroupMember;
+    use super::super::share_code::ShareCode;
     use super::*;
     use aws_lc_rs::digest as lc_digest;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -3860,6 +4527,7 @@ mod tests {
             &alice_card,
             &FriendNotes::seal(&bob, &alice_card, &req_bob).unwrap(),
             true,
+            false,
             &ep,
             true,
             &cancel,
@@ -3885,6 +4553,7 @@ mod tests {
             &alice_card,
             &FriendNotes::seal(&carol, &alice_card, &req_carol).unwrap(),
             true,
+            false,
             &ep,
             true,
             &cancel,
@@ -3906,6 +4575,7 @@ mod tests {
             &alice_card,
             &FriendNotes::seal(&dave, &alice_card, &req_dave).unwrap(),
             true,
+            false,
             &ep,
             true,
             &cancel,
@@ -3977,6 +4647,7 @@ mod tests {
             &alice_card,
             &FriendNotes::seal(&mallory, &alice_card, &forged).unwrap(),
             true,
+            false,
             &ep,
             true,
             &cancel,
@@ -3992,25 +4663,25 @@ mod tests {
         chat.text = Some("hello once".into());
         chat.message_id = Some(new_guid_n());
         let sealed_chat = FriendNotes::seal(&friend, &alice_card, &chat).unwrap();
-        FriendInbox::post_async(&alice_card, &sealed_chat, true, &ep, true, &cancel)
+        FriendInbox::post_async(&alice_card, &sealed_chat, true, false, &ep, true, &cancel)
             .await
             .unwrap();
         until(|| chats.lock().unwrap().len() == 1).await;
 
-        FriendInbox::post_async(&alice_card, &sealed_chat, true, &ep, true, &cancel)
+        FriendInbox::post_async(&alice_card, &sealed_chat, true, false, &ep, true, &cancel)
             .await
             .unwrap();
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert_eq!(chats.lock().unwrap().len(), 1);
 
-        // Verify friends_seen keeps recent entries under SEEN_LIMIT FIFO
+        // Notes that don't open never reach friends_seen: only their transport ids are kept, in memory.
         for i in 0..600 {
             alice.handle_note_for_test(&format!("ev-{i}"), 0, "not-wnf1");
         }
         {
             let s = alice_settings.lock().unwrap();
             assert!(s.friends_seen.len() <= FriendsService::SEEN_LIMIT);
-            assert_eq!(s.friends_seen.last().map(String::as_str), Some("ev-599"));
+            assert!(!s.friends_seen.iter().any(|id| id.starts_with("ev-")));
         }
         alice.stop();
     }
@@ -4024,10 +4695,12 @@ mod tests {
             relay_server: relay.url.clone(),
         };
 
+        // Opting in to allow_legacy_ntfy keeps the legacy ntfy channel open alongside the relay.
         let noah = FriendIdentity::create_in("Noah", None, ep.clone()).unwrap();
         let settings = Arc::new(Mutex::new(AppSettings {
             beam: true,
             profile_name: Some("Lena".into()),
+            allow_legacy_ntfy: true,
             friends: vec![noah.as_friend()],
             ..Default::default()
         }));
@@ -4339,6 +5012,513 @@ mod tests {
         assert!(auto_acc.lock().unwrap().is_empty());
         assert!(manual_req.lock().unwrap().is_empty());
         assert!(!alice.invites().is_empty());
+    }
+
+    // ---- Holm.Tests/SharingSecurityHardeningTests.cs: FriendsServiceSecurityHardeningTests ----
+
+    async fn post_to(card: &Friend, text: &str, ep: &InboxEndpoints) {
+        FriendInbox::post_async(card, text, true, false, ep, true, &CancelToken::new())
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn unauthenticated_garbage_notes_never_enter_friends_seen_and_stale_reposted_offers_are_dropped()
+     {
+        let relay = FakeInbox::start().await;
+        let ntfy = FakeInbox::start().await;
+        let ep = InboxEndpoints {
+            default_server: ntfy.url.clone(),
+            relay_server: relay.url.clone(),
+        };
+        let bob = FriendIdentity::create_in("Bob", Some(&relay.url), ep.clone()).unwrap();
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: true,
+            profile_name: Some("Alice".into()),
+            friends_server: Some(relay.url.clone()),
+            friends: vec![bob.as_friend()],
+            ..Default::default()
+        }));
+        let files_offered = Arc::new(Mutex::new(0usize));
+        let fo_cl = Arc::clone(&files_offered);
+        let alice = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks {
+                on_files_offered: Some(Arc::new(move |_, _| *fo_cl.lock().unwrap() += 1)),
+                ..Default::default()
+            },
+        );
+        let alice_card = alice.ensure_me().unwrap().as_friend();
+        until(|| *relay.followers.lock().unwrap() >= 1).await;
+        // allow Alice's own startup device announcement to settle
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        let seen_before = settings.lock().unwrap().friends_seen.len();
+
+        // Flood 25 unauthenticated garbage notes into Alice's inbox.
+        for i in 0..25 {
+            post_to(&alice_card, &format!("wnf1 garbage-note-{i}"), &ep).await;
+        }
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        // unauthenticated notes never pollute persistent replay cache
+        assert_eq!(settings.lock().unwrap().friends_seen.len(), seen_before);
+
+        // Re-POSTed hours-old Files offer (dto.T is 2 hours old even though relay serverAge is 0) must be dropped.
+        let stale_time = Timestamp::now().as_second() - 7200;
+        let mut offer = FriendNote::new(FriendNoteKind::Files, "Bob", stale_time);
+        offer.secret = Some(ShareCode::new_secret().to_vec());
+        let stale_offer = FriendNotes::seal(&bob, &alice_card, &offer).unwrap();
+        post_to(&alice_card, &stale_offer, &ep).await;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(*files_offered.lock().unwrap(), 0);
+        alice.stop();
+    }
+
+    #[tokio::test]
+    async fn move_to_relay_stops_following_ntfy_by_default() {
+        let relay = FakeInbox::start().await;
+        let ntfy = FakeInbox::start().await;
+        let ep = InboxEndpoints {
+            default_server: ntfy.url.clone(),
+            relay_server: relay.url.clone(),
+        };
+        let noah = FriendIdentity::create_in("Noah", None, ep.clone()).unwrap();
+        // allow_legacy_ntfy defaults to false
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: true,
+            profile_name: Some("Lena".into()),
+            friends: vec![noah.as_friend()],
+            ..Default::default()
+        }));
+        let chats = Arc::new(Mutex::new(Vec::<String>::new()));
+        let ch_cl = Arc::clone(&chats);
+        let lena = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks {
+                on_chat_received: Some(Arc::new(move |_, _, t, _| ch_cl.lock().unwrap().push(t))),
+                ..Default::default()
+            },
+        );
+        let old_card = lena.ensure_me().unwrap().as_friend();
+        until(|| settings.lock().unwrap().friends_relay).await;
+        // Wait briefly for legacy ntfy subscription to cancel.
+        tokio::time::sleep(Duration::from_millis(250)).await;
+
+        let lena_as_friend = lena.me().unwrap().as_friend();
+        let chat = |text: &str| {
+            let mut note = FriendNote::new(FriendNoteKind::Chat, "Noah", Timestamp::now().as_second());
+            note.text = Some(text.into());
+            note.message_id = Some(new_guid_n());
+            FriendNotes::seal(&noah, &lena_as_friend, &note).unwrap()
+        };
+        // Post via unauthenticated ntfy should NOT be delivered when allow_legacy_ntfy == false.
+        post_to(&old_card, &chat("via-ntfy"), &ep).await;
+        // Post via authenticated relay IS delivered.
+        post_to(&lena_as_friend, &chat("via-relay"), &ep).await;
+
+        until(|| chats.lock().unwrap().iter().any(|t| t == "via-relay")).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!chats.lock().unwrap().iter().any(|t| t == "via-ntfy"));
+        lena.stop();
+    }
+
+    #[tokio::test]
+    async fn blocked_keys_safety_verification_name_collision_and_request_cancel_scoping() {
+        let relay = FakeInbox::start().await;
+        let ntfy = FakeInbox::start().await;
+        let ep = InboxEndpoints {
+            default_server: ntfy.url.clone(),
+            relay_server: relay.url.clone(),
+        };
+        let bob = FriendIdentity::create_in("Bob", Some(&relay.url), ep.clone()).unwrap();
+        // same display name as Bob!
+        let mallory = FriendIdentity::create_in("Bob", Some(&relay.url), ep.clone()).unwrap();
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: true,
+            profile_name: Some("Alice".into()),
+            friends_server: Some(relay.url.clone()),
+            friends: vec![bob.as_friend()],
+            ..Default::default()
+        }));
+        let chats = Arc::new(Mutex::new(Vec::<String>::new()));
+        let cancelled = Arc::new(Mutex::new(Vec::<String>::new()));
+        let recorded_sent = Arc::new(Mutex::new(0i64));
+        let (ch_cl, ca_cl, rs_cl) = (
+            Arc::clone(&chats),
+            Arc::clone(&cancelled),
+            Arc::clone(&recorded_sent),
+        );
+        let alice = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks {
+                on_chat_received: Some(Arc::new(move |_, _, t, sent| {
+                    ch_cl.lock().unwrap().push(t);
+                    *rs_cl.lock().unwrap() = sent;
+                })),
+                on_friend_request_cancelled: Some(Arc::new(move |_, id| {
+                    ca_cl.lock().unwrap().push(id)
+                })),
+                ..Default::default()
+            },
+        );
+        let alice_card = alice.ensure_me().unwrap().as_friend();
+        until(|| *relay.followers.lock().unwrap() >= 1).await;
+        let bob_friend = || alice.find(&bob.public_key).unwrap();
+
+        // Name collision detection.
+        assert!(alice.has_name_collision(Some("Bob"), Some(&mallory.public_key)));
+        assert!(!alice.has_name_collision(Some("Bob"), Some(&bob.public_key)));
+
+        // Safety number verification pins key.
+        assert!(!alice.is_safety_number_verified(&bob_friend()));
+        assert!(alice.verify_safety_number(&bob_friend()));
+        assert!(alice.is_safety_number_verified(&bob_friend()));
+        assert!(bob_friend().key_pinned_at.is_some());
+
+        // Mallory cannot cancel a friend request or remove Bob by forging FriendRequestCancelled with Bob's
+        // RequestId.
+        settings.lock().unwrap().friends[0].added_by_request_id = Some("req-123456".into());
+        let now = Timestamp::now().as_second();
+        let mut forged = FriendNote::new(FriendNoteKind::FriendRequestCancelled, "Bob", now);
+        forged.request_id = Some("req-123456".into());
+        post_to(
+            &alice_card,
+            &FriendNotes::seal(&mallory, &alice_card, &forged).unwrap(),
+            &ep,
+        )
+        .await;
+        // The same forgery carrying Mallory's own card is scoped to her key as well.
+        let mut forged_card = FriendNote::new(FriendNoteKind::FriendRequestCancelled, "Bob", now + 1);
+        forged_card.request_id = Some("req-123456".into());
+        forged_card.code = Some(mallory.friend_code());
+        post_to(
+            &alice_card,
+            &FriendNotes::seal(&mallory, &alice_card, &forged_card).unwrap(),
+            &ep,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(alice.find(&bob.public_key).is_some());
+        assert!(cancelled.lock().unwrap().is_empty());
+
+        // Implausibly old (1970) chat is dropped; moderately backdated chat (3 days ago) is clamped near arrival
+        // time.
+        let arrival_before = Timestamp::now().as_second();
+        let chat = |text: &str, sent: i64| {
+            let mut note = FriendNote::new(FriendNoteKind::Chat, "Bob", sent);
+            note.text = Some(text.into());
+            note.message_id = Some(new_guid_n());
+            FriendNotes::seal(&bob, &alice_card, &note).unwrap()
+        };
+        post_to(&alice_card, &chat("ancient", 1000), &ep).await;
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        assert_eq!(*recorded_sent.lock().unwrap(), 0);
+        post_to(&alice_card, &chat("backdated", arrival_before - 3 * 86400), &ep).await;
+        until(|| *recorded_sent.lock().unwrap() != 0).await;
+        assert!(*recorded_sent.lock().unwrap() >= arrival_before - 610);
+
+        // block_friend removes Bob, persists key, and drops all subsequent notes from Bob.
+        assert!(alice.block_friend(&bob_friend()));
+        assert!(alice.find(&bob.public_key).is_none());
+        assert!(alice.is_blocked(Some(&bob.public_key)));
+        assert_eq!(settings.lock().unwrap().blocked_keys, vec![bob.public_key.clone()]);
+        post_to(&alice_card, &chat("after-block", now), &ep).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!chats.lock().unwrap().iter().any(|t| t == "after-block"));
+
+        // adopt_identity rejects non-P-256 key and invalid topic.
+        use aws_lc_rs::agreement::{ECDH_P256, ECDH_P384, PrivateKey as LcPrivateKey};
+        use aws_lc_rs::encoding::{AsDer, Pkcs8V1Der};
+        let pkcs8_of = |key: &LcPrivateKey| {
+            STANDARD.encode(AsDer::<Pkcs8V1Der<'_>>::as_der(key).unwrap().as_ref())
+        };
+        let p384 = LcPrivateKey::generate(&ECDH_P384).unwrap();
+        assert!(
+            alice
+                .adopt_identity(&ExportedIdentity {
+                    topic: "wnf-validtopic123".into(),
+                    server: None,
+                    key: pkcs8_of(&p384),
+                })
+                .is_err()
+        );
+        let p256 = LcPrivateKey::generate(&ECDH_P256).unwrap();
+        assert!(matches!(
+            alice.adopt_identity(&ExportedIdentity {
+                topic: "bad/topic\n".into(),
+                server: None,
+                key: pkcs8_of(&p256),
+            }),
+            Err(SharingError::InvalidInput(_))
+        ));
+        alice.stop();
+    }
+
+    #[tokio::test]
+    async fn stranger_group_invite_and_untrusted_server_switch_are_rejected() {
+        let relay = FakeInbox::start().await;
+        let ntfy = FakeInbox::start().await;
+        let ep = InboxEndpoints {
+            default_server: ntfy.url.clone(),
+            relay_server: relay.url.clone(),
+        };
+        let bob = FriendIdentity::create_in("Bob", Some(&relay.url), ep.clone()).unwrap();
+        let stranger = FriendIdentity::create_in("Mallory", Some(&relay.url), ep.clone()).unwrap();
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: true,
+            profile_name: Some("Alice".into()),
+            friends_server: Some(relay.url.clone()),
+            friends: vec![bob.as_friend()],
+            ..Default::default()
+        }));
+        let group_invites = Arc::new(Mutex::new(0usize));
+        let gi_cl = Arc::clone(&group_invites);
+        let alice = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks {
+                on_group_invite_received: Some(Arc::new(move |_, _, _| {
+                    *gi_cl.lock().unwrap() += 1
+                })),
+                ..Default::default()
+            },
+        );
+        let alice_card = alice.ensure_me().unwrap().as_friend();
+        until(|| *relay.followers.lock().unwrap() >= 1).await;
+
+        // Bob tries to silently redirect Alice's stored card for Bob to https://evil.example.
+        let now = Timestamp::now().as_second();
+        let evil_card = format!(
+            "WNF1.{}",
+            base64url_encode(
+                serde_json::json!({
+                    "n": "Bob",
+                    "t": bob.topic,
+                    "k": bob.public_key,
+                    "s": "https://evil.example",
+                })
+                .to_string()
+                .as_bytes()
+            )
+        );
+        let mut added = FriendNote::new(FriendNoteKind::AddedYou, "Bob", now);
+        added.code = Some(evil_card);
+        post_to(
+            &alice_card,
+            &FriendNotes::seal(&bob, &alice_card, &added).unwrap(),
+            &ep,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            alice.find(&bob.public_key).unwrap().server.as_deref(),
+            Some(relay.url.as_str())
+        );
+
+        // Stranger sending a GroupInvite must be dropped before reassembly.
+        let group = ChatGroup {
+            id: ChatGroup::new_id(),
+            name: "SpamGroup".into(),
+            version: 1,
+            members: vec![
+                GroupMember::from_friend(&alice_card),
+                GroupMember::from_friend(&stranger.as_friend()),
+            ],
+            ..Default::default()
+        };
+        let payload = GroupInvite::parts(&group).remove(0);
+        let mut invite = FriendNote::new(FriendNoteKind::GroupInvite, "Mallory", now);
+        invite.text = Some(payload);
+        invite.group_id = Some(group.id.clone());
+        post_to(
+            &alice_card,
+            &FriendNotes::seal(&stranger, &alice_card, &invite).unwrap(),
+            &ep,
+        )
+        .await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(*group_invites.lock().unwrap(), 0);
+        alice.stop();
+    }
+
+    #[tokio::test]
+    async fn rotating_strangers_cannot_pollute_friends_seen_or_leak_seen_by_sender_and_pruning_compacts()
+     {
+        let relay_url = "https://relay.example".to_string();
+        let ep = InboxEndpoints {
+            default_server: "https://ntfy.example".into(),
+            relay_server: relay_url.clone(),
+        };
+        let bob = FriendIdentity::create_in("Bob", Some(&relay_url), ep.clone()).unwrap();
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: false,
+            profile_name: Some("Alice".into()),
+            friends_server: Some(relay_url.clone()),
+            friends: vec![bob.as_friend()],
+            ..Default::default()
+        }));
+        let alice = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks::default(),
+        );
+        let alice_card = alice.ensure_me().unwrap().as_friend();
+        let now = Timestamp::now().as_second();
+        let seal = |from: &FriendIdentity, kind: FriendNoteKind, fill: &dyn Fn(&mut FriendNote)| {
+            let mut note = FriendNote::new(kind, from.name.clone(), now);
+            fill(&mut note);
+            FriendNotes::seal(from, &alice_card, &note).unwrap()
+        };
+        let chat = |note: &mut FriendNote| {
+            note.text = Some("spam".into());
+            note.message_id = Some(new_guid_n());
+        };
+
+        // Legitimate friend note enters friends_seen and seen_by_sender.
+        alice.handle_note_for_test("bob-chat-1", 0, &seal(&bob, FriendNoteKind::Chat, &chat));
+        let seen_after_bob = settings.lock().unwrap().friends_seen.len();
+        assert_eq!(seen_after_bob, 1);
+        assert_eq!(alice.tracked_seen_sender_count(), 1);
+
+        // 25 rotating strangers sending friend-only notes (Chat, Ping, Files, GroupChat) must NOT pollute
+        // friends_seen or seen_by_sender.
+        for i in 0..25 {
+            let stranger =
+                FriendIdentity::create_in(&format!("S{i}"), Some(&relay_url), ep.clone()).unwrap();
+            alice.handle_note_for_test(
+                &format!("s-chat-{i}"),
+                0,
+                &seal(&stranger, FriendNoteKind::Chat, &chat),
+            );
+            alice.handle_note_for_test(
+                &format!("s-ping-{i}"),
+                0,
+                &seal(&stranger, FriendNoteKind::Ping, &|_| {}),
+            );
+            alice.handle_note_for_test(
+                &format!("s-files-{i}"),
+                0,
+                &seal(&stranger, FriendNoteKind::Files, &|n| {
+                    n.secret = Some(ShareCode::new_secret().to_vec())
+                }),
+            );
+            alice.handle_note_for_test(
+                &format!("s-group-{i}"),
+                0,
+                &seal(&stranger, FriendNoteKind::GroupChat, &|n| {
+                    chat(n);
+                    n.group_id = Some(ChatGroup::new_id());
+                }),
+            );
+        }
+        assert_eq!(settings.lock().unwrap().friends_seen.len(), seen_after_bob);
+        assert_eq!(alice.tracked_seen_sender_count(), 1);
+
+        // Quarantined friend cannot pollute friends_seen either.
+        alice.guard().record_violation(&bob.public_key, now, "abuse 1");
+        alice.guard().record_violation(&bob.public_key, now, "abuse 2");
+        alice.guard().record_violation(&bob.public_key, now, "abuse 3");
+        assert!(alice.guard().is_quarantined(&bob.public_key, now));
+        alice.handle_note_for_test("bob-q-1", 0, &seal(&bob, FriendNoteKind::Chat, &chat));
+        assert_eq!(settings.lock().unwrap().friends_seen.len(), seen_after_bob);
+
+        // Expiring friends_seen_times compacts seen_by_sender back to 0.
+        settings.lock().unwrap().friends_seen_times[0] = now - (8 * 24 * 60 * 60);
+        alice.handle_note_for_test("bob-q-2", 0, &seal(&bob, FriendNoteKind::Ping, &|_| {}));
+        assert!(settings.lock().unwrap().friends_seen.is_empty());
+        assert_eq!(alice.tracked_seen_sender_count(), 0);
+    }
+
+    #[tokio::test]
+    async fn repair_friend_request_replies_to_updated_relay_card_when_legacy_ntfy_disabled() {
+        let relay = FakeInbox::start().await;
+        let ntfy = FakeInbox::start().await;
+        let ep = InboxEndpoints {
+            default_server: ntfy.url.clone(),
+            relay_server: relay.url.clone(),
+        };
+        // legacy ntfy card stored locally
+        let bob_legacy = FriendIdentity::create_in("Bob", None, ep.clone()).unwrap();
+        let mut legacy_card = bob_legacy.as_friend();
+        legacy_card.server = None;
+        let settings = Arc::new(Mutex::new(AppSettings {
+            beam: false,
+            profile_name: Some("Alice".into()),
+            friends_relay: true,
+            allow_legacy_ntfy: false,
+            friends: vec![legacy_card],
+            ..Default::default()
+        }));
+        let alice = FriendsService::new_with_endpoints(
+            Arc::clone(&settings),
+            Arc::new(PassthroughSeal::new()),
+            None,
+            ep.clone(),
+            true,
+            FriendsCallbacks::default(),
+        );
+        let alice_card = alice.ensure_me().unwrap().as_friend();
+
+        // Bob upgraded to Holm's relay and sends a repair FriendRequest carrying his new relay friend code.
+        let bob_relay = FriendIdentity::new_in(
+            "Bob",
+            &bob_legacy.topic,
+            Some(&relay.url),
+            import_p256_private_pkcs8(&bob_legacy.export_pkcs8().unwrap()).unwrap(),
+            ep.clone(),
+        )
+        .unwrap();
+        let req_id = new_guid_n();
+        let mut request =
+            FriendNote::new(FriendNoteKind::FriendRequest, "Bob", Timestamp::now().as_second());
+        request.code = Some(bob_relay.friend_code());
+        request.request_id = Some(req_id.clone());
+        alice.handle_note_for_test(
+            "repair-1",
+            0,
+            &FriendNotes::seal(&bob_relay, &alice_card, &request).unwrap(),
+        );
+
+        // Alice updates Bob's card to relay AND delivers FriendResponse to the relay (never failing on stale
+        // ntfy card).
+        assert_eq!(
+            alice.find(&bob_legacy.public_key).unwrap().server.as_deref(),
+            Some(relay.url.as_str())
+        );
+        let replies = || {
+            relay
+                .posts
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(t, _, _)| t == &bob_legacy.topic)
+                .filter_map(|(_, txt, _)| FriendNotes::open_in(&bob_relay, txt, &ep, true))
+                .filter(|(n, _)| n.kind == FriendNoteKind::FriendResponse)
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        until(|| !replies().is_empty()).await;
+        assert!(ntfy.posts.lock().unwrap().is_empty());
+        let reply = replies().remove(0);
+        assert_eq!(reply.request_id.as_deref(), Some(req_id.as_str()));
+        assert_eq!(reply.accepted, Some(true));
     }
 
     #[test]
@@ -4690,7 +5870,9 @@ mod tests {
         );
         assert_eq!(*offers.lock().unwrap(), 1);
 
-        // Offer 40s old accepted under 45s Patience.
+        // Offer 40s old accepted under 45s Patience (clear 15s per-friend offer cooldown between independent
+        // cases).
+        lena.guard().clear_peer(&noah.public_key);
         let mut patient = FriendNote::new(FriendNoteKind::Files, "Noah", now - 40);
         patient.secret = Some(super::super::share_code::ShareCode::new_secret().to_vec());
         lena.handle_note_for_test(

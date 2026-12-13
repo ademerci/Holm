@@ -1,5 +1,6 @@
 use crate::sharing::crypto::base64url_decode;
 use crate::security::SecurityGuards;
+use crate::sharing::peer_guard::SharingGuards;
 
 /// A badge Holm's developers carry on their profile.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
@@ -46,13 +47,23 @@ impl DevRanks {
 
     /// Looks up the verified developer rank for a base64url P-256 SPKI public key.
     pub fn of(public_key: Option<&str>) -> DevRank {
-        let Some(key) = public_key else {
+        let Some(key) = public_key.filter(|k| !k.is_empty()) else {
             return DevRank::None;
         };
         Self::of_with_extras(key, &[])
     }
 
     pub(crate) fn of_with_extras(public_key: &str, extras: &[(&str, DevRank)]) -> DevRank {
+        let exact = Self::lookup(public_key, extras);
+        if exact != DevRank::None {
+            return exact;
+        }
+        // A padded or standard-Base64 spelling of a known key is that key.
+        SharingGuards::try_canonicalize_p256_key(Some(public_key))
+            .map_or(DevRank::None, |canonical| Self::lookup(&canonical, extras))
+    }
+
+    fn lookup(public_key: &str, extras: &[(&str, DevRank)]) -> DevRank {
         for &(k, rank) in extras {
             if k == public_key {
                 return rank;

@@ -8,6 +8,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use crate::diag::Diag;
+use crate::security::SecurityGuards;
 
 use super::CancelToken;
 use super::crypto::hex_lower;
@@ -85,9 +86,19 @@ impl RelayLink {
 
         let reply = Self::read_line_unbuffered(&mut stream, cancel).await?;
         if reply != "ok" {
-            return Err(RelayError::Rejected(reply));
+            // The relay's words end up in logs and on screen: printable ASCII only, and not much of it.
+            let safe_reply: String = reply
+                .chars()
+                .filter(|c| (' '..'\u{7F}').contains(c))
+                .take(120)
+                .collect();
+            return Err(RelayError::Rejected(safe_reply));
         }
         Ok(stream)
+    }
+
+    fn is_allowed_relay_ip(address: IpAddr) -> bool {
+        SecurityGuards::is_allowed_connect_ip(address, SecurityGuards::allow_loopback_for_tests())
     }
 
     async fn reach(
@@ -96,6 +107,18 @@ impl RelayLink {
         address_patience: Duration,
         cancel: &CancelToken,
     ) -> Result<TcpStream, RelayError> {
+        if host.trim().is_empty() {
+            return Err(RelayError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "The relay's address is empty.",
+            )));
+        }
+        if port == 0 {
+            return Err(RelayError::Io(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "Port must be 1..65535.",
+            )));
+        }
         let mut addrs: Vec<SocketAddr> = if let Ok(ip) = host.parse::<IpAddr>() {
             vec![SocketAddr::new(ip, port)]
         } else {
@@ -106,6 +129,19 @@ impl RelayLink {
                 }
             }
         };
+
+        if addrs.is_empty() {
+            return Err(RelayError::DnsFailed(std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "no addresses",
+            )));
+        }
+        if addrs.iter().any(|a| !Self::is_allowed_relay_ip(a.ip())) {
+            return Err(RelayError::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Blocked connection to a non-public relay address.",
+            )));
+        }
 
         // Sort IPv4 addresses before IPv6 (preserving relative order).
         addrs.sort_by_key(|a| u8::from(!a.is_ipv4()));
@@ -217,8 +253,77 @@ mod tests {
     use super::*;
     use tokio::net::TcpListener;
 
+    /// Lets these tests reach a relay on this computer, as `FriendsService.AllowLoopbackServers` does for the C# tests.
+    struct Loopback(#[allow(dead_code)] std::sync::MutexGuard<'static, ()>);
+
+    impl Loopback {
+        fn allow() -> Self {
+            let lock = SecurityGuards::test_loopback_lock()
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            SecurityGuards::set_allow_loopback_for_tests(true);
+            Self(lock)
+        }
+    }
+
+    impl Drop for Loopback {
+        fn drop(&mut self) {
+            SecurityGuards::set_allow_loopback_for_tests(false);
+        }
+    }
+
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn relay_link_blocks_non_public_ips_and_sanitizes_relay_error_replies() {
+        let cancel = CancelToken::new();
+        let token = [0x5Au8; 32];
+        for host in ["192.168.1.5", "10.0.0.1", "169.254.169.254", "127.0.0.1", " "] {
+            let err = RelayLink::connect(host, 4001, &token, &cancel).await.unwrap_err();
+            assert!(matches!(err, RelayError::Io(_)), "{host}: {err}");
+        }
+        assert!(matches!(
+            RelayLink::connect("8.8.8.8", 0, &token, &cancel).await,
+            Err(RelayError::Io(e)) if e.kind() == std::io::ErrorKind::InvalidInput
+        ));
+
+        // Local mock relay returning control/bidi chars in error line.
+        let _loopback = Loopback::allow();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let srv = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 256]).await;
+            sock.write_all("bad \u{202E}error\x07\x1B[31m\n".as_bytes()).await.unwrap();
+            sock.flush().await.unwrap();
+        });
+        let err = RelayLink::connect("127.0.0.1", port, &token, &cancel).await.unwrap_err();
+        srv.await.unwrap();
+        let RelayError::Rejected(reply) = &err else {
+            panic!("{err}");
+        };
+        assert_eq!(reply, "bad error[31m");
+        assert!(err.to_string().chars().all(|c| (' '..'\u{7F}').contains(&c)));
+
+        // A long reply is cut to 120 characters.
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let _ = sock.read(&mut [0u8; 256]).await;
+            let mut line = vec![b'x'; 150];
+            line.push(b'\n');
+            sock.write_all(&line).await.unwrap();
+        });
+        assert!(matches!(
+            RelayLink::connect("127.0.0.1", port, &token, &cancel).await,
+            Err(RelayError::Rejected(reply)) if reply.len() == 120
+        ));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn handshake_does_not_overread_post_ok_bytes() {
+        let _loopback = Loopback::allow();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let token = [0xABu8; 32];
@@ -257,7 +362,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn rejects_bad_token_error_reply_eof_and_long_line() {
+        let _loopback = Loopback::allow();
         let cancel = CancelToken::new();
         assert!(matches!(
             RelayLink::connect("127.0.0.1", 1, &[0u8; 31], &cancel).await,
@@ -297,7 +404,9 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
     async fn connect_with_retry_recovers_after_refused_attempts() {
+        let _loopback = Loopback::allow();
         // Reserve a free port, drop listener, then rebind after 150ms
         let temp = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = temp.local_addr().unwrap();

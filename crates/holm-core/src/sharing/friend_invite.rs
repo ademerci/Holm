@@ -8,6 +8,7 @@ use aws_lc_rs::hkdf::{HKDF_SHA256, KeyType, Prk};
 use aws_lc_rs::pbkdf2::{PBKDF2_HMAC_SHA256, derive as pbkdf2_derive};
 use rand::Rng;
 use serde::{Deserialize, Serialize};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::settings::Friend;
 
@@ -119,10 +120,21 @@ impl FriendInvite {
         );
         let mut cache = STRETCHED_CACHE.lock().unwrap_or_else(|p| p.into_inner());
         if cache.len() >= 32 {
-            cache.clear();
+            Self::clear_locked(&mut cache);
         }
         cache.insert(code.to_string(), out);
         out
+    }
+
+    /// Zeroes and removes cached stretched invite keys from memory.
+    pub fn clear_cache() {
+        Self::clear_locked(&mut STRETCHED_CACHE.lock().unwrap_or_else(|p| p.into_inner()));
+    }
+
+    fn clear_locked(cache: &mut HashMap<String, [u8; 32]>) {
+        for (_, mut stretched) in cache.drain() {
+            stretched.zeroize();
+        }
     }
 
     /// HKDF-Expand-only using the stretched PRK (`Prk::new_less_safe`, NO extract step).
@@ -174,22 +186,21 @@ impl FriendInvite {
         expires: i64,
         nonce: [u8; 12],
     ) -> Result<String, SharingError> {
-        let plain = serde_json::to_vec(&Card {
+        let mut buf = Zeroizing::new(serde_json::to_vec(&Card {
             c: Some(friend_code.to_string()),
             e: expires,
-        })?;
-        let key_bytes = Self::derive(code, b"key", 32);
+        })?);
+        let key_bytes = Zeroizing::new(Self::derive(code, b"key", 32));
         let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes)
             .map_err(|_| SharingError::InvalidInput("invalid invite key".into()))?;
         let aes = LessSafeKey::new(unbound);
 
         let topic = Self::topic(code);
-        let mut buf = plain;
         let tag = aes
             .seal_in_place_separate_tag(
                 Nonce::assume_unique_for_key(nonce),
                 Aad::from(topic.as_bytes()),
-                &mut buf,
+                buf.as_mut_slice(),
             )
             .map_err(|_| SharingError::InvalidInput("seal failed".into()))?;
 
@@ -217,9 +228,9 @@ impl FriendInvite {
         }
         let nonce_arr: [u8; 12] = sealed[..12].try_into().ok()?;
         let tag_slice = &sealed[12..28];
-        let mut ct = sealed[28..].to_vec();
+        let mut ct = Zeroizing::new(sealed[28..].to_vec());
 
-        let key_bytes = Self::derive(code, b"key", 32);
+        let key_bytes = Zeroizing::new(Self::derive(code, b"key", 32));
         let unbound = UnboundKey::new(&AES_256_GCM, &key_bytes).ok()?;
         let aes = LessSafeKey::new(unbound);
         let topic = Self::topic(code);
@@ -234,7 +245,10 @@ impl FriendInvite {
             .ok()?;
 
         let card: Card = serde_json::from_slice(plain).ok()?;
-        if card.e < now {
+        let max_expires = now
+            .saturating_add(Self::LIFETIME.as_secs() as i64)
+            .saturating_add(300);
+        if card.e < now || card.e > max_expires {
             return None;
         }
         FriendIdentity::parse_friend_code_in(card.c.as_deref(), endpoints, allow_loopback)
@@ -330,6 +344,28 @@ mod tests {
         // >10,000 char DoS guard
         let big = format!("{} HOLM-7KQ2-X9XF-4M8P-2RTV", "a".repeat(10_000));
         assert!(FriendInvite::find(Some(&big)).is_none());
+    }
+
+    #[test]
+    fn friend_invite_rejects_far_future_expiry() {
+        let endpoints = InboxEndpoints::default();
+        let alice = FriendIdentity::create("Alice", Some(&endpoints.relay_server)).unwrap();
+        let code = FriendInvite::new_code();
+        let now = 1_800_000_000i64;
+        // Far future expiry (1 year ahead) must be rejected.
+        let sealed = FriendInvite::seal(&code, &alice.friend_code(), now + 365 * 86400).unwrap();
+        assert!(FriendInvite::open(&code, Some(&sealed), now, &endpoints, false).is_none());
+
+        // Normal expiry within the lifetime succeeds.
+        let lifetime = FriendInvite::LIFETIME.as_secs() as i64;
+        let valid = FriendInvite::seal(&code, &alice.friend_code(), now + lifetime).unwrap();
+        assert!(FriendInvite::open(&code, Some(&valid), now, &endpoints, false).is_some());
+        // Five minutes of clock skew are allowed, one second more is not.
+        let edge = FriendInvite::seal(&code, &alice.friend_code(), now + lifetime + 300).unwrap();
+        assert!(FriendInvite::open(&code, Some(&edge), now, &endpoints, false).is_some());
+        let over = FriendInvite::seal(&code, &alice.friend_code(), now + lifetime + 301).unwrap();
+        assert!(FriendInvite::open(&code, Some(&over), now, &endpoints, false).is_none());
+        FriendInvite::clear_cache();
     }
 
     #[test]

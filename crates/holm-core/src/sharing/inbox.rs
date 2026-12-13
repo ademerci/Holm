@@ -21,6 +21,7 @@ use crate::settings::Friend;
 use super::{CancelToken, SharingError};
 use super::friend_invite::FriendInvite;
 use super::friends::{FriendIdentity, FriendNotes, InboxEndpoints};
+use super::peer_guard::SharingGuards;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxEvent {
@@ -59,22 +60,27 @@ impl InboxEvents {
             return None;
         }
         let ev = FriendInbox::try_parse_event(line)?;
-        self.server_now = self.server_now.max(ev.time);
+        // A server time far in the future can't move the catch-up point past notes that are still to come.
+        let max_allowed_time = jiff::Timestamp::now()
+            .as_second()
+            .saturating_add(FriendNotes::MAX_CLOCK_SKEW_SECONDS);
+        let clamped_time = if ev.time <= 0 { 0 } else { ev.time.min(max_allowed_time) };
+        self.server_now = self.server_now.max(clamped_time);
         if !ev.is_message {
-            return Some(ev.time);
+            return Some(clamped_time);
         }
         let Some(id) = ev.id else {
-            return Some(ev.time);
+            return Some(clamped_time);
         };
         self.last_was_message = true;
         if let Some(text) = ev.text
             && text.starts_with(FriendNotes::PREFIX)
         {
-            let age = self.server_now.saturating_sub(ev.time).max(0);
+            let age = self.server_now.saturating_sub(clamped_time).max(0);
             (self.received)(id, age, text).await;
         }
-        (self.handled)(ev.time);
-        Some(ev.time)
+        (self.handled)(clamped_time);
+        Some(clamped_time)
     }
 }
 
@@ -113,6 +119,8 @@ impl FriendInbox {
     pub const MIN_BACKOFF: Duration = Duration::from_secs(2);
     pub const MAX_BACKOFF: Duration = Duration::from_secs(120);
     pub const MAX_POLL_BYTES: usize = 256 * 1024;
+    pub const MAX_INVITE_CARDS: usize = 32;
+    pub const MAX_WS_FRAGMENTS: usize = 32;
 
     const MAX_LINE_BYTES: usize = 64 * 1024;
     const MAX_WS_HEAD_BYTES: usize = 16 * 1024;
@@ -163,6 +171,12 @@ impl FriendInbox {
         endpoints: &InboxEndpoints,
         allow_loopback: bool,
     ) -> Result<(String, String), SharingError> {
+        if !SharingGuards::is_valid_topic(Some(topic)) {
+            return Err(SharingError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Invalid inbox topic.",
+            )));
+        }
         let normalized = endpoints.normalize_server(server);
         if FriendIdentity::is_blocked_server(Some(&normalized)) {
             return Err(SharingError::Io(io::Error::new(
@@ -170,8 +184,7 @@ impl FriendInbox {
                 "Refused blocked server URL.",
             )));
         }
-        if !SecurityGuards::is_safe_public_https_uri_with_loopback(Some(&normalized), allow_loopback)
-        {
+        if !SharingGuards::is_safe_inbox_server_uri(Some(&normalized), allow_loopback) {
             return Err(SharingError::Io(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "Refused unsafe inbox server URL.",
@@ -185,10 +198,14 @@ impl FriendInbox {
         Ok((format!("{normalized}/{escaped}"), host))
     }
 
+    /// Leaves a note in a friend's inbox. Fallback from Holm's relay to unauthenticated ntfy.sh is disabled by
+    /// default (opt-in via `allow_legacy_fallback`) so relay security controls cannot be bypassed and metadata
+    /// is never silently leaked to a public third-party topic. `keep` false is for presence notes.
     pub async fn post_async(
         to: &Friend,
         note: &str,
         keep: bool,
+        allow_legacy_fallback: bool,
         endpoints: &InboxEndpoints,
         allow_loopback: bool,
         cancel: &CancelToken,
@@ -206,7 +223,9 @@ impl FriendInbox {
         {
             Ok(()) => Ok(()),
             Err(SharingError::Io(_))
-                if endpoints.is_relay(to.server.as_deref()) && !cancel.is_cancelled() =>
+                if allow_legacy_fallback
+                    && endpoints.is_relay(to.server.as_deref())
+                    && !cancel.is_cancelled() =>
             {
                 Self::post_to_async(
                     Some(&endpoints.default_server),
@@ -402,6 +421,9 @@ impl FriendInbox {
                 && text.starts_with(FriendInvite::PREFIX)
             {
                 cards.push(text);
+                if cards.len() >= Self::MAX_INVITE_CARDS {
+                    break;
+                }
             }
         }
         Ok(cards)
@@ -652,6 +674,7 @@ impl FriendInbox {
                 ping_interval.tick().await;
                 let mut awaiting_pong_since: Option<tokio::time::Instant> = None;
                 let mut assembled: Vec<u8> = Vec::new();
+                let mut fragments = 0usize;
 
                 loop {
                     let pong_sleep = async {
@@ -691,7 +714,20 @@ impl FriendInbox {
                                 0xA => {
                                     awaiting_pong_since = None;
                                 }
-                                0x0..=0x2 => {
+                                0x2 => {
+                                    return Err(SharingError::Io(io::Error::new(
+                                        io::ErrorKind::InvalidData,
+                                        "Unexpected binary WebSocket frame",
+                                    )));
+                                }
+                                0x0 | 0x1 => {
+                                    fragments += 1;
+                                    if fragments > Self::MAX_WS_FRAGMENTS {
+                                        return Err(SharingError::Io(io::Error::new(
+                                            io::ErrorKind::InvalidData,
+                                            "Too many WebSocket fragments for a note",
+                                        )));
+                                    }
                                     if assembled.len() + frame.payload.len() > Self::WS_MAX_MESSAGE_BYTES {
                                         return Err(SharingError::Io(io::Error::new(
                                             io::ErrorKind::InvalidData,
@@ -700,6 +736,7 @@ impl FriendInbox {
                                     }
                                     assembled.extend_from_slice(&frame.payload);
                                     if frame.fin {
+                                        fragments = 0;
                                         let line = String::from_utf8(std::mem::take(&mut assembled))
                                             .map_err(|_| SharingError::Io(io::Error::new(
                                                 io::ErrorKind::InvalidData,
@@ -1189,34 +1226,45 @@ mod tests {
         let relay_hits = Arc::new(Mutex::new(0usize));
         let relay_hits_cl = Arc::clone(&relay_hits);
         tokio::spawn(async move {
-            // 1st request: returns 503
-            let (mut s1, _) = relay_l.accept().await.unwrap();
-            let _ = read_http_req(&mut s1).await;
-            *relay_hits_cl.lock().unwrap() += 1;
-            s1.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
-                .await
-                .unwrap();
+            // Both requests: 503
+            for _ in 0..2 {
+                let (mut s1, _) = relay_l.accept().await.unwrap();
+                let _ = read_http_req(&mut s1).await;
+                *relay_hits_cl.lock().unwrap() += 1;
+                s1.write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+                    .await
+                    .unwrap();
+            }
         });
 
         let lena = FriendIdentity::create_in("Lena", Some(&ep.relay_server), ep.clone()).unwrap();
         let cancel = CancelToken::new();
 
-        // Relay 503 falls back to ntfy with Cache: no preserved
-        FriendInbox::post_async(&lena.as_friend(), "wnf1 ping", false, &ep, true, &cancel)
+        // Default: never silently fall back from authenticated relay to unauthenticated ntfy.
+        let refused =
+            FriendInbox::post_async(&lena.as_friend(), "wnf1 ping", false, false, &ep, true, &cancel)
+                .await
+                .unwrap_err();
+        assert!(matches!(refused, SharingError::Io(_)));
+        assert_eq!(*relay_hits.lock().unwrap(), 1);
+        assert!(ntfy_posts.lock().unwrap().is_empty());
+
+        // Legacy opt-in fallback still reaches ntfy when explicitly requested, with Cache: no preserved.
+        FriendInbox::post_async(&lena.as_friend(), "wnf1 ping", false, true, &ep, true, &cancel)
             .await
             .unwrap();
-        assert_eq!(*relay_hits.lock().unwrap(), 1);
+        assert_eq!(*relay_hits.lock().unwrap(), 2);
         assert_eq!(ntfy_posts.lock().unwrap().len(), 1);
         assert!(!ntfy_posts.lock().unwrap()[0].1);
 
         // ntfy 429 errors without hitting relay
         let mut lena_ntfy = lena.as_friend();
         lena_ntfy.server = None;
-        let err = FriendInbox::post_async(&lena_ntfy, "wnf1 x", true, &ep, true, &cancel)
+        let err = FriendInbox::post_async(&lena_ntfy, "wnf1 x", true, true, &ep, true, &cancel)
             .await
             .unwrap_err();
         assert!(err.to_string().contains("429"));
-        assert_eq!(*relay_hits.lock().unwrap(), 1);
+        assert_eq!(*relay_hits.lock().unwrap(), 2);
     }
 
     #[tokio::test]
@@ -1549,14 +1597,14 @@ mod tests {
         let cancel = CancelToken::new();
 
         assert!(matches!(
-            FriendInbox::post_async(&f_loop, "wnf1 x", true, &ep, false, &cancel).await,
+            FriendInbox::post_async(&f_loop, "wnf1 x", true, false, &ep, false, &cancel).await,
             Err(SharingError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied
         ));
 
         let mut f_priv = lena.as_friend();
         f_priv.server = Some("https://10.0.0.1".into());
         assert!(matches!(
-            FriendInbox::post_async(&f_priv, "wnf1 x", true, &ep, false, &cancel).await,
+            FriendInbox::post_async(&f_priv, "wnf1 x", true, false, &ep, false, &cancel).await,
             Err(SharingError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied
         ));
     }
@@ -1727,11 +1775,11 @@ mod tests {
             events
                 .line_async(r#"{"id":"m1","time":-9223372036854775808,"event":"message","message":"wnf1 payload"}"#)
                 .await,
-            Some(i64::MIN)
+            Some(0) // a time that can't be right counts as no time at all
         );
         assert_eq!(
             got.lock().unwrap().as_slice(),
-            &[("m1".to_string(), i64::MAX, "wnf1 payload".to_string())]
+            &[("m1".to_string(), 1_700_000_000, "wnf1 payload".to_string())]
         );
     }
 
@@ -1761,7 +1809,7 @@ mod tests {
             server: Some("https://holynotch.62-83-85-236.sslip.io".into()),
             ..Default::default()
         };
-        let err = FriendInbox::post_async(&fork_friend, "wnf1 x", true, &ep, false, &cancel)
+        let err = FriendInbox::post_async(&fork_friend, "wnf1 x", true, false, &ep, false, &cancel)
             .await
             .unwrap_err();
         assert!(err.to_string().to_ascii_lowercase().contains("blocked"));

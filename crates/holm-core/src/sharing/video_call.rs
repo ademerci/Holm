@@ -21,6 +21,10 @@ pub enum CallError {
     BadAudioLength,
     #[error("operation cancelled")]
     Cancelled,
+    #[error("Too many keepalive messages before call answer.")]
+    TooManyKeepalives,
+    #[error("Oversized call answer.")]
+    OversizedAnswer,
     #[error("channel error: {0}")]
     Channel(#[from] ChannelError),
 }
@@ -224,6 +228,7 @@ impl CallProtocol {
         channel: &SecureChannel,
         cancel: &CancelToken,
     ) -> Result<CallAnswer, CallError> {
+        let mut ignored = 0;
         loop {
             let recv_half = channel.recv_half();
             let mut handle = tokio::spawn(async move { recv_half.receive().await });
@@ -233,8 +238,15 @@ impl CallProtocol {
                     res.map_err(|_| CallError::Channel(ChannelError::Closed))??
                 }
             };
-            if msg.is_empty() || msg[0] == Self::ALIVE {
+            if msg.is_empty() || (msg[0] == Self::ALIVE && msg.len() <= 8) {
+                ignored += 1;
+                if ignored > 60 {
+                    return Err(CallError::TooManyKeepalives);
+                }
                 continue;
+            }
+            if msg.len() > 16 {
+                return Err(CallError::OversizedAnswer);
             }
             return Ok(Self::read_answer(&msg));
         }
@@ -251,7 +263,8 @@ pub type CallAudioCallback = Arc<dyn Fn(&[i16]) + Send + Sync>;
 pub type CallStateCallback = Arc<dyn Fn(bool, bool) + Send + Sync>;
 
 struct QueueState {
-    control: VecDeque<Vec<u8>>,
+    pending_state: Option<[u8; 2]>,
+    receipt_pending: bool,
     audio: VecDeque<Vec<u8>>,
     video: Option<Vec<u8>>,
     video_on_the_way: bool,
@@ -284,6 +297,16 @@ pub struct CallSession {
 
 impl CallSession {
     pub const MAX_QUEUED_AUDIO: usize = 6;
+    /// Inbound per-second frame and byte caps to protect against a flooding peer.
+    pub const MAX_VIDEO_PER_SECOND: u32 = 30;
+    pub const MAX_AUDIO_PER_SECOND: u32 = 60;
+    pub const MAX_STATE_PER_SECOND: u32 = 15;
+    pub const MAX_RECEIPT_PER_SECOND: u32 = 40;
+    pub const MAX_ALIVE_PER_SECOND: u32 = 15;
+    pub const MAX_OTHER_PER_SECOND: u32 = 15;
+    pub const MAX_TOTAL_FRAMES_PER_SECOND: u32 = 120;
+    pub const MAX_INBOUND_BYTES_PER_SECOND: usize = 8 * 1024 * 1024;
+    const MAX_CONTROL_PAYLOAD_BYTES: usize = 8;
     pub const DEFAULT_RECEIPT_PATIENCE: Duration = Duration::from_secs(4);
     const SEND_PATIENCE: Duration = Duration::from_secs(8);
 
@@ -320,7 +343,8 @@ impl CallSession {
                 alive_every,
                 send_patience: Self::SEND_PATIENCE,
                 q: Mutex::new(QueueState {
-                    control: VecDeque::new(),
+                    pending_state: None,
+                    receipt_pending: false,
                     audio: VecDeque::new(),
                     video: None,
                     video_on_the_way: false,
@@ -417,15 +441,15 @@ impl CallSession {
         self.inner.wake.notify_one();
     }
 
+    /// Tells them whether our camera and microphone are on (coalesced to the latest state).
     pub fn send_state(&self, camera: bool, microphone: bool) {
-        self.control(CallProtocol::state_message(camera, microphone).to_vec());
+        let message = CallProtocol::state_message(camera, microphone);
+        self.inner.q.lock().unwrap_or_else(|p| p.into_inner()).pending_state = Some(message);
+        self.inner.wake.notify_one();
     }
 
-    fn control(&self, msg: Vec<u8>) {
-        {
-            let mut q = self.inner.q.lock().unwrap_or_else(|p| p.into_inner());
-            q.control.push_back(msg);
-        }
+    fn request_receipt(&self) {
+        self.inner.q.lock().unwrap_or_else(|p| p.into_inner()).receipt_pending = true;
         self.inner.wake.notify_one();
     }
 
@@ -464,6 +488,11 @@ impl CallSession {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
+        let mut window_start = Instant::now();
+        let (mut video_in_win, mut audio_in_win, mut state_in_win) = (0u32, 0u32, 0u32);
+        let (mut receipt_in_win, mut alive_in_win, mut other_in_win) = (0u32, 0u32, 0u32);
+        let mut total_in_win = 0u32;
+        let mut bytes_in_win = 0usize;
 
         loop {
             let mut read_handle = match pending.take() {
@@ -493,12 +522,43 @@ impl CallSession {
                 }
             };
 
+            if window_start.elapsed() >= Duration::from_secs(1) {
+                window_start = Instant::now();
+                video_in_win = 0;
+                audio_in_win = 0;
+                state_in_win = 0;
+                receipt_in_win = 0;
+                alive_in_win = 0;
+                other_in_win = 0;
+                total_in_win = 0;
+                bytes_in_win = 0;
+            }
+            bytes_in_win += msg.len();
+            total_in_win += 1;
+            if total_in_win > Self::MAX_TOTAL_FRAMES_PER_SECOND
+                || bytes_in_win > Self::MAX_INBOUND_BYTES_PER_SECOND
+            {
+                Diag::log("Call: peer exceeded inbound rate/bandwidth limits");
+                return CallEnd::Lost;
+            }
+            // One more of a kind in this second; true once that is over its cap.
+            let over = |count: &mut u32, max: u32| {
+                *count += 1;
+                *count > max
+            };
+
             if msg.is_empty() {
+                if over(&mut other_in_win, Self::MAX_OTHER_PER_SECOND) {
+                    return CallEnd::Lost;
+                }
                 continue;
             }
             match msg[0] {
                 CallProtocol::VIDEO if msg.len() > 1 => {
-                    self.control(vec![CallProtocol::RECEIPT]);
+                    if over(&mut video_in_win, Self::MAX_VIDEO_PER_SECOND) {
+                        return CallEnd::Lost;
+                    }
+                    self.request_receipt();
                     let cb = self
                         .inner
                         .on_video
@@ -510,6 +570,9 @@ impl CallSession {
                     }
                 }
                 CallProtocol::AUDIO => {
+                    if over(&mut audio_in_win, Self::MAX_AUDIO_PER_SECOND) {
+                        return CallEnd::Lost;
+                    }
                     if let Some(samples) = CallProtocol::read_audio(&msg) {
                         let cb = self
                             .inner
@@ -523,6 +586,11 @@ impl CallSession {
                     }
                 }
                 CallProtocol::STATE => {
+                    if msg.len() > Self::MAX_CONTROL_PAYLOAD_BYTES
+                        || over(&mut state_in_win, Self::MAX_STATE_PER_SECOND)
+                    {
+                        return CallEnd::Lost;
+                    }
                     if let Some((cam, mic)) = CallProtocol::read_state(&msg) {
                         let cb = self
                             .inner
@@ -536,6 +604,11 @@ impl CallSession {
                     }
                 }
                 CallProtocol::RECEIPT => {
+                    if msg.len() > Self::MAX_CONTROL_PAYLOAD_BYTES
+                        || over(&mut receipt_in_win, Self::MAX_RECEIPT_PER_SECOND)
+                    {
+                        return CallEnd::Lost;
+                    }
                     let mut q = self.inner.q.lock().unwrap_or_else(|p| p.into_inner());
                     if q.video_on_the_way {
                         let took = q
@@ -550,8 +623,24 @@ impl CallSession {
                         q.video_on_the_way = false;
                     }
                 }
-                CallProtocol::END => return CallEnd::HungUp,
-                _ => {}
+                CallProtocol::END => {
+                    if msg.len() > Self::MAX_CONTROL_PAYLOAD_BYTES {
+                        return CallEnd::Lost;
+                    }
+                    return CallEnd::HungUp;
+                }
+                CallProtocol::ALIVE => {
+                    if msg.len() > Self::MAX_CONTROL_PAYLOAD_BYTES
+                        || over(&mut alive_in_win, Self::MAX_ALIVE_PER_SECOND)
+                    {
+                        return CallEnd::Lost;
+                    }
+                }
+                _ => {
+                    if over(&mut other_in_win, Self::MAX_OTHER_PER_SECOND) {
+                        return CallEnd::Lost;
+                    }
+                }
             }
         }
     }
@@ -592,11 +681,15 @@ impl CallSession {
         }
     }
 
-    /// Control first, then audio, then video.
+    /// Control first (coalesced state and receipt), then audio, then video.
     fn next_outgoing(&self) -> Option<Vec<u8>> {
         let mut q = self.inner.q.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(ctrl) = q.control.pop_front() {
-            return Some(ctrl);
+        if let Some(state) = q.pending_state.take() {
+            return Some(state.to_vec());
+        }
+        if q.receipt_pending {
+            q.receipt_pending = false;
+            return Some(vec![CallProtocol::RECEIPT]);
         }
         if let Some(aud) = q.audio.pop_front() {
             return Some(aud);
@@ -836,6 +929,51 @@ mod tests {
         assert_eq!(CallPlayout::plan(CallPlayout::MAX_BUFFERED_MS, 40), (0, true));
         assert_eq!(CallPlayout::samples(40), 640);
         assert_eq!(CallPlayout::milliseconds(640), 40);
+    }
+
+    #[tokio::test]
+    async fn call_session_disconnects_peer_on_inbound_flood() {
+        let (a_stream, b_stream) = duplex(1024 * 1024);
+        let key = [0x62u8; 32];
+        let caller = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let callee = Arc::new(SecureChannel::new(b_stream, &key, false, None, true).unwrap());
+
+        let session = CallSession::new(callee);
+        let cancel = CancelToken::new();
+        let run = tokio::spawn(async move { session.run_async(&cancel).await });
+        for _ in 0..CallSession::MAX_ALIVE_PER_SECOND + 5 {
+            if caller.send(&[CallProtocol::ALIVE]).await.is_err() {
+                break;
+            }
+        }
+        let end = tokio::time::timeout(Duration::from_secs(5), run).await.unwrap().unwrap();
+        assert_eq!(end, CallEnd::Lost);
+    }
+
+    #[tokio::test]
+    async fn wait_for_answer_gives_up_on_keepalive_floods_and_oversized_answers() {
+        let key = [0x63u8; 32];
+        let cancel = CancelToken::new();
+        let (a_stream, b_stream) = duplex(1024 * 1024);
+        let caller = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let callee = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        for _ in 0..61 {
+            callee.send(&[CallProtocol::ALIVE]).await.unwrap();
+        }
+        assert!(matches!(
+            CallProtocol::wait_for_answer_async(&caller, &cancel).await,
+            Err(CallError::TooManyKeepalives)
+        ));
+
+        let (a_stream, b_stream) = duplex(1024 * 1024);
+        let caller = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let callee = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        callee.send(&[CallProtocol::ALIVE]).await.unwrap();
+        callee.send(&[CallProtocol::ACCEPT; 17]).await.unwrap();
+        assert!(matches!(
+            CallProtocol::wait_for_answer_async(&caller, &cancel).await,
+            Err(CallError::OversizedAnswer)
+        ));
     }
 
     #[tokio::test]

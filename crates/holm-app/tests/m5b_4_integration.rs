@@ -1919,6 +1919,8 @@ async fn spawn_mock_http_inbox() -> (u16, Arc<Mutex<Vec<String>>>, tokio::task::
 }
 
 async fn spawn_mock_transit_relay() -> (u16, tokio::task::JoinHandle<()>) {
+    // The relay of these tests is on this computer.
+    holm_core::security::SecurityGuards::set_allow_loopback_for_tests(true);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let waiting: Arc<Mutex<HashMap<String, TcpStream>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -2047,8 +2049,10 @@ fn stream_controller_deferred_go_live_second_viewer_auto_stop_second_stream_and_
     }
 
     // Part B: Full lifecycle with OkScreen + FriendsService::new_with_endpoints(allow_loopback = true)
+    // The friends' inbox is our own custom server: notes only go to servers we trust.
     let settings = AppSettings {
         relay: Some(format!("127.0.0.1:{relay_port}")),
+        friends_server: Some(inbox_url.clone()),
         friends: vec![alice.clone(), bob.clone()],
         ..Default::default()
     };

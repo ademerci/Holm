@@ -38,6 +38,7 @@ impl OwnDevices {
     ///
     /// A PC announces on connect, every 4 minutes, and when another device asks.
     pub const FRESH: Duration = Duration::from_secs(30 * 60);
+    pub const MAX_DEVICES: usize = 32;
 
     pub fn new() -> Self {
         Self::default()
@@ -56,6 +57,10 @@ impl OwnDevices {
         };
 
         let fresh_sd = SignedDuration::from_secs(Self::FRESH.as_secs() as i64);
+        // Prune stale devices first so the map stays bounded even under spam.
+        self.seen
+            .retain(|_, d| now.duration_since(d.seen) < fresh_sd);
+
         let shown = self
             .seen
             .get(id)
@@ -70,6 +75,16 @@ impl OwnDevices {
         let had_stale = !stale.is_empty();
         for old in stale {
             self.seen.remove(&old);
+        }
+        if !self.seen.contains_key(id) && self.seen.len() >= Self::MAX_DEVICES {
+            let oldest = self
+                .seen
+                .values()
+                .min_by(|a, b| a.seen.cmp(&b.seen).then_with(|| a.id.cmp(&b.id)))
+                .map(|d| d.id.clone());
+            if let Some(oldest) = oldest {
+                self.seen.remove(&oldest);
+            }
         }
 
         self.seen.insert(
@@ -115,6 +130,20 @@ impl OwnDevices {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_devices_caps_seen() {
+        let mut own = OwnDevices::new();
+        let now = Timestamp::now();
+        let total = OwnDevices::MAX_DEVICES as i64 + 20;
+        for i in 0..total {
+            own.saw(&OwnDevice::new_id(), &format!("PC-{i}"), now + SignedDuration::from_secs(i));
+        }
+        assert_eq!(
+            own.recent(now + SignedDuration::from_secs(total)).len(),
+            OwnDevices::MAX_DEVICES
+        );
+    }
 
     #[test]
     fn own_devices_saw_fresh_stale_name_replacement_and_forget() {

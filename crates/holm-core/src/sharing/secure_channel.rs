@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use thiserror::Error;
@@ -25,6 +26,13 @@ pub enum ChannelError {
     Io(#[from] std::io::Error),
 }
 
+/// Set once a direction can no longer be trusted; every later call on it fails.
+#[derive(Default)]
+struct Broken {
+    send: AtomicBool,
+    receive: AtomicBool,
+}
+
 struct SendState {
     writer: Box<dyn AsyncWrite + Unpin + Send>,
     counter: u64,
@@ -41,6 +49,7 @@ struct RecvState {
 pub struct RecvHalf {
     aes: Arc<LessSafeKey>,
     recv_dir: u32,
+    broken: Arc<Broken>,
     state: Mutex<RecvState>,
 }
 
@@ -48,10 +57,7 @@ impl RecvHalf {
     /// Reads and decrypts the next frame from the stream, returning any pre-buffered frame first.
     pub async fn receive(&self) -> Result<Vec<u8>, ChannelError> {
         let mut guard = self.state.lock().await;
-        if let Some(buffered) = guard.buffered_receive.take() {
-            return Ok(buffered);
-        }
-        Self::receive_from_stream(&self.aes, self.recv_dir, &mut guard).await
+        self.receive_unlocked(&mut guard).await
     }
 
     /// Reads one frame now and keeps it buffered for the next [`Self::receive`] call.
@@ -60,9 +66,35 @@ impl RecvHalf {
         if let Some(ref buffered) = guard.buffered_receive {
             return Ok(buffered.clone());
         }
-        let frame = Self::receive_from_stream(&self.aes, self.recv_dir, &mut guard).await?;
+        let frame = self.receive_unlocked(&mut guard).await?;
         guard.buffered_receive = Some(frame.clone());
         Ok(frame)
+    }
+
+    async fn receive_unlocked(&self, guard: &mut RecvState) -> Result<Vec<u8>, ChannelError> {
+        if self.broken.receive.load(Ordering::Acquire) {
+            return Err(ChannelError::Closed);
+        }
+        if let Some(buffered) = guard.buffered_receive.take() {
+            return Ok(buffered);
+        }
+        if guard.counter >= SecureChannel::MAX_FRAME_COUNTER {
+            self.broken.receive.store(true, Ordering::Release);
+            self.broken.send.store(true, Ordering::Release);
+            return Err(ChannelError::CounterOverflow);
+        }
+        let result = Self::receive_from_stream(&self.aes, self.recv_dir, guard).await;
+        match result {
+            Ok(_) => {}
+            Err(ChannelError::BadFrameLength | ChannelError::AuthenticationFailed) => {
+                // Framing corruption or authentication failure closes both directions permanently.
+                self.broken.receive.store(true, Ordering::Release);
+                self.broken.send.store(true, Ordering::Release);
+            }
+            // A partial read can desynchronize framing on the receive side.
+            Err(_) => self.broken.receive.store(true, Ordering::Release),
+        }
+        result
     }
 
     async fn receive_from_stream(
@@ -110,6 +142,7 @@ impl RecvHalf {
 /// Length-prefixed AES-256-GCM frames over any async stream with directional counters.
 pub struct SecureChannel {
     aes: Arc<LessSafeKey>,
+    broken: Arc<Broken>,
     send: Mutex<SendState>,
     recv: Arc<RecvHalf>,
     send_dir: u32,
@@ -119,6 +152,8 @@ pub struct SecureChannel {
 
 impl SecureChannel {
     pub const MAX_PLAINTEXT: usize = 1 << 20;
+    /// Hard cap well below AES-GCM's 2^64 counter limit to guarantee nonces can never wrap.
+    pub const MAX_FRAME_COUNTER: u64 = 1 << 48;
     pub const TAG_SIZE: usize = 16;
 
     pub fn new<S>(
@@ -139,9 +174,11 @@ impl SecureChannel {
         let aes = Arc::new(LessSafeKey::new(unbound));
         let (read_half, write_half): (ReadHalf<S>, WriteHalf<S>) = tokio::io::split(stream);
         let (send_dir, recv_dir) = if initiator { (1u32, 2u32) } else { (2u32, 1u32) };
+        let broken = Arc::new(Broken::default());
 
         Ok(Self {
             aes: Arc::clone(&aes),
+            broken: Arc::clone(&broken),
             send: Mutex::new(SendState {
                 writer: Box::new(write_half),
                 counter: 0,
@@ -150,6 +187,7 @@ impl SecureChannel {
             recv: Arc::new(RecvHalf {
                 aes,
                 recv_dir,
+                broken,
                 state: Mutex::new(RecvState {
                     reader: Box::new(read_half),
                     counter: 0,
@@ -180,11 +218,28 @@ impl SecureChannel {
             return Err(ChannelError::FrameTooLarge);
         }
         let mut guard = self.send.lock().await;
-        if guard.closed {
+        if guard.closed || self.broken.send.load(Ordering::Acquire) {
             return Err(ChannelError::Closed);
         }
+        if guard.counter >= Self::MAX_FRAME_COUNTER {
+            self.broken.send.store(true, Ordering::Release);
+            return Err(ChannelError::CounterOverflow);
+        }
         let counter = guard.counter;
-        guard.counter = counter.checked_add(1).ok_or(ChannelError::CounterOverflow)?;
+        guard.counter = counter + 1;
+        let result = self.send_frame(&mut guard, counter, plaintext).await;
+        if result.is_err() {
+            self.broken.send.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    async fn send_frame(
+        &self,
+        guard: &mut SendState,
+        counter: u64,
+        plaintext: &[u8],
+    ) -> Result<(), ChannelError> {
 
         let payload_len = plaintext.len() + Self::TAG_SIZE;
         let mut frame = vec![0u8; 4 + payload_len];
@@ -314,6 +369,9 @@ mod tests {
             ch3.receive().await,
             Err(ChannelError::AuthenticationFailed)
         ));
+        // Fail-closed: both receive and send refuse further operations.
+        assert!(matches!(ch3.receive().await, Err(ChannelError::Closed)));
+        assert!(matches!(ch3.send(b"x").await, Err(ChannelError::Closed)));
 
         // Frame replay rejected: sending the exact same captured frame twice
         let (mut raw_w4, raw_r4) = duplex(4096);
@@ -325,6 +383,71 @@ mod tests {
             ch4.receive().await,
             Err(ChannelError::AuthenticationFailed)
         ));
+    }
+
+    #[tokio::test]
+    async fn secure_channel_fails_closed_after_tamper_and_serializes_concurrent_receives() {
+        let key = [0x37u8; 32];
+        let (wire_w, mut wire_r) = duplex(4096);
+        let sender = SecureChannel::new(wire_w, &key, true, None, true).unwrap();
+        sender.send(b"hello").await.unwrap();
+        let mut tampered = vec![0u8; 4 + 5 + SecureChannel::TAG_SIZE];
+        wire_r.read_exact(&mut tampered).await.unwrap();
+        *tampered.last_mut().unwrap() ^= 0xFF;
+
+        let (mut raw_w, raw_r) = duplex(4096);
+        raw_w.write_all(&tampered).await.unwrap();
+        let r = SecureChannel::new(raw_r, &key, false, None, true).unwrap();
+        assert!(matches!(r.receive().await, Err(ChannelError::AuthenticationFailed)));
+        assert!(matches!(r.receive().await, Err(ChannelError::Closed)));
+        assert!(matches!(r.receive_and_buffer().await, Err(ChannelError::Closed)));
+        assert!(matches!(r.send(b"x").await, Err(ChannelError::Closed)));
+
+        // A stream that ends mid-frame closes the receive side only.
+        let (mut eof_w, eof_r) = duplex(4096);
+        eof_w.write_all(&tampered[..6]).await.unwrap();
+        drop(eof_w);
+        let eof = SecureChannel::new(eof_r, &key, false, None, true).unwrap();
+        assert!(matches!(eof.receive().await, Err(ChannelError::UnexpectedEof)));
+        assert!(matches!(eof.receive().await, Err(ChannelError::Closed)));
+
+        // Concurrent receives serialize cleanly without corrupting the nonce counter.
+        let (a_stream, b_stream) = duplex(64 * 1024);
+        let a = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let b = Arc::new(SecureChannel::new(b_stream, &key, false, None, true).unwrap());
+        let rx: Vec<_> = (0..16)
+            .map(|_| {
+                let b = Arc::clone(&b);
+                tokio::spawn(async move { b.receive().await.unwrap() })
+            })
+            .collect();
+        for i in 0..16 {
+            a.send(format!("m{i}").as_bytes()).await.unwrap();
+        }
+        let mut results = Vec::new();
+        for task in rx {
+            results.push(String::from_utf8(task.await.unwrap()).unwrap());
+        }
+        results.sort();
+        let mut expected: Vec<String> = (0..16).map(|i| format!("m{i}")).collect();
+        expected.sort();
+        assert_eq!(results, expected);
+    }
+
+    #[tokio::test]
+    async fn frame_counter_cap_closes_the_channel_before_a_nonce_can_wrap() {
+        let key = [0x55u8; 32];
+        let (a_stream, b_stream) = duplex(4096);
+        let a = SecureChannel::new(a_stream, &key, true, None, true).unwrap();
+        let b = SecureChannel::new(b_stream, &key, false, None, true).unwrap();
+        a.send.lock().await.counter = SecureChannel::MAX_FRAME_COUNTER;
+        assert!(matches!(a.send(b"x").await, Err(ChannelError::CounterOverflow)));
+        assert!(matches!(a.send(b"x").await, Err(ChannelError::Closed)));
+
+        b.recv.state.lock().await.counter = SecureChannel::MAX_FRAME_COUNTER;
+        assert!(matches!(b.receive().await, Err(ChannelError::CounterOverflow)));
+        assert!(matches!(b.receive().await, Err(ChannelError::Closed)));
+        assert!(matches!(b.send(b"x").await, Err(ChannelError::Closed)));
     }
 
     #[tokio::test]

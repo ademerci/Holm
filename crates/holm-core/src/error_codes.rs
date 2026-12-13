@@ -162,7 +162,10 @@ impl ErrorCodes {
 
     pub fn of_call(err: &CallError) -> ErrorInfo {
         match err {
-            CallError::BadVideoSize | CallError::BadAudioLength => Self::protocol(),
+            CallError::BadVideoSize
+            | CallError::BadAudioLength
+            | CallError::TooManyKeepalives
+            | CallError::OversizedAnswer => Self::protocol(),
             CallError::Cancelled => Self::partner_no_show(),
             CallError::Channel(c) => Self::of_channel(c),
         }
