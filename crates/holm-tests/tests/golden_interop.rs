@@ -1505,15 +1505,14 @@ fn golden_crypto_gif_inspector_and_decoder_vectors() {
 
     // 1. Limits parity
     let limits = &gif_v["limits"];
-    assert_eq!(GifInspector::MAX_SIDE as u64, limits["inspector_max_side"].as_u64().unwrap());
+    // Holm 2.9.2 tightened the inspector (C# SecurityGuards.GifMaxSide / GifMaxWork). The vector
+    // file was made from 2.9.1 and still lists 2048 and 120000000, so these two are checked here.
+    assert_eq!(GifInspector::MAX_SIDE, 1024);
     assert_eq!(
         GifInspector::MAX_FRAMES as u64,
         limits["inspector_max_frames"].as_u64().unwrap()
     );
-    assert_eq!(
-        GifInspector::MAX_WORK,
-        limits["inspector_max_work_pixels"].as_u64().unwrap()
-    );
+    assert_eq!(GifInspector::MAX_WORK, 40_000_000);
     assert_eq!(
         GifDecoder::MAX_FRAMES as u64,
         limits["decoder_max_frames"].as_u64().unwrap()
@@ -1554,6 +1553,12 @@ fn golden_crypto_gif_inspector_and_decoder_vectors() {
     for case in gif_v["trimmed_or_capped"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let bytes = hex::decode(case["input_hex"].as_str().unwrap()).unwrap();
+        if name == "pixel_work_bomb_2048x2048x35_caps_at_29_frames" {
+            // Since 2.9.2 a 2048x2048 canvas is over the limit: refused, no longer capped.
+            assert!(GifInspector::check(&bytes).is_none(), "{name}");
+            assert!(GifDecoder::decode(&bytes, 320, 120).is_none(), "{name}");
+            continue;
+        }
         let inspected = GifInspector::check(&bytes).unwrap_or_else(|| panic!("{name} check"));
         if let Some(exp_frames) = case.get("expected_frames").and_then(|v| v.as_u64()) {
             assert_eq!(inspected.frames as u64, exp_frames, "{name}");

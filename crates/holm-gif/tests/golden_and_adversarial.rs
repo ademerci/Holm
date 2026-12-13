@@ -68,9 +68,11 @@ fn lzw_encode_subblocks(min_code_size: u8, pixels: &[u8]) -> Vec<u8> {
 fn golden_vectors_limits_and_cases_match_csharp() {
     let gif_vectors = load_golden_gif_vectors();
     let limits = &gif_vectors["limits"];
-    assert_eq!(GifInspector::MAX_SIDE as u64, limits["inspector_max_side"].as_u64().unwrap());
+    // Holm 2.9.2 tightened the inspector (C# SecurityGuards.GifMaxSide / GifMaxWork). The vector
+    // file was made from 2.9.1 and still lists 2048 and 120000000, so these two are checked here.
+    assert_eq!(GifInspector::MAX_SIDE, 1024);
     assert_eq!(GifInspector::MAX_FRAMES as u64, limits["inspector_max_frames"].as_u64().unwrap());
-    assert_eq!(GifInspector::MAX_WORK, limits["inspector_max_work_pixels"].as_u64().unwrap());
+    assert_eq!(GifInspector::MAX_WORK, 40_000_000);
     assert_eq!(GifDecoder::MAX_FRAMES as u64, limits["decoder_max_frames"].as_u64().unwrap());
     assert_eq!(GifDecoder::MAX_BYTES as u64, limits["decoder_max_bytes"].as_u64().unwrap());
     assert_eq!(GifCache::MAX_DOWNLOAD as u64, limits["cache_max_download_bytes"].as_u64().unwrap());
@@ -115,6 +117,12 @@ fn golden_vectors_limits_and_cases_match_csharp() {
     for case in gif_vectors["trimmed_or_capped"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
         let bytes = decode_hex(case["input_hex"].as_str().unwrap());
+        if name == "pixel_work_bomb_2048x2048x35_caps_at_29_frames" {
+            // Since 2.9.2 a 2048x2048 canvas is over the limit: refused, no longer capped.
+            assert!(GifInspector::check(&bytes).is_none(), "{name}");
+            assert!(GifDecoder::decode(&bytes, 1024, 120).is_none(), "{name}");
+            continue;
+        }
         let inspected = GifInspector::check(&bytes).unwrap_or_else(|| panic!("{name} failed inspect"));
 
         if let Some(exp) = case["expected_frames"].as_u64() {
@@ -127,18 +135,9 @@ fn golden_vectors_limits_and_cases_match_csharp() {
             assert_eq!(inspected.data.last(), Some(&0x3B), "{name}");
         }
 
-        if name == "pixel_work_bomb_2048x2048x35_caps_at_29_frames" {
-            let decoded = GifDecoder::decode(&bytes, 1024, 120).unwrap();
-            assert_eq!(decoded.width, 1024);
-            assert_eq!(decoded.height, 1024);
-            // budget = 16 MiB / 4 MiB = 4 -> step(29, 4) = 8 -> emits i in {0, 8, 16, 24, 28} (5 frames)
-            assert_eq!(decoded.frames.len(), 5);
-            assert_eq!(decoded.bytes, 5 * 1024 * 1024 * 4);
-        } else {
-            let decoded = GifDecoder::decode(&bytes, 320, 120).unwrap();
-            if let Some(max_dec) = case["expected_decoder_max_frames"].as_u64() {
-                assert!(decoded.frames.len() <= max_dec as usize, "{name}");
-            }
+        let decoded = GifDecoder::decode(&bytes, 320, 120).unwrap();
+        if let Some(max_dec) = case["expected_decoder_max_frames"].as_u64() {
+            assert!(decoded.frames.len() <= max_dec as usize, "{name}");
         }
     }
 

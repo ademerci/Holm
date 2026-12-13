@@ -400,7 +400,9 @@ impl GifCache {
         let clean = self.clean_or_test_url(url)?;
         let file = self.file_for(&clean);
 
-        if let Ok(meta) = tokio::fs::metadata(&file).await {
+        if let Ok(meta) = tokio::fs::metadata(&file).await
+            && !SecurityGuards::is_link(&file)
+        {
             if meta.len() <= Self::MAX_DOWNLOAD as u64
                 && let Ok(cached) = tokio::fs::read(&file).await
                 && GifInspector::is_gif(&cached)
