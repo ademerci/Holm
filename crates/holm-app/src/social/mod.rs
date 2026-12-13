@@ -91,6 +91,19 @@ fn truncate_chars(input: &str, max_chars: usize) -> String {
     }
 }
 
+const ACCEPT_DETAIL: &str = "Accept to add each other to your lists";
+const ACCEPT_COLLISION: &str = "Another friend already uses this name — verify before accepting";
+
+/// As C# NotchWindow.Beam.cs (2.9.2): warn when another friend already goes by this name.
+fn request_detail(ctx: &SocialContext, name: &str, key: &str, plain: &str, collision: &str) -> String {
+    if ctx.friends.has_name_collision(Some(name), Some(key)) {
+        collision
+    } else {
+        plain
+    }
+    .to_string()
+}
+
 fn show_next_friend_request(ctx: &Arc<SocialContext>) {
     let incoming = ctx.friends.incoming();
     let Some(next) = incoming.first() else {
@@ -105,7 +118,7 @@ fn show_next_friend_request(ctx: &Arc<SocialContext>) {
     ctx.push_command(SocialCommand::ShowTask {
         tag: format!("friend-req:{}:{}", next.card.key, next.request_id),
         title: format!("{} wants to be your friend", next.card.name),
-        detail: "Accept to add each other to your lists".to_string(),
+        detail: request_detail(ctx, &next.card.name, &next.card.key, ACCEPT_DETAIL, ACCEPT_COLLISION),
         extra_label: Some("Accept".to_string()),
         primary_label: Some("Accept".to_string()),
         secondary_label: Some("Decline".to_string()),
@@ -521,7 +534,13 @@ impl SocialContext {
                     ctx.push_command(SocialCommand::ShowTask {
                         tag: format!("add-back:{}", friend.key),
                         title: format!("{} added you as a friend", friend.name),
-                        detail: "Add them back to send each other files".to_string(),
+                        detail: request_detail(
+                            &ctx,
+                            &friend.name,
+                            &friend.key,
+                            "Add them back to send each other files",
+                            "Another friend already uses this name — verify before adding",
+                        ),
                         extra_label: Some("Add back".to_string()),
                         primary_label: Some("Add back".to_string()),
                         secondary_label: Some("Not now".to_string()),
@@ -561,7 +580,7 @@ impl SocialContext {
                     ctx.push_command(SocialCommand::ShowTask {
                         tag: format!("friend-req:{}:{}", friend.key, req_id),
                         title: format!("{} wants to be your friend", friend.name),
-                        detail: "Accept to add each other to your lists".to_string(),
+                        detail: request_detail(&ctx, &friend.name, &friend.key, ACCEPT_DETAIL, ACCEPT_COLLISION),
                         extra_label: Some("Accept".to_string()),
                         primary_label: Some("Accept".to_string()),
                         secondary_label: Some("Decline".to_string()),
@@ -3069,6 +3088,43 @@ mod tests {
             app.settings.friends_topic = None;
         }
         SocialContext::new_in_folder(&app, Some(dir.to_path_buf()))
+    }
+
+    #[test]
+    fn friend_request_detail_warns_when_another_friend_has_the_name() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let _guard = rt.enter();
+        let dir = TempDir::new().unwrap();
+        let key = || {
+            use holm_core::sharing::crypto::{
+                base64url_encode, export_p256_spki_der, generate_p256_keypair,
+            };
+            base64url_encode(&export_p256_spki_der(&generate_p256_keypair().unwrap()).unwrap())
+        };
+        let bob = Friend {
+            key: key(),
+            name: "Bob".to_string(),
+            topic: "t-bob".to_string(),
+            ..Default::default()
+        };
+        let social = make_social_in(dir.path(), false, vec![bob.clone()], false);
+        let stored = social.friends.friends()[0].key.clone();
+        let stranger = key();
+        assert_eq!(
+            request_detail(&social, "bob", &stranger, ACCEPT_DETAIL, ACCEPT_COLLISION),
+            ACCEPT_COLLISION
+        );
+        assert_eq!(
+            request_detail(&social, "Bob", &stored, ACCEPT_DETAIL, ACCEPT_COLLISION),
+            ACCEPT_DETAIL
+        );
+        assert_eq!(
+            request_detail(&social, "Carol", &stranger, ACCEPT_DETAIL, ACCEPT_COLLISION),
+            ACCEPT_DETAIL
+        );
     }
 
     #[test]
