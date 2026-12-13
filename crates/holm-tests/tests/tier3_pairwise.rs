@@ -1263,8 +1263,10 @@ fn t3_10_phone_share_disk_space_safe_file_name_and_range() {
             .body(too_big)
             .send()
             .await;
+        // As C# 2.9.2 (IsAllowedFollowUpFile): a risky `.bin` may not follow an approved `.txt`, and
+        // that is checked before the space check, so this is 403. 507 is covered in phone_share's tests.
         if let Ok(resp) = big_res {
-            assert_eq!(resp.status().as_u16(), 507);
+            assert_eq!(resp.status().as_u16(), 403);
         }
         assert!(!recv_dir.join("huge.bin").exists());
         rx_srv.stop();
