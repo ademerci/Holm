@@ -2769,6 +2769,8 @@ impl SettingsWindow {
             }
             return false;
         }
+        // shortcut: PBKDF2 (600,000 rounds) runs on the UI thread, a short stall per try; C# 2.9.2 uses
+        // Task.Run. Move it to a worker if the stall is noticeable on slow PCs.
         if SettingsLock::verify(settings.settings_lock_hash.as_deref(), Some(password)) {
             UNLOCK_THROTTLE
                 .lock()
