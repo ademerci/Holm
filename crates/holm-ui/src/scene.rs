@@ -696,9 +696,15 @@ impl Scene {
 
     /// Gives a node a tooltip (or takes it away): shown beside the pointer once it has rested there.
     pub fn set_tooltip(&mut self, id: NodeId, text: Option<&str>) {
-        if let Some(node) = self.nodes.get_mut(id) {
-            node.tooltip = text.filter(|t| !t.is_empty()).map(str::to_string);
+        let text = text.filter(|t| !t.is_empty());
+        let Some(node) = self.nodes.get_mut(id) else {
+            return;
+        };
+        // Set again with the same text (a header that is refreshed): the tooltip that shows stays.
+        if node.tooltip.as_deref() == text {
+            return;
         }
+        node.tooltip = text.map(str::to_string);
         if self.tip.as_ref().is_some_and(|t| t.owner == id) {
             self.hide_tooltip();
         }
@@ -774,9 +780,9 @@ impl Scene {
             ..TextStyle::default()
         };
         let max_w = Some((win_w - 2.0 * (PAD[0] + GAP)).clamp(40.0, 320.0));
-        let (text_w, text_h) = text_engine.measure_text(text, &style, max_w);
-        let width = text_w.ceil() + 2.0 * PAD[0];
-        let height = text_h.ceil() + 2.0 * PAD[1];
+        let layout = text_engine.layout_text(text, &style, max_w);
+        let width = layout.width.ceil() + 2.0 * PAD[0];
+        let height = layout.height.ceil() + 2.0 * PAD[1];
         // Under the pointer's arrow; above it and further left where the window ends.
         let mut y = tip.at[1] + 20.0;
         if y + height > win_h - GAP {
@@ -800,7 +806,7 @@ impl Scene {
             brush: Brush::Solid(self.tooltip_look.edge),
             width: 1.0,
         });
-        for run in &text_engine.layout_text(text, &style, max_w).runs {
+        for run in &layout.runs {
             list.push(DisplayCommand::DrawGlyphRun {
                 color: run.color,
                 glyphs: run
@@ -2826,6 +2832,8 @@ mod tooltip_tests {
         assert!(!scene.show_due_tooltip(Duration::from_secs(3600)));
         assert!(scene.show_due_tooltip(Duration::ZERO));
         assert_eq!(scene.shown_tooltip(), Some("Safety number verified"));
+        scene.set_tooltip(with_tip, Some("Safety number verified"));
+        assert!(scene.shown_tooltip().is_some(), "set again with the same text, it stays");
         let drawn = scene.paint(&mut text).commands.len();
 
         scene.dispatch_pointer_move(300.0, 150.0);
