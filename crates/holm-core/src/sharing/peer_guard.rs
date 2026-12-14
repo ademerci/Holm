@@ -317,7 +317,10 @@ impl SharingGuards {
             .trim()
             .trim_end_matches(['.', ' ']);
         // `Path.GetExtension`: what follows the last dot of the last path segment, if anything does.
-        let name = trimmed.rsplit(['/', '\\']).next().unwrap_or("");
+        // On Windows a colon ends the name too (drive, alternate data stream): "doc.pdf:x" has no
+        // extension the shell would go by.
+        let separators: &[char] = if cfg!(windows) { &['/', '\\', ':'] } else { &['/', '\\'] };
+        let name = trimmed.rsplit(separators).next().unwrap_or("");
         match name.rfind('.') {
             Some(dot) => dot + 1 == name.len(),
             None => true,
@@ -1035,6 +1038,12 @@ mod tests {
         assert!(SharingGuards::is_dangerous_or_extensionless_file(Some("archive.")));
         assert!(!SharingGuards::is_dangerous_or_extensionless_file(Some("dir.d/photo.png")));
         assert!(SharingGuards::is_dangerous_or_extensionless_file(Some("dir.d/photo")));
+        // A colon ends the name on Windows only: what follows it there has no extension.
+        assert_eq!(
+            SharingGuards::is_dangerous_or_extensionless_file(Some("doc.pdf:x")),
+            cfg!(windows)
+        );
+        assert!(!SharingGuards::is_dangerous_or_extensionless_file(Some(r"C:\Users\me\doc.pdf")));
 
         std::fs::remove_dir_all(&dir).ok();
     }
