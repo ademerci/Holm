@@ -190,6 +190,19 @@ static UNLOCK_THROTTLE: Mutex<UnlockThrottle> = Mutex::new(UnlockThrottle {
     locked_until: None,
 });
 
+/// Counts one checked password; the seconds to wait when a wrong one starts a wait. Called where
+/// the password is checked, not where the answer is shown: a window closed before the answer
+/// came must not make the try free.
+fn count_unlock_try(ok: bool) -> Option<u64> {
+    let mut throttle = UNLOCK_THROTTLE.lock().unwrap_or_else(|e| e.into_inner());
+    if ok {
+        throttle.succeeded();
+        None
+    } else {
+        throttle.failed(Instant::now())
+    }
+}
+
 fn too_many_attempts(seconds: u64) -> String {
     crate::l10n::L10n::format_str(
         "Too many attempts. Try again in {0}s.",
@@ -240,7 +253,7 @@ pub struct SettingsWindow {
     lock_pw_input: Option<NodeId>,
     lock_error_node: Option<NodeId>,
     /// The answer of a password check that runs on a worker thread.
-    unlock_check: Option<std::sync::mpsc::Receiver<bool>>,
+    unlock_check: Option<std::sync::mpsc::Receiver<(bool, Option<u64>)>>,
     surface_corners: f32,
     surface_margin: f32,
     me_face_node: NodeId,
@@ -2774,7 +2787,18 @@ impl SettingsWindow {
             return false;
         }
         let ok = SettingsLock::verify(settings.settings_lock_hash.as_deref(), Some(password));
-        self.finish_unlock(engine, settings, platform, sharing, account, available_update, ok, now_s)
+        let lockout = count_unlock_try(ok);
+        self.finish_unlock(
+            engine,
+            settings,
+            platform,
+            sharing,
+            account,
+            available_update,
+            ok,
+            lockout,
+            now_s,
+        )
     }
 
     /// Shows how long to wait after too many wrong passwords; false when a try is allowed now.
@@ -2810,7 +2834,8 @@ impl SettingsWindow {
         let hash = settings.settings_lock_hash.clone();
         let (answer, check) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            let _ = answer.send(SettingsLock::verify(hash.as_deref(), Some(&password)));
+            let ok = SettingsLock::verify(hash.as_deref(), Some(&password));
+            let _ = answer.send((ok, count_unlock_try(ok)));
             // Nothing to run: this only wakes the UI thread so that `step` reads the answer.
             dispatcher.post(Box::new(|| {}));
         });
@@ -2827,13 +2852,10 @@ impl SettingsWindow {
         account: &mut dyn AccountHooks,
         available_update: Option<UpdateRelease>,
         ok: bool,
+        lockout: Option<u64>,
         now_s: f64,
     ) -> bool {
         if ok {
-            UNLOCK_THROTTLE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .succeeded();
             self.locked = false;
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(overlay) = self.lock_overlay.take() {
@@ -2859,10 +2881,6 @@ impl SettingsWindow {
             self.refresh_badges(engine, sharing);
             true
         } else {
-            let lockout = UNLOCK_THROTTLE
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .failed(Instant::now());
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(err_id) = self.lock_error_node {
                     match lockout {
@@ -3254,7 +3272,7 @@ impl SettingsWindow {
     ) -> Vec<HubAction> {
         if let Some(check) = self.unlock_check.as_ref() {
             match check.try_recv() {
-                Ok(ok) => {
+                Ok((ok, lockout)) => {
                     self.unlock_check = None;
                     self.finish_unlock(
                         engine,
@@ -3264,6 +3282,7 @@ impl SettingsWindow {
                         account,
                         available_update.clone(),
                         ok,
+                        lockout,
                         now_s,
                     );
                 }
