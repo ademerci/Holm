@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use holm_core::security::SecurityGuards;
 use holm_core::diag::Diag;
+use holm_core::security::SecurityGuards;
 use holm_platform::ShellPlatform;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::fs::inotify::{CreateFlags, Reader, WatchFlags, add_watch, init};
@@ -94,10 +94,10 @@ impl ShellPlatform for LinuxShellPlatform {
         let Some(safe_target) =
             SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
         else {
+            Diag::log("Refused to open unsafe target.");
             return;
         };
         Self::xdg_open(Path::new(&safe_target));
-            Diag::log("Refused to open unsafe target.");
     }
 
     fn open_app(&self, app_id: &str) -> bool {
@@ -135,10 +135,10 @@ impl ShellPlatform for LinuxShellPlatform {
         let Some(safe_path) =
             SecurityGuards::try_normalize_reveal_path(Some(&path.to_string_lossy()))
         else {
+            Diag::log("Refused to reveal unsafe path.");
             return;
         };
         let abs = PathBuf::from(safe_path);
-            Diag::log("Refused to reveal unsafe path.");
         let Ok(uri) = url::Url::from_file_path(&abs).map(|u| u.to_string()) else {
             return;
         };

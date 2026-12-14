@@ -60,7 +60,7 @@ pub use scene::{
     FocusCallback, HoverCallback, ImageNodeData, KeyCallback, KeyCode, KeyDispatchResult, KeyEvent,
     Modifiers, NoClipboardBridge, NodeId, NodeKind, NodeTransform, PointerButton, PointerCallback,
     PointerEvent, Scene, ScrollData, TextChangeCallback, TextInputCallback, TextInputEvent,
-    TextInputState, TextNodeData, TextSubmitCallback, UiNode, VectorNodeData,
+    TextInputState, TextNodeData, TextSubmitCallback, TooltipLook, UiNode, VectorNodeData,
 };
 pub use text::{
     GlyphRunBatch, TextAlign, TextEngine, TextHitResult, TextLayout, TextStyle, TextTrimming,

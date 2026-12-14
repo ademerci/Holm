@@ -663,6 +663,12 @@ impl SettingsWindow {
                 .and_then(Designs::try_color)
                 .unwrap_or(0xFF0A_84FF);
 
+            // Tooltips take the design's raised surface, so light designs stay readable.
+            scene.tooltip_look = holm_ui::TooltipLook {
+                fill: theme.raised,
+                ink: Look::ink_on_color(theme.raised),
+                edge: theme.line,
+            };
             let me_card = scene.add_node(
                 sidebar,
                 Style {
@@ -689,6 +695,7 @@ impl SettingsWindow {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(me_card, Some("Edit your profile"));
             let ev_me = Arc::clone(&events);
             if let Some(n) = scene.nodes.get_mut(me_card) {
                 n.cursor = CursorKind::Pointer;
@@ -1236,6 +1243,7 @@ impl SettingsWindow {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(back_btn, Some("Back (Esc)"));
             let back_ic = scene.add_node(
                 back_btn,
                 Style::default(),
@@ -1361,6 +1369,7 @@ impl SettingsWindow {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(maximize_btn, Some("Maximize / Restore"));
             let max_ic = scene.add_node(
                 maximize_btn,
                 Style::default(),
@@ -1407,6 +1416,7 @@ impl SettingsWindow {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(close_btn, Some("Close (Esc)"));
             let close_ic = scene.add_node(
                 close_btn,
                 Style::default(),
@@ -1616,6 +1626,7 @@ impl SettingsWindow {
                         shadow: None,
                     },
                 );
+                scene.set_tooltip(lock_close_btn, Some("Close (Esc)"));
                 let lc_ic = scene.add_node(
                     lock_close_btn,
                     Style::default(),
@@ -1955,6 +1966,7 @@ impl SettingsWindow {
             lock_overlay,
             lock_pw_input,
             lock_error_node,
+            unlock_check: None,
             surface_corners: geom.corners,
             surface_margin: geom.outer_margin,
             me_face_node,
@@ -1966,7 +1978,6 @@ impl SettingsWindow {
             last_totp_unix_s: 0,
             totp_store,
             events,
-            unlock_check: None,
             pending_actions: Vec::new(),
         };
 
@@ -2759,11 +2770,6 @@ impl SettingsWindow {
         if !self.locked {
             return true;
         }
-        let waiting = UNLOCK_THROTTLE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .wait_seconds(Instant::now());
-        let Some(wait_seconds) = waiting else {
         if self.show_unlock_wait(engine) {
             return false;
         }
@@ -2773,7 +2779,18 @@ impl SettingsWindow {
 
     /// Shows how long to wait after too many wrong passwords; false when a try is allowed now.
     fn show_unlock_wait(&mut self, engine: &mut UiEngine) -> bool {
+        let waiting = UNLOCK_THROTTLE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .wait_seconds(Instant::now());
+        let Some(wait_seconds) = waiting else {
             return false;
+        };
+        if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
+            && let Some(err_id) = self.lock_error_node
+        {
+            scene.set_text(err_id, too_many_attempts(wait_seconds));
+            scene.set_visible(err_id, true);
         }
         true
     }
@@ -2820,12 +2837,6 @@ impl SettingsWindow {
             self.locked = false;
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(overlay) = self.lock_overlay.take() {
-        };
-        if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
-            && let Some(err_id) = self.lock_error_node
-        {
-            scene.set_text(err_id, too_many_attempts(wait_seconds));
-            scene.set_visible(err_id, true);
                     scene.remove_node(overlay);
                 }
                 self.lock_pw_input = None;
@@ -3241,17 +3252,6 @@ impl SettingsWindow {
         task_visible: bool,
         now_s: f64,
     ) -> Vec<HubAction> {
-        let switch_events = self.switches.drain_events();
-        for ev in switch_events {
-            match ev {
-                SwitchEvent::Toggled(key) => {
-                    self.switches.toggle_key(key, settings.animations, now_s);
-                    self.refresh_apply_state(engine, settings, platform);
-                }
-                SwitchEvent::ResetPosition => {
-                    self.pending_actions.push(HubAction::ResetNotchPosition);
-                }
-                SwitchEvent::ChangeShortcut => {
         if let Some(check) = self.unlock_check.as_ref() {
             match check.try_recv() {
                 Ok(ok) => {
@@ -3271,6 +3271,17 @@ impl SettingsWindow {
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.unlock_check = None,
             }
         }
+        let switch_events = self.switches.drain_events();
+        for ev in switch_events {
+            match ev {
+                SwitchEvent::Toggled(key) => {
+                    self.switches.toggle_key(key, settings.animations, now_s);
+                    self.refresh_apply_state(engine, settings, platform);
+                }
+                SwitchEvent::ResetPosition => {
+                    self.pending_actions.push(HubAction::ResetNotchPosition);
+                }
+                SwitchEvent::ChangeShortcut => {
                     self.show_shortcut_dialog(engine, settings);
                 }
             }

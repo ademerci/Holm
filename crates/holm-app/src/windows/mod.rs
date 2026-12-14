@@ -1102,6 +1102,7 @@ impl WindowRegistry {
         self.last_step_s = now_s;
 
         let fired = self.engine.motion.fire_due_timers(now_s);
+        self.engine.step_tooltips(now_s);
         for timer_id in &fired {
             match *timer_id {
                 timers::TIMER_TRIM_MEM => {
@@ -2724,6 +2725,9 @@ impl WindowRegistry {
         event: HostEvent,
         now_s: f64,
     ) -> LoopControl {
+        if let HostEvent::PointerLeave(role) = &event {
+            self.engine.hide_tooltip(*role);
+        }
         let handled_by_notch = match &event {
             HostEvent::Resized { role, .. }
             | HostEvent::PointerMove { role, .. }

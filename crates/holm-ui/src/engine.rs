@@ -366,6 +366,11 @@ impl MotionScheduler {
     }
 }
 
+/// The timer that wakes the windows while a tooltip waits for the pointer to rest.
+pub const TOOLTIP_TIMER: u64 = u64::MAX;
+/// How long the pointer rests on a node before its tooltip shows.
+const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(400);
+
 pub struct SurfaceState {
     pub role: SurfaceRole,
     pub window: NativeWindow,
@@ -604,6 +609,26 @@ impl UiEngine {
     #[inline]
     pub fn scene_mut(&mut self, role: SurfaceRole) -> Option<&mut Scene> {
         self.surfaces.get_mut(&role).map(|s| &mut s.scene)
+    }
+
+    /// Shows the tooltips whose wait is over. Call once per frame: while one waits for the pointer
+    /// to rest, a timer brings the next frame.
+    pub fn step_tooltips(&mut self, now_s: f64) {
+        let mut waiting = false;
+        for surf in self.surfaces.values_mut() {
+            surf.scene.show_due_tooltip(TOOLTIP_DELAY);
+            waiting |= surf.scene.tooltip_waiting();
+        }
+        if self.motion.timers.get(&TOOLTIP_TIMER).is_some_and(|t| t.enabled) != waiting {
+            self.motion.set_timer(TOOLTIP_TIMER, 0.1, waiting, now_s);
+        }
+    }
+
+    /// The pointer left the window: its tooltip goes.
+    pub fn hide_tooltip(&mut self, role: SurfaceRole) {
+        if let Some(surf) = self.surfaces.get_mut(&role) {
+            surf.scene.hide_tooltip();
+        }
     }
 
     pub fn dispatch_pointer_move(&mut self, role: SurfaceRole, x: f32, y: f32) -> Option<NodeId> {

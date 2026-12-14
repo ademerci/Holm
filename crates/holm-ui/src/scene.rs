@@ -443,6 +443,8 @@ pub struct UiNode {
     pub kind: NodeKind,
     pub dirty: DirtyFlags,
     pub handlers: EventHandlers,
+    /// Shown beside the pointer after it rested on the node (`Scene::set_tooltip`).
+    pub tooltip: Option<String>,
     last_auto_scroll_content: [f32; 2],
 }
 
@@ -456,6 +458,35 @@ pub struct Scene {
     pub focused_node: Option<NodeId>,
     pressed_path: Vec<NodeId>,
     last_available: [f32; 2],
+    /// The colours of this window's tooltips; the window sets them from its design.
+    pub tooltip_look: TooltipLook,
+    tip: Option<Tip>,
+}
+
+/// How a tooltip is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TooltipLook {
+    pub fill: Color32,
+    pub ink: Color32,
+    pub edge: Color32,
+}
+
+impl Default for TooltipLook {
+    fn default() -> Self {
+        Self {
+            fill: Color32(0xFF24_262B),
+            ink: Color32(0xFFF2_F2F2),
+            edge: Color32(0x33FF_FFFF),
+        }
+    }
+}
+
+/// The tooltip of the node under the pointer: waiting for the pointer to rest, or showing.
+struct Tip {
+    owner: NodeId,
+    at: [f32; 2],
+    since: std::time::Instant,
+    shown: bool,
 }
 
 impl Default for Scene {
@@ -493,6 +524,7 @@ impl Scene {
             },
             dirty: DirtyFlags::all(),
             handlers: EventHandlers::default(),
+            tooltip: None,
             last_auto_scroll_content: [0.0, 0.0],
         });
         let _ = taffy.set_node_context(root_taffy, Some(root));
@@ -505,6 +537,8 @@ impl Scene {
             focused_node: None,
             pressed_path: Vec::new(),
             last_available: [0.0, 0.0],
+            tooltip_look: TooltipLook::default(),
+            tip: None,
         }
     }
 
@@ -533,6 +567,7 @@ impl Scene {
             kind,
             dirty: DirtyFlags::all(),
             handlers: EventHandlers::default(),
+            tooltip: None,
             last_auto_scroll_content: [0.0, 0.0],
         });
         let _ = self.taffy.set_node_context(taffy_node, Some(id));
@@ -656,6 +691,128 @@ impl Scene {
             data.cached_layout = None;
             data.cached_max_width = None;
             self.mark_dirty(id, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
+    }
+
+    /// Gives a node a tooltip (or takes it away): shown beside the pointer once it has rested there.
+    pub fn set_tooltip(&mut self, id: NodeId, text: Option<&str>) {
+        if let Some(node) = self.nodes.get_mut(id) {
+            node.tooltip = text.filter(|t| !t.is_empty()).map(str::to_string);
+        }
+        if self.tip.as_ref().is_some_and(|t| t.owner == id) {
+            self.hide_tooltip();
+        }
+    }
+
+    /// The tooltip that shows now.
+    pub fn shown_tooltip(&self) -> Option<&str> {
+        let tip = self.tip.as_ref().filter(|t| t.shown)?;
+        self.nodes.get(tip.owner)?.tooltip.as_deref()
+    }
+
+    /// A tooltip waits for the pointer to rest: the window must look again soon.
+    pub fn tooltip_waiting(&self) -> bool {
+        self.tip.as_ref().is_some_and(|t| !t.shown)
+    }
+
+    /// Shows the waiting tooltip when the pointer has rested for `delay`; true when it appeared.
+    pub fn show_due_tooltip(&mut self, delay: std::time::Duration) -> bool {
+        let Some(tip) = self.tip.as_mut().filter(|t| !t.shown && t.since.elapsed() >= delay) else {
+            return false;
+        };
+        tip.shown = true;
+        self.mark_dirty(self.root, DirtyFlags::PAINT);
+        true
+    }
+
+    /// Takes the tooltip away: the pointer left, or a click, the wheel or a key came.
+    pub fn hide_tooltip(&mut self) {
+        if self.tip.take().is_some_and(|t| t.shown) {
+            self.mark_dirty(self.root, DirtyFlags::PAINT);
+        }
+    }
+
+    /// Follows the pointer: the innermost node under it that has a tooltip owns the next one.
+    fn track_tooltip(&mut self, x: f32, y: f32) {
+        let owner = self
+            .hovered_path
+            .iter()
+            .rev()
+            .copied()
+            .find(|id| self.nodes.get(*id).is_some_and(|n| n.tooltip.is_some()));
+        match (self.tip.as_mut(), owner) {
+            (Some(tip), Some(owner)) if tip.owner == owner => {
+                if !tip.shown {
+                    tip.at = [x, y];
+                }
+            }
+            (_, owner) => {
+                self.hide_tooltip();
+                self.tip = owner.map(|owner| Tip {
+                    owner,
+                    at: [x, y],
+                    since: std::time::Instant::now(),
+                    shown: false,
+                });
+            }
+        }
+    }
+
+    fn paint_tooltip(&self, list: &mut DisplayList, text_engine: &mut TextEngine) {
+        let Some(tip) = self.tip.as_ref().filter(|t| t.shown) else {
+            return;
+        };
+        let Some(text) = self.nodes.get(tip.owner).and_then(|n| n.tooltip.as_deref()) else {
+            return;
+        };
+        const PAD: [f32; 2] = [8.0, 5.0];
+        const GAP: f32 = 4.0;
+        let [win_w, win_h] = self.last_available;
+        let style = TextStyle {
+            font_size: 12.0,
+            color: self.tooltip_look.ink,
+            ..TextStyle::default()
+        };
+        let max_w = Some((win_w - 2.0 * (PAD[0] + GAP)).clamp(40.0, 320.0));
+        let (text_w, text_h) = text_engine.measure_text(text, &style, max_w);
+        let width = text_w.ceil() + 2.0 * PAD[0];
+        let height = text_h.ceil() + 2.0 * PAD[1];
+        // Under the pointer's arrow; above it and further left where the window ends.
+        let mut y = tip.at[1] + 20.0;
+        if y + height > win_h - GAP {
+            y = tip.at[1] - height - 8.0;
+        }
+        let rect = Rect {
+            x: (tip.at[0] + 12.0).min(win_w - width - GAP).max(GAP),
+            y: y.max(GAP),
+            width,
+            height,
+        };
+        list.push(DisplayCommand::FillRoundedRect {
+            rect,
+            radii: [6.0; 4],
+            brush: Brush::Solid(self.tooltip_look.fill),
+            shadow: None,
+        });
+        list.push(DisplayCommand::StrokeRoundedRect {
+            rect,
+            radii: [6.0; 4],
+            brush: Brush::Solid(self.tooltip_look.edge),
+            width: 1.0,
+        });
+        for run in &text_engine.layout_text(text, &style, max_w).runs {
+            list.push(DisplayCommand::DrawGlyphRun {
+                color: run.color,
+                glyphs: run
+                    .glyphs
+                    .iter()
+                    .map(|g| crate::display_list::PositionedGlyph {
+                        glyph_key: g.glyph_key,
+                        x: rect.x + PAD[0] + g.x,
+                        y: rect.y + PAD[1] + g.y,
+                    })
+                    .collect(),
+            });
         }
     }
 
@@ -852,6 +1009,7 @@ impl Scene {
     pub fn paint(&mut self, text_engine: &mut TextEngine) -> DisplayList {
         let mut list = DisplayList::new();
         self.paint_node(self.root, [0.0, 0.0], &mut list, text_engine);
+        self.paint_tooltip(&mut list, text_engine);
         list
     }
 
@@ -1410,6 +1568,7 @@ impl Scene {
 
     pub fn dispatch_pointer_move(&mut self, x: f32, y: f32) -> Option<NodeId> {
         if let Some(captured) = self.captured_node {
+            self.hide_tooltip();
             let mut ev = PointerEvent::new(x, y);
             ev.target_rect = self
                 .nodes
@@ -1472,10 +1631,12 @@ impl Scene {
             }
         }
 
+        self.track_tooltip(x, y);
         new_path.last().copied()
     }
 
     pub fn dispatch_pointer_down(&mut self, x: f32, y: f32, button: PointerButton) -> Option<NodeId> {
+        self.hide_tooltip();
         let target = self.captured_node.or_else(|| self.hit_test(x, y));
         let path = if let Some(cap) = self.captured_node {
             vec![cap]
@@ -1635,6 +1796,7 @@ impl Scene {
     /// Sign convention: `+dy` scrolls down (increases `ScrollData::offset_y`);
     /// `+dx` scrolls right (increases `ScrollData::offset_x`).
     pub fn dispatch_wheel(&mut self, x: f32, y: f32, dx: f32, dy: f32) -> bool {
+        self.hide_tooltip();
         if !x.is_finite()
             || !y.is_finite()
             || !dx.is_finite()
@@ -1845,6 +2007,7 @@ impl Scene {
         modifiers: Modifiers,
         clipboard: &mut dyn ClipboardBridge,
     ) -> KeyDispatchResult {
+        self.hide_tooltip();
         let ctrl_or_super = modifiers.intersects(Modifiers::CTRL | Modifiers::SUPER)
             && !modifiers.contains(Modifiers::ALT);
         let normalized_key = if ctrl_or_super {
@@ -2629,4 +2792,50 @@ fn measure_prefix_width(text_engine: &mut TextEngine, prefix: &str, style: &Text
         - text_engine.measure_text("ab", style, None).0)
         .max(0.0);
     base_w + space_adv * (trailing_spaces as f32)
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn a_tooltip_shows_after_the_pointer_rested_and_goes_on_leave_and_click() {
+        let mut scene = Scene::new();
+        let mut text = TextEngine::new(false);
+        let boxed = |w: f32| Style {
+            size: taffy::Size {
+                width: length(w),
+                height: length(40.0),
+            },
+            ..Default::default()
+        };
+        let plain = NodeKind::Container {
+            bg: None,
+            border: None,
+            radii: [0.0; 4],
+            shadow: None,
+        };
+        let with_tip = scene.add_node(scene.root, boxed(100.0), plain);
+        scene.set_tooltip(with_tip, Some("Safety number verified"));
+        scene.layout(400.0, 200.0, &mut text);
+
+        scene.dispatch_pointer_move(20.0, 20.0);
+        assert!(scene.tooltip_waiting());
+        assert_eq!(scene.shown_tooltip(), None, "it waits for the pointer to rest");
+        assert!(!scene.show_due_tooltip(Duration::from_secs(3600)));
+        assert!(scene.show_due_tooltip(Duration::ZERO));
+        assert_eq!(scene.shown_tooltip(), Some("Safety number verified"));
+        let drawn = scene.paint(&mut text).commands.len();
+
+        scene.dispatch_pointer_move(300.0, 150.0);
+        assert_eq!(scene.shown_tooltip(), None, "gone once the pointer left the node");
+        assert!(!scene.tooltip_waiting());
+        assert!(scene.paint(&mut text).commands.len() < drawn);
+
+        scene.dispatch_pointer_move(20.0, 20.0);
+        assert!(scene.show_due_tooltip(Duration::ZERO));
+        scene.dispatch_pointer_down(20.0, 20.0, PointerButton::Left);
+        assert_eq!(scene.shown_tooltip(), None, "a click takes it away");
+    }
 }

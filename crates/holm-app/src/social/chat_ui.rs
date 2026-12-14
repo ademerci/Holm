@@ -1474,6 +1474,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(new_group_btn, Some("New group chat"));
 
         let add_friend_btn = make_round_icon_button(
             scene,
@@ -1501,6 +1502,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(add_friend_btn, Some("Add a friend"));
 
         let list_scroll = scene.add_node(
             left_pane,
@@ -1880,6 +1882,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(members_btn, Some("Group members"));
         scene.set_visible(members_btn, false);
 
         // Header bottom 1px line
@@ -2074,6 +2077,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(cancel_edit_btn, Some("Cancel edit (Esc)"));
 
         // Composer pill (`CornerRadius 21`, `MinHeight 42`, `CardStrong`, `InkA(0x1C)`)
         let composer_box = scene.add_node(
@@ -2134,6 +2138,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(attach_btn, Some("Send files"));
 
         let input_host = scene.add_node(
             composer_box,
@@ -2297,6 +2302,7 @@ impl ChatPageController {
                 }
             }),
         );
+        scene.set_tooltip(send_btn, Some("Send (Enter)"));
         scene.set_transform(
             send_btn,
             NodeTransform {
@@ -5012,6 +5018,7 @@ impl ChatPageController {
             }
             scene.set_visible(self.lock_btn, true);
             self.set_lock_color(scene, self.theme.green);
+            scene.set_tooltip(self.lock_btn, Some("End-to-end encrypted · Click to verify"));
             scene.set_visible(self.wave_btn, false);
             scene.set_visible(self.call_btn, false);
             scene.set_visible(self.stream_btn, false);
@@ -5075,6 +5082,22 @@ impl ChatPageController {
             .find(&friend.key)
             .is_some_and(|stored| self.effective_friends().is_safety_number_verified(&stored));
         self.set_lock_color(scene, if verified { self.theme.green } else { self.theme.dim });
+        scene.set_tooltip(
+            self.lock_btn,
+            Some(if verified {
+                "End-to-end encrypted · Safety number verified"
+            } else {
+                "End-to-end encrypted · Click to verify safety number"
+            }),
+        );
+        for (button, template) in [
+            (self.wave_btn, "Wave at {0}"),
+            (self.call_btn, "Video call with {0}"),
+            (self.stream_btn, "Share your screen with {0}"),
+        ] {
+            let tip = crate::l10n::L10n::format_str(template, &[&friend.name]);
+            scene.set_tooltip(button, Some(&tip));
+        }
         if let Some(n) = scene.nodes.get_mut(self.header_status)
             && let NodeKind::Text(ref mut td) = n.kind
         {

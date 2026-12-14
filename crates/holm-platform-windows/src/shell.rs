@@ -9,8 +9,8 @@ use std::process::{Command, Stdio};
 use std::ptr;
 use std::time::Duration;
 
-use holm_core::security::SecurityGuards;
 use holm_core::diag::Diag;
+use holm_core::security::SecurityGuards;
 use holm_platform::ShellPlatform;
 use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::Storage::FileSystem::{
@@ -107,6 +107,7 @@ impl ShellPlatform for WindowsShellPlatform {
         let Some(safe_target) =
             SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
         else {
+            Diag::log("Refused to open unsafe target.");
             return;
         };
         let _ = shell_execute(&safe_target, None);
@@ -136,6 +137,7 @@ impl ShellPlatform for WindowsShellPlatform {
         let Some(safe_path) =
             SecurityGuards::try_normalize_reveal_path(Some(&path.to_string_lossy()))
         else {
+            Diag::log("Refused to reveal unsafe path.");
             return;
         };
         let Ok(exe) = explorer_exe() else {
@@ -143,7 +145,6 @@ impl ShellPlatform for WindowsShellPlatform {
         };
         unsafe {
             AllowSetForegroundWindow(u32::MAX);
-            Diag::log("Refused to open unsafe target.");
         }
         if safe_path.ends_with('\\') {
             // A drive root: quoted, its backslash would swallow the closing quote.
@@ -173,7 +174,6 @@ impl ShellPlatform for WindowsShellPlatform {
             Some(from_wide_nul(&buf[..(len as usize).min(buf.len())]))
         } else {
             None
-            Diag::log("Refused to reveal unsafe path.");
         };
         normalize_system_drive(sys_dir.as_deref())
     }
