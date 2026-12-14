@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::Subscription;
 
@@ -48,6 +49,12 @@ pub trait ShellPlatform: Send + Sync {
     fn open_storage(&self);
     fn screenshots_folder(&self) -> Option<PathBuf>;
     fn is_screenshot(&self, path: &Path) -> bool;
+    /// Change notifications for `folder`: the returned wait blocks until an entry was created,
+    /// deleted or renamed, at most the given time, and says whether that happened. `None` where
+    /// the system gives none; the caller then reads the folder on a timer.
+    fn folder_wait(&self, _folder: &Path) -> Option<Box<dyn FnMut(Duration) -> bool + Send>> {
+        None
+    }
 }
 
 /// Fallback when no shell backend is present (`~/Downloads`, `"/"` system drive).

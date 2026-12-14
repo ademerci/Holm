@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use holm_core::notify::{
-    BadgeCounter, ChatMessage, Download, DownloadEvent, DownloadWatcher, Messengers,
+    BadgeCounter, ChatMessage, Download, DownloadEvent, DownloadWatcher, FolderWait, Messengers,
     NotificationBadges,
 };
 use holm_core::settings::{AppSettings, ReadToast};
@@ -976,8 +976,11 @@ impl NotifyCenterController {
             .push(action);
     }
 
-    pub fn start_download_watcher(&mut self, folder: PathBuf) {
+    pub fn start_download_watcher(&mut self, folder: PathBuf, folder_wait: Option<FolderWait>) {
         let watcher = DownloadWatcher::new(folder);
+        if let Some(wait) = folder_wait {
+            watcher.set_folder_wait(wait);
+        }
         let queue = Arc::clone(&self.pending_dl_events);
         watcher.on_event(move |ev| {
             queue.lock().unwrap_or_else(|p| p.into_inner()).push(ev);

@@ -422,7 +422,8 @@ impl NotchWindow {
         }
         let dl_dir = platform.shell.downloads_folder();
         if dl_dir.is_dir() {
-            self.notify.start_download_watcher(dl_dir);
+            let folder_wait = platform.shell.folder_wait(&dl_dir);
+            self.notify.start_download_watcher(dl_dir, folder_wait);
         }
     }
 

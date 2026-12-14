@@ -2,6 +2,7 @@
 //! and storage-analyzer launching.
 
 use std::fs;
+use std::mem::MaybeUninit;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -9,6 +10,8 @@ use std::time::{Duration, Instant};
 use holm_core::security::SecurityGuards;
 use holm_core::diag::Diag;
 use holm_platform::ShellPlatform;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::fs::inotify::{CreateFlags, Reader, WatchFlags, add_watch, init};
 
 use crate::bus::Bus;
 
@@ -205,6 +208,41 @@ impl ShellPlatform for LinuxShellPlatform {
 
     fn is_screenshot(&self, _path: &Path) -> bool {
         true
+    }
+
+    fn folder_wait(&self, folder: &Path) -> Option<Box<dyn FnMut(Duration) -> bool + Send>> {
+        let ino = init(CreateFlags::CLOEXEC | CreateFlags::NONBLOCK).ok()?;
+        add_watch(
+            &ino,
+            folder,
+            WatchFlags::CREATE
+                | WatchFlags::DELETE
+                | WatchFlags::MOVED_FROM
+                | WatchFlags::MOVED_TO
+                | WatchFlags::ONLYDIR,
+        )
+        .ok()?;
+        Some(Box::new(move |timeout| {
+            let Ok(limit) = Timespec::try_from(timeout) else {
+                return true;
+            };
+            let mut pfd = [PollFd::new(&ino, PollFlags::IN)];
+            match poll(&mut pfd, Some(&limit)) {
+                Ok(0) => false,
+                Ok(_) => {
+                    // Which entry changed does not matter: empty the queue, the caller reads the folder.
+                    let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
+                    let mut reader = Reader::new(&ino, &mut buf);
+                    while reader.next().is_ok() {}
+                    true
+                }
+                // Interrupted or broken: read the folder on the timer, as without notifications.
+                Err(_) => {
+                    std::thread::sleep(timeout);
+                    true
+                }
+            }
+        }))
     }
 }
 

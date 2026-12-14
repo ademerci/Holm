@@ -29,6 +29,10 @@ pub enum DownloadEvent {
 
 type EventCallback = Arc<dyn Fn(DownloadEvent) + Send + Sync>;
 
+/// The system's change notifications for the watched folder: blocks until an entry was created,
+/// deleted or renamed, at most the given time, and says whether that happened.
+pub type FolderWait = Box<dyn FnMut(Duration) -> bool + Send>;
+
 #[derive(Default)]
 struct State {
     active: HashMap<String, Download>,
@@ -45,6 +49,7 @@ pub struct DownloadWatcher {
     state: Arc<Mutex<State>>,
     running: Arc<AtomicBool>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+    folder_wait: Mutex<Option<FolderWait>>,
 }
 
 impl DownloadWatcher {
@@ -67,7 +72,14 @@ impl DownloadWatcher {
             state: Arc::new(Mutex::new(State::default())),
             running: Arc::new(AtomicBool::new(false)),
             worker: Mutex::new(None),
+            folder_wait: Mutex::new(None),
         }
+    }
+
+    /// With this, set before `start`, the folder is read only after a change and while a download
+    /// runs (as C#'s FileSystemWatcher); without it, once per tick.
+    pub fn set_folder_wait(&self, wait: FolderWait) {
+        *self.folder_wait.lock().unwrap_or_else(|p| p.into_inner()) = Some(wait);
     }
 
     pub fn on_event(&self, cb: impl Fn(DownloadEvent) + Send + Sync + 'static) {
@@ -145,27 +157,41 @@ impl DownloadWatcher {
         let state = Arc::clone(&self.state);
         let running = Arc::clone(&self.running);
         let tick = self.tick;
+        let mut folder_wait = self.folder_wait.lock().unwrap_or_else(|p| p.into_inner()).take();
 
         let handle = std::thread::Builder::new()
             .name("holm-download-watcher".to_string())
             .spawn(move || {
                 let mut prev = snap;
                 let mut last_tick = Instant::now();
-                // A scan opens every file in Downloads: at the former 25 ms that cost a third
-                // of a core with a few hundred files.
-                // shortcut: polls once per tick, switch to OS change notifications (as C#'s
-                // FileSystemWatcher) if downloads must show sooner or the folder is huge.
-                let poll_step = tick;
+                let mut last_scan = Instant::now();
                 while running.load(Ordering::SeqCst) {
-                    std::thread::sleep(poll_step);
+                    let changed = match folder_wait.as_mut() {
+                        Some(wait) => wait(tick),
+                        None => {
+                            std::thread::sleep(tick);
+                            true
+                        }
+                    };
                     if !running.load(Ordering::SeqCst) {
                         break;
                     }
+                    // The notifications tell of names only: a growing file is read once per tick.
+                    let downloading = !state.lock().unwrap_or_else(|p| p.into_inner()).active.is_empty();
+                    if changed || downloading {
+                        // A scan opens every file in Downloads: at the former 25 ms that cost a
+                        // third of a core with a few hundred files, so a burst of changes (an
+                        // archive unpacked there) waits its turn.
+                        if let Some(rest) = (tick / 2).checked_sub(last_scan.elapsed()) {
+                            std::thread::sleep(rest);
+                        }
+                        last_scan = Instant::now();
+                        let cur = scan_folder(&folder);
+                        let events = diff_and_apply(&state, &prev, &cur, Timestamp::now());
+                        prev = cur;
+                        emit_all(&state, events);
+                    }
                     let now = Timestamp::now();
-                    let cur = scan_folder(&folder);
-                    let events = diff_and_apply(&state, &prev, &cur, now);
-                    prev = cur;
-                    emit_all(&state, events);
 
                     if last_tick.elapsed() >= tick {
                         last_tick = Instant::now();
@@ -783,6 +809,42 @@ mod tests {
         assert!(active[0].bytes_per_second > 100_000.0);
 
         watcher.stop();
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_change_notifications_the_folder_is_read_only_after_a_change() {
+        let dir = std::env::temp_dir().join(format!(
+            "holm-dl-wait-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let watcher = DownloadWatcher::with_tick(&dir, Duration::from_millis(40));
+        let (changed, changes) = std::sync::mpsc::channel::<()>();
+        watcher.set_folder_wait(Box::new(move |timeout| changes.recv_timeout(timeout).is_ok()));
+        let started = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&started);
+        watcher.on_event(move |ev| {
+            if matches!(ev, DownloadEvent::Started(_)) {
+                seen.store(true, Ordering::SeqCst);
+            }
+        });
+        watcher.start();
+
+        fs::write(dir.join("film.mkv.crdownload"), b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!started.load(Ordering::SeqCst), "no change was reported, so the folder is not read");
+
+        changed.send(()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !started.load(Ordering::SeqCst) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(started.load(Ordering::SeqCst));
+
+        watcher.stop();
+        drop(changed);
         let _ = fs::remove_dir_all(&dir);
     }
 }

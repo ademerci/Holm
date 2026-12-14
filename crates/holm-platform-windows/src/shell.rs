@@ -7,11 +7,18 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::ptr;
+use std::time::Duration;
 
 use holm_core::security::SecurityGuards;
 use holm_core::diag::Diag;
 use holm_platform::ShellPlatform;
+use windows_sys::Win32::Foundation::{HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT};
+use windows_sys::Win32::Storage::FileSystem::{
+    FILE_NOTIFY_CHANGE_FILE_NAME, FindCloseChangeNotification, FindFirstChangeNotificationW,
+    FindNextChangeNotification,
+};
 use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
+use windows_sys::Win32::System::Threading::WaitForSingleObject;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, SW_SHOWNORMAL};
 
@@ -29,6 +36,35 @@ fn explorer_exe() -> Result<PathBuf, &'static str> {
         String::new()
     };
     resolve_explorer(&dir).map(PathBuf::from)
+}
+
+/// A change notification handle for one folder's file names.
+struct FolderChanges(HANDLE);
+
+// The handle is used by the one thread that owns the wait.
+unsafe impl Send for FolderChanges {}
+
+impl FolderChanges {
+    fn wait(&self, timeout: Duration) -> bool {
+        let millis = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+        match unsafe { WaitForSingleObject(self.0, millis) } {
+            WAIT_TIMEOUT => false,
+            WAIT_OBJECT_0 if unsafe { FindNextChangeNotification(self.0) } != 0 => true,
+            // The folder went away: read it on the timer, as without notifications.
+            _ => {
+                std::thread::sleep(timeout);
+                true
+            }
+        }
+    }
+}
+
+impl Drop for FolderChanges {
+    fn drop(&mut self) {
+        unsafe {
+            FindCloseChangeNotification(self.0);
+        }
+    }
 }
 
 fn shell_execute(file: &str, params: Option<&str>) -> bool {
@@ -152,6 +188,17 @@ impl ShellPlatform for WindowsShellPlatform {
 
     fn is_screenshot(&self, _path: &Path) -> bool {
         true
+    }
+
+    fn folder_wait(&self, folder: &Path) -> Option<Box<dyn FnMut(Duration) -> bool + Send>> {
+        let wide = to_wide(&folder.to_string_lossy());
+        let handle =
+            unsafe { FindFirstChangeNotificationW(wide.as_ptr(), 0, FILE_NOTIFY_CHANGE_FILE_NAME) };
+        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
+            return None;
+        }
+        let changes = FolderChanges(handle);
+        Some(Box::new(move |timeout| changes.wait(timeout)))
     }
 }
 
