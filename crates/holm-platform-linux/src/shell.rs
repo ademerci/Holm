@@ -11,7 +11,7 @@ use holm_core::diag::Diag;
 use holm_core::security::SecurityGuards;
 use holm_platform::ShellPlatform;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::fs::inotify::{CreateFlags, Reader, WatchFlags, add_watch, init};
+use rustix::fs::inotify::{CreateFlags, ReadFlags, Reader, WatchFlags, add_watch, init};
 
 use crate::bus::Bus;
 
@@ -219,11 +219,21 @@ impl ShellPlatform for LinuxShellPlatform {
                 | WatchFlags::DELETE
                 | WatchFlags::MOVED_FROM
                 | WatchFlags::MOVED_TO
+                | WatchFlags::DELETE_SELF
+                | WatchFlags::MOVE_SELF
                 | WatchFlags::ONLYDIR,
         )
         .ok()?;
+        let mut gone = false;
         Some(Box::new(move |timeout| {
+            // The folder itself was deleted or moved: its watch is dead, so read on the timer, as
+            // without notifications (a new folder of that name is found again).
+            if gone {
+                std::thread::sleep(timeout);
+                return true;
+            }
             let Ok(limit) = Timespec::try_from(timeout) else {
+                std::thread::sleep(timeout);
                 return true;
             };
             let mut pfd = [PollFd::new(&ino, PollFlags::IN)];
@@ -233,7 +243,14 @@ impl ShellPlatform for LinuxShellPlatform {
                     // Which entry changed does not matter: empty the queue, the caller reads the folder.
                     let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
                     let mut reader = Reader::new(&ino, &mut buf);
-                    while reader.next().is_ok() {}
+                    while let Ok(event) = reader.next() {
+                        gone |= event.events().intersects(
+                            ReadFlags::IGNORED
+                                | ReadFlags::DELETE_SELF
+                                | ReadFlags::MOVE_SELF
+                                | ReadFlags::UNMOUNT,
+                        );
+                    }
                     true
                 }
                 // Interrupted or broken: read the folder on the timer, as without notifications.
