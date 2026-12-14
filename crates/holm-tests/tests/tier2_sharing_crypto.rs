@@ -1039,10 +1039,14 @@ fn t2_12_02_friend_notes_tampering_cross_topic_aad_spoofed_code_and_unknown_kind
     let wire = FriendNotes::seal(&alice, &bob.as_friend(), &note).unwrap();
     assert!(FriendNotes::open_in(&bob, &wire, &ep, false).is_some());
 
-    // 1. Tamper last char in sealed payload
+    // 1. Tamper the sealed payload. Not its last character: without padding that one carries only
+    // two or four bits of the payload, so 'A' for 'B' there can decode to the same bytes (the
+    // test then failed about one run in four). The one before it always counts in full.
     let mut tampered = wire.clone();
     let last = tampered.pop().unwrap();
-    tampered.push(if last == 'A' { 'B' } else { 'A' });
+    let before_last = tampered.pop().unwrap();
+    tampered.push(if before_last == 'A' { 'B' } else { 'A' });
+    tampered.push(last);
     assert!(FriendNotes::open_in(&bob, &tampered, &ep, false).is_none());
 
     // 2. Cross-topic AAD mismatch: Bob with a different topic cannot open
