@@ -6,6 +6,7 @@ pub mod ai_usage;
 pub mod ai_wings;
 pub mod calculator;
 pub mod context_menu;
+pub mod dictation;
 pub mod home;
 pub mod hot_key;
 pub mod language;
@@ -129,6 +130,7 @@ pub struct NotchWindow {
     pending_hotkey_events: Arc<Mutex<usize>>,
     _hotkey_sub: Subscription,
     pending_totp_offer: Option<Vec<TotpEntry>>,
+    dictation: dictation::DictationState,
     services_started: bool,
     pub selftest_mode: bool,
     pub screen_width_override: Option<f64>,
@@ -239,6 +241,7 @@ impl NotchWindow {
 
         let initial = resolve_notch_state(&state.inputs);
 
+        let dictation = dictation::DictationState::new(platform, &dispatcher);
         let pending_sleep_events = Arc::new(Mutex::new(Vec::new()));
         let sleep_sub = {
             let q = Arc::clone(&pending_sleep_events);
@@ -327,6 +330,7 @@ impl NotchWindow {
             pending_hotkey_events,
             _hotkey_sub: hotkey_sub,
             pending_totp_offer: None,
+            dictation,
             services_started: false,
             selftest_mode,
             screen_width_override: None,
@@ -417,6 +421,7 @@ impl NotchWindow {
             return;
         }
         self.services_started = true;
+        self.request_dictation(false, true);
         if let Some(handle) = rt {
             self.media_eq.start(handle);
         }
@@ -1161,6 +1166,9 @@ impl NotchWindow {
                 self.tools.end_typing(engine, state);
                 self.expanded_request = false;
             }
+            self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+        }
+        if self.step_dictation(engine, state, platform, now_s) {
             self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
         }
         let now_utc_step = Timestamp::now();
@@ -3041,7 +3049,9 @@ impl NotchWindow {
                     self.trigger_ocr(path, platform, session, now_s, &mut engine.motion);
                 }
                 NotifyAction::TaskButton(idx) => {
-                    if self.notify.active_task_tag() == Some("totp-import") {
+                    if self.handy_task_button(idx, engine, platform, now_s) {
+                        // One of the Handy cards: answered.
+                    } else if self.notify.active_task_tag() == Some("totp-import") {
                         let offer = self.pending_totp_offer.take();
                         self.notify.hide_task_with_motion(now_s, &mut engine.motion);
                         if idx == 0
@@ -3357,6 +3367,9 @@ impl NotchWindow {
         state.inputs.expanded_width = AppSettings::clamp_expanded_width(state.settings.expanded_width);
         state.inputs.closed_notch_messages = state.settings.closed_notch_messages;
         self.popups_muted = state.settings.mute_pop_outs;
+        if self.services_started {
+            self.request_dictation(state.settings.dictation, false);
+        }
 
         if let Some((title, sub)) = self.hot_key.start(&state.settings, &*platform.hot_key) {
             self.notify

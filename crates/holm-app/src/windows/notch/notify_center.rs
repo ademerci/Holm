@@ -2542,10 +2542,12 @@ impl NotifyCenterController {
             })
             .collect();
         self.active_call = Calls::current(&sensor_uses).cloned();
-        // `reports_listening` says whether the platform can report dictation, not that it is on.
-        // shortcut: Handy dictation is not started in the Rust build yet, so it never listens;
-        // wire `dictation.start` + `subscribe_listening_changed` when porting NotchWindow.Dictation.cs.
-        self.dictation_listening = false;
+        // A backend that reports listening says so itself (`NotchWindow::step_dictation`); for the
+        // others Handy recording from the microphone means it listens.
+        if !platform.dictation.reports_listening() {
+            self.dictation_listening = settings.dictation
+                && sensor_uses.iter().any(super::dictation::handy_records);
+        }
 
         let fg = platform
             .foreground
@@ -3713,8 +3715,6 @@ mod tests {
         );
         assert!(!ctrl.is_volume_active(3.0));
 
-        let dl = Download {
-            temp_path: PathBuf::from("/tmp/f.crdownload"),
         // A click elsewhere clears what leaves by itself; a task that waits for an answer stays.
         assert!(!ctrl.has_passing_popout(3.0));
         ctrl.show_task("Send file?", "notes.txt");
@@ -3726,6 +3726,8 @@ mod tests {
         assert!(ctrl.is_task_active());
         ctrl.hide_task();
 
+        let dl = Download {
+            temp_path: PathBuf::from("/tmp/f.crdownload"),
             name: "f.zip".into(),
             bytes: 1024 * 1024,
             bytes_per_second: 512.0 * 1024.0,
