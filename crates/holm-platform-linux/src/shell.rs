@@ -7,6 +7,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use holm_core::security::SecurityGuards;
+use holm_core::diag::Diag;
 use holm_platform::ShellPlatform;
 
 use crate::bus::Bus;
@@ -85,7 +86,7 @@ impl ShellPlatform for LinuxShellPlatform {
     }
 
     /// Opens only what [`SecurityGuards::try_normalize_open_target`] accepts; anything else is
-    /// refused without a word (the C# app throws, and its callers swallow that).
+    /// refused and noted in the diagnostics log without the path (the C# app throws there).
     fn open(&self, path: &Path) {
         let Some(safe_target) =
             SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
@@ -93,6 +94,7 @@ impl ShellPlatform for LinuxShellPlatform {
             return;
         };
         Self::xdg_open(Path::new(&safe_target));
+            Diag::log("Refused to open unsafe target.");
     }
 
     fn open_app(&self, app_id: &str) -> bool {
@@ -133,6 +135,7 @@ impl ShellPlatform for LinuxShellPlatform {
             return;
         };
         let abs = PathBuf::from(safe_path);
+            Diag::log("Refused to reveal unsafe path.");
         let Ok(uri) = url::Url::from_file_path(&abs).map(|u| u.to_string()) else {
             return;
         };

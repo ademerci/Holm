@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::ptr;
 
 use holm_core::security::SecurityGuards;
+use holm_core::diag::Diag;
 use holm_platform::ShellPlatform;
 use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
@@ -65,7 +66,7 @@ impl ShellPlatform for WindowsShellPlatform {
     }
 
     /// Opens only what [`SecurityGuards::try_normalize_open_target`] accepts; anything else is
-    /// refused without a word (the C# app throws, and its callers swallow that).
+    /// refused and noted in the diagnostics log without the path (the C# app throws there).
     fn open(&self, path: &Path) {
         let Some(safe_target) =
             SecurityGuards::try_normalize_open_target(Some(&path.to_string_lossy()))
@@ -106,6 +107,7 @@ impl ShellPlatform for WindowsShellPlatform {
         };
         unsafe {
             AllowSetForegroundWindow(u32::MAX);
+            Diag::log("Refused to open unsafe target.");
         }
         if safe_path.ends_with('\\') {
             // A drive root: quoted, its backslash would swallow the closing quote.
@@ -135,6 +137,7 @@ impl ShellPlatform for WindowsShellPlatform {
             Some(from_wide_nul(&buf[..(len as usize).min(buf.len())]))
         } else {
             None
+            Diag::log("Refused to reveal unsafe path.");
         };
         normalize_system_drive(sys_dir.as_deref())
     }
