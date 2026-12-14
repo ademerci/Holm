@@ -1092,17 +1092,23 @@ impl NotchWindow {
         self.sync_periodic_timers(engine, resolved.state, now_s);
         self.update_call_pause(&state.settings);
         // Nothing is watched while nothing is open.
-        platform.click_away.watch(self.closes_on_click_away(state));
+        platform.click_away.watch(self.closes_on_click_away(state, now_s));
 
         self.last_resolved = resolved;
     }
 
     /// The notch is open and a click elsewhere should close it (a pinned clock stays).
-    fn closes_on_click_away(&self, state: &AppState) -> bool {
+    fn open_closes_on_click_away(&self, state: &AppState) -> bool {
         self.expanded_request
             && !self
                 .home
                 .pinned_clock_open(self.expanded_request || state.notch_state == NotchState::Expanded)
+    }
+
+    /// Something is open that a click elsewhere should close: the open notch, or a pop-out that
+    /// comes and goes on its own. One that waits for a decision stays until it is answered.
+    fn closes_on_click_away(&self, state: &AppState, now_s: f64) -> bool {
+        self.open_closes_on_click_away(state) || self.notify.has_passing_popout(now_s)
     }
 
     fn sync_periodic_timers(&self, engine: &mut UiEngine, state: NotchState, now_s: f64) {
@@ -1141,18 +1147,20 @@ impl NotchWindow {
                 .unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *g)
         };
-        // A click anywhere that isn't Holm closes the open notch, as a menu closes
-        // (`NotchWindow.ClickAway.cs`).
-        // shortcut: only the open notch; peek, volume and task pop-outs still time out by themselves.
+        // A click anywhere that isn't Holm closes the open notch and the passing pop-outs, as a
+        // menu closes (`NotchWindow.ClickAway.cs`).
         if self
             .clicked_elsewhere
             .swap(false, std::sync::atomic::Ordering::AcqRel)
-            && self.closes_on_click_away(state)
+            && self.closes_on_click_away(state, now_s)
             && !self.context_menu.is_open
         {
             self.motion.disarm_expand_140ms(&mut engine.motion, now_s);
-            self.tools.end_typing(engine, state);
-            self.expanded_request = false;
+            self.notify.clear_popouts(now_s, &mut engine.motion);
+            if self.open_closes_on_click_away(state) {
+                self.tools.end_typing(engine, state);
+                self.expanded_request = false;
+            }
             self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
         }
         let now_utc_step = Timestamp::now();

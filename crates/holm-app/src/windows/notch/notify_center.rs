@@ -2210,8 +2210,16 @@ impl NotifyCenterController {
         motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s);
     }
 
+    /// One of the pop-outs `clear_popouts` clears is showing: it would leave by itself.
+    pub fn has_passing_popout(&self, now_s: f64) -> bool {
+        self.is_peek_active(now_s)
+            || self.is_message_active(now_s)
+            || self.is_volume_active(now_s)
+            || self.task.as_ref().is_some_and(|t| t.active && t.until_s.is_some())
+    }
+
     /// Clears transient pop-outs (peek, popup message, volume OSD, and idle auto-hide tasks)
-    /// when `HideNotch` collapses or opens via hotkey.
+    /// when `HideNotch` collapses or opens via hotkey, and on a click elsewhere.
     pub fn clear_popouts(&mut self, now_s: f64, motion: &mut MotionScheduler) {
         self.peek = None;
         self.popup_message = None;
@@ -3707,6 +3715,17 @@ mod tests {
 
         let dl = Download {
             temp_path: PathBuf::from("/tmp/f.crdownload"),
+        // A click elsewhere clears what leaves by itself; a task that waits for an answer stays.
+        assert!(!ctrl.has_passing_popout(3.0));
+        ctrl.show_task("Send file?", "notes.txt");
+        assert!(!ctrl.has_passing_popout(3.0));
+        ctrl.show_volume(0.5, false, 3.0, &mut motion);
+        assert!(ctrl.has_passing_popout(3.5));
+        ctrl.clear_popouts(3.5, &mut motion);
+        assert!(!ctrl.has_passing_popout(3.5));
+        assert!(ctrl.is_task_active());
+        ctrl.hide_task();
+
             name: "f.zip".into(),
             bytes: 1024 * 1024,
             bytes_per_second: 512.0 * 1024.0,
