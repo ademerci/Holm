@@ -1026,6 +1026,51 @@ fn start_page_12_tools_drag_reorder_calc_keypad_winter_16_and_language_restart()
     assert!(actions.iter().any(|a| matches!(a, HubAction::RestartApp)));
 }
 
+#[test]
+fn settings_lock_checks_the_password_on_a_worker_and_step_unlocks() {
+    let iso = IsolatedDataGuard::new();
+    let hash = SettingsLock::hash("chausey-42").expect("hash settings lock");
+    let settings = AppSettings {
+        settings_lock_enabled: true,
+        settings_lock_hash: Some(hash),
+        ..Default::default()
+    };
+    let (mut ev_loop, mut reg, _) = make_test_env(settings, PlatformServices::none(), iso.path());
+    reg.open_settings(ev_loop.session_mut(), Some("general"))
+        .expect("open_settings while locked");
+
+    let mut hub = reg.hub.take().unwrap();
+    hub.begin_unlock(
+        &mut reg.engine,
+        &reg.state.settings,
+        reg.dispatcher.clone(),
+        "chausey-42".to_string(),
+    );
+    assert!(hub.locked, "the answer comes from the worker, not from the call");
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while hub.locked && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        hub.step(
+            &mut reg.engine,
+            &mut reg.state.settings,
+            &reg.platform,
+            &mut *reg.sharing,
+            &mut *reg.account,
+            Some(ev_loop.session().clipboard()),
+            None,
+            reg.dispatcher.clone(),
+            None,
+            false,
+            false,
+            1.5,
+        );
+    }
+    assert!(!hub.locked);
+    assert_eq!(hub.current_page, "general");
+    reg.hub = Some(hub);
+}
+
 // ---------------------------------------------------------------------------
 // 4. TotpSettingsPage + QrSnipWindow & ColorPickerPage End-to-End
 // ---------------------------------------------------------------------------

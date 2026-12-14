@@ -239,6 +239,8 @@ pub struct SettingsWindow {
     lock_overlay: Option<NodeId>,
     lock_pw_input: Option<NodeId>,
     lock_error_node: Option<NodeId>,
+    /// The answer of a password check that runs on a worker thread.
+    unlock_check: Option<std::sync::mpsc::Receiver<bool>>,
     surface_corners: f32,
     surface_margin: f32,
     me_face_node: NodeId,
@@ -1964,6 +1966,7 @@ impl SettingsWindow {
             last_totp_unix_s: 0,
             totp_store,
             events,
+            unlock_check: None,
             pending_actions: Vec::new(),
         };
 
@@ -2760,18 +2763,56 @@ impl SettingsWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .wait_seconds(Instant::now());
-        if let Some(wait_seconds) = waiting {
-            if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
-                && let Some(err_id) = self.lock_error_node
-            {
-                scene.set_text(err_id, too_many_attempts(wait_seconds));
-                scene.set_visible(err_id, true);
-            }
+        let Some(wait_seconds) = waiting else {
+        if self.show_unlock_wait(engine) {
             return false;
         }
-        // shortcut: PBKDF2 (600,000 rounds) runs on the UI thread, a short stall per try; C# 2.9.2 uses
-        // Task.Run. Move it to a worker if the stall is noticeable on slow PCs.
-        if SettingsLock::verify(settings.settings_lock_hash.as_deref(), Some(password)) {
+        let ok = SettingsLock::verify(settings.settings_lock_hash.as_deref(), Some(password));
+        self.finish_unlock(engine, settings, platform, sharing, account, available_update, ok, now_s)
+    }
+
+    /// Shows how long to wait after too many wrong passwords; false when a try is allowed now.
+    fn show_unlock_wait(&mut self, engine: &mut UiEngine) -> bool {
+            return false;
+        }
+        true
+    }
+
+    /// Checks the password on a worker thread, as C# 2.9.2's Task.Run: PBKDF2 with 600,000 rounds
+    /// would stall the window. `step` picks the answer up.
+    pub fn begin_unlock(
+        &mut self,
+        engine: &mut UiEngine,
+        settings: &AppSettings,
+        dispatcher: Arc<dyn UiDispatcher>,
+        password: String,
+    ) {
+        if !self.locked || self.unlock_check.is_some() || self.show_unlock_wait(engine) {
+            return;
+        }
+        let hash = settings.settings_lock_hash.clone();
+        let (answer, check) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = answer.send(SettingsLock::verify(hash.as_deref(), Some(&password)));
+            // Nothing to run: this only wakes the UI thread so that `step` reads the answer.
+            dispatcher.post(Box::new(|| {}));
+        });
+        self.unlock_check = Some(check);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn finish_unlock(
+        &mut self,
+        engine: &mut UiEngine,
+        settings: &AppSettings,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        account: &mut dyn AccountHooks,
+        available_update: Option<UpdateRelease>,
+        ok: bool,
+        now_s: f64,
+    ) -> bool {
+        if ok {
             UNLOCK_THROTTLE
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -2779,6 +2820,12 @@ impl SettingsWindow {
             self.locked = false;
             if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
                 if let Some(overlay) = self.lock_overlay.take() {
+        };
+        if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
+            && let Some(err_id) = self.lock_error_node
+        {
+            scene.set_text(err_id, too_many_attempts(wait_seconds));
+            scene.set_visible(err_id, true);
                     scene.remove_node(overlay);
                 }
                 self.lock_pw_input = None;
@@ -3205,6 +3252,25 @@ impl SettingsWindow {
                     self.pending_actions.push(HubAction::ResetNotchPosition);
                 }
                 SwitchEvent::ChangeShortcut => {
+        if let Some(check) = self.unlock_check.as_ref() {
+            match check.try_recv() {
+                Ok(ok) => {
+                    self.unlock_check = None;
+                    self.finish_unlock(
+                        engine,
+                        settings,
+                        platform,
+                        sharing,
+                        account,
+                        available_update.clone(),
+                        ok,
+                        now_s,
+                    );
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.unlock_check = None,
+            }
+        }
                     self.show_shortcut_dialog(engine, settings);
                 }
             }
@@ -3288,16 +3354,7 @@ impl SettingsWindow {
                             _ => None,
                         })
                         .unwrap_or_default();
-                    self.unlock_with_password(
-                        engine,
-                        settings,
-                        platform,
-                        sharing,
-                        account,
-                        available_update.clone(),
-                        &entered,
-                        now_s,
-                    );
+                    self.begin_unlock(engine, settings, Arc::clone(&dispatcher), entered);
                 }
                 HubInternalEvent::DialogChoice(kind, choice) => {
                     self.hide_dialog(engine);
