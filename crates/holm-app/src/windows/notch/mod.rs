@@ -1487,6 +1487,7 @@ impl NotchWindow {
                     .iter()
                     .map(|a| (a.camera, a.key.clone()))
                     .collect();
+                let prev_dictating = self.notify.dictation_listening;
                 self.notify.refresh_system_status(&state.settings, platform, bounds);
                 self.notify.drain_download_events(platform, now_s, &mut engine.motion);
                 let outage_changed = self.notify.drain_outage_events(now_s, &mut engine.motion);
@@ -1525,6 +1526,7 @@ impl NotchWindow {
                     || prev_fg != (self.notify.foreground_browser, self.notify.foreground_fullscreen)
                     || prev_call != next_call
                     || prev_sensors != next_sensors
+                    || prev_dictating != self.notify.dictation_listening
                 {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 } else {
