@@ -21,7 +21,8 @@ use super::crypto::{
     CryptoError, derive_key_from_hash, derive_key_from_hash_ephemeral,
     export_p256_ephemeral_spki_der, generate_p256_ephemeral, is_guid_d, is_guid_n, new_guid_d,
 };
-use super::file_transfer::{FileTransfer, TransferGuards};
+use super::file_transfer::FileTransfer;
+use super::peer_guard::SharingGuards;
 use super::secure_channel::{ChannelError, SecureChannel};
 use super::{CancelToken, SharingSystem};
 
@@ -585,7 +586,7 @@ impl NearbyService {
             }
 
             let sender_ip: IpAddr = remote.ip();
-            if remote.port() == 0 || !TransferGuards::is_local_lan_address(sender_ip) {
+            if remote.port() == 0 || !SharingGuards::is_local_lan_address(Some(sender_ip)) {
                 continue;
             }
             let now = Instant::now();
@@ -703,7 +704,7 @@ impl NearbyService {
                 },
             };
             let remote_ip = remote.ip();
-            if !TransferGuards::is_local_lan_address(remote_ip)
+            if !SharingGuards::is_local_lan_address(Some(remote_ip))
                 || self.is_in_decline_cooldown(remote_ip)
             {
                 drop(stream);
@@ -926,17 +927,17 @@ mod tests {
         // Local LAN address filter rejects public/multicast/broadcast.
         let ip = |text: &str| text.parse::<IpAddr>().unwrap();
         let loopback = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        assert!(TransferGuards::is_local_lan_address(ip("192.168.1.5")));
-        assert!(TransferGuards::is_local_lan_address(ip("10.1.2.3")));
-        assert!(TransferGuards::is_local_lan_address(loopback));
-        assert!(TransferGuards::is_local_lan_address(ip("::ffff:192.168.1.5")));
-        assert!(TransferGuards::is_local_lan_address(ip("fe80::1")));
-        assert!(TransferGuards::is_local_lan_address(ip("fd00::1")));
-        assert!(!TransferGuards::is_local_lan_address(ip("8.8.8.8")));
-        assert!(!TransferGuards::is_local_lan_address(ip("255.255.255.255")));
-        assert!(!TransferGuards::is_local_lan_address(ip("224.0.0.1")));
-        assert!(!TransferGuards::is_local_lan_address(ip("::")));
-        assert!(!TransferGuards::is_local_lan_address(ip("2001:4860:4860::8888")));
+        assert!(SharingGuards::is_local_lan_address(Some(ip("192.168.1.5"))));
+        assert!(SharingGuards::is_local_lan_address(Some(ip("10.1.2.3"))));
+        assert!(SharingGuards::is_local_lan_address(Some(loopback)));
+        assert!(SharingGuards::is_local_lan_address(Some(ip("::ffff:192.168.1.5"))));
+        assert!(SharingGuards::is_local_lan_address(Some(ip("fe80::1"))));
+        assert!(SharingGuards::is_local_lan_address(Some(ip("fd00::1"))));
+        assert!(!SharingGuards::is_local_lan_address(Some(ip("8.8.8.8"))));
+        assert!(!SharingGuards::is_local_lan_address(Some(ip("255.255.255.255"))));
+        assert!(!SharingGuards::is_local_lan_address(Some(ip("224.0.0.1"))));
+        assert!(!SharingGuards::is_local_lan_address(Some(ip("::"))));
+        assert!(!SharingGuards::is_local_lan_address(Some(ip("2001:4860:4860::8888"))));
 
         // Query reply throttle allows 1 per IP per 2s.
         let now = Instant::now();

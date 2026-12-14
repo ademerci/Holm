@@ -42,7 +42,7 @@ pub use crypto::{
 };
 pub use dev_rank::{DevRank, DevRanks};
 pub use file_transfer::{
-    FileTransfer, ShareFile, ShareOffer, TransferError, TransferGuards, TransferTimeouts,
+    FileTransfer, ShareFile, ShareOffer, TransferError, TransferTimeouts,
 };
 pub use friend_invite::FriendInvite;
 pub use friends::{

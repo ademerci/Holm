@@ -18,8 +18,8 @@ use holm_core::sharing::{
     CancelToken, ChannelError, FileTransfer, FriendIdentity, FriendsCallbacks, FriendsService,
     LanAddress, NearbyPeer, NearbyService, OwnDevice, PhoneRequest, PhoneShare,
     PhoneShareCallbacks, RelayError, RelayLink, SecureChannel, SendLater, ShareCode, ShareOffer,
-    SharingError, SharingSystem, StreamError, StreamHost, StreamProtocol, TransferError,
-    TransferGuards, TransferTimeouts,
+    SharingError, SharingGuards, SharingSystem, StreamError, StreamHost, StreamProtocol, TransferError,
+    TransferTimeouts,
 };
 use holm_core::security::SecurityGuards;
 use holm_core::system::folder_pack::FolderPack;
@@ -1992,7 +1992,7 @@ impl BeamController {
                     let require_prompt = !auto_accept
                         || (!offer.is_text
                             && offer.files.iter().any(|f| {
-                                TransferGuards::is_dangerous_or_extensionless_file(Some(&f.name))
+                                SharingGuards::is_dangerous_or_extensionless_file(Some(&f.name))
                             }));
                     if !require_prompt {
                         return true;
@@ -2191,7 +2191,7 @@ impl BeamController {
             .and_then(|n| n.to_str());
         let dangerous = saved
             .first()
-            .is_none_or(|first| TransferGuards::is_dangerous_received_file(first));
+            .is_none_or(|first| SharingGuards::is_dangerous_received_file(first.to_str()));
         let btn_label = if dangerous { "Show" } else { "Open" };
 
         let tag = next_tag("done-recv");
@@ -2364,7 +2364,7 @@ impl BeamController {
             ActionWork::OpenOrReveal(paths) => {
                 ctx.push_cmd(SocialCommand::HideTask);
                 if let Some(first) = paths.first() {
-                    if TransferGuards::is_dangerous_received_file(first) {
+                    if SharingGuards::is_dangerous_received_file(first.to_str()) {
                         ctx.platform.shell.reveal(first);
                     } else {
                         ctx.platform.shell.open(first);

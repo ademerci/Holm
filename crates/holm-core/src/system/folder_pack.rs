@@ -7,7 +7,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
 use crate::security::SecurityGuards;
-use crate::sharing::file_transfer::TransferGuards;
+use crate::sharing::peer_guard::SharingGuards;
 
 /// Packs folders dropped onto a Beam target into a temporary ZIP. Links inside (or at) the folder aren't
 /// followed, and depth, file count, and byte totals are strictly bounded.
@@ -42,7 +42,7 @@ impl FolderPack {
             .chars()
             .map(|c| if c.is_control() || INVALID.contains(&c) { '_' } else { c })
             .collect();
-        name = TransferGuards::strip_unsafe_text(Some(&name), false, false);
+        name = SharingGuards::strip_unsafe_text(Some(&name), false, false);
         name = name.trim().trim_end_matches(['.', ' ']).to_string();
         if name.is_empty() || name.chars().all(|c| c == '.') {
             name = "Folder".to_string();
@@ -62,7 +62,7 @@ impl FolderPack {
 
     fn clean_segment(segment: &str) -> String {
         let cleaned =
-            TransferGuards::strip_unsafe_text(Some(&segment.replace(['\\', '/'], "_")), false, false);
+            SharingGuards::strip_unsafe_text(Some(&segment.replace(['\\', '/'], "_")), false, false);
         if cleaned.is_empty() || cleaned == "." || cleaned == ".." {
             return "_".to_string();
         }

@@ -20,7 +20,8 @@ use crate::diag::Diag;
 use crate::security::SecurityGuards;
 
 use super::crypto::base64url_encode;
-use super::file_transfer::{FileTransfer, TransferGuards};
+use super::file_transfer::FileTransfer;
+use super::peer_guard::SharingGuards;
 use super::{CancelToken, LanCandidate, LanInterfaceType, NoopSharingSystem, SharingError, SharingSystem};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -844,12 +845,12 @@ impl PhoneShare {
         {
             return false;
         }
-        if !TransferGuards::is_dangerous_or_extensionless_file(Some(name)) {
+        if !SharingGuards::is_dangerous_or_extensionless_file(Some(name)) {
             return true;
         }
         // Never allow sneaking a dangerous or extensionless file behind a safe approved first filename,
         // nor switching to a different dangerous extension (e.g. approving data.bin and uploading payload.exe).
-        if !TransferGuards::is_dangerous_or_extensionless_file(Some(&state.approved_first_name)) {
+        if !SharingGuards::is_dangerous_or_extensionless_file(Some(&state.approved_first_name)) {
             return false;
         }
         fn extension(name: &str) -> String {
