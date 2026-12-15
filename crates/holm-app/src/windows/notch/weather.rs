@@ -18,7 +18,7 @@ use taffy::prelude::*;
 use crate::state::timers;
 use crate::windows::notch::home::clear_children;
 
-pub const WEATHER_SUGGEST_DEBOUNCE_S: f64 = 0.220;
+pub const WEATHER_SUGGEST_DEBOUNCE_S: f64 = 0.250;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum WeatherSuggestAction {
@@ -44,7 +44,17 @@ pub struct WeatherSuggestController {
     accepted: Arc<Mutex<Option<WeatherPlace>>>,
     hover_bg: Color32,
     ink_color: Color32,
+    dim_color: Color32,
     font_key: String,
+}
+
+/// The rest of a place's label after its name, dimmed beside it ("Zurich" + "Switzerland").
+pub fn place_region(place: &WeatherPlace) -> &str {
+    place
+        .label
+        .strip_prefix(place.name.as_str())
+        .and_then(|rest| rest.strip_prefix(", "))
+        .unwrap_or("")
 }
 
 impl WeatherSuggestController {
@@ -88,6 +98,7 @@ impl WeatherSuggestController {
             accepted: Arc::new(Mutex::new(None)),
             hover_bg: look.ink_a(0x22),
             ink_color: look.ink,
+            dim_color: look.dim_notch,
             font_key: look.font_key().to_string(),
         }
     }
@@ -217,6 +228,11 @@ impl WeatherSuggestController {
                         right: length(10.0),
                         bottom: length(6.0),
                     },
+                    flex_direction: FlexDirection::Row,
+                    gap: Size {
+                        width: length(6.0),
+                        height: length(0.0),
+                    },
                     ..Default::default()
                 },
                 NodeKind::Container {
@@ -226,11 +242,16 @@ impl WeatherSuggestController {
                     shadow: None,
                 },
             );
+            let region = place_region(place);
+            let name = if region.is_empty() { &place.label } else { &place.name };
             scene.add_node(
                 row,
-                Style::default(),
+                Style {
+                    flex_shrink: 0.0,
+                    ..Style::default()
+                },
                 NodeKind::Text(Box::new(TextNodeData::new(
-                    place.label.clone(),
+                    name.clone(),
                     TextStyle {
                         font_family: self.font_key.clone(),
                         font_size: 12.0,
@@ -241,6 +262,30 @@ impl WeatherSuggestController {
                     },
                 ))),
             );
+            if !region.is_empty() {
+                scene.add_node(
+                    row,
+                    Style {
+                        min_size: Size {
+                            width: length(0.0),
+                            height: auto(),
+                        },
+                        flex_shrink: 1.0,
+                        ..Style::default()
+                    },
+                    NodeKind::Text(Box::new(TextNodeData::new(
+                        region.to_string(),
+                        TextStyle {
+                            font_family: self.font_key.clone(),
+                            font_size: 11.0,
+                            color: self.dim_color,
+                            trimming: TextTrimming::CharacterEllipsis,
+                            max_lines: Some(1),
+                            ..TextStyle::default()
+                        },
+                    ))),
+                );
+            }
             if let Some(n) = scene.nodes.get_mut(row) {
                 let acc = Arc::clone(&self.accepted);
                 let p = place.clone();
@@ -303,6 +348,19 @@ impl WeatherSuggestController {
 mod tests {
     use super::*;
     use holm_core::settings::AppSettings;
+
+    #[test]
+    fn suggestion_rows_split_the_name_from_its_region() {
+        let place = |name: &str, label: &str| WeatherPlace {
+            name: name.into(),
+            label: label.into(),
+            latitude: 0.0,
+            longitude: 0.0,
+        };
+        assert_eq!(place_region(&place("Zurich", "Zurich, Switzerland")), "Switzerland");
+        assert_eq!(place_region(&place("Zug", "Zug")), "");
+        assert_eq!(place_region(&place("Bern", "Berne, Switzerland")), "");
+    }
 
     #[test]
     fn weather_suggest_highlight_navigation_and_clear() {

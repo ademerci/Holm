@@ -49,6 +49,8 @@ pub struct NotchMotion {
     pub suppress_pointer_exit_until_s: f64,
     pub closed_at: [f32; 2],
     pub drag_skew_deg: f32,
+    /// The window's left edge at the last step of a position drag: the lean follows each step.
+    pub drag_last_left: Option<f64>,
     pub breathe_node: Option<NodeId>,
     pub breathe_active: bool,
     pub breathe_dir_up: bool,
@@ -78,6 +80,7 @@ impl NotchMotion {
             suppress_pointer_exit_until_s: 0.0,
             closed_at: [0.0, 0.0],
             drag_skew_deg: 0.0,
+            drag_last_left: None,
             breathe_node: None,
             breathe_active: false,
             breathe_dir_up: false,

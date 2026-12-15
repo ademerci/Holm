@@ -2093,7 +2093,7 @@ mod m5a3_remediation_regressions {
         };
 
         // Click "Customize" (last submenu before Quit/sep)
-        let items = NotchContextMenu::build_items(&settings, &mons, false, false);
+        let items = NotchContextMenu::build_items(&settings, &mons, false, false, false);
         let cust_idx = items
             .iter()
             .position(|i| matches!(i, MenuItemSpec::Submenu { label, .. } if label == "Customize"))

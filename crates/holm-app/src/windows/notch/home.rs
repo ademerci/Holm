@@ -3261,9 +3261,11 @@ impl HomeController {
             scene.set_visible(self.idle_clock_node, false);
             scene.set_visible(self.idle_weather, true);
             scene.set_text(self.idle_weather_temp, deg.clone());
+            let rain = w.rain_note();
             if let Some(n) = scene.nodes.get_mut(self.idle_weather_icon) {
                 n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(
-                    w.kind(),
+                    // Rain within the hour shows in the idle notch before it falls.
+                    if rain.is_some() { WeatherKind::Rain } else { w.kind() },
                     w.is_day,
                     12.0,
                     look.dim_notch,
@@ -3280,7 +3282,13 @@ impl HomeController {
                 scene.mark_dirty(self.weather_icon_node, DirtyFlags::PAINT);
             }
             scene.set_text(self.weather_temp, deg);
-            scene.set_text(self.weather_desc, w.summary());
+            scene.set_text(
+                self.weather_desc,
+                match rain {
+                    Some(note) => format!("{} · {note}", w.summary()),
+                    None => w.summary().to_string(),
+                },
+            );
             scene.set_text(
                 self.weather_place,
                 settings.weather_place.as_deref().unwrap_or(""),
