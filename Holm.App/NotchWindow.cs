@@ -76,6 +76,7 @@ public sealed partial class NotchWindow : Window
         _media = new MediaService(platform.Media);
         _audio = platform.Audio;
         _autostart = platform.Autostart;
+        _identity = platform.Identity;
         InitDevices(platform);
         InitClipboard(platform);
         InitColorPicker(platform);
