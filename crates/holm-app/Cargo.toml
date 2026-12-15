@@ -37,6 +37,8 @@ rustix = { version = "1.1.6", features = ["fs", "event", "process"] }
 wayland-client = { version = "0.31.15", features = ["system", "dlopen"] }
 wayland-protocols = { version = "0.32.11", features = ["client", "staging", "unstable"] }
 wayland-protocols-wlr = { version = "0.3.11", features = ["client"] }
+xkbcommon-dl = "0.4.2"
+xkeysym = "0.2.1"
 x11rb = { version = "0.13.2", default-features = false, features = ["dl-libxcb", "shape", "xfixes", "randr", "render", "xkb", "xinput", "shm"] }
 zbus = { version = "5", default-features = false, features = ["tokio"] }
 
