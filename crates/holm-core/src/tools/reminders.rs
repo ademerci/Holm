@@ -77,6 +77,8 @@ pub struct ParsedReminder {
 /// `"20 min laundry"`, `"1 h 30 min call Lena"`, `"14:30 dentist"`, `"9 Uhr Arzt"`,
 /// `"tomorrow 8:15 train"`, `"morgen 7 Uhr Joggen"`, `"2:30pm pick up the kids"`.
 /// A time of day with no explicit date that has passed today means tomorrow.
+static DESCRIBE_LANGUAGE: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
 pub struct ReminderParser;
 
 impl ReminderParser {
@@ -198,8 +200,18 @@ impl ReminderParser {
     }
 
     /// `"in 20 min"`, `"today at 14:30"`, `"tomorrow at 09:00"`, `"Fri at 08:15"` (in the supplied time zone).
+    /// In the UI language set with [`ReminderParser::set_language`] (English until then).
     pub fn describe(due_utc: Timestamp, now_utc: Timestamp, zone: &TimeZone) -> String {
-        Self::describe_in(due_utc, now_utc, zone, "en")
+        let lang = DESCRIBE_LANGUAGE
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Self::describe_in(due_utc, now_utc, zone, &lang)
+    }
+
+    /// The UI language `describe` speaks (`CultureInfo.CurrentUICulture` in C#).
+    pub fn set_language(code: &str) {
+        *DESCRIBE_LANGUAGE.write().unwrap_or_else(|e| e.into_inner()) = code.to_string();
     }
 
     /// Localized reminder description matching C# `ReminderParser.Describe` (`en` and `de`).

@@ -157,6 +157,15 @@ impl NotchButton {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).rest = rest;
     }
 
+    /// Colour of the icon or label (`Foreground`); the caller marks the node dirty.
+    pub fn set_ink(&self, ink: Color32) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).ink = ink;
+    }
+
+    pub fn set_content(&self, content: NotchButtonContent) {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner()).content = content;
+    }
+
     pub fn set_label(&self, label: impl Into<String>) {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).content =
             NotchButtonContent::Label(label.into());

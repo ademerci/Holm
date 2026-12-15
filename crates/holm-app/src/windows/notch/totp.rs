@@ -174,6 +174,7 @@ impl TotpController {
             NodeKind::Custom(Box::new(manage_btn.clone())),
         );
         wire_notch_button(scene, manage_node, &manage_btn);
+        scene.set_tooltip(manage_node, Some("Add or import 2FA codes in Settings"));
 
         let empty_node = scene.add_node(
             page_node,
@@ -422,6 +423,12 @@ impl TotpController {
             NodeKind::Custom(Box::new(tile_btn.clone())),
         );
         wire_notch_button(scene, tile_node, &tile_btn);
+        let copy_tip = crate::l10n::L10n::t("Click to copy the current code");
+        let tip = match entry.account.as_deref().map(str::trim) {
+            Some(account) if !account.is_empty() => format!("{account} \u{b7} {copy_tip}"),
+            _ => copy_tip,
+        };
+        scene.set_tooltip(tile_node, Some(&tip));
 
         let top = scene.add_node(
             tile_node,

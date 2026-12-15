@@ -17,7 +17,6 @@ use holm_core::system::{
     Browsers, CallPause, Calls, DiskSpace, NetAdapter, Outage, QuietHours, Sensor, SensorUse,
     VpnNames,
 };
-use holm_core::tools::achievements::AchievementBook;
 use holm_core::tools::clipboard::ClipboardWipe;
 use holm_core::tools::countdown::Countdown;
 use holm_core::updates::UpdateRelease;
@@ -2659,60 +2658,6 @@ impl NotifyCenterController {
         self.hush_connectivity(hush_for, now_utc, now_s, motion);
     }
 
-    pub fn start_or_toggle_timer(
-        &mut self,
-        _settings: &AppSettings,
-        achievements: &mut AchievementBook,
-        now_s: f64,
-        motion: &mut MotionScheduler,
-    ) {
-        let now_utc = Timestamp::now();
-        match self.countdown.as_mut() {
-            None => {
-                if let Ok(cd) = Countdown::new(SignedDuration::from_mins(5), now_utc) {
-                    self.countdown = Some(cd);
-                    let _ = achievements.add(AchievementBook::TIMERS, 1);
-                    motion.set_timer(notify_timers::COUNTDOWN_TICK, 1.0, true, now_s);
-                }
-            }
-            Some(cd) if cd.is_done(now_utc) => {
-                self.countdown = None;
-                motion.set_timer_enabled(notify_timers::COUNTDOWN_TICK, false, now_s);
-            }
-            Some(cd) if cd.paused() => {
-                cd.resume(now_utc);
-                motion.set_timer(notify_timers::COUNTDOWN_TICK, 1.0, true, now_s);
-            }
-            Some(cd) => {
-                cd.pause(now_utc);
-                motion.set_timer_enabled(notify_timers::COUNTDOWN_TICK, false, now_s);
-            }
-        }
-    }
-
-    pub fn tick_timer(
-        &mut self,
-        platform: &PlatformServices,
-        now_s: f64,
-        motion: &mut MotionScheduler,
-    ) -> bool {
-        let now_utc = Timestamp::now();
-        let Some(ref cd) = self.countdown else {
-            motion.set_timer_enabled(notify_timers::COUNTDOWN_TICK, false, now_s);
-            return false;
-        };
-        if cd.paused() {
-            return false;
-        }
-        if cd.is_done(now_utc) {
-            motion.set_timer_enabled(notify_timers::COUNTDOWN_TICK, false, now_s);
-            platform.sound.play_alarm();
-            self.show_peek("Timer finished", "Time's up", 4.0, now_s, motion);
-            return true;
-        }
-        false
-    }
-
     pub fn on_timer_expired(
         &mut self,
         timer_id: u64,
@@ -2753,29 +2698,6 @@ impl NotifyCenterController {
                 if self.peek.is_none() && self.popup_message.is_none() && self.download_popup.is_none() {
                     motion.set_timer_enabled(notify_timers::POPUP_AUTO, false, now_s);
                 }
-                true
-            }
-            notify_timers::COUNTDOWN_TICK => {
-                let _ = self.tick_timer(platform, now_s, motion);
-                true
-            }
-            notify_timers::CLIP_WIPE => {
-                let seq = platform
-                    .clipboard
-                    .owner_process()
-                    .map_or(1, |s| s.len() as u64);
-                if self.clipboard_wipe.take_due(seq as u32) {
-                    platform.clipboard.stop();
-                    platform.clipboard.start();
-                    self.show_peek(
-                        "Clipboard cleared",
-                        "Sensitive item wiped",
-                        2.4,
-                        now_s,
-                        motion,
-                    );
-                }
-                motion.set_timer_enabled(notify_timers::CLIP_WIPE, false, now_s);
                 true
             }
             notify_timers::OUTAGE_GRACE => {

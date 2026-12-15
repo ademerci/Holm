@@ -411,6 +411,17 @@ fn notch_and_hub_share_single_achievement_book_and_verity_step_saves() {
     }
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.1);
 
+    // Her achievement comes with switching her on, not with each pet (C# `SwitchVerity`)
+    assert_eq!(reg.achievements.lock().unwrap().value(AchievementBook::VERITY), 0);
+    reg.open_settings(ev_loop.session_mut(), Some("general"))
+        .unwrap();
+    {
+        let hub = reg.hub.as_mut().unwrap();
+        hub.switches.toggle_key(SettingKey::ShowVerity, false, 0.105);
+        hub.apply_changes(&mut reg.engine, &mut reg.state.settings, &reg.platform, 0.105);
+    }
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.11);
+
     // Verity achievement unlocked in shared book AND persisted on disk
     {
         let book = reg.achievements.lock().unwrap();

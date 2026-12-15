@@ -852,13 +852,13 @@ fn group7_ai_wings_one_vs_two_providers_and_open_from_ai_ring() {
         assert!(notch.ai_wings.ai_right_active);
     }
 
-    // Clicking AI launcher opens expanded notch directly to ActiveTool::Ai
+    // The AI launcher opens the chosen AI (C# `OpenAi`), not the usage page
     {
         let notch = registry.notch.as_mut().unwrap();
         notch.ai_wings.launcher_clicked.store(true, Ordering::SeqCst);
     }
     registry.step_frame_with_session(Some(ev_loop.session_mut()), t + 0.05);
-    assert_eq!(registry.state.active_tool, ActiveTool::Ai);
+    assert_ne!(registry.state.active_tool, ActiveTool::Ai);
 }
 
 // ---------------------------------------------------------------------------

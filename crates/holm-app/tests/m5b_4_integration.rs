@@ -330,7 +330,7 @@ fn share_targets_order_shelf_and_folder_guard() {
     assert_eq!(ctx.settings.lock().unwrap().shelf, vec![sample.to_string_lossy().into_owned()]);
     let cmds = drain_cmds(&ctx);
     assert!(cmds.contains(&SocialCommand::SettingsMutated));
-    assert!(cmds.iter().any(|c| matches!(c, SocialCommand::ShowPeek { title, .. } if title == "Added to Shelf")));
+    assert!(cmds.iter().any(|c| matches!(c, SocialCommand::ShowPeek { subtitle, .. } if subtitle == "1 item")));
 
     // Dropping a folder when send_folders == false shows peek warning
     let folder = dir.path().join("Pics");

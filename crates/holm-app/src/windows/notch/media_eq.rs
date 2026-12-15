@@ -33,7 +33,9 @@ pub const BAR_SECONDS: [f64; 4] = [0.42, 0.55, 0.37, 0.49];
 pub const BAR_FLOOR: f64 = 0.22;
 
 pub const TIMER_EQ_INTERVAL_S: f64 = 0.040;
-pub const TIMER_SLEEP: u64 = 13;
+/// Own range (201+) for the notch tools' timers: 13 was `TIMER_HUB_GIF_40MS`, which the hub
+/// switches off every frame, so the sleep timer never fired.
+pub const TIMER_SLEEP: u64 = 201;
 
 pub const PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
 pub const PAUSE_SVG: &str = "M3,1 L7,1 L7,17 L3,17 Z M11,1 L15,1 L15,17 L11,17 Z";
@@ -203,6 +205,7 @@ pub struct MediaEqController {
     pub sleep_btn_node: NodeId,
     pub sleep_btn: NotchButton,
     pub sleep_text: NodeId,
+    sleep_rest_ink: Color32,
 
     pending_seek: Arc<Mutex<Option<f64>>>,
     pending_cmd: Arc<Mutex<Option<MediaCommand>>>,
@@ -1110,6 +1113,7 @@ impl MediaEqController {
             sleep_btn_node,
             sleep_btn,
             sleep_text,
+            sleep_rest_ink: look.faint_notch,
             pending_seek,
             pending_cmd,
             sleep_clicked,
@@ -1564,12 +1568,20 @@ impl MediaEqController {
         if !enabled {
             return;
         }
-        if self.sleep_timer.running() {
-            let left = self.sleep_timer.remaining(now_utc);
-            scene.set_text(self.sleep_text, SleepTimer::short(left));
+        let running = self.sleep_timer.running();
+        // As C#: a faint moon at rest, an orange one while it counts down.
+        self.sleep_btn
+            .set_ink(if running { TIMER_ORANGE } else { self.sleep_rest_ink });
+        scene.mark_dirty(self.sleep_btn_node, holm_ui::DirtyFlags::PAINT);
+        if running {
+            let left = SleepTimer::short(self.sleep_timer.remaining(now_utc));
+            let tip = crate::l10n::L10n::format_str("Pauses the music in {0}", &[&left]);
+            scene.set_text(self.sleep_text, left);
             scene.set_visible(self.sleep_text, true);
+            scene.set_tooltip(self.sleep_btn_node, Some(&tip));
         } else {
             scene.set_visible(self.sleep_text, false);
+            scene.set_tooltip(self.sleep_btn_node, Some("Sleep timer"));
         }
     }
 
