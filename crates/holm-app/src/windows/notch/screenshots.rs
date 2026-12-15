@@ -134,7 +134,7 @@ impl NotchWindow {
 
     /// New pictures from the watcher: look once the folder has been quiet for 400 ms (`SeenShot`).
     pub(crate) fn poll_screenshots(&mut self, motion: &mut MotionScheduler, now_s: f64) {
-        let last = self.shots.seen.lock().unwrap_or_else(|e| e.into_inner()).drain(..).last();
+        let last = self.shots.seen.lock().unwrap_or_else(|e| e.into_inner()).drain(..).next_back();
         if let Some(path) = last {
             self.shots.pending = Some(path);
             self.shots.tries = 0;

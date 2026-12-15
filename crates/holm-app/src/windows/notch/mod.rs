@@ -15,10 +15,15 @@ pub mod language;
 pub mod lyrics;
 pub mod media_eq;
 pub mod motion;
+pub mod pointer;
+pub mod feeds;
+pub mod disk;
+pub mod menu_choices;
 pub mod notify_center;
 pub mod reminders;
 mod screenshots;
 pub mod search;
+pub mod services;
 pub mod shape;
 pub mod timer;
 pub mod tools;
@@ -137,6 +142,8 @@ pub struct NotchWindow {
     _hotkey_sub: Subscription,
     pending_totp_offer: Option<Vec<TotpEntry>>,
     dictation: dictation::DictationState,
+    services: services::ServicesState,
+    feeds: feeds::FeedsState,
     services_started: bool,
     pub selftest_mode: bool,
     pub screen_width_override: Option<f64>,
@@ -240,7 +247,7 @@ impl NotchWindow {
         let motion = NotchMotion::new();
         motion.init_scheduler(&mut engine.motion, now_s);
         engine.motion.set_timer(timers::TIMER_LIVE_500MS, 0.5, true, now_s);
-        engine.motion.set_timer(timers::TIMER_MINUTE, 60.0, true, now_s);
+        engine.motion.set_timer(timers::TIMER_MINUTE, services::until_next_minute(), false, now_s);
         // The first look waits until start-up is over (`StartAiUsage`).
         engine.motion.set_timer(timers::TIMER_AI_REFRESH, 8.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_VERITY_CALM, 1.0, false, now_s);
@@ -249,6 +256,8 @@ impl NotchWindow {
         let initial = resolve_notch_state(&state.inputs);
 
         let dictation = dictation::DictationState::new(platform, &dispatcher);
+        let services = services::ServicesState::new(platform, &dispatcher);
+        let feeds = feeds::FeedsState::new(platform, &dispatcher);
         let pending_sleep_events = Arc::new(Mutex::new(Vec::new()));
         let sleep_sub = {
             let q = Arc::clone(&pending_sleep_events);
@@ -339,6 +348,8 @@ impl NotchWindow {
             _hotkey_sub: hotkey_sub,
             pending_totp_offer: None,
             dictation,
+            services,
+            feeds,
             services_started: false,
             selftest_mode,
             screen_width_override: None,
@@ -444,11 +455,8 @@ impl NotchWindow {
         if let Some(handle) = rt {
             self.media_eq.start(handle);
         }
-        let dl_dir = platform.shell.downloads_folder();
-        if dl_dir.is_dir() {
-            let folder_wait = platform.shell.folder_wait(&dl_dir);
-            self.notify.start_download_watcher(dl_dir, folder_wait);
-        }
+        // The switched ones (downloads, messages, …) start with the next frame's settings.
+        self.start_platform_services(platform);
     }
 
     pub fn stop_services(&mut self) {
@@ -463,15 +471,21 @@ impl NotchWindow {
             self.home.volume_level = vol;
             self.home.volume_muted = muted;
         }
-        let bounds = self
+        self.notify.refresh_system_status(settings);
+        // Once, quietly: from then on the services say when these change (`step_services`).
+        self.read_sensors(settings, platform, 0.0, None);
+        let b = self
             .monitors
             .iter()
             .find(|m| m.is_primary)
             .or_else(|| self.monitors.first())
-            .map(|m| (m.bounds_px.x, m.bounds_px.y, m.bounds_px.width, m.bounds_px.height))
-            .unwrap_or((0, 0, 1920, 1080));
-        self.notify.refresh_system_status(settings, platform, bounds);
-        self.update_call_pause(settings);
+            .map_or((0, 0, 1920, 1080), |m| {
+                (m.bounds_px.x, m.bounds_px.y, m.bounds_px.width, m.bounds_px.height)
+            });
+        let front = platform.foreground.read(b.0, b.1, b.2, b.3);
+        self.notify.foreground_fullscreen = front.fullscreen;
+        self.notify.foreground_browser =
+            front.maximized && holm_core::system::Browsers::is(&front.process_name);
     }
 
     /// Evaluates `CallPause` and triggers `media.pause()` / `media.play()` (`NotchWindow.Call.cs:155-172`).
@@ -486,7 +500,7 @@ impl NotchWindow {
         {
             self.call_pause_sync_seq = None;
         }
-        let call = self.notify.active_call();
+        let call = self.services.pause_call();
         let player = self
             .media_eq
             .info
@@ -509,6 +523,7 @@ impl NotchWindow {
                 .update(call.as_ref().map(|c| c.key.as_str()), playing, player);
         if pause {
             self.media_eq.media.pause();
+            self.services.ask_peek("Music paused for the call", "", 3.0);
             if self.runtime_handle.is_none() {
                 self.call_pause_sync_seq = Some(self.media_eq.info_seq);
             }
@@ -532,7 +547,9 @@ impl NotchWindow {
             ..Default::default()
         };
         let is_open = self.expanded_request || state.notch_state == NotchState::Expanded;
-        inp.hovered = (self.hovered && !self.motion.stay_closed)
+        // Over a card (task, share, phone) the pointer doesn't open the notch: its buttons are
+        // there to be clicked (`Motion.cs:124`).
+        inp.hovered = (self.hovered && !self.motion.stay_closed && !self.card_up(sharing))
             || self.expanded_request
             || self.context_menu.is_open
             || ToolsController::keep_open_for_typing(state)
@@ -540,8 +557,8 @@ impl NotchWindow {
             || self.tools.picking_color
             || self.home.pinned_clock_open(is_open);
         let hide_notch = !self.selftest_mode && self.hot_key.hidden_by_choice(&state.settings);
-        let hidden_fullscreen =
-            !self.selftest_mode && state.settings.hide_over_browsers && self.notify.foreground_fullscreen;
+        // Only the browser pill depends on "Minimize over browser tabs" (`Fullscreen.cs:48-50`).
+        let hidden_fullscreen = !self.selftest_mode && self.notify.foreground_fullscreen;
         inp.sharing = self.dragging_files || sharing.has_active_share();
         inp.phone_showing = sharing.has_pending_phone();
         inp.task_visible = !hide_notch && !hidden_fullscreen && self.notify.is_task_active();
@@ -559,7 +576,7 @@ impl NotchWindow {
         inp.download_active = !self.notify.active_downloads.is_empty();
         inp.download_peek = self.notify.is_download_active(now_s);
         inp.media_playing = self.media_eq.info.as_ref().is_some_and(|m| m.is_playing);
-        inp.media_badge_logos = self.notify.messenger_badges.count().unwrap_or(0).max(0) as usize;
+        inp.media_badge_logos = self.media_badge_logo_count(state);
         inp.timer_active = self.notify.countdown.is_some();
         inp.has_focumon = self.home.focumon.is_some();
         inp.message_count = self.notify.inbox.unread_count() + sharing.unread_chat_count();
@@ -851,7 +868,7 @@ impl NotchWindow {
                     .map(|n| n.layout.height as f64 + 14.0)
                     .unwrap_or(0.0);
                 inputs.expanded_desired_h = if measured_h > 20.0 {
-                    measured_h.clamp(160.0, 540.0)
+                    measured_h.max(160.0)
                 } else {
                     self.desired_expanded_height(state)
                 };
@@ -897,6 +914,7 @@ impl NotchWindow {
             && (resolved.height - self.last_resolved.height).abs() > 1.0;
 
         if prev_state != NotchState::Expanded && resolved.state == NotchState::Expanded {
+            self.on_notch_opened(platform, now_s, &mut engine.motion);
             self.notify.volume_until_s = 0.0;
             engine
                 .motion
@@ -1141,7 +1159,12 @@ impl NotchWindow {
         let eq_on = self.media_eq.eq_running && state == NotchState::Media;
         engine.motion.set_timer_enabled(timers::TIMER_EQ_40MS, eq_on, now_s);
 
-        let gif_on = (self.verity.lane_node != Default::default()
+        // Only while a face or the lane shows (`VerityLane.cs:119-124`) or a GIF plays: not
+        // 25 wake-ups a second with Verity off.
+        let verity_on = self.verity.idle_face.is_active()
+            || self.verity.compact_face.is_active()
+            || self.verity.lane.is_timer_active();
+        let gif_on = (verity_on
             && matches!(state, NotchState::Idle | NotchState::Media | NotchState::Expanded))
             || (state == NotchState::Task && self.notify.has_task_gif());
         engine.motion.set_timer_enabled(timers::TIMER_GIF_40MS, gif_on, now_s);
@@ -1357,7 +1380,10 @@ impl NotchWindow {
             dev_top,
             now_s,
         );
-        if dirty || conn_dirty || outage_dirty || hotkey_dirty {
+        let services_dirty =
+            self.step_services(engine, state, platform, sharing, session, dev_top, now_s)
+                | self.step_feeds(engine, state, platform, sharing, session, dev_top, now_s);
+        if dirty || conn_dirty || outage_dirty || hotkey_dirty || services_dirty {
             self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
         }
     }
@@ -1416,7 +1442,7 @@ impl NotchWindow {
             }
             timers::TIMER_EXPAND_140MS => {
                 self.motion.disarm_expand_140ms(&mut engine.motion, now_s);
-                if self.hovered && !self.motion.stay_closed {
+                if self.hovered && !self.motion.stay_closed && !self.card_up(sharing) {
                     self.expanded_request = true;
                     if self.ai_wings.is_wing_hot() {
                         self.ai_wings.clear_wing_hot();
@@ -1503,13 +1529,6 @@ impl NotchWindow {
                 }
             }
             timers::TIMER_LIVE_500MS => {
-                let bounds = self
-                    .monitors
-                    .iter()
-                    .find(|m| m.is_primary)
-                    .or_else(|| self.monitors.first())
-                    .map(|m| (m.bounds_px.x, m.bounds_px.y, m.bounds_px.width, m.bounds_px.height))
-                    .unwrap_or((0, 0, 1920, 1080));
                 let prev_fg = (self.notify.foreground_browser, self.notify.foreground_fullscreen);
                 let prev_call = self
                     .notify
@@ -1523,7 +1542,7 @@ impl NotchWindow {
                     .map(|a| (a.camera, a.key.clone()))
                     .collect();
                 let prev_dictating = self.notify.dictation_listening;
-                self.notify.refresh_system_status(&state.settings, platform, bounds);
+                self.notify.refresh_system_status(&state.settings);
                 self.notify.drain_download_events(platform, now_s, &mut engine.motion);
                 let outage_changed = self.notify.drain_outage_events(now_s, &mut engine.motion);
 
@@ -1605,6 +1624,13 @@ impl NotchWindow {
                         now_s,
                     );
                 }
+                // On the minute, not up to 59 s late (`ScheduleMinute`), with what C# does then:
+                // the idle line, winter, and the battery in case an event was missed.
+                engine
+                    .motion
+                    .set_timer(timers::TIMER_MINUTE, services::until_next_minute(), false, now_s);
+                self.on_minute(platform, now_s, &mut engine.motion);
+                self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
             }
             timers::TIMER_NOTES_SAVE_800MS => {
                 self.save_notes(engine, state, now_s);
@@ -1804,14 +1830,18 @@ impl NotchWindow {
         }
         match event {
             HostEvent::PointerEnter { role, x, y } if *role == SurfaceRole::OverlayNotch => {
-                if !self.selftest_mode && state.settings.hide_notch && !self.hot_key.shown_by_shortcut {
+                // Hidden notch: only the shortcut opens and closes it, never the mouse (`Motion.cs:136`).
+                if !self.selftest_mode && state.settings.hide_notch {
                     return;
                 }
                 self.hovered = true;
                 self.notify.notch_hovered = true;
                 self.last_pointer = [*x as f32, *y as f32];
                 self.motion.disarm_collapse_300ms(&mut engine.motion, now_s);
-                if state.notch_state != NotchState::Expanded && !self.motion.stay_closed {
+                if state.notch_state != NotchState::Expanded
+                    && !self.motion.stay_closed
+                    && !self.card_up(sharing)
+                {
                     self.motion.arm_expand_140ms(&mut engine.motion, now_s);
                     let popup_rects = self.context_menu.popup_rects();
                     let popup_bottom = self.context_menu.popup_bottom();
@@ -1835,7 +1865,7 @@ impl NotchWindow {
                 if self.motion.is_pointer_exit_suppressed(now_s) {
                     return;
                 }
-                if !self.selftest_mode && state.settings.hide_notch && !self.hot_key.shown_by_shortcut {
+                if !self.selftest_mode && state.settings.hide_notch {
                     return;
                 }
                 self.hovered = false;
@@ -1912,8 +1942,17 @@ impl NotchWindow {
                             .clamp(mon_left_logical, mon_left_logical + avail);
                         state.settings.notch_position =
                             Some(((next_left - mon_left_logical) / avail).clamp(0.0, 1.0));
-                        self.motion
-                            .lean_while_dragging(engine, &state.settings, dx.clamp(-18.0, 18.0));
+                        // Leans against each step, not the whole way moved (`Position.cs:74-76`).
+                        let last_left = self.motion.drag_last_left.replace(next_left);
+                        if state.settings.jelly
+                            && let Some(last) = last_left.filter(|l| (l - next_left).abs() > f64::EPSILON)
+                        {
+                            self.motion.lean_while_dragging(
+                                engine,
+                                &state.settings,
+                                ((last - next_left) * 3.0).clamp(-18.0, 18.0),
+                            );
+                        }
                         self.shape.position_window(sess, &state.settings, dev_top);
                         return;
                     }
@@ -1964,9 +2003,6 @@ impl NotchWindow {
                     return;
                 }
                 if *button == PointerButton::Right {
-                    self.context_menu
-                        .replacements
-                        .push(("custom_ai", ai_launcher::ai_menu(&state.settings)));
                     self.context_menu.replacements.push((
                         "timer",
                         timer::timer_menu(self.notify.countdown.as_ref(), Timestamp::now()),
@@ -2013,6 +2049,7 @@ impl NotchWindow {
                 {
                     self.drag_candidate = true;
                     self.drag_active = false;
+                    self.motion.drag_last_left = None;
                     let cur_left =
                         self.current_window_left_logical(session.as_deref(), &state.settings);
                     self.drag_start_x = cur_left + *x;
@@ -2081,12 +2118,16 @@ impl NotchWindow {
                         return;
                     }
                 }
+                let answered = self.click_answered(engine, *x, *y);
                 engine.dispatch_pointer_up(
                     SurfaceRole::OverlayNotch,
                     *x as f32,
                     *y as f32,
                     *button,
                 );
+                if *button == PointerButton::Left && !answered {
+                    self.click_on_island(engine, state, sharing, session, now_s);
+                }
                 if *button == PointerButton::Left
                     && state.notch_state == NotchState::Expanded
                     && self.media_eq.lyrics.card_visible
@@ -2458,19 +2499,11 @@ impl NotchWindow {
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
                 MenuCommand::SetCollapsedSize(sz) => {
-                    state.settings.collapsed_scale = match sz.as_str() {
-                        "Small" => 0.85,
-                        "Large" => 1.15,
-                        _ => 1.0,
-                    };
+                    state.settings.collapsed_scale = context_menu::size_scale(&sz);
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
                 MenuCommand::SetExpandedSize(sz) => {
-                    state.settings.expanded_scale = match sz.as_str() {
-                        "Compact" => 0.88,
-                        "Wide" => 1.12,
-                        _ => 1.0,
-                    };
+                    state.settings.expanded_scale = context_menu::size_scale(&sz);
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
                 MenuCommand::SetExpandedWidth(w) => {
@@ -2489,6 +2522,9 @@ impl NotchWindow {
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
                 MenuCommand::Quit => self.pending_commands.push(NotchCommand::Quit),
+                other => {
+                    self.on_menu_choice(other, engine, state, platform, sharing, session, dev_top, now_s)
+                }
             }
         }
 
@@ -2627,15 +2663,14 @@ impl NotchWindow {
                         );
                     }
                 }
-                HomeEvent::SubmitWeatherPlace(place) => {
-                    let trimmed = place.trim().to_string();
-                    if !trimmed.is_empty() {
-                        state.settings.weather_place = Some(trimmed);
-                        self.pending_commands.push(NotchCommand::SaveSettings);
+                HomeEvent::SubmitWeatherPlace(text) => {
+                    // A name alone has no weather: the first suggestion, or a search for it.
+                    if let Some(place) = self.submit_weather_place(engine, &text) {
+                        self.apply_weather_place(state, place);
+                        self.end_choosing_place(
+                            engine, state, platform, sharing, session, dev_top, true, now_s,
+                        );
                     }
-                    self.end_choosing_place(
-                        engine, state, platform, sharing, session, dev_top, true, now_s,
-                    );
                 }
                 HomeEvent::ToggleAudioMute => {
                     platform.audio.toggle_mute();
@@ -2650,27 +2685,10 @@ impl NotchWindow {
                 }
                 HomeEvent::SelectOutput(id) => {
                     let _ = platform.audio.set_default_output(&id);
+                    self.read_outputs(platform);
                 }
                 HomeEvent::ToggleBluetooth(addr) => {
-                    let currently_connected = self
-                        .home
-                        .bt_devices
-                        .iter()
-                        .find(|d| d.address.eq_ignore_ascii_case(&addr))
-                        .map(|d| d.is_connected)
-                        .unwrap_or_else(|| {
-                            platform
-                                .bluetooth
-                                .paired()
-                                .into_iter()
-                                .find(|p| p.id.eq_ignore_ascii_case(&addr))
-                                .is_some_and(|p| p.connected)
-                        });
-                    let _ = platform.bluetooth.set_connected(&addr, !currently_connected);
-                    self.home.bt_devices = platform.bluetooth.scan_batteries();
-                    if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                        self.home.refresh_devices(&mut surf.scene, &state.look);
-                    }
+                    self.toggle_bluetooth(platform, &addr);
                 }
                 HomeEvent::ShelfOpenPath(p) => {
                     // Close up, so the notch isn't in front of what opens (`ShelfChip`).
@@ -3129,8 +3147,7 @@ impl NotchWindow {
                     }
                 }
                 NotifyAction::EjectDrive(id) => {
-                    self.notify.usb_eject_error = platform.drives.eject(&id);
-                    self.notify.usb_drives = platform.drives.present();
+                    self.eject_drive(&id, platform, now_s, &mut engine.motion);
                 }
                 NotifyAction::ToggleMicMute => {
                     let next = !self.notify.mic_muted;
@@ -3505,6 +3522,7 @@ impl NotchWindow {
         self.sync_screenshots(state, platform);
         if self.services_started {
             self.request_dictation(state.settings.dictation, false);
+            self.reset_known_sensors(&state.settings);
         }
 
         if let Some((title, sub)) = self.hot_key.start(&state.settings, &*platform.hot_key) {

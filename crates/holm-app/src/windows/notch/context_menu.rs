@@ -40,7 +40,168 @@ pub enum MenuCommand {
     SetExpandedWidth(u32),
     ToggleBounce,
     SelectDisplay(String),
+    SetBounceLevel(String),
+    ToggleMessages,
+    ToggleMessengerApp(String),
+    ToggleQuietHours,
+    SetQuietFrom(String),
+    SetQuietUntil(String),
+    ToggleQuietVip(String),
+    ToggleWeather,
+    ChooseWeatherPlace,
+    UseApproximateLocation,
     Quit,
+}
+
+/// `Sizes` in C#: the same four for the closed and the open notch.
+pub const SIZES: &[(&str, f64)] = &[
+    ("Small", 0.85),
+    ("Normal", 1.0),
+    ("Large", 1.15),
+    ("Extra large", 1.3),
+];
+
+/// `BounceLevels` in C#.
+pub const BOUNCE_LEVELS: &[(&str, f64)] = &[
+    ("Subtle", 0.5),
+    ("Normal", 1.0),
+    ("Lively", holm_core::spring::Spring::MAX_BOUNCE),
+];
+
+const QUIET_STARTS: &[&str] = &["20:00", "21:00", "22:00", "23:00", "00:00"];
+const QUIET_ENDS: &[&str] = &["05:00", "06:00", "07:00", "08:00", "09:00"];
+
+/// The scale a size name stands for; an unknown name is Normal.
+pub fn size_scale(name: &str) -> f64 {
+    SIZES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map_or(1.0, |(_, scale)| *scale)
+}
+
+fn action(id: String, label: impl Into<String>, enabled: bool, checked: Option<bool>) -> MenuItemSpec {
+    MenuItemSpec::Action {
+        id,
+        label: label.into(),
+        enabled,
+        checked,
+    }
+}
+
+fn size_items(prefix: &str, selected: f64) -> Vec<MenuItemSpec> {
+    SIZES
+        .iter()
+        .map(|(name, scale)| {
+            let id = format!("{prefix}_size:{name}");
+            action(id, *name, true, Some((selected - scale).abs() < 0.01))
+        })
+        .collect()
+}
+
+/// Messages › Show messages, then one switch per app (`FillMessagesMenu`).
+fn messages_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
+    let mut items = vec![
+        action("msg_all".into(), "Show messages", true, Some(settings.messages)),
+        MenuItemSpec::Separator,
+    ];
+    items.extend(holm_core::notify::Messengers::all().iter().map(|app| {
+        let shown = !settings.muted_apps.iter().any(|k| k == app.key);
+        action(format!("msg_app:{}", app.key), app.name, settings.messages, Some(shown))
+    }));
+    items
+}
+
+/// Quiet hours: the switch, from and until, and the apps that still pop out (`FillQuietMenu`).
+/// The times are listed here, not one level deeper: the in-notch menu shows three levels.
+fn quiet_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
+    use holm_core::system::QuietHours;
+    let mut items = vec![action(
+        "quiet_on".into(),
+        "Quiet hours",
+        true,
+        Some(settings.quiet_hours),
+    )];
+    for (label, id, times, current) in [
+        ("From", "quiet_from", QUIET_STARTS, &settings.quiet_from),
+        ("Until", "quiet_until", QUIET_ENDS, &settings.quiet_until),
+    ] {
+        items.push(MenuItemSpec::Separator);
+        items.push(action(String::new(), label, false, None));
+        items.extend(
+            times
+                .iter()
+                .map(|t| action(format!("{id}:{t}"), *t, true, Some(current == t))),
+        );
+    }
+    items.push(MenuItemSpec::Separator);
+    items.push(action(String::new(), "Still pop out:", false, None));
+    items.extend(holm_core::notify::Messengers::all().iter().map(|app| {
+        let vip = format!("{}{}", QuietHours::APP_PREFIX, app.key);
+        let on = settings.quiet_vips.iter().any(|v| v.eq_ignore_ascii_case(&vip));
+        action(format!("quiet_vip:{vip}"), app.name, true, Some(on))
+    }));
+    items
+}
+
+/// Weather: the switch, the place, approximate location (`FillWeatherMenu`).
+fn weather_items(settings: &AppSettings, location_supported: bool) -> Vec<MenuItemSpec> {
+    let place = match settings.weather_place.as_deref() {
+        Some(name) if !name.is_empty() => format!("Place: {}…", name.split(',').next().unwrap_or(name)),
+        _ => "Choose the place…".into(),
+    };
+    let mut items = vec![
+        action("weather_on".into(), "Show the weather", true, Some(settings.weather)),
+        action("weather_place".into(), place, settings.weather, None),
+    ];
+    if location_supported {
+        items.push(action(
+            "weather_auto".into(),
+            "Use approximate location",
+            settings.weather,
+            None,
+        ));
+    }
+    items.push(action(String::new(), "From Open-Meteo, every 30 minutes", false, None));
+    items
+}
+
+/// One entry per display, left to right, when there are two or more (`ListScreens`).
+pub fn screen_entries(monitors: &[ScreenMonitorInfo], chosen: Option<&str>) -> Vec<MenuItemSpec> {
+    if monitors.len() < 2 {
+        return Vec::new();
+    }
+    let mut screens: Vec<&ScreenMonitorInfo> = monitors.iter().collect();
+    screens.sort_by_key(|m| (m.bounds_px.x, m.bounds_px.y));
+    let places: &[&str] = match screens.len() {
+        2 => &["Left", "Right"],
+        3 => &["Left", "Middle", "Right"],
+        _ => &[],
+    };
+    let key = |m: &ScreenMonitorInfo| if m.name.is_empty() { m.id.clone() } else { m.name.clone() };
+    let chosen_key = chosen
+        .filter(|c| !c.is_empty())
+        .and_then(|c| {
+            screens
+                .iter()
+                .find(|m| m.name.eq_ignore_ascii_case(c) || m.id == c)
+                .map(|m| key(m))
+        })
+        .or_else(|| screens.iter().find(|m| m.is_primary).map(|m| key(m)))
+        .or_else(|| screens.first().map(|m| key(m)));
+    screens
+        .iter()
+        .enumerate()
+        .map(|(i, m)| {
+            let name = match places.get(i) {
+                Some(place) => format!("{place} screen"),
+                None => format!("Screen {}", i + 1),
+            };
+            let label = if m.is_primary { format!("{name} (main display)") } else { name };
+            let k = key(m);
+            let checked = chosen_key.as_deref() == Some(k.as_str());
+            action(format!("display:{k}"), label, true, Some(checked))
+        })
+        .collect()
 }
 
 pub const EXPANDED_WIDTH_PRESETS: &[(&str, u32)] = &[
@@ -63,6 +224,8 @@ enum PendingPopupPick {
 /// Manages the notch context menu (native + in-scene fallback overlay).
 pub struct NotchContextMenu {
     pub is_open: bool,
+    /// Whether Weather offers "Use approximate location".
+    pub location_supported: bool,
     pub anchor_x: f64,
     pub anchor_y: f64,
     items: Vec<MenuItemSpec>,
@@ -91,6 +254,7 @@ impl NotchContextMenu {
     pub fn new() -> Self {
         Self {
             is_open: false,
+            location_supported: false,
             anchor_x: 0.0,
             anchor_y: 0.0,
             items: Vec::new(),
@@ -123,6 +287,7 @@ impl NotchContextMenu {
         monitors: &[ScreenMonitorInfo],
         popups_muted: bool,
         timer_running: bool,
+        location_supported: bool,
     ) -> Vec<MenuItemSpec> {
         let mut items = vec![
             MenuItemSpec::Action {
@@ -151,13 +316,13 @@ impl NotchContextMenu {
             MenuItemSpec::Action {
                 id: "beam_receive_code".into(),
                 label: "Receive with copied code".into(),
-                enabled: true,
+                enabled: settings.beam,
                 checked: None,
             },
             MenuItemSpec::Action {
                 id: "beam_receive_phone".into(),
                 label: "Receive from phone…".into(),
-                enabled: true,
+                enabled: settings.beam,
                 checked: None,
             },
             MenuItemSpec::Separator,
@@ -196,86 +361,33 @@ impl NotchContextMenu {
                         enabled: true,
                         checked: None,
                     },
-                    MenuItemSpec::Action {
-                        id: "custom_messages".into(),
-                        label: "Messages…".into(),
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItemSpec::Action {
-                        id: "custom_quiet".into(),
-                        label: "Quiet hours…".into(),
-                        enabled: true,
-                        checked: None,
-                    },
-                    MenuItemSpec::Action {
-                        id: "custom_weather".into(),
-                        label: "Weather…".into(),
-                        enabled: true,
-                        checked: None,
-                    },
                     MenuItemSpec::Separator,
-                    MenuItemSpec::Action {
-                        id: "custom_ai".into(),
-                        label: "AI button".into(),
+                    MenuItemSpec::Submenu {
+                        label: "Messages".into(),
                         enabled: true,
-                        checked: Some(settings.ai_usage),
+                        items: messages_items(settings),
                     },
+                    MenuItemSpec::Submenu {
+                        label: "Quiet hours".into(),
+                        enabled: true,
+                        items: quiet_items(settings),
+                    },
+                    MenuItemSpec::Submenu {
+                        label: "Weather".into(),
+                        enabled: true,
+                        items: weather_items(settings, location_supported),
+                    },
+                    // Presets, the chosen app, Choose app… and Off (`FillAiMenu`).
+                    super::ai_launcher::ai_menu(settings),
                     MenuItemSpec::Submenu {
                         label: "Collapsed size".into(),
                         enabled: true,
-                        items: vec![
-                            MenuItemSpec::Action {
-                                id: "collapsed_small".into(),
-                                label: "Small".into(),
-                                enabled: true,
-                                checked: Some(
-                                    (settings.collapsed_scale - 0.85).abs() < 0.05,
-                                ),
-                            },
-                            MenuItemSpec::Action {
-                                id: "collapsed_medium".into(),
-                                label: "Medium".into(),
-                                enabled: true,
-                                checked: Some(
-                                    (settings.collapsed_scale - 1.0).abs() <= 0.05,
-                                ),
-                            },
-                            MenuItemSpec::Action {
-                                id: "collapsed_large".into(),
-                                label: "Large".into(),
-                                enabled: true,
-                                checked: Some(settings.collapsed_scale > 1.05),
-                            },
-                        ],
+                        items: size_items("collapsed", settings.collapsed_scale),
                     },
                     MenuItemSpec::Submenu {
                         label: "Expanded size".into(),
                         enabled: true,
-                        items: vec![
-                            MenuItemSpec::Action {
-                                id: "expanded_compact".into(),
-                                label: "Compact".into(),
-                                enabled: true,
-                                checked: Some(
-                                    (settings.expanded_scale - 0.88).abs() < 0.06,
-                                ),
-                            },
-                            MenuItemSpec::Action {
-                                id: "expanded_standard".into(),
-                                label: "Standard".into(),
-                                enabled: true,
-                                checked: Some(
-                                    (settings.expanded_scale - 1.0).abs() <= 0.06,
-                                ),
-                            },
-                            MenuItemSpec::Action {
-                                id: "expanded_wide".into(),
-                                label: "Wide".into(),
-                                enabled: true,
-                                checked: Some(settings.expanded_scale > 1.06),
-                            },
-                        ],
+                        items: size_items("expanded", settings.expanded_scale),
                     },
                     MenuItemSpec::Submenu {
                         label: "Expanded width".into(),
@@ -293,42 +405,29 @@ impl NotchContextMenu {
                                 .collect()
                         },
                     },
-                    MenuItemSpec::Action {
-                        id: "custom_bounce".into(),
-                        label: "Bounce animation".into(),
-                        enabled: true,
-                        checked: Some(settings.bounce),
+                    // The levels, while Bouncy motion (a switch in Settings) is on.
+                    MenuItemSpec::Submenu {
+                        label: "Bounce".into(),
+                        enabled: settings.bounce,
+                        items: BOUNCE_LEVELS
+                            .iter()
+                            .map(|(name, level)| MenuItemSpec::Action {
+                                id: format!("bounce:{name}"),
+                                label: (*name).into(),
+                                enabled: true,
+                                checked: Some((settings.bounce_level - level).abs() < 0.01),
+                            })
+                            .collect(),
                     },
                 ],
             },
         ];
 
-        if monitors.len() > 1 {
-            let display_items = monitors
-                .iter()
-                .map(|m| {
-                    let selected = match settings.monitor.as_deref() {
-                        None | Some("") => m.is_primary,
-                        Some(target) => m.name.eq_ignore_ascii_case(target) || m.id == target,
-                    };
-                    let key = if !m.name.is_empty() {
-                        m.name.clone()
-                    } else {
-                        m.id.clone()
-                    };
-                    MenuItemSpec::Action {
-                        id: format!("display:{key}"),
-                        label: if m.name.is_empty() { m.id.clone() } else { m.name.clone() },
-                        enabled: true,
-                        checked: Some(selected),
-                    }
-                })
-                .collect();
-            items.push(MenuItemSpec::Submenu {
-                label: "Display".into(),
-                enabled: true,
-                items: display_items,
-            });
+        // With more than one display, one entry each to move the notch there.
+        let screens = screen_entries(monitors, settings.monitor.as_deref());
+        if !screens.is_empty() {
+            items.push(MenuItemSpec::Separator);
+            items.extend(screens);
         }
 
         items.push(MenuItemSpec::Separator);
@@ -377,11 +476,32 @@ impl NotchContextMenu {
             "expanded_width_820" => Some(MenuCommand::SetExpandedWidth(820)),
             "custom_bounce" => Some(MenuCommand::ToggleBounce),
             "quit" => Some(MenuCommand::Quit),
-            other => other
-                .strip_prefix("display:")
-                .map(|d| MenuCommand::SelectDisplay(d.to_string()))
-                .or_else(|| super::timer::TimerMenuPick::parse(other).map(MenuCommand::Timer))
-                .or_else(|| super::ai_launcher::AiMenuPick::parse(other).map(MenuCommand::Ai)),
+            "msg_all" => Some(MenuCommand::ToggleMessages),
+            "quiet_on" => Some(MenuCommand::ToggleQuietHours),
+            "weather_on" => Some(MenuCommand::ToggleWeather),
+            "weather_place" => Some(MenuCommand::ChooseWeatherPlace),
+            "weather_auto" => Some(MenuCommand::UseApproximateLocation),
+            other => {
+                if let Some(pick) = super::timer::TimerMenuPick::parse(other) {
+                    return Some(MenuCommand::Timer(pick));
+                }
+                if let Some(pick) = super::ai_launcher::AiMenuPick::parse(other) {
+                    return Some(MenuCommand::Ai(pick));
+                }
+                let (kind, value) = other.split_once(':')?;
+                let value = value.to_string();
+                match kind {
+                    "display" => Some(MenuCommand::SelectDisplay(value)),
+                    "collapsed_size" => Some(MenuCommand::SetCollapsedSize(value)),
+                    "expanded_size" => Some(MenuCommand::SetExpandedSize(value)),
+                    "bounce" => Some(MenuCommand::SetBounceLevel(value)),
+                    "msg_app" => Some(MenuCommand::ToggleMessengerApp(value)),
+                    "quiet_from" => Some(MenuCommand::SetQuietFrom(value)),
+                    "quiet_until" => Some(MenuCommand::SetQuietUntil(value)),
+                    "quiet_vip" => Some(MenuCommand::ToggleQuietVip(value)),
+                    _ => None,
+                }
+            }
         }
     }
 
@@ -401,7 +521,13 @@ impl NotchContextMenu {
         popups_muted: bool,
         timer_running: bool,
     ) {
-        let mut items = Self::build_items(settings, monitors, popups_muted, timer_running);
+        let mut items = Self::build_items(
+            settings,
+            monitors,
+            popups_muted,
+            timer_running,
+            self.location_supported,
+        );
         for (id, with) in std::mem::take(&mut self.replacements) {
             replace_action(&mut items, id, with);
         }
@@ -1175,13 +1301,31 @@ mod tests {
             },
         ];
 
-        let items = NotchContextMenu::build_items(&settings, &monitors, true, false);
+        let items = NotchContextMenu::build_items(&settings, &monitors, true, false, false);
         assert!(items
             .iter()
             .any(|i| matches!(i, MenuItemSpec::Submenu { label, .. } if label == "Customize")));
-        assert!(items
+        // The displays, left to right, each an entry of its own (`ListScreens`).
+        let screens: Vec<(&str, &str, Option<bool>)> = items
             .iter()
-            .any(|i| matches!(i, MenuItemSpec::Submenu { label, .. } if label == "Display")));
+            .filter_map(|i| match i {
+                MenuItemSpec::Action { id, label, checked, .. } if id.starts_with("display:") => {
+                    Some((id.as_str(), label.as_str(), *checked))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            screens,
+            [
+                ("display:Primary", "Left screen (main display)", Some(true)),
+                ("display:Side", "Right screen", Some(false)),
+            ]
+        );
+        let one = NotchContextMenu::build_items(&settings, &monitors[..1], true, false, false);
+        assert!(!one.iter().any(
+            |i| matches!(i, MenuItemSpec::Action { id, .. } if id.starts_with("display:"))
+        ));
 
         // Native session returns true on HeadlessSession by default
         let mut driver = HeadlessHostDriver::default();
@@ -1241,4 +1385,48 @@ mod tests {
             Some(MenuCommand::SelectDisplay("Side".into()))
         );
     }
+
+    #[test]
+    fn customize_choices_name_what_they_change() {
+        let parse = NotchContextMenu::parse_command;
+        assert_eq!(
+            parse("expanded_size:Extra large"),
+            Some(MenuCommand::SetExpandedSize("Extra large".into()))
+        );
+        assert!((size_scale("Extra large") - 1.3).abs() < 1e-9);
+        assert!((size_scale("Small") - 0.85).abs() < 1e-9);
+        assert!((size_scale("?") - 1.0).abs() < 1e-9);
+        assert_eq!(parse("bounce:Lively"), Some(MenuCommand::SetBounceLevel("Lively".into())));
+        assert_eq!(
+            parse("quiet_vip:app:slack"),
+            Some(MenuCommand::ToggleQuietVip("app:slack".into()))
+        );
+        assert!(matches!(parse("ai_off"), Some(MenuCommand::Ai(_))));
+        assert_eq!(parse(""), None);
+
+        let settings = AppSettings {
+            beam: false,
+            bounce: false,
+            ..AppSettings::default()
+        };
+        let items = NotchContextMenu::build_items(&settings, &[], false, false, true);
+        let receive = items.iter().find_map(|i| match i {
+            MenuItemSpec::Action { id, enabled, .. } if id == "beam_receive_code" => Some(*enabled),
+            _ => None,
+        });
+        assert_eq!(receive, Some(false));
+        let MenuItemSpec::Submenu { items: custom, .. } = items
+            .iter()
+            .find(|i| matches!(i, MenuItemSpec::Submenu { label, .. } if label == "Customize"))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let bounce = custom.iter().find_map(|i| match i {
+            MenuItemSpec::Submenu { label, enabled, .. } if label == "Bounce" => Some(*enabled),
+            _ => None,
+        });
+        assert_eq!(bounce, Some(false));
+    }
+
 }

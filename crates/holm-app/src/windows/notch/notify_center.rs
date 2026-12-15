@@ -14,7 +14,7 @@ use holm_core::notify::{
 };
 use holm_core::settings::{AppSettings, ReadToast};
 use holm_core::system::{
-    Browsers, CallPause, Calls, DiskSpace, NetAdapter, Outage, QuietHours, Sensor, SensorUse,
+    CallPause, DiskSpace, NetAdapter, Outage, QuietHours, SensorUse,
     VpnNames,
 };
 use holm_core::tools::clipboard::ClipboardWipe;
@@ -2485,81 +2485,11 @@ impl NotifyCenterController {
         self.active_vpns = VpnNames::find(adapters).into_iter().collect();
     }
 
-    pub fn refresh_system_status(
-        &mut self,
-        settings: &AppSettings,
-        platform: &PlatformServices,
-        fg_bounds: (i32, i32, i32, i32),
-    ) {
-        let now_utc = Timestamp::now();
+    /// The settings the status rows read. The services themselves feed the rest as it changes
+    /// (`NotchWindow::step_services`): nothing here asks the system.
+    pub fn refresh_system_status(&mut self, settings: &AppSettings) {
         self.set_quiet_config(settings);
         self.connectivity_enabled = settings.connectivity;
-
-        if settings.connectivity
-            && let Some(online) = platform.connectivity.online()
-        {
-            if online && !self.online {
-                self.outage_grace_arm_needed = false;
-                if let Some(len) = self.outage.back(now_utc) {
-                    self.pending_outage_peek = Some((
-                        "Back online".to_string(),
-                        format!("after {}", Outage::describe(len)),
-                        4.0,
-                    ));
-                }
-            } else if !online {
-                let newly_lost = self.online;
-                self.outage.lost(now_utc);
-                if newly_lost {
-                    self.outage_grace_arm_needed = true;
-                }
-                if self.outage.still_lost(now_utc) {
-                    self.outage_grace_arm_needed = false;
-                    self.pending_outage_peek =
-                        Some(("No internet".to_string(), String::new(), 5.0));
-                }
-            }
-            self.online = online;
-        }
-        self.usb_drives = platform.drives.present();
-
-        self.sensor_activities = platform.sensors.in_use();
-        self.cam_active = self.sensor_activities.iter().any(|a| a.camera);
-        self.mic_active = self.sensor_activities.iter().any(|a| !a.camera);
-        if let Some(m) = platform.sensors.try_get_microphone_mute() {
-            self.mic_muted = m;
-        }
-
-        let sensor_uses: Vec<SensorUse> = self
-            .sensor_activities
-            .iter()
-            .map(|a| {
-                SensorUse::new(
-                    if a.camera {
-                        Sensor::Camera
-                    } else {
-                        Sensor::Microphone
-                    },
-                    a.name.clone(),
-                    a.key.clone(),
-                    a.since,
-                )
-            })
-            .collect();
-        self.active_call = Calls::current(&sensor_uses).cloned();
-        // A backend that reports listening says so itself (`NotchWindow::step_dictation`); for the
-        // others Handy recording from the microphone means it listens.
-        if !platform.dictation.reports_listening() {
-            self.dictation_listening = settings.dictation
-                && sensor_uses.iter().any(super::dictation::handy_records);
-        }
-
-        let fg = platform
-            .foreground
-            .read(fg_bounds.0, fg_bounds.1, fg_bounds.2, fg_bounds.3);
-        self.foreground_fullscreen = fg.fullscreen;
-        // As C#: only a maximized browser makes the notch small.
-        self.foreground_browser = fg.maximized && Browsers::is(&fg.process_name);
     }
 
     pub fn drain_outage_events(&mut self, now_s: f64, motion: &mut MotionScheduler) -> bool {
