@@ -228,7 +228,9 @@ impl FolderPack {
                     }
                     match File::open(path) {
                         Ok(mut input) => {
-                            let file_opts = file_options_with_mtime(options, path);
+                            // ZIP64 for a file of 4 GiB or more, or `zip` refuses to write it.
+                            let large = input.metadata().is_ok_and(|m| m.len() >= u32::MAX as u64);
+                            let file_opts = file_options_with_mtime(options, path).large_file(large);
                             writer
                                 .start_file(entry_name, file_opts)
                                 .map_err(io::Error::other)?;

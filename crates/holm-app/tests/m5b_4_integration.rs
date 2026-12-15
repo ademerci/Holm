@@ -768,7 +768,7 @@ fn ask_600ms_cancel_guard_beam_text_and_clipboard_offers() {
         let cancel = CancelToken::new();
         let b_clone = beam.clone();
         let handle = tokio::spawn(async move {
-            b_clone.ask_async(&offer, "Alice", None, true, cancel).await
+            b_clone.ask_async(&offer, None, true, cancel).await
         });
 
         let (tag, has_wav) = loop {

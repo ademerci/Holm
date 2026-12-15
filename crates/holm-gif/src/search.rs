@@ -27,8 +27,9 @@ pub enum GifSearchError {
     HttpStatus(u16),
     #[error("GIPHY took too long")]
     Timeout,
-    #[error("GIPHY can't be reached: {0}")]
-    Network(String),
+    /// Fixed text: reqwest errors carry the request URL, which holds the `api_key`.
+    #[error("GIPHY can't be reached")]
+    Network,
 }
 
 /// Hardened GIPHY search client (`trending` / `search`).
@@ -117,7 +118,7 @@ impl GifSearch {
         } else {
             Url::parse(&format!("{base}/v1/gifs/search"))
         }
-        .map_err(|e| GifSearchError::Network(e.to_string()))?;
+        .map_err(|_| GifSearchError::Network)?;
 
         {
             let mut pairs = endpoint.query_pairs_mut();
@@ -133,7 +134,7 @@ impl GifSearch {
             if err.is_timeout() {
                 GifSearchError::Timeout
             } else {
-                GifSearchError::Network(err.to_string())
+                GifSearchError::Network
             }
         })?;
 
@@ -148,7 +149,7 @@ impl GifSearch {
         let body = resp
             .text()
             .await
-            .map_err(|e| GifSearchError::Network(e.to_string()))?;
+            .map_err(|_| GifSearchError::Network)?;
         Ok(Self::parse(&body))
     }
 

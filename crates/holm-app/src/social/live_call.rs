@@ -208,10 +208,14 @@ impl LiveCall {
                 self.window.connected();
 
                 let close_tok = self.window.window_closed();
+                let run = session.run_async(&self.hang_up);
+                tokio::pin!(run);
                 let end = tokio::select! {
-                    e = session.run_async(&self.hang_up) => e,
+                    e = &mut run => e,
                     _ = close_tok.cancelled() => {
                         self.hang_up.cancel();
+                        // Let the session say goodbye, so the friend's call ends too (C# LiveCall).
+                        let _ = tokio::time::timeout(Duration::from_secs(2), &mut run).await;
                         CallEnd::Local
                     }
                 };

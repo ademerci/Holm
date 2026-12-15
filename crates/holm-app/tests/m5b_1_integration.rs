@@ -1165,7 +1165,8 @@ fn available_free_bytes_handles_relative_nonexistent_path_and_start_all_retries_
     let mut ctx = AppContext::new(platform, dispatcher);
     ctx.runtime_handle = None;
     ctx.selftest_mode = false;
-    ctx.settings.beam = false;
+    // Nearby only runs while Beam is on (C# StartSharing).
+    ctx.settings.beam = true;
 
     let social = SocialContext::new_in_folder(&ctx, Some(dir.path().to_path_buf()));
 

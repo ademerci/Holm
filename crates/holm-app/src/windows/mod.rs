@@ -1206,6 +1206,12 @@ impl WindowRegistry {
         now_s: f64,
     ) {
         let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
+        let notch_hidden = self.state.inputs.hidden_for_fullscreen
+            || self
+                .notch
+                .as_ref()
+                .is_some_and(|n| n.hot_key.hidden_by_choice(&self.state.settings));
+        self.sharing.set_notch_hidden(notch_hidden);
         self.sharing.on_tick(now_ms);
         self.stream.on_tick(now_s);
 
@@ -2076,6 +2082,7 @@ impl WindowRegistry {
                 } => {
                     let is_notification_tag = tag.starts_with("chat-msg:")
                         || tag.starts_with("chat-gif:")
+                        || tag.starts_with("group-chat:")
                         || tag.starts_with("wave:")
                         || tag.starts_with("add-back:")
                         || tag.starts_with("friend-req:")
@@ -2129,6 +2136,7 @@ impl WindowRegistry {
                                     (g, title.clone(), ach_name.to_string(), 5.0)
                                 } else if tag.starts_with("chat-msg:")
                                     || tag.starts_with("chat-gif:")
+                                    || tag.starts_with("group-chat:")
                                 {
                                     (
                                         Some("\u{E8BD}".to_string()),
@@ -2899,25 +2907,26 @@ impl WindowRegistry {
             HostEvent::ClipboardReady => {
                 let privacy = session.clipboard().read_privacy();
                 let text_opt = session.clipboard().read_text();
+                // Beam learns every change, an empty one too, so it never acts on an old code.
+                let keep_text = text_opt.as_deref().filter(|_| privacy == ClipPrivacy::Keep);
+                self.sharing.on_clipboard_changed(keep_text.unwrap_or(""));
                 if privacy == ClipPrivacy::Keep {
                     if let Some(ref mut notch) = self.notch {
                         notch.notify.clipboard_wipe.disarm();
                     }
-                    if let Some(ref text) = text_opt {
-                        self.sharing.on_clipboard_changed(text);
-                        if self.state.settings.clipboard_history
-                            && let Some(ref mut notch) = self.notch
-                            && let Some(surf) =
-                                self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
-                        {
-                            let _ = notch.tools.record_clipboard_text(
-                                &mut surf.scene,
-                                &self.state.look,
-                                text,
-                                privacy,
-                                jiff::Timestamp::now(),
-                            );
-                        }
+                    if let Some(ref text) = text_opt
+                        && self.state.settings.clipboard_history
+                        && let Some(ref mut notch) = self.notch
+                        && let Some(surf) =
+                            self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
+                    {
+                        let _ = notch.tools.record_clipboard_text(
+                            &mut surf.scene,
+                            &self.state.look,
+                            text,
+                            privacy,
+                            jiff::Timestamp::now(),
+                        );
                     }
                     let mut sess_ref: Option<&mut dyn HostSession> = Some(&mut *session);
                     if let Some(ref mut notch) = self.notch {

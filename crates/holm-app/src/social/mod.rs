@@ -875,30 +875,27 @@ impl SocialContext {
             let d = Arc::clone(dispatcher);
             cbs.on_gif_received = Some(Arc::new(move |friend, id, url, sent| {
                 if let Some(ctx) = weak.get().and_then(Weak::upgrade) {
-                    let clean = clean_gif_url(Some(&url));
-                    if let Some(ref clean_url) = clean {
-                        let remembered = {
-                            let mut s = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
-                            let changed = remember_gif_in_settings(&mut s, clean_url);
-                            if changed {
-                                ctx.save_settings_locked(&s);
-                            }
-                            changed
-                        };
-                        if remembered {
-                            ctx.push_command(SocialCommand::SettingsMutated);
+                    // A link that isn't a GIPHY GIF is dropped, never shown as text (C# OnGifReceived).
+                    let Some(clean_url) = clean_gif_url(Some(&url)) else {
+                        return;
+                    };
+                    let remembered = {
+                        let mut s = ctx.settings.lock().unwrap_or_else(|e| e.into_inner());
+                        let changed = remember_gif_in_settings(&mut s, &clean_url);
+                        if changed {
+                            ctx.save_settings_locked(&s);
                         }
+                        changed
+                    };
+                    if remembered {
+                        ctx.push_command(SocialCommand::SettingsMutated);
                     }
                     let reading = ctx.is_reading_chat_for(&friend.key);
                     let msg = FriendMessage {
                         id: id.clone(),
                         mine: false,
-                        text: if clean.is_none() {
-                            url.clone()
-                        } else {
-                            String::new()
-                        },
-                        gif: clean.clone(),
+                        text: clean_url.clone(),
+                        gif: Some(clean_url.clone()),
                         sent,
                         state: ChatState::Received,
                         my_reaction: None,
@@ -921,11 +918,7 @@ impl SocialContext {
                     };
                     if !reading && chat_popups {
                         let quick = ChatReaction::quick(Some(&quick_raw));
-                        let tag = if let Some(ref c) = clean {
-                            format!("chat-gif:{}:{}:{}", friend.key, id, c)
-                        } else {
-                            format!("chat-msg:{}:{}", friend.key, id)
-                        };
+                        let tag = format!("chat-gif:{}:{}:{}", friend.key, id, clean_url);
                         ctx.push_command(SocialCommand::ShowTask {
                             tag,
                             title: friend.name,
@@ -2097,11 +2090,11 @@ impl SocialContext {
                     let _ = book.set(AchievementBook::PROFILE_PICTURE, 1);
                 }
             }
-            self.friends.restart();
-            self.video_call.start_dev_call_echo_if_enabled();
-            if let Err(err) = self.nearby.start() {
-                tracing::warn!("NearbyService start failed: {err}");
+            // Beam off: no friends loop and no LAN announcement (C# StartSharing).
+            if self.settings.lock().unwrap_or_else(|e| e.into_inner()).beam {
+                self.start_sharing();
             }
+            self.video_call.start_dev_call_echo_if_enabled();
             if let Some(ref acc) = self.account {
                 acc.start();
             }
@@ -2143,6 +2136,28 @@ impl SocialContext {
         });
     }
 
+    /// Beam on: friends and Nearby run, Nearby under our friend name (C# `StartSharing`).
+    fn start_sharing(&self) {
+        self.friends.restart();
+        self.nearby.set_name(self.friends.my_name());
+        if let Err(err) = self.nearby.start() {
+            tracing::warn!("NearbyService start failed: {err}");
+        }
+    }
+
+    /// Beam off: whatever rings, streams or transfers stops too (C# `StopSharing`).
+    fn stop_sharing(&self) {
+        if let Some(stream) = self.stream_ctrl() {
+            stream.discard_pending_offer();
+        }
+        self.video_call.stop_all();
+        self.friends.stop();
+        self.nearby.stop();
+        if let Some(beam) = self.beam_ctrl() {
+            beam.cancel_active_transfer();
+        }
+    }
+
     /// Stops all live social/account/nearby loops cleanly. Idempotent.
     pub fn stop_all(&self) {
         self.started.store(false, Ordering::Release);
@@ -2166,6 +2181,7 @@ impl SocialContext {
         target.friends_since = s.friends_since;
         target.friends_relay = s.friends_relay;
         target.friends_relay_since = s.friends_relay_since;
+        target.blocked_keys = s.blocked_keys.clone();
         target.friends_seen = s.friends_seen.clone();
         target.friends_seen_times = s.friends_seen_times.clone();
         target.device_id = s.device_id.clone();
@@ -2205,6 +2221,7 @@ impl SocialContext {
             let friends_since = s.friends_since;
             let friends_relay = s.friends_relay;
             let friends_relay_since = s.friends_relay_since;
+            let blocked_keys = std::mem::take(&mut s.blocked_keys);
             let friends_seen = std::mem::take(&mut s.friends_seen);
             let friends_seen_times = std::mem::take(&mut s.friends_seen_times);
             let device_id = s.device_id.take();
@@ -2225,6 +2242,7 @@ impl SocialContext {
             s.friends_since = friends_since;
             s.friends_relay = friends_relay;
             s.friends_relay_since = friends_relay_since;
+            s.blocked_keys = blocked_keys;
             s.friends_seen = friends_seen;
             s.friends_seen_times = friends_seen_times;
             s.device_id = device_id;
@@ -2252,11 +2270,9 @@ impl SocialContext {
         if !self.selftest_mode && self.started.load(Ordering::Acquire) {
             if beam_changed {
                 if beam_on {
-                    self.with_tokio(|| {
-                        self.friends.restart();
-                    });
+                    self.with_tokio(|| self.start_sharing());
                 } else {
-                    self.friends.stop();
+                    self.stop_sharing();
                 }
             }
             if profile_changed {
@@ -2728,7 +2744,16 @@ impl SharingHooks for SocialSharingHooks {
             if !beam_on {
                 self.0.push_command(SocialCommand::ShowPeek {
                     glyph: None,
-                    title: "Turn on Beam in Settings to send files".to_string(),
+                    title: "Turn on Beam to send files".to_string(),
+                    subtitle: String::new(),
+                    duration_s: 3.5,
+                });
+                return;
+            }
+            if self.0.beam_ctrl().is_some_and(|b| b.is_busy_transfer()) {
+                self.0.push_command(SocialCommand::ShowPeek {
+                    glyph: None,
+                    title: "Wait until the current task finishes".to_string(),
                     subtitle: String::new(),
                     duration_s: 3.5,
                 });
@@ -2780,6 +2805,17 @@ impl SharingHooks for SocialSharingHooks {
     fn beam_text(&mut self, text: &str) {
         if let Some(beam) = self.0.beam_ctrl() {
             beam.beam_text(text);
+        }
+    }
+
+    fn set_notch_hidden(&mut self, hidden: bool) {
+        self.0.video_call.set_notch_hidden(hidden);
+        let away = hidden || self.0.video_call.has_pending_offer_or_dial();
+        if let Some(beam) = self.0.beam_ctrl() {
+            beam.set_unavailable(away);
+        }
+        if let Some(stream) = self.0.stream_ctrl() {
+            stream.set_unavailable(away);
         }
     }
 

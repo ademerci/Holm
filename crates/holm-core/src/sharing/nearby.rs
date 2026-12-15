@@ -109,7 +109,7 @@ impl Drop for HandshakeIpSlot {
 /// Finds other Holm apps on the local network (UDP broadcast) and accepts their transfers (TCP).
 pub struct NearbyService {
     id: String,
-    name: String,
+    name: RwLock<String>,
     discovery_port: u16,
     handshake_timeout: Duration,
     extra_targets: Vec<SocketAddr>,
@@ -171,7 +171,7 @@ impl NearbyService {
         };
         Self {
             id: new_guid_d(),
-            name: name.into(),
+            name: RwLock::new(name.into()),
             discovery_port,
             handshake_timeout: timeout,
             extra_targets,
@@ -229,6 +229,11 @@ impl NearbyService {
                 .then_with(|| a.id.cmp(&b.id))
         });
         list
+    }
+
+    /// The name other Holms see; takes effect with the next announcement.
+    pub fn set_name(&self, name: impl Into<String>) {
+        *self.name.write().unwrap_or_else(|p| p.into_inner()) = name.into();
     }
 
     pub fn start(self: &Arc<Self>) -> Result<(), NearbyError> {
@@ -494,7 +499,7 @@ impl NearbyService {
             v: 1,
             t: kind.to_string(),
             id: self.id.clone(),
-            name: self.name.clone(),
+            name: self.name.read().unwrap_or_else(|p| p.into_inner()).clone(),
             port: i32::from(tcp_port),
         };
         serde_json::to_vec(&pkt).unwrap_or_default()

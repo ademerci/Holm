@@ -7,8 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use holm_core::settings::{AppSettings, Friend};
 use holm_core::sharing::{
     CancelToken, ChatCrypto, ChatGroup, ChatMessageMeta, ChatReaction, ChatState, ChatStore,
@@ -30,6 +28,7 @@ use taffy::prelude::*;
 use url::Url;
 
 use crate::assets;
+use crate::image_security::ImageSecurity;
 use crate::social::SocialContext;
 use crate::state::SocialCommand;
 use crate::windows::notch::home::clear_children;
@@ -503,22 +502,6 @@ pub fn remember_gif_in_settings(settings: &mut AppSettings, clean_url: &str) -> 
     true
 }
 
-fn decode_avatar_rgba(b64: &str) -> Option<(String, u32, u32, Vec<u8>)> {
-    if b64.is_empty() || b64.len() > 24_000 {
-        return None;
-    }
-    let bytes = STANDARD.decode(b64).ok()?;
-    if bytes.is_empty() || bytes.len() > 16_384 {
-        return None;
-    }
-    let img = image::load_from_memory(&bytes).ok()?;
-    if img.width() == 0 || img.height() == 0 || img.width() > 512 || img.height() > 512 {
-        return None;
-    }
-    let rgba = img.to_rgba8();
-    let (w, h) = rgba.dimensions();
-    Some((b64.to_string(), w, h, rgba.into_raw()))
-}
 
 // ---------------------------------------------------------------------------
 // Internal Events & Overlays
@@ -717,7 +700,7 @@ struct PendingAvatarUpload {
     cache_key: String,
     width: u32,
     height: u32,
-    rgba_straight: Vec<u8>,
+    rgba_premul: Vec<u8>,
 }
 
 // ---------------------------------------------------------------------------
@@ -1037,6 +1020,8 @@ pub struct ChatPageController {
     retired_players: Vec<GifPlayer>,
     needs_layout_nodes: Vec<NodeId>,
     avatar_textures: HashMap<String, TextureId>,
+    /// Pictures that failed the safe decode, so a list rebuild doesn't decode them again.
+    bad_avatars: HashSet<String>,
     pending_avatars: Vec<PendingAvatarUpload>,
     retired_textures: Vec<TextureId>,
 
@@ -2444,6 +2429,7 @@ impl ChatPageController {
             retired_players: Vec::new(),
             needs_layout_nodes: Vec::new(),
             avatar_textures: HashMap::new(),
+            bad_avatars: HashSet::new(),
             pending_avatars: Vec::new(),
             retired_textures: Vec::new(),
             selected_friend: None,
@@ -2726,12 +2712,7 @@ impl ChatPageController {
                 existing
             } else {
                 let id = TextureId(NEXT_AVATAR_TEXTURE_ID.fetch_add(1, Ordering::Relaxed));
-                textures.insert_rgba_straight(
-                    id,
-                    pending.width,
-                    pending.height,
-                    &pending.rgba_straight,
-                );
+                textures.insert_rgba_premul(id, pending.width, pending.height, pending.rgba_premul);
                 self.avatar_textures.insert(pending.cache_key, id);
                 id
             };
@@ -5209,10 +5190,19 @@ impl ChatPageController {
     fn build_face(&mut self, scene: &mut Scene, parent: NodeId, friend: &Friend, size: f32) {
         let fill = avatar_color(&friend.name, friend.color.as_deref());
         let rank_border = rank_border_style(&self.theme, DevRanks::of(Some(&friend.key)), size);
-        let decoded = friend.picture.as_deref().and_then(decode_avatar_rgba);
-        let cached_tex = decoded
-            .as_ref()
-            .and_then(|(b64, ..)| self.avatar_textures.get(b64).copied());
+        let picture = friend.picture.as_deref().filter(|p| !p.is_empty());
+        let cached_tex = picture.and_then(|b64| self.avatar_textures.get(b64).copied());
+        // Decoded only once per picture, through the bounded header-first path.
+        let decoded = match picture {
+            Some(b64) if cached_tex.is_none() && !self.bad_avatars.contains(b64) => {
+                let img = ImageSecurity::avatar(Some(b64));
+                if img.is_none() {
+                    self.bad_avatars.insert(b64.to_string());
+                }
+                img.map(|img| (b64.to_string(), img))
+            }
+            _ => None,
+        };
 
         let face = scene.add_node(
             parent,
@@ -5302,17 +5292,15 @@ impl ChatPageController {
             n.handlers.transparent_to_hit = true;
         }
 
-        if cached_tex.is_none()
-            && let Some((cache_key, width, height, rgba_straight)) = decoded
-        {
+        if let Some((cache_key, img)) = decoded {
             self.pending_avatars.push(PendingAvatarUpload {
                 face_node: face,
                 initials_node,
                 image_node,
                 cache_key,
-                width,
-                height,
-                rgba_straight,
+                width: img.width,
+                height: img.height,
+                rgba_premul: img.rgba_premul,
             });
         }
     }
@@ -6769,14 +6757,9 @@ impl ChatPageController {
         if paths.is_empty() {
             return;
         }
+        // The Beam task card says what happens next (C# SendChatFiles shows no peek).
         self.sent_files_log
             .push((friend.key.clone(), paths.to_vec()));
-        self.social.push_command(SocialCommand::ShowPeek {
-            glyph: Some("\u{E8B7}".to_string()),
-            title: format!("Beaming to {}", friend.name),
-            subtitle: format!("{} file(s) queued", paths.len()),
-            duration_s: 3.0,
-        });
     }
 
     /// Removes the friend, forgets the conversation and drops everything their key sends from now on
@@ -6787,6 +6770,8 @@ impl ChatPageController {
             let mut chats = self.social.chats.lock().unwrap_or_else(|e| e.into_inner());
             chats.forget(&friend.key);
         }
+        // UI settings take the new block list before their next save, or it would be lost.
+        self.social.push_command(SocialCommand::SettingsMutated);
         self.refresh_friends(scene, None);
     }
 
@@ -9384,7 +9369,7 @@ async fn search_with_custom_base(
         .timeout(GifSearch::TIMEOUT)
         .user_agent("Holm-Chat/1")
         .build()
-        .map_err(|e| GifSearchError::Network(e.to_string()))?;
+        .map_err(|_| GifSearchError::Network)?;
 
     let q = words.unwrap_or("").trim();
     let base = base_url.trim_end_matches('/');
@@ -9393,7 +9378,7 @@ async fn search_with_custom_base(
     } else {
         Url::parse(&format!("{base}/v1/gifs/search"))
     }
-    .map_err(|e| GifSearchError::Network(e.to_string()))?;
+    .map_err(|_| GifSearchError::Network)?;
 
     {
         let mut pairs = endpoint.query_pairs_mut();
@@ -9409,7 +9394,7 @@ async fn search_with_custom_base(
         if err.is_timeout() {
             GifSearchError::Timeout
         } else {
-            GifSearchError::Network(err.to_string())
+            GifSearchError::Network
         }
     })?;
 
@@ -9424,7 +9409,7 @@ async fn search_with_custom_base(
     let body = resp
         .text()
         .await
-        .map_err(|e| GifSearchError::Network(e.to_string()))?;
+        .map_err(|_| GifSearchError::Network)?;
     Ok(GifSearch::parse(&body))
 }
 

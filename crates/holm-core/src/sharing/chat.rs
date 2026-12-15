@@ -627,11 +627,10 @@ impl ChatStore {
                 return;
             };
             let Some(plain) = ChatCrypto::decrypt_storage(&*key, &raw) else {
-                Self::backup_corrupt(
+                self.unreadable = !Self::backup_corrupt(
                     &p,
                     "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty",
                 );
-                self.unreadable = true;
                 return;
             };
             plain
@@ -648,11 +647,10 @@ impl ChatStore {
                 }
             }
             Err(e) => {
-                Self::backup_corrupt(
+                self.unreadable = !Self::backup_corrupt(
                     &p,
                     &format!("Chats unreadable, kept as chats.json.corrupt; starting empty: {e}"),
                 );
-                self.unreadable = true;
                 self.data = ChatData::default();
             }
         }
@@ -736,12 +734,14 @@ impl ChatStore {
             };
             let loaded = json.and_then(|s| serde_json::from_str::<ChatData>(&s).ok());
             let Some(mut loaded) = loaded else {
-                Self::backup_corrupt(
+                self.locked = false;
+                self.unreadable = !Self::backup_corrupt(
                     &p,
                     "Chats encrypted for another friend identity or damaged, kept as chats.json.corrupt; starting empty",
                 );
-                self.locked = false;
-                self.unreadable = true;
+                if !self.unreadable {
+                    self.save_now();
+                }
                 return;
             };
             Self::normalize_loaded_data(&mut loaded);
@@ -1173,20 +1173,36 @@ impl ChatStore {
         self.emit_changed(key);
     }
 
-    fn backup_corrupt(path: &Path, log_message: &str) {
+    /// Copies the unreadable file to `chats.json.corrupt`; true once that copy is on disk, so
+    /// saving may overwrite `chats.json` (C# `BackupCorrupt`). An older backup is never
+    /// replaced: it may hold the only copy of an earlier history, so a new one gets a timestamp.
+    fn backup_corrupt(path: &Path, log_message: &str) -> bool {
         Diag::log(log_message);
         if SecurityGuards::is_link(path) {
-            return;
+            return false;
         }
+        let Ok(bytes) = fs::read(path) else {
+            return false;
+        };
         let mut backup_os = OsString::from(path.as_os_str());
         backup_os.push(".corrupt");
-        let backup_path = PathBuf::from(backup_os);
-        if SecurityGuards::is_link(&backup_path) {
-            return;
+        let mut backup_path = PathBuf::from(&backup_os);
+        if backup_path.exists() || SecurityGuards::is_link(&backup_path) {
+            if !SecurityGuards::is_link(&backup_path)
+                && fs::read(&backup_path).is_ok_and(|old| old == bytes)
+            {
+                return true;
+            }
+            let stamp = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_millis());
+            backup_os.push(format!("-{stamp}"));
+            backup_path = PathBuf::from(backup_os);
+            if backup_path.exists() || SecurityGuards::is_link(&backup_path) {
+                return false;
+            }
         }
-        if let Ok(bytes) = fs::read(path) {
-            let _ = SecurityGuards::write_private_file(&backup_path, &bytes);
-        }
+        SecurityGuards::write_private_file(&backup_path, &bytes).is_ok()
     }
 
     fn save(&self) {
@@ -1397,15 +1413,28 @@ mod tests {
         assert_eq!(reopened.with("k").len(), 300);
         assert_eq!(reopened.with("k2")[0].id, "a");
 
-        // Corrupt file recovers empty, backs up to .corrupt, and never overwrites original
+        // Corrupt file recovers empty, backs up to .corrupt, then new history is saved again
         fs::write(&path, b"{not valid json").unwrap();
         let mut recovered = ChatStore::open(Some(&path));
         assert!(recovered.with("k").is_empty());
-        assert!(recovered.is_unreadable());
+        assert!(!recovered.is_unreadable());
         let corrupt = dir.join("chats.json.corrupt");
         assert_eq!(fs::read_to_string(&corrupt).unwrap(), "{not valid json");
-        recovered.add("k", msg("new", 10, "should not clobber"), false);
-        assert_eq!(fs::read_to_string(&path).unwrap(), "{not valid json");
+        recovered.add("k", msg("new", 10, "kept after the backup"), false);
+        assert!(fs::read_to_string(&path).unwrap().contains("kept after the backup"));
+        assert_eq!(ChatStore::open(Some(&path)).with("k").len(), 1);
+
+        // A second damaged file never replaces the first backup.
+        fs::write(&path, b"{also broken").unwrap();
+        let again = ChatStore::open(Some(&path));
+        assert!(!again.is_unreadable());
+        assert_eq!(fs::read_to_string(&corrupt).unwrap(), "{not valid json");
+        let stamped = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().starts_with("chats.json.corrupt-"))
+            .count();
+        assert_eq!(stamped, 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -1564,13 +1593,13 @@ mod tests {
         let with_b = ChatStore::open_with_key(Some(&path), Some(Arc::new(move || Some(kb.clone()))));
         assert_eq!(with_b.with("k").len(), 2);
 
-        // Wrong key -> backs up to .corrupt, marks unreadable, never overwrites chats.json.
+        // Wrong key -> backs up to .corrupt first; only then may chats.json be written again.
         let disk_b = fs::read_to_string(&path).unwrap();
         let ka2 = key_a.clone();
         let mut wrong =
             ChatStore::open_with_key(Some(&path), Some(Arc::new(move || Some(ka2.clone()))));
         assert!(!wrong.is_locked());
-        assert!(wrong.is_unreadable());
+        assert!(!wrong.is_unreadable());
         assert!(wrong.with("k").is_empty());
         let corrupt_path = dir.join("chats.json.corrupt");
         assert!(corrupt_path.exists());
@@ -1578,8 +1607,9 @@ mod tests {
             ChatCrypto::decrypt_storage(&key_b, &fs::read_to_string(&corrupt_path).unwrap())
                 .is_some()
         );
-        wrong.add("k", msg("3", 30, "must not overwrite"), false);
-        assert_eq!(fs::read_to_string(&path).unwrap(), disk_b);
+        wrong.add("k", msg("3", 30, "new history"), false);
+        assert_ne!(fs::read_to_string(&path).unwrap(), disk_b);
+        assert_eq!(fs::read_to_string(&corrupt_path).unwrap(), disk_b);
 
         let _ = fs::remove_dir_all(&dir);
     }
