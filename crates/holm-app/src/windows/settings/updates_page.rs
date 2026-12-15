@@ -100,7 +100,7 @@ impl UpdatesPageController {
             root,
             Style::default(),
             NodeKind::Text(Box::new(TextNodeData::new(
-                format!("Holm {}", assets::app_version()),
+                crate::l10n::L10n::format_str("Holm {0}", &[assets::app_version()]),
                 TextStyle {
                     font_family: look.font_key().to_string(),
                     font_size: 17.0,
@@ -309,9 +309,9 @@ impl UpdatesPageController {
             }
         } else if let Some(ref rel) = self.available_update {
             if Self::installs_itself() {
-                format!("Update to {} and restart", rel.version)
+                crate::l10n::L10n::format_str("Update to {0} and restart", &[&rel.version.to_string()])
             } else {
-                format!("Get {}", rel.version)
+                crate::l10n::L10n::format_str("Get {0}", &[&rel.version.to_string()])
             }
         } else {
             "Update and restart".to_string()
@@ -343,9 +343,9 @@ impl UpdatesPageController {
         self.checking = false;
         match res {
             Ok(Some(release)) => {
-                self.status_message = Some(format!(
-                    "Version {} is ready to download",
-                    release.version
+                self.status_message = Some(crate::l10n::L10n::format_str(
+                    "Version {0} is ready to download",
+                    &[&release.version.to_string()],
                 ));
                 self.available_update = Some(release);
             }
@@ -353,7 +353,7 @@ impl UpdatesPageController {
                 self.available_update = None;
                 if manual {
                     self.status_message =
-                        Some(format!("You're up to date · {}", Self::running_version()));
+                        Some(crate::l10n::L10n::format_str("You're up to date · {0}", &[&Self::running_version().to_string()]));
                 }
             }
             Err(_) => {

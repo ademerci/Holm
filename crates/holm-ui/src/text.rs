@@ -6,11 +6,11 @@ use std::borrow::Cow;
 
 use parley::style::{FontFamily, FontFamilyName, FontStyle as ParleyFontStyle, FontWeight};
 use parley::{
-    Alignment, AlignmentOptions, Cluster, ClusterSide, Layout, LayoutContext,
-    PositionedLayoutItem, StyleProperty,
+    Affinity, Alignment, AlignmentOptions, Cluster, ClusterSide, Cursor, Layout, LayoutContext,
+    PositionedLayoutItem, Selection, StyleProperty,
 };
 
-use crate::display_list::{Color32, GlyphCacheKey, PositionedGlyph};
+use crate::display_list::{Color32, GlyphCacheKey, PositionedGlyph, Rect};
 use crate::fonts::{FontRegistry, GlyphAtlas};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
@@ -95,6 +95,49 @@ impl TextLayout {
             byte_index: byte_index.min(self.text.len()),
             trailing,
         })
+    }
+
+    /// The caret at byte `index` in layout space, on the line it is drawn on (wrapped lines
+    /// included): `Rect` of `width`, as tall as that line.
+    pub fn caret_rect(&self, index: usize, width: f32) -> Rect {
+        let c = Cursor::from_byte_index(&self.parley_layout, index.min(self.text.len()), Affinity::Downstream);
+        let b = c.geometry(&self.parley_layout, width);
+        Rect::new(b.x0 as f32, b.y0 as f32, (b.x1 - b.x0) as f32, (b.y1 - b.y0) as f32)
+    }
+
+    /// One rectangle per laid-out line the byte range `start..end` covers.
+    pub fn selection_rects(&self, start: usize, end: usize) -> Vec<Rect> {
+        let len = self.text.len();
+        let sel = Selection::new(
+            Cursor::from_byte_index(&self.parley_layout, start.min(len), Affinity::Downstream),
+            Cursor::from_byte_index(&self.parley_layout, end.min(len), Affinity::Upstream),
+        );
+        sel.geometry(&self.parley_layout)
+            .into_iter()
+            .map(|(b, _)| Rect::new(b.x0 as f32, b.y0 as f32, (b.x1 - b.x0) as f32, (b.y1 - b.y0) as f32))
+            .collect()
+    }
+
+    /// The byte index `lines` laid-out lines above (negative) or below `index`, keeping the
+    /// caret's x as well as the lines allow. Stays put past the first or last line.
+    pub fn move_lines(&self, index: usize, lines: isize) -> usize {
+        Selection::from_byte_index(&self.parley_layout, index.min(self.text.len()), Affinity::Downstream)
+            .move_lines(&self.parley_layout, lines, false)
+            .focus()
+            .index()
+    }
+
+    /// The byte range of the word under the point (double click).
+    pub fn word_range_at(&self, x: f32, y: f32) -> (usize, usize) {
+        let r = Selection::word_from_point(&self.parley_layout, x, y).text_range();
+        (r.start, r.end)
+    }
+
+    /// The byte range of the paragraph under the point (triple click), without its line break.
+    pub fn line_range_at(&self, x: f32, y: f32) -> (usize, usize) {
+        let r = Selection::hard_line_from_point(&self.parley_layout, x, y).text_range();
+        let end = if self.text[..r.end.min(self.text.len())].ends_with('\n') { r.end - 1 } else { r.end };
+        (r.start, end.max(r.start))
     }
 
     pub fn hit_test_exact(&self, x: f32, y: f32) -> Option<TextHitResult> {
@@ -197,11 +240,20 @@ impl TextEngine {
         style: &TextStyle,
         max_width: Option<f32>,
     ) -> TextLayout {
-        // shortcut: every text that exactly equals a catalog key is shown translated here, so
-        // the UI follows the Language setting without touching each call site. A user's own
-        // text that equals a key (a note that only says "Start") is translated too; wrap the
-        // call sites with `l10n::t` and drop this when that matters.
-        let text = &*crate::l10n::t(text);
+        // Every UI text that exactly equals a catalog key is shown translated, so the UI follows
+        // the Language setting without touching each call site. A person's own text (inputs,
+        // names, messages) goes through `layout_text_verbatim` instead.
+        let text = crate::l10n::t(text);
+        self.layout_text_verbatim(&text, style, max_width)
+    }
+
+    /// Lays out `text` exactly as given, never translated.
+    pub fn layout_text_verbatim(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> TextLayout {
         let max_advance = max_width.filter(|w| w.is_finite() && *w >= 0.0);
         let mut layout = self.build_parley_layout(text, style, max_advance);
         let mut final_text = text.to_string();
@@ -251,7 +303,17 @@ impl TextEngine {
         max_width: Option<f32>,
     ) -> (f32, f32) {
         // Measure what `layout_text` draws: the translated text.
-        let text = &*crate::l10n::t(text);
+        let text = crate::l10n::t(text);
+        self.measure_text_verbatim(&text, style, max_width)
+    }
+
+    /// Measures what `layout_text_verbatim` draws.
+    pub fn measure_text_verbatim(
+        &mut self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f32>,
+    ) -> (f32, f32) {
         let max_advance = max_width.filter(|w| w.is_finite() && *w >= 0.0);
         let key = MeasureKey {
             text: text.to_owned(),

@@ -438,6 +438,19 @@ mod linux_impl {
     }
 }
 
+/// What the Wi-Fi page shows about one adapter beyond its addresses.
+#[cfg(target_os = "windows")]
+pub struct AdapterDetails {
+    pub mac: Vec<u8>,
+    pub gateways: Vec<std::net::IpAddr>,
+    pub dns: Vec<std::net::IpAddr>,
+    pub dns_suffix: Option<String>,
+    pub dhcp: Option<bool>,
+}
+
+#[cfg(target_os = "windows")]
+pub use win_impl::adapter_details;
+
 #[cfg(target_os = "windows")]
 mod win_impl {
     use std::ffi::c_void;
@@ -612,6 +625,19 @@ mod win_impl {
     const IF_TYPE_SOFTWARE_LOOPBACK: u32 = 24;
 
     fn with_adapters<R>(f: impl FnOnce(*const IpAdapterAddressesLh) -> R) -> Option<R> {
+        with_adapters_flags(
+            GAA_FLAG_SKIP_ANYCAST
+                | GAA_FLAG_SKIP_MULTICAST
+                | GAA_FLAG_SKIP_DNS_SERVER
+                | GAA_FLAG_INCLUDE_GATEWAYS,
+            f,
+        )
+    }
+
+    fn with_adapters_flags<R>(
+        flags: u32,
+        f: impl FnOnce(*const IpAdapterAddressesLh) -> R,
+    ) -> Option<R> {
         type GetAdaptersAddressesFn = unsafe extern "system" fn(
             u32,
             u32,
@@ -632,10 +658,6 @@ mod win_impl {
         let proc_addr = unsafe { GetProcAddress(lib, c"GetAdaptersAddresses".as_ptr().cast()) }?;
         let get_adapters: GetAdaptersAddressesFn = unsafe { std::mem::transmute(proc_addr) };
 
-        let flags = GAA_FLAG_SKIP_ANYCAST
-            | GAA_FLAG_SKIP_MULTICAST
-            | GAA_FLAG_SKIP_DNS_SERVER
-            | GAA_FLAG_INCLUDE_GATEWAYS;
         let mut buf_len: u32 = 16 * 1024;
         let mut buf: Vec<u64> = vec![0u64; (buf_len as usize).div_ceil(8)];
 
@@ -659,6 +681,81 @@ mod win_impl {
             buf.resize((buf_len as usize).div_ceil(8), 0);
         }
         None
+    }
+
+    /// Gateway and DNS entries share this head (`IP_ADAPTER_GATEWAY_ADDRESS_LH`,
+    /// `IP_ADAPTER_DNS_SERVER_ADDRESS_XP`).
+    #[repr(C)]
+    struct IpAdapterAddressEntry {
+        length: u32,
+        reserved: u32,
+        next: *mut IpAdapterAddressEntry,
+        address: SocketAddress,
+    }
+
+    const IP_ADAPTER_DHCP_ENABLED: u32 = 0x4;
+
+    /// # Safety
+    /// `sa` is null or a sockaddr inside a `GetAdaptersAddresses` buffer.
+    unsafe fn sockaddr_ip(sa: *const SockAddrHeader) -> Option<IpAddr> {
+        if sa.is_null() {
+            return None;
+        }
+        // SAFETY: non-null, from the adapter buffer; the family says which layout follows.
+        match unsafe { (*sa).sa_family } {
+            AF_INET_WIN => Some(IpAddr::V4(Ipv4Addr::from(unsafe { (*(sa.cast::<SockAddrIn>())).sin_addr }))),
+            AF_INET6_WIN => Some(IpAddr::V6(Ipv6Addr::from(unsafe { (*(sa.cast::<SockAddrIn6>())).sin6_addr }))),
+            _ => None,
+        }
+    }
+
+    /// # Safety
+    /// `head` is null or the first entry of a list inside a `GetAdaptersAddresses` buffer.
+    unsafe fn entry_ips(mut cur: *const IpAdapterAddressEntry) -> Vec<IpAddr> {
+        let mut out = Vec::new();
+        while !cur.is_null() {
+            // SAFETY: `cur` is a valid entry inside the adapter buffer.
+            let e = unsafe { &*cur };
+            cur = e.next;
+            if let Some(ip) = unsafe { sockaddr_ip(e.address.lp_sockaddr) } {
+                out.push(ip);
+            }
+        }
+        out
+    }
+
+    /// MAC, gateways, DNS servers, DNS suffix and DHCP of the adapter with this friendly
+    /// name or description (C# `NetworkInterface.GetIPProperties`).
+    pub fn adapter_details(name: &str) -> Option<super::AdapterDetails> {
+        with_adapters_flags(
+            GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_INCLUDE_GATEWAYS,
+            |head| {
+                let mut cur = head;
+                while !cur.is_null() {
+                    // SAFETY: `cur` is within the buffer populated by `GetAdaptersAddresses`.
+                    let a = unsafe { &*cur };
+                    cur = a.next;
+                    // SAFETY: NUL-terminated strings inside the adapter buffer (or null).
+                    let friendly = unsafe { from_wide_ptr(a.friendly_name) };
+                    let description = unsafe { from_wide_ptr(a.description) };
+                    if friendly != name && description != name {
+                        continue;
+                    }
+                    let len = (a.physical_address_length as usize).min(a.physical_address.len());
+                    let suffix = unsafe { from_wide_ptr(a.dns_suffix) };
+                    return Some(super::AdapterDetails {
+                        mac: a.physical_address[..len].to_vec(),
+                        // SAFETY: both lists live in the adapter buffer.
+                        gateways: unsafe { entry_ips(a.first_gateway_address.cast()) },
+                        dns: unsafe { entry_ips(a.first_dns_server_address.cast()) },
+                        dns_suffix: (!suffix.trim().is_empty()).then(|| suffix.trim().to_string()),
+                        dhcp: Some(a.flags & IP_ADAPTER_DHCP_ENABLED != 0),
+                    });
+                }
+                None
+            },
+        )
+        .flatten()
     }
 
     pub fn lan_candidates() -> Vec<LanCandidate> {

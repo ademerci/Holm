@@ -285,6 +285,28 @@ fn catalog_map_by_name(name: &str) -> Arc<HashMap<String, String>> {
     }
 }
 
+/// Windows: the display language, as C#'s `CultureInfo.CurrentUICulture` (LANG is often set
+/// by Git Bash/MSYS and must not win). Elsewhere: the POSIX locale variables.
+#[cfg(windows)]
+fn detect_system_locale() -> Option<String> {
+    use windows_sys::Win32::Globalization::{GetUserPreferredUILanguages, MUI_LANGUAGE_NAME};
+    let mut count = 0u32;
+    let mut len = 0u32;
+    // SAFETY: a null buffer asks only for the needed length.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, std::ptr::null_mut(), &mut len) } == 0
+        || len == 0
+    {
+        return None;
+    }
+    let mut buf = vec![0u16; len as usize];
+    // SAFETY: `buf` holds `len` u16s as the first call asked for.
+    if unsafe { GetUserPreferredUILanguages(MUI_LANGUAGE_NAME, &mut count, buf.as_mut_ptr(), &mut len) } == 0 {
+        return None;
+    }
+    first_multi_sz(&buf)
+}
+
+#[cfg(not(windows))]
 fn detect_system_locale() -> Option<String> {
     for var in ["LC_ALL", "LC_MESSAGES", "LANG"] {
         if let Ok(val) = std::env::var(var) {
@@ -295,6 +317,15 @@ fn detect_system_locale() -> Option<String> {
         }
     }
     None
+}
+
+/// The first name of a double-NUL-terminated UTF-16 list (e.g. "de-CH\0en-US\0\0").
+#[cfg_attr(not(windows), allow(dead_code))]
+fn first_multi_sz(buf: &[u16]) -> Option<String> {
+    let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    String::from_utf16(&buf[..end])
+        .ok()
+        .filter(|s| !s.trim().is_empty())
 }
 
 fn resolve_language_code(language: Option<&str>, system_locale: Option<&str>) -> String {
@@ -479,6 +510,14 @@ mod tests {
         let sys_gsw = L10nCatalog::from_language_with_system(None, Some("gsw_CH.UTF-8"));
         assert_eq!(sys_gsw.code(), "gsw");
         assert_eq!(sys_gsw.t("AI usage"), "KI-Nutzig");
+
+        // Windows reports BCP-47 names such as "de-CH" and "gsw-CH".
+        let wide: Vec<u16> = "gsw-CH\0de-CH\0\0".encode_utf16().collect();
+        let first = first_multi_sz(&wide);
+        assert_eq!(first.as_deref(), Some("gsw-CH"));
+        assert_eq!(L10nCatalog::from_language_with_system(None, first.as_deref()).code(), "gsw");
+        assert_eq!(L10nCatalog::from_language_with_system(None, Some("de-CH")).code(), "de");
+        assert_eq!(first_multi_sz(&[0, 0]), None);
 
         let sys_unknown = L10nCatalog::from_language_with_system(Some("system"), Some("ja_JP.UTF-8"));
         assert_eq!(sys_unknown.code(), "en");

@@ -767,7 +767,7 @@ fn activity_page_you_card_sections_wave_cooldown_and_remove() {
     let cmds = ctx.drain_commands();
     assert!(cmds.iter().any(|c| matches!(
         c,
-        SocialCommand::ShowPeek { title, .. } if title.contains("Waved at Alice")
+        SocialCommand::ShowPeek { title, .. } if title.contains("You waved at Alice")
     )));
 
     trigger_click(&mut scene, wave_btn);
@@ -971,7 +971,8 @@ fn add_friend_async_guards_add_back_and_on_files_picked_profile_picture() {
     let (ok_bob, msg_bob) = rt.block_on(
         hub_pages::AddFriendPageController::add_friend_by_code_async(&ctx, &bob_id.friend_code()),
     );
-    assert!(!ok_bob);
+    // Already a friend counts as done, as in C#.
+    assert!(ok_bob);
     assert_eq!(msg_bob, "Bob is already your friend.");
 
     // AddBack click adds Dave synchronously/asynchronously via FriendsService::add_async
@@ -1089,12 +1090,12 @@ fn add_friend_page_codes_qr_copy_revert_uppercase_requests_and_long_code() {
     assert!(hub_pages::drain_and_step(&ctx, &mut scene, 13_000));
     assert!(find_text_node(&scene, root, "Code copied").is_none());
 
-    // Copy long friend code emits WNF1. string
+    // With Beam off there is no long friend code to copy (C# `LongCode` is null).
     let long_btn = find_text_node(&scene, root, "Copy my long friend code").unwrap();
     trigger_click(&mut scene, long_btn);
     hub_pages::drain_and_step(&ctx, &mut scene, 14_000);
     let cmds = ctx.drain_commands();
-    assert!(cmds.iter().any(|c| matches!(
+    assert!(!cmds.iter().any(|c| matches!(
         c,
         SocialCommand::CopyToClipboard(s) if s.starts_with("WNF1.")
     )));
@@ -1196,7 +1197,8 @@ fn add_friend_text_input_preserves_wnf1_long_code_case_and_uppercases_holm_codes
     let (ok_bob, msg_bob) = rt.block_on(
         hub_pages::AddFriendPageController::add_friend_by_code_async(&ctx, &pasted_exact),
     );
-    assert!(!ok_bob);
+    // Already a friend counts as done, as in C#.
+    assert!(ok_bob);
     assert_eq!(msg_bob, "Bob is already your friend.");
 
     // 2. Lowercase wnf1. prefix normalizes prefix to WNF1. while preserving payload case
@@ -1398,6 +1400,8 @@ fn network_page_outage_vpn_details_parsers_1s_settle_and_detach() {
     let root = scene.root;
     let theme = HubTheme::from_settings(&AppSettings::default());
     let mut net = NetworkPageController::build(&mut scene, root, &theme, &platform);
+    // The hub reads details on a worker; read them here directly.
+    net.refresh_network_info(&mut scene, &theme, Timestamp::now());
     assert_eq!(net.outage_status(), Some("Online"));
     assert!(find_text_node(&scene, root, "CafeWiFi").is_some());
 

@@ -99,6 +99,8 @@ pub struct HubPagesRuntime {
     pub selected_chat_friend: Option<String>,
     pub pending_stream_targets: Vec<String>,
     pub last_theme: Option<HubTheme>,
+    /// Set by `request_refresh`; the next `drain_and_step` re-renders the shown page's lists in place.
+    pub refresh_requested: bool,
 }
 
 fn current_unix_secs() -> i64 {
@@ -145,12 +147,12 @@ pub fn format_sync_time(unix_s: i64) -> String {
         return "Synced".to_string();
     };
     let z = ts.to_zoned(jiff::tz::TimeZone::system());
-    format!("Synced {}", z.strftime("%-d %b, %H:%M"))
+    format!("{}{}", crate::l10n::L10n::t("Synced "), z.strftime("%-d %b, %H:%M"))
 }
 
 pub fn format_unlocked_date(ts: Timestamp) -> String {
     let z = ts.to_zoned(jiff::tz::TimeZone::system());
-    format!("Unlocked {}", z.strftime("%-d %b %Y"))
+    format!("{}{}", crate::l10n::L10n::t("Unlocked "), z.strftime("%-d %b %Y"))
 }
 
 pub fn format_invite_expiry(unix_s: i64) -> String {
@@ -164,7 +166,7 @@ pub fn format_invite_expiry(unix_s: i64) -> String {
     if z.date() == today {
         time
     } else {
-        format!("tomorrow, {time}")
+        format!("{}{time}", crate::l10n::L10n::t("tomorrow, "))
     }
 }
 
@@ -182,8 +184,8 @@ pub fn activity_look(kind: &str) -> (char, u32, &'static str) {
 
 fn describe_activity(act: &FriendActivity) -> String {
     match act.kind.as_str() {
-        FriendActivity::MUSIC => format!("Listening to {}", act.title),
-        FriendActivity::GAME => format!("Playing {}", act.title),
+        FriendActivity::MUSIC => format!("{}{}", crate::l10n::L10n::t("Listening to "), act.title),
+        FriendActivity::GAME => format!("{}{}", crate::l10n::L10n::t("Playing "), act.title),
         _ => act.title.clone(),
     }
 }
@@ -198,11 +200,11 @@ pub fn format_for(since_unix_s: i64, now_unix_s: i64) -> String {
         return "just now".to_string();
     }
     if span_s < 3600 {
-        return format!("for {} min", span_s / 60);
+        return crate::l10n::L10n::format_str("for {0} min", &[&(span_s / 60).to_string()]);
     }
     let hours = span_s / 3600;
     let mins = (span_s % 3600) / 60;
-    format!("for {hours} h {mins} min")
+    crate::l10n::L10n::format_str("for {0} h {1} min", &[&hours.to_string(), &mins.to_string()])
 }
 
 pub fn sorted_achievements(book: &AchievementBook) -> Vec<&'static Achievement> {
@@ -608,6 +610,11 @@ enum AccountAsyncMsg {
     SyncDone,
 }
 
+const VIEW_UNAVAILABLE: u8 = 0;
+const VIEW_SIGNED_IN: u8 = 1;
+const VIEW_HIDDEN: u8 = 2;
+const VIEW_SIGNED_OUT: u8 = 3;
+
 pub struct AccountPageController {
     pub host: NodeId,
     pub email_draft: String,
@@ -626,6 +633,7 @@ pub struct AccountPageController {
     sign_up_btn: Option<NodeId>,
     sign_in_btn: Option<NodeId>,
     sync_btn: Option<NodeId>,
+    shown_view: u8,
     events: Arc<Mutex<Vec<AccountUiEvent>>>,
     async_msgs: Arc<Mutex<Vec<AccountAsyncMsg>>>,
 }
@@ -677,6 +685,7 @@ impl AccountPageController {
             sign_up_btn: None,
             sign_in_btn: None,
             sync_btn: None,
+            shown_view: 0,
             events: Arc::new(Mutex::new(Vec::new())),
             async_msgs: Arc::new(Mutex::new(Vec::new())),
         };
@@ -694,14 +703,25 @@ impl AccountPageController {
         self.sign_up_btn = None;
         self.sign_in_btn = None;
         self.sync_btn = None;
+        self.shown_view = self.view_of(ctx);
 
         let Some(acc) = ctx.account.as_ref() else {
             self.render_unavailable(scene, theme);
             return;
         };
+        match self.shown_view {
+            VIEW_SIGNED_IN => self.render_signed_in(acc, scene, theme),
+            VIEW_HIDDEN => self.render_hidden(scene, theme),
+            _ => self.render_signed_out(scene, theme),
+        }
+    }
+
+    fn view_of(&self, ctx: &SocialContext) -> u8 {
+        let Some(acc) = ctx.account.as_ref() else {
+            return VIEW_UNAVAILABLE;
+        };
         if acc.signed_in() {
-            self.render_signed_in(acc, scene, theme);
-            return;
+            return VIEW_SIGNED_IN;
         }
         let account_hidden = ctx
             .settings
@@ -709,9 +729,18 @@ impl AccountPageController {
             .unwrap_or_else(|e| e.into_inner())
             .account_hidden;
         if account_hidden && !self.first_start_offer {
-            self.render_hidden(scene, theme);
+            VIEW_HIDDEN
         } else {
-            self.render_signed_out(scene, theme);
+            VIEW_SIGNED_OUT
+        }
+    }
+
+    /// Re-renders after an outside change, but leaves the sign-in form alone while it stays
+    /// shown so typed email, password and the last error survive (C# keeps the page too).
+    pub fn refresh(&mut self, ctx: &Arc<SocialContext>, scene: &mut Scene, theme: &HubTheme) {
+        let view = self.view_of(ctx);
+        if view != self.shown_view || view == VIEW_SIGNED_IN {
+            self.render(ctx, scene, theme);
         }
     }
 
@@ -1012,7 +1041,7 @@ impl AccountPageController {
             "Your achievements",
             "Your friends and your friends key",
         ] {
-            Self::add_words(scene, what, theme, &format!("•  {line}"), false);
+            Self::add_words(scene, what, theme, &format!("•  {}", crate::l10n::L10n::t(line)), false);
         }
         Self::add_words(
             scene,
@@ -1092,6 +1121,7 @@ impl AccountPageController {
             n.handlers.transparent_to_hit = true;
         }
         self.cross_node = Some(cross);
+        scene.set_tooltip(cross, Some(if self.first_start_offer { "Not now" } else { "Close" }));
         let ev_cross = Arc::clone(&self.events);
         let ev_enter = Arc::clone(&self.events);
         let ev_exit = Arc::clone(&self.events);
@@ -1355,7 +1385,7 @@ impl AccountPageController {
             "Notes, reminders, chats and files stay on each computer",
             "A forgotten password can't be reset",
         ] {
-            Self::add_words(scene, about, theme, &format!("•  {line}"), false);
+            Self::add_words(scene, about, theme, &format!("•  {}", crate::l10n::L10n::t(line)), false);
         }
         let ev_more = Arc::clone(&self.events);
         let more_btn = make_action_button(
@@ -1605,7 +1635,7 @@ impl AccountPageController {
                     ctx.push_command(SocialCommand::ShowHubDialog(HubDialogRequest {
                         kind_tag: "SignOut".to_string(),
                         title: "Sign out?".to_string(),
-                        message: "This computer stops syncing. Everything stays here as it is, and in the account for your other computers.".to_string(),
+                        message: "Sync stops here. Local and account data stay saved.".to_string(),
                         buttons: vec![("Cancel".to_string(), 0), ("Sign out".to_string(), 1)],
                     }));
                 }
@@ -1613,7 +1643,7 @@ impl AccountPageController {
                     ctx.push_command(SocialCommand::ShowHubDialog(HubDialogRequest {
                         kind_tag: "DeleteAccount".to_string(),
                         title: "Delete your Holm account?".to_string(),
-                        message: "The account and everything in it are deleted for good. Every computer keeps its own settings, friends and achievements.".to_string(),
+                        message: "Permanently deletes the account. Each device keeps its local data.".to_string(),
                         buttons: vec![("Cancel".to_string(), 0), ("Delete".to_string(), 1)],
                     }));
                 }
@@ -1801,7 +1831,7 @@ impl ActivityPageController {
                     scene,
                     self.root,
                     theme,
-                    &format!("Active now — {}", active.len()),
+                    &crate::l10n::L10n::format_str("Active now — {0}", &[&active.len().to_string()]),
                     20.0,
                     8.0,
                 );
@@ -1841,7 +1871,7 @@ impl ActivityPageController {
                     scene,
                     self.root,
                     theme,
-                    &format!("Online — {}", online.len()),
+                    &crate::l10n::L10n::format_str("Online — {0}", &[&online.len().to_string()]),
                     20.0,
                     8.0,
                 );
@@ -1852,7 +1882,7 @@ impl ActivityPageController {
                     scene,
                     self.root,
                     theme,
-                    &format!("Offline — {}", offline.len()),
+                    &crate::l10n::L10n::format_str("Offline — {0}", &[&offline.len().to_string()]),
                     20.0,
                     8.0,
                 );
@@ -1968,7 +1998,7 @@ impl ActivityPageController {
                 scene.add_node(
                     words,
                     Style::default(),
-                    NodeKind::Text(Box::new(TextNodeData::new(
+                    NodeKind::Text(Box::new(TextNodeData::verbatim(
                         &dev.name,
                         TextStyle {
                             font_family: theme.look.font_key().to_string(),
@@ -2036,7 +2066,7 @@ impl ActivityPageController {
         } else if let Some(act) = mine {
             let (g, c, _) = activity_look(&act.kind);
             (
-                format!("Friends see: {}", describe_activity(act)),
+                format!("{}{}", crate::l10n::L10n::t("Friends see: "), describe_activity(act)),
                 act.detail.clone().unwrap_or_default(),
                 g,
                 c,
@@ -2169,7 +2199,7 @@ impl ActivityPageController {
                 },
                 ..Default::default()
             },
-            NodeKind::Text(Box::new(TextNodeData::new(
+            NodeKind::Text(Box::new(TextNodeData::verbatim(
                 &friend.name,
                 TextStyle {
                     font_family: theme.look.font_key().to_string(),
@@ -2423,7 +2453,7 @@ impl ActivityPageController {
         scene.add_node(
             what,
             Style::default(),
-            NodeKind::Text(Box::new(TextNodeData::new(
+            NodeKind::Text(Box::new(TextNodeData::verbatim(
                 &act.title,
                 TextStyle {
                     font_family: theme.look.font_key().to_string(),
@@ -2674,7 +2704,9 @@ impl ActivityPageController {
             scene.add_node(
                 words,
                 Style::default(),
-                NodeKind::Text(Box::new(TextNodeData::new(
+                NodeKind::Text(Box::new(TextNodeData {
+                    verbatim: friend.status.is_some(),
+                    ..TextNodeData::new(
                     friend
                         .status
                         .as_deref()
@@ -2686,7 +2718,8 @@ impl ActivityPageController {
                         trimming: TextTrimming::CharacterEllipsis,
                         ..TextStyle::default()
                     },
-                ))),
+                    )
+                })),
             );
 
             // Round 34x34 message button
@@ -2760,19 +2793,19 @@ impl ActivityPageController {
                 book.add(AchievementBook::WAVES, 1);
             }
             ctx.push_command(SocialCommand::ShowPeek {
-                glyph: Some("\u{E76E}".to_string()),
-                title: format!("Waved at {}", friend.name),
-                subtitle: "Activity".to_string(),
+                glyph: None,
+                title: crate::l10n::L10n::format_str("You waved at {0}", &[&friend.name]),
+                subtitle: String::new(),
                 duration_s: 2.5,
             });
             true
         } else {
             let wait = ctx.friends.wave_wait(friend);
-            let secs = wait.as_secs().max(1);
+            let secs = wait.as_secs_f64().ceil().max(1.0).to_string();
             ctx.push_command(SocialCommand::ShowPeek {
-                glyph: Some("\u{E76E}".to_string()),
-                title: format!("Wait {secs} s before waving again"),
-                subtitle: friend.name.clone(),
+                glyph: None,
+                title: crate::l10n::L10n::format_str("You just waved at {0}", &[&friend.name]),
+                subtitle: crate::l10n::L10n::format_str("again in {0} s", &[&secs]),
                 duration_s: 2.5,
             });
             false
@@ -2899,6 +2932,23 @@ pub struct AddFriendPageController {
     async_msgs: Arc<Mutex<Vec<AddFriendAsyncMsg>>>,
 }
 
+/// Invalid cards read "That code isn't valid."; anything else is the network (C# `IOException`).
+fn add_friend_error(err: &SharingError) -> String {
+    if matches!(
+        err,
+        SharingError::Crypto(_) | SharingError::InvalidInput(_) | SharingError::Identity(_)
+    ) {
+        Diag::log(&format!("Add friend rejected invalid card: {err}"));
+        "That code isn't valid.".to_string()
+    } else {
+        format!("{err}. Check your connection and try again.")
+    }
+}
+
+fn beam_on(ctx: &SocialContext) -> bool {
+    ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).beam
+}
+
 fn normalize_friend_code_input(raw: &str) -> String {
     let leading_ws = raw.len() - raw.trim_start().len();
     let after_ws = &raw[leading_ws..];
@@ -2918,7 +2968,7 @@ fn normalize_friend_code_input(raw: &str) -> String {
 
 impl AddFriendPageController {
     pub fn invite_message(code: &str) -> String {
-        format!("Add me as a friend on Holm: {code} (get Holm at github.com/ademerci/Holm)")
+        crate::l10n::L10n::format_str("Add me as a friend on Holm: {0} (get Holm at github.com/ademerci/Holm)", &[code])
     }
 
     pub fn build(
@@ -3526,6 +3576,11 @@ impl AddFriendPageController {
         _theme: &HubTheme,
         fresh: bool,
     ) {
+        if !beam_on(ctx) {
+            let theme = theme_from_ctx(ctx, None);
+            self.apply_invite(scene, &theme, None, Some("Turn on Beam in Settings to add friends"));
+            return;
+        }
         set_button_enabled(scene, self.new_code_btn, false);
         set_button_enabled(scene, self.copy_btn, false);
         set_button_enabled(scene, self.copy_msg_btn, false);
@@ -3573,7 +3628,7 @@ impl AddFriendPageController {
             scene.set_text(self.code_node, "No code yet");
             let note = match error {
                 Some(e) if e.ends_with('.') => e.to_string(),
-                Some(e) if !e.is_empty() => format!("{e}. Try again in a moment."),
+                Some(e) if !e.is_empty() => format!("{}. Try again in a moment.", crate::l10n::L10n::t(e)),
                 _ => "The invite server couldn't be reached. Check your connection and try again.".to_string(),
             };
             self.saved_code_note = note.clone();
@@ -3588,8 +3643,9 @@ impl AddFriendPageController {
         let code = inv.code.clone();
         scene.set_text(self.code_node, &code);
         let when = format_invite_expiry(inv.expires);
-        let note = format!(
-            "Adds one friend automatically, then stops working here (or at {when}). Only share with people you trust."
+        let note = crate::l10n::L10n::format_str(
+            "Adds one friend automatically, then stops working here (or at {0}). Only share with people you trust.",
+            &[&when],
         );
         self.saved_code_note = note.clone();
         scene.set_text(self.code_note_node, note);
@@ -3752,25 +3808,26 @@ impl AddFriendPageController {
                 .await
             {
                 Ok((InviteResult::Added, Some(card))) => {
-                    (true, format!("You and {} are now friends.", card.name))
+                    (true, crate::l10n::L10n::format_str("You and {0} are now friends.", &[&card.name]))
                 }
                 Ok((InviteResult::Added, None)) => (true, "You are now friends.".to_string()),
                 Ok((InviteResult::Sent, Some(card))) => (
                     true,
-                    format!(
-                        "Sent to {}. You'll be friends as soon as their Holm is on.",
-                        card.name
+                    crate::l10n::L10n::format_str(
+                        "Sent to {0}. You'll be friends as soon as their Holm is on.",
+                        &[&card.name],
                     ),
                 ),
                 Ok((InviteResult::Sent, None)) => (
                     true,
                     "Sent. You'll be friends as soon as their Holm is on.".to_string(),
                 ),
+                // Already friends counts as done, as in C#.
                 Ok((InviteResult::AlreadyFriends, Some(card))) => {
-                    (false, format!("{} is already your friend.", card.name))
+                    (true, crate::l10n::L10n::format_str("{0} is already your friend.", &[&card.name]))
                 }
                 Ok((InviteResult::AlreadyFriends, None)) => {
-                    (false, "Already friends.".to_string())
+                    (true, "Already friends.".to_string())
                 }
                 Ok((InviteResult::OwnCode, _)) => (
                     false,
@@ -3781,17 +3838,7 @@ impl AddFriendPageController {
                     "That code doesn't work. It may have run out: ask your friend for a new one."
                         .to_string(),
                 ),
-                Err(err) => {
-                    if matches!(
-                        err,
-                        SharingError::Crypto(_)
-                            | SharingError::InvalidInput(_)
-                            | SharingError::Identity(_)
-                    ) {
-                        Diag::log(&format!("Add friend rejected invalid card: {err}"));
-                    }
-                    (false, "That code isn't valid.".to_string())
-                }
+                Err(err) => (false, add_friend_error(&err)),
             };
         }
         if let Some(card) = FriendIdentity::parse_friend_code(Some(raw)) {
@@ -3799,7 +3846,7 @@ impl AddFriendPageController {
                 return (false, "That's your own friend code.".to_string());
             }
             if ctx.friends.find(&card.key).is_some() {
-                return (false, format!("{} is already your friend.", card.name));
+                return (true, crate::l10n::L10n::format_str("{0} is already your friend.", &[&card.name]));
             }
             let cancel = CancelToken::new();
             return match ctx
@@ -3808,27 +3855,17 @@ impl AddFriendPageController {
                 .await
             {
                 Ok(FriendRequestResult::Accepted) => {
-                    (true, format!("You and {} are now friends.", card.name))
+                    (true, crate::l10n::L10n::format_str("You and {0} are now friends.", &[&card.name]))
                 }
-                Ok(FriendRequestResult::Declined) => (false, format!("{} declined.", card.name)),
+                Ok(FriendRequestResult::Declined) => (false, crate::l10n::L10n::format_str("{0} declined.", &[&card.name])),
                 Ok(FriendRequestResult::NoResponse) => (
                     true,
-                    format!(
-                        "Request sent to {}. You'll be friends once they accept it in their notch.",
-                        card.name
+                    crate::l10n::L10n::format_str(
+                        "Request sent to {0}. You'll be friends once they accept it in their notch.",
+                        &[&card.name],
                     ),
                 ),
-                Err(err) => {
-                    if matches!(
-                        err,
-                        SharingError::Crypto(_)
-                            | SharingError::InvalidInput(_)
-                            | SharingError::Identity(_)
-                    ) {
-                        Diag::log(&format!("Add friend rejected invalid card: {err}"));
-                    }
-                    (false, "That code isn't valid.".to_string())
-                }
+                Err(err) => (false, add_friend_error(&err)),
             };
         }
         (
@@ -4064,7 +4101,7 @@ impl AddFriendPageController {
         scene.add_node(
             words,
             Style::default(),
-            NodeKind::Text(Box::new(TextNodeData::new(
+            NodeKind::Text(Box::new(TextNodeData::verbatim(
                 &card.name,
                 TextStyle {
                     font_family: theme.look.font_key().to_string(),
@@ -4166,7 +4203,9 @@ impl AddFriendPageController {
                     self.submit_add(ctx, scene, theme);
                 }
                 AddFriendUiEvent::CopyLongCode => {
-                    if let Ok(me) = ctx.friends.ensure_me() {
+                    if beam_on(ctx)
+                        && let Ok(me) = ctx.friends.ensure_me()
+                    {
                         ctx.push_command(SocialCommand::CopyToClipboard(me.friend_code()));
                         self.show_copy_feedback(
                             scene,
@@ -4389,7 +4428,7 @@ impl AchievementsPageController {
             words,
             Style::default(),
             NodeKind::Text(Box::new(TextNodeData::new(
-                format!("{unlocked} of {total} unlocked"),
+                crate::l10n::L10n::format_str("{0} of {1} unlocked", &[&unlocked.to_string(), &total.to_string()]),
                 TextStyle {
                     font_family: theme.look.font_key().to_string(),
                     font_size: 18.0,
@@ -4803,14 +4842,50 @@ pub fn on_tick(ctx: &Arc<SocialContext>, now_ms: u64) {
     }
 }
 
+/// Asks the shown friends page to re-render its lists and state in place on the next step,
+/// keeping typed text, scroll position and pending results (C# re-renders, never rebuilds).
+pub fn request_refresh(ctx: &Arc<SocialContext>) {
+    let rt = runtime_for(ctx);
+    rt.lock().unwrap_or_else(|e| e.into_inner()).refresh_requested = true;
+}
+
 pub fn drain_and_step(ctx: &Arc<SocialContext>, scene: &mut Scene, now_ms: u64) -> bool {
     let rt = runtime_for(ctx);
     let mut g = rt.lock().unwrap_or_else(|e| e.into_inner());
     let theme = theme_from_ctx(ctx, g.last_theme.as_ref());
     let mut dirty = false;
+    // Controllers of pages no longer shown keep stale nodes: only the shown page re-renders.
+    let refresh = std::mem::take(&mut g.refresh_requested);
+    let shown = g.active_page.clone().unwrap_or_default();
+    if refresh {
+        match shown.as_str() {
+            "activity" => {
+                if let Some(ref mut act) = g.activity {
+                    act.needs_refresh = true;
+                }
+            }
+            "achievements" => {
+                if let Some(ref ach) = g.achievements {
+                    ach.render(ctx, scene, &theme);
+                    dirty = true;
+                }
+            }
+            "add" => {
+                if let Some(ref add) = g.add_friend {
+                    add.render_requests(ctx, scene, &theme, &g.add_back_offers);
+                    dirty = true;
+                }
+            }
+            _ => {}
+        }
+    }
 
     if let Some(mut acc) = g.account.take() {
         drop(g);
+        if refresh && shown == "profile" {
+            acc.refresh(ctx, scene, &theme);
+            dirty = true;
+        }
         dirty |= acc.drain_and_step(ctx, scene, &theme);
         g = rt.lock().unwrap_or_else(|e| e.into_inner());
         g.account = Some(acc);

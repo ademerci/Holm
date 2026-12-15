@@ -1367,9 +1367,11 @@ fn updates_page_state_machine_and_network_page_copy() {
         .unwrap();
     {
         let hub = reg.hub.as_mut().unwrap();
-        let net = hub.network_page.as_ref().unwrap();
+        let net = hub.network_page.as_mut().unwrap();
         let sc = reg.engine.scene_mut(SurfaceRole::HubWindow).unwrap();
         let theme = HubTheme::from_look(Look::from_settings(&reg.state.settings));
+        // Read the connection now so the hub's own (worker) read doesn't replace these rows.
+        net.refresh_network_info(sc, &theme, jiff::Timestamp::now());
         net.set_connection_rows(
             sc,
             &theme,
@@ -2306,7 +2308,7 @@ fn minor_cleanups_me_card_start_sync_badge_cache_updates_guard_and_isolated_rend
     reg.state.settings.profile_status = Some("Shipping".to_string());
     reg.state.settings.profile_color = Some("#30D158".to_string());
     reg.hub
-        .as_ref()
+        .as_mut()
         .unwrap()
         .refresh_me_card(&mut reg.engine, &reg.state.settings);
     {

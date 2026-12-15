@@ -2464,6 +2464,14 @@ impl SharingHooks for SocialSharingHooks {
             .set_hub_active(active, now_ms);
     }
 
+    fn refresh_hub_social_page(&mut self) {
+        hub_pages::request_refresh(&self.0);
+    }
+
+    fn my_public_key(&self) -> Option<String> {
+        self.0.friends.my_public_key()
+    }
+
     fn on_hub_page_shown(&mut self, key: &str) {
         self.0.ui_attached.store(true, Ordering::Release);
         let norm = key.trim().to_ascii_lowercase();

@@ -564,6 +564,7 @@ impl StartPageController {
                     .push(StartPageEvent::MoveTool(-1));
             }),
         );
+        scene.set_tooltip(tool_left_btn, Some("Move left"));
         let ev_r = Arc::clone(&events);
         let tool_right_btn = make_icon_button(
             scene,
@@ -576,6 +577,7 @@ impl StartPageController {
                     .push(StartPageEvent::MoveTool(1));
             }),
         );
+        scene.set_tooltip(tool_right_btn, Some("Move right"));
 
         let ev_show = Arc::clone(&events);
         let (show_row, show_tool_check, show_tool_label) = make_checkbox_row(
@@ -1180,7 +1182,7 @@ impl StartPageController {
                 Style::default(),
                 NodeKind::Text(Box::new(TextNodeData::new(
                     if hidden {
-                        format!("{title} (hidden)")
+                        format!("{} (hidden)", crate::l10n::L10n::t(title))
                     } else {
                         title.to_string()
                     },
@@ -1257,6 +1259,7 @@ impl StartPageController {
                             .push(StartPageEvent::SwapSection(sec_swap.clone(), !swapped));
                     }),
                 );
+                scene.set_tooltip(swap_btn, Some(swap_tip(sec)));
                 if swapped
                     && let Some(n) = scene.nodes.get_mut(swap_btn)
                     && let NodeKind::Container { ref mut bg, .. } = n.kind
@@ -1270,7 +1273,7 @@ impl StartPageController {
             if HomeLayout::CAN_HIDE.contains(&sec.as_str()) {
                 let sec_hide = sec.clone();
                 let ev_hide = Arc::clone(&self.events);
-                make_glyph_button(
+                let hide_btn = make_glyph_button(
                     scene,
                     actions,
                     theme,
@@ -1283,6 +1286,7 @@ impl StartPageController {
                             .push(StartPageEvent::HideSection(sec_hide.clone(), !hidden));
                     }),
                 );
+                scene.set_tooltip(hide_btn, Some(if hidden { "Show" } else { "Hide" }));
             } else {
                 add_gap(scene, actions);
             }
@@ -1301,6 +1305,7 @@ impl StartPageController {
                         .push(StartPageEvent::MoveSection(sec_up.clone(), i as isize - 1));
                 }),
             );
+            scene.set_tooltip(up_btn, Some("Move up"));
             set_button_enabled(scene, up_btn, i > 0);
 
             let sec_dn = sec.clone();
@@ -1317,6 +1322,7 @@ impl StartPageController {
                         .push(StartPageEvent::MoveSection(sec_dn.clone(), i as isize + 1));
                 }),
             );
+            scene.set_tooltip(down_btn, Some("Move down"));
             set_button_enabled(scene, down_btn, i + 1 < count);
 
             let sec_enter = sec.clone();
@@ -1459,6 +1465,15 @@ impl StartPageController {
                     }
                 }));
             }
+            let title = crate::l10n::L10n::t(spec.title);
+            let tip = if hidden {
+                format!("{title} (hidden)")
+            } else if on {
+                title
+            } else {
+                format!("{title} (switched off)")
+            };
+            scene.set_tooltip(chip, Some(&tip));
             self.tool_chips.push((name.clone(), chip));
         }
 
@@ -1482,7 +1497,7 @@ impl StartPageController {
             n.transform.opacity = if can_toggle { 1.0 } else { 0.4 };
         }
         let label = match chosen {
-            Some(c) => format!("Show {} in tool bar", c.title),
+            Some(c) => crate::l10n::L10n::format_str("Show {0} in tool bar", &[&crate::l10n::L10n::t(c.title)]),
             None => "Show in tool bar".to_string(),
         };
         scene.set_text(self.show_tool_label, label);
@@ -2311,6 +2326,15 @@ fn add_gap(scene: &mut Scene, parent: NodeId) {
             shadow: None,
         },
     );
+}
+
+/// C# `StartPage.SwapTip`.
+fn swap_tip(section: &str) -> &'static str {
+    match section {
+        HomeLayout::MAIN => "Swap sides: the weather left of the clock, the cover right of the title",
+        HomeLayout::TODAY => "Swap sides: the note first",
+        _ => "Swap sides: the volume on the left",
+    }
 }
 
 fn make_icon_button(

@@ -375,7 +375,7 @@ impl TotpSettingsController {
                     ..Default::default()
                 },
                 NodeKind::Text(Box::new(TextNodeData::new(
-                    tr("No 2FA codes saved yet."),
+                    tr("No authenticator codes yet. Scan a QR code on your screen or paste a setup key above."),
                     TextStyle {
                         font_family: font,
                         font_size: 13.0,
@@ -686,13 +686,13 @@ impl TotpSettingsController {
         unix_s: i64,
         now_ms: i64,
     ) -> Result<usize, String> {
-        let meta = fs::metadata(path).map_err(|e| format!("Couldn't open file: {e}"))?;
+        let meta = fs::metadata(path).map_err(|e| crate::l10n::L10n::format_str("Couldn't read file: {0}", &[&e.to_string()]))?;
         if meta.len() > MAX_BACKUP_FILE_BYTES {
             let msg = tr("That backup file is too large (max 4 MB).").to_string();
             self.set_feedback(scene, theme, &msg, true);
             return Err(msg);
         }
-        let raw = fs::read_to_string(path).map_err(|e| format!("Couldn't read file: {e}"))?;
+        let raw = fs::read_to_string(path).map_err(|e| crate::l10n::L10n::format_str("Couldn't read file: {0}", &[&e.to_string()]))?;
         let cleaned = raw.trim_start_matches('\u{FEFF}');
         let parsed = TotpParser::parse_any(Some(cleaned), None);
         if parsed.is_empty() {
@@ -764,7 +764,7 @@ impl TotpSettingsController {
                     let msg = if existed {
                         format!("Updated \"{}\".", saved.display_title())
                     } else {
-                        format!("Added \"{}\".", saved.display_title())
+                        crate::l10n::L10n::format_str("Added {0}.", &[&saved.display_title()])
                     };
                     self.set_feedback(scene, theme, &msg, false);
                     1
@@ -784,7 +784,7 @@ impl TotpSettingsController {
                 let err_msg = match self.store.last_error().as_deref() {
                     Some("full") => tr("Limit of 500 authenticator entries reached."),
                     Some(_) => tr("Couldn't encrypt and save the authenticator entries."),
-                    None => tr("All codes in that import are already saved."),
+                    None => tr("All codes in that export are already in Holm."),
                 };
                 self.set_feedback(
                     scene,
@@ -794,7 +794,7 @@ impl TotpSettingsController {
                 );
                 0
             } else {
-                let msg = format!("Imported {} codes.", added.len());
+                let msg = crate::l10n::L10n::format_str("Imported {0} authenticator codes.", &[&added.len().to_string()]);
                 self.set_feedback(scene, theme, &msg, false);
                 added.len()
             }

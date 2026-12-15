@@ -52,7 +52,7 @@ const PROFILE_PICTURE_READ_CAP: usize = 16 * 1024 * 1024;
 const PROFILE_PICTURE_ERROR: &str = "Holm can't read this picture. Try a JPEG or PNG.";
 static NEXT_PROFILE_TEX_ID: AtomicU64 = AtomicU64::new(950_000);
 
-fn alloc_profile_texture_id() -> TextureId {
+pub(crate) fn alloc_profile_texture_id() -> TextureId {
     TextureId(NEXT_PROFILE_TEX_ID.fetch_add(1, Ordering::Relaxed))
 }
 
@@ -171,6 +171,55 @@ pub enum ProfileEvent {
     ChoosePicture,
     RemovePicture,
     Submit,
+}
+
+/// The profile editor's unapplied edits, kept while another hub page is shown: C# keeps one
+/// editor for the hub's lifetime, so switching pages never loses them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProfileDraft {
+    name: String,
+    status: String,
+    color: Option<String>,
+    picture: Option<String>,
+    orig_name: String,
+    orig_status: String,
+    orig_color: Option<String>,
+    orig_picture: Option<String>,
+}
+
+impl ProfileDraft {
+    /// Writes only the fields the person changed, as `ProfilePageController::apply_to`.
+    pub fn apply_to(&self, settings: &mut AppSettings) {
+        let clean = |t: &str, max| FriendProfile::clean_text(Some(t), max);
+        if clean(&self.name, FriendProfile::MAX_NAME) != clean(&self.orig_name, FriendProfile::MAX_NAME) {
+            settings.profile_name = clean(&self.name, FriendProfile::MAX_NAME);
+        }
+        if clean(&self.status, FriendProfile::MAX_STATUS)
+            != clean(&self.orig_status, FriendProfile::MAX_STATUS)
+        {
+            settings.profile_status = clean(&self.status, FriendProfile::MAX_STATUS);
+        }
+        let dc = FriendProfile::clean_color(self.color.as_deref());
+        if dc != FriendProfile::clean_color(self.orig_color.as_deref()) {
+            settings.profile_color = dc;
+        }
+        if self.picture != self.orig_picture {
+            settings.profile_picture = self.picture.clone();
+        }
+    }
+}
+
+fn set_input_text(scene: &mut Scene, node: NodeId, text: &str) {
+    if let Some(n) = scene.nodes.get_mut(node)
+        && let NodeKind::TextInput(ref mut ti) = n.kind
+        && ti.text != text
+    {
+        ti.text = text.to_string();
+        ti.selection_anchor = None;
+        ti.clamp_indices();
+        ti.cached_layout = None;
+        scene.mark_dirty(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+    }
 }
 
 pub struct ProfilePageController {
@@ -319,6 +368,7 @@ impl ProfilePageController {
                 shadow: None,
             },
         );
+        scene.set_tooltip(avatar_node, Some("Choose a picture"));
         if let Some(n) = scene.nodes.get_mut(avatar_node) {
             n.clip_to_bounds = true;
             n.cursor = CursorKind::Pointer;
@@ -856,6 +906,32 @@ impl ProfilePageController {
         }
     }
 
+    /// The unapplied edits, if any, to keep while the person visits another page.
+    pub fn take_draft(&self) -> Option<ProfileDraft> {
+        self.has_changes().then(|| ProfileDraft {
+            name: self.draft_name.clone(),
+            status: self.draft_status.clone(),
+            color: self.draft_color.clone(),
+            picture: self.draft_picture.clone(),
+            orig_name: self.orig_name.clone(),
+            orig_status: self.orig_status.clone(),
+            orig_color: self.orig_color.clone(),
+            orig_picture: self.orig_picture.clone(),
+        })
+    }
+
+    /// Puts kept edits back into a freshly built editor.
+    pub fn restore_draft(&mut self, scene: &mut Scene, theme: &HubTheme, draft: ProfileDraft) {
+        set_input_text(scene, self.name_input, &draft.name);
+        set_input_text(scene, self.status_input, &draft.status);
+        self.draft_name = draft.name;
+        self.draft_status = draft.status;
+        self.draft_color = draft.color;
+        self.draft_picture = draft.picture;
+        self.refresh_avatar(scene);
+        self.fill_swatches(scene, theme);
+    }
+
     pub fn apply_to(&mut self, settings: &mut AppSettings) {
         let dn = FriendProfile::clean_text(Some(&self.draft_name), FriendProfile::MAX_NAME);
         let on = FriendProfile::clean_text(Some(&self.orig_name), FriendProfile::MAX_NAME);
@@ -1044,6 +1120,10 @@ impl ProfilePageController {
                     radii: [11.0; 4],
                     shadow: None,
                 },
+            );
+            scene.set_tooltip(
+                sw,
+                Some("The color behind your initials (click again for the one your name gives)"),
             );
             let ev_c = Arc::clone(&self.events);
             if let Some(n) = scene.nodes.get_mut(sw) {
@@ -1364,11 +1444,19 @@ pub struct NetworkPageController {
     events: Arc<Mutex<Vec<NetworkEvent>>>,
     speed_msgs: Arc<Mutex<Vec<SpeedTestMsg>>>,
     cancel_flag: Option<Arc<AtomicBool>>,
+    /// The running test: Stop aborts it (C# cancels its token) so a new run never overlaps.
+    speed_task: Option<tokio::task::JoinHandle<()>>,
     connectivity: Arc<dyn ConnectivityPlatform>,
     conn_sub: Option<Subscription>,
     conn_changed_flag: Arc<AtomicBool>,
     conn_dispatcher: Arc<Mutex<Option<Arc<dyn UiDispatcher>>>>,
     settle_deadline_s: Option<f64>,
+    /// Details are read on a worker (C# `Task.Run`): the probes can take a while.
+    probe_pending: bool,
+    probe_running: bool,
+    probe_result: Arc<Mutex<Option<(u64, NetSnapshot)>>>,
+    /// Bumped by a direct refresh so a probe still running then is dropped.
+    probe_gen: u64,
     outage: Outage,
     last_outage_status: Option<String>,
     last_vpn_name: Option<String>,
@@ -1695,7 +1783,7 @@ impl NetworkPageController {
             }
         }));
 
-        let mut ctrl = Self {
+        Self {
             root,
             running: false,
             last_progress: None,
@@ -1711,26 +1799,36 @@ impl NetworkPageController {
             events,
             speed_msgs: Arc::new(Mutex::new(Vec::new())),
             cancel_flag: None,
+            speed_task: None,
             connectivity: Arc::clone(&platform.connectivity),
             conn_sub: Some(conn_sub),
             conn_changed_flag,
             conn_dispatcher,
             settle_deadline_s: None,
+            probe_pending: true,
+            probe_running: false,
+            probe_result: Arc::new(Mutex::new(None)),
+            probe_gen: 0,
             outage: Outage::new(),
             last_outage_status: None,
             last_vpn_name: None,
             detached: false,
-        };
-        ctrl.refresh_network_info(scene, theme, Timestamp::now());
-        ctrl
+        }
     }
 
     pub fn detach(&mut self) {
         self.detached = true;
         self.conn_sub.take();
         self.settle_deadline_s = None;
+        self.stop_speed_test();
+    }
+
+    fn stop_speed_test(&mut self) {
         if let Some(ref flag) = self.cancel_flag {
             flag.store(true, Ordering::Release);
+        }
+        if let Some(task) = self.speed_task.take() {
+            task.abort();
         }
         self.running = false;
     }
@@ -1754,20 +1852,20 @@ impl NetworkPageController {
         self.settle_deadline_s = Some(now_s + 1.0);
     }
 
+    /// Reads the connection now, on the calling thread (tests and the no-runtime fallback).
     pub fn refresh_network_info(&mut self, scene: &mut Scene, theme: &HubTheme, now: Timestamp) {
         if self.detached {
             return;
         }
-        let link = self.connectivity.current_link().map(|l| NetworkLink {
-            is_wifi: l.is_wifi,
-            ssid: l.ssid,
-            signal_bars: l.signal_bars,
-            link_bits_per_second: l.link_bits_per_second,
-            adapter_id: l.adapter_id,
-        });
-        let online = self.connectivity.online();
-        let (details, adapters) =
-            probe_network_details_and_adapters(link.as_ref().and_then(|l| l.adapter_id.as_deref()));
+        self.probe_pending = false;
+        self.probe_running = false;
+        self.probe_gen += 1;
+        let snap = probe_network_snapshot(&*self.connectivity);
+        self.apply_snapshot(scene, theme, snap, now);
+    }
+
+    fn apply_snapshot(&mut self, scene: &mut Scene, theme: &HubTheme, snap: NetSnapshot, now: Timestamp) {
+        let (link, details, adapters, online) = snap;
         self.refresh_with_snapshot(
             scene,
             theme,
@@ -1936,7 +2034,8 @@ impl NetworkPageController {
                     },
                     ..Default::default()
                 },
-                NodeKind::Text(Box::new(TextNodeData::new(
+                // Values (adapter names, addresses) show as the system gives them.
+                NodeKind::Text(Box::new(TextNodeData::verbatim(
                     value.clone(),
                     TextStyle {
                         font_family: look.font_key().to_string(),
@@ -1955,6 +2054,7 @@ impl NetworkPageController {
             let ev_cp = Arc::clone(&self.events);
             let lbl = label.clone();
             let val = value.clone();
+            scene.set_tooltip(row, Some("Click to copy"));
             if let Some(n) = scene.nodes.get_mut(row) {
                 n.cursor = CursorKind::Pointer;
                 n.handlers.on_click = Some(Arc::new(move |_, ev| {
@@ -2062,7 +2162,32 @@ impl NetworkPageController {
                 && now_s >= deadline
             {
                 self.settle_deadline_s = None;
-                self.refresh_network_info(scene, theme, Timestamp::now());
+                self.probe_pending = true;
+            }
+            if self.probe_pending && !self.probe_running {
+                self.probe_pending = false;
+                if let Some(handle) = rt {
+                    self.probe_running = true;
+                    let conn = Arc::clone(&self.connectivity);
+                    let slot = Arc::clone(&self.probe_result);
+                    let disp = Arc::clone(&dispatcher);
+                    let generation = self.probe_gen;
+                    handle.spawn_blocking(move || {
+                        let snap = probe_network_snapshot(&*conn);
+                        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((generation, snap));
+                        disp.post(Box::new(|| {}));
+                    });
+                } else {
+                    self.refresh_network_info(scene, theme, Timestamp::now());
+                    dirty = true;
+                }
+            }
+            let done = self.probe_result.lock().unwrap_or_else(|e| e.into_inner()).take();
+            if let Some((generation, snap)) = done
+                && generation == self.probe_gen
+            {
+                self.probe_running = false;
+                self.apply_snapshot(scene, theme, snap, Timestamp::now());
                 dirty = true;
             }
         }
@@ -2109,10 +2234,7 @@ impl NetworkPageController {
                 }
                 NetworkEvent::ToggleSpeedTest => {
                     if self.running {
-                        if let Some(ref flag) = self.cancel_flag {
-                            flag.store(true, Ordering::Release);
-                        }
-                        self.running = false;
+                        self.stop_speed_test();
                         scene.set_text(
                             self.go_btn_label,
                             if self.last_progress.is_some() {
@@ -2127,10 +2249,12 @@ impl NetworkPageController {
                         scene.set_text(self.go_btn_label, "Stop");
                         let cancel = Arc::new(AtomicBool::new(false));
                         self.cancel_flag = Some(Arc::clone(&cancel));
+                        // Progress the stopped run posted before it was aborted.
+                        self.speed_msgs.lock().unwrap_or_else(|e| e.into_inner()).clear();
                         if let Some(handle) = rt {
                             let msgs = Arc::clone(&self.speed_msgs);
                             let disp = Arc::clone(&dispatcher);
-                            handle.spawn(async move {
+                            self.speed_task = Some(handle.spawn(async move {
                                 let msgs_p = Arc::clone(&msgs);
                                 let disp_p = Arc::clone(&disp);
                                 let c_p = Arc::clone(&cancel);
@@ -2152,7 +2276,7 @@ impl NetworkPageController {
                                         .push(SpeedTestMsg::Finished(res));
                                     disp.post(Box::new(|| {}));
                                 }
-                            });
+                            }));
                         }
                     }
                 }
@@ -2174,6 +2298,7 @@ impl NetworkPageController {
                 }
                 SpeedTestMsg::Finished(res) => {
                     self.running = false;
+                    self.speed_task = None;
                     match res {
                         Ok(p) => {
                             self.last_progress = Some(p.clone());
@@ -2328,6 +2453,23 @@ pub fn parse_linux_resolv_conf(resolv_conf: &str) -> (Vec<IpAddr>, Option<String
     (NetworkInfo::filter_dns(dns), suffix)
 }
 
+type NetSnapshot = (Option<NetworkLink>, Option<NetworkDetails>, Vec<NetAdapter>, Option<bool>);
+
+/// Everything the Connection card shows; blocking, so the hub runs it on a worker.
+fn probe_network_snapshot(connectivity: &dyn ConnectivityPlatform) -> NetSnapshot {
+    let link = connectivity.current_link().map(|l| NetworkLink {
+        is_wifi: l.is_wifi,
+        ssid: l.ssid,
+        signal_bars: l.signal_bars,
+        link_bits_per_second: l.link_bits_per_second,
+        adapter_id: l.adapter_id,
+    });
+    let online = connectivity.online();
+    let (details, adapters) =
+        probe_network_details_and_adapters(link.as_ref().and_then(|l| l.adapter_id.as_deref()));
+    (link, details, adapters, online)
+}
+
 /// Probes local adapters (`Vec<NetAdapter>`) and active interface [`NetworkDetails`].
 pub fn probe_network_details_and_adapters(
     adapter_id: Option<&str>,
@@ -2400,8 +2542,25 @@ pub fn probe_network_details_and_adapters(
                 .unwrap_or_default();
             (mac, gateways, dns, dns_suffix)
         };
-        #[cfg(not(target_os = "linux"))]
-        let (mac, gateways, dns, dns_suffix) = (None, Vec::new(), Vec::new(), None);
+        #[cfg(target_os = "windows")]
+        let (mac, gateways, dns, dns_suffix, dhcp) = {
+            let d = crate::social::system::adapter_details(name)
+                .or_else(|| crate::social::system::adapter_details(desc));
+            match d {
+                Some(d) => (
+                    NetworkInfo::format_mac(&d.mac),
+                    d.gateways.into_iter().filter(|g| !g.is_unspecified()).collect(),
+                    NetworkInfo::filter_dns(d.dns),
+                    d.dns_suffix,
+                    d.dhcp,
+                ),
+                None => (None, Vec::new(), Vec::new(), None, None),
+            }
+        };
+        #[cfg(target_os = "linux")]
+        let dhcp = None;
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
+        let (mac, gateways, dns, dns_suffix, dhcp) = (None, Vec::new(), Vec::new(), None, None);
 
         NetworkDetails {
             adapter: Some(if desc.is_empty() {
@@ -2413,7 +2572,7 @@ pub fn probe_network_details_and_adapters(
             addresses: filtered_addrs,
             gateways,
             dns,
-            dhcp: None,
+            dhcp,
             dns_suffix,
         }
     });

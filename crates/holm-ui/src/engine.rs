@@ -651,6 +651,22 @@ impl UiEngine {
             .dispatch_pointer_down(x, y, button)
     }
 
+    /// As `dispatch_pointer_down`, with the host's click count and whether Shift is held.
+    pub fn dispatch_pointer_down_ex(
+        &mut self,
+        role: SurfaceRole,
+        x: f32,
+        y: f32,
+        button: PointerButton,
+        click_count: u8,
+        shift: bool,
+    ) -> Option<NodeId> {
+        self.surfaces
+            .get_mut(&role)?
+            .scene
+            .dispatch_pointer_down_ex(x, y, button, click_count, shift)
+    }
+
     pub fn dispatch_pointer_up(
         &mut self,
         role: SurfaceRole,
