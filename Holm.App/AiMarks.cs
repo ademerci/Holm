@@ -74,7 +74,26 @@ internal static class AiMarks
         AiTool.GeminiCli => NotchWindow.AiTile("gemini", size)!,
         AiTool.GitHubCopilot => NotchWindow.AiTile("github-copilot", size)!,
         AiTool.Pi => new TextBlock { Text = "π", FontSize = size, FontWeight = FontWeight.SemiBold, Foreground = brush },
+        AiTool.Cursor => Cube(size, brush),
         _ => new TextBlock { Text = "AI", FontSize = size * 0.7, Foreground = brush },
+    };
+
+    // Cursor: a plain isometric cube, its top face filled, drawn here (no brand artwork).
+    static readonly Lazy<Geometry> CubeOutline = new(() => Geometry.Parse("M12,2.5 L20.5,7.25 L20.5,16.75 L12,21.5 L3.5,16.75 L3.5,7.25 Z M3.5,7.25 L12,12 L20.5,7.25 M12,12 L12,21.5"));
+    static readonly Lazy<Geometry> CubeTop = new(() => Geometry.Parse("M12,2.5 L20.5,7.25 L12,12 L3.5,7.25 Z"));
+
+    static Control Cube(double size, IBrush brush) => new Viewbox
+    {
+        Width = size, Height = size,
+        Child = new Canvas
+        {
+            Width = 24, Height = 24,
+            Children =
+            {
+                new Path { Data = CubeTop.Value, Fill = brush },
+                new Path { Data = CubeOutline.Value, Stroke = brush, StrokeThickness = 1.9, StrokeJoin = PenLineJoin.Round, StrokeLineCap = PenLineCap.Round },
+            },
+        },
     };
 
     static Control Claude(double size, IBrush brush)

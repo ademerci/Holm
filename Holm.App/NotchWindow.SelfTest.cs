@@ -667,6 +667,12 @@ public sealed partial class NotchWindow
                 new AiUsageSnapshot(AiTool.GeminiCli, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(4800, 0, 1) },
                 new AiUsageSnapshot(AiTool.GitHubCopilot, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(9200, 2, 1) },
                 new AiUsageSnapshot(AiTool.Pi, null, "", null, 0, noSessions) { LocalUsage = new AiLocalUsage(2600, 1, 1) },
+                WithLiveLimits(null, AiTool.Cursor, new[]
+                {
+                    new AiUsageLimit(42, 10080, now.AddDays(5)) { Label = "Included usage" },
+                    new AiUsageLimit(30, 10080, now.AddDays(5)) { Label = "Auto and Composer", Group = "By model" },
+                    new AiUsageLimit(12, 10080, now.AddDays(5)) { Label = "API models", Group = "By model" },
+                }, now, false, null)!,
             });
             ShowTool(Tool.Ai);
             ApplyState(animate: false);
