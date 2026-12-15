@@ -1340,7 +1340,7 @@ impl PhoneShare {
     }
 
     pub fn try_parse_range(header: &str, length: u64) -> Option<(u64, u64)> {
-        if length == 0 || header.len() < 6 || !header[..6].eq_ignore_ascii_case("bytes=") {
+        if length == 0 || !header.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("bytes=")) {
             return None;
         }
         let spec = header[6..].trim();
@@ -1986,6 +1986,10 @@ mod tests {
         assert!(PhoneShare::try_parse_range("bytes=0-10,20-30", 100).is_none());
         assert!(PhoneShare::try_parse_range("bytes=100-50", 200).is_none());
         assert!(PhoneShare::try_parse_range("bytes=-0", 200).is_none());
+        // Multi-byte text from a LAN device must not panic
+        assert!(PhoneShare::try_parse_range("bytéés=0-1", 200).is_none());
+        assert!(PhoneShare::try_parse_range("日本語", 200).is_none());
+        assert!(PhoneShare::try_parse_range("bytes", 200).is_none());
 
         assert_eq!(PhoneShare::size_string(0), "0 B");
         assert_eq!(PhoneShare::size_string(1024), "1 KB");

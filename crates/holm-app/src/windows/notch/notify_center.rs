@@ -2133,6 +2133,12 @@ impl NotifyCenterController {
         }
         self.task_gif = gif_player;
         self.task_gif_bound = false;
+        // Progress re-shows the same card every 150 ms: keep its click guard from restarting.
+        let shown_at_s = self
+            .task
+            .as_ref()
+            .filter(|t| t.active && t.tag == tag)
+            .map_or(now_s, |t| t.shown_at_s);
         self.task = Some(TaskBannerState {
             tag: tag.to_string(),
             title: title.to_string(),
@@ -2147,7 +2153,7 @@ impl NotifyCenterController {
             icon_glyph,
             until_s,
             auto_hide_s: clamped_dur,
-            shown_at_s: now_s,
+            shown_at_s,
             active: true,
         });
         self.on_task_extra = None;

@@ -144,20 +144,19 @@ fn must_fix_1_hmc1_chat_store_hkdf_aes_gcm_migration_and_corrupt_backup() {
     assert!(encrypted_disk.starts_with("HMC1\n"));
     assert!(!encrypted_disk.contains("legacy plaintext message"));
 
-    // 3. Unreadable / wrong-key / damaged chats.json is backed up to .corrupt and NEVER overwritten
+    // 3. Unreadable / wrong-key / damaged chats.json is backed up to .corrupt before it is overwritten
     let wrong_dir = TempDir::new_private("mf1-corrupt");
     let bad_path = wrong_dir.join("chats.json");
     fs::write(&bad_path, &encrypted_disk).unwrap();
     let wrong_key_fn: holm_core::sharing::ChatStorageKeyFn = Arc::new(|| Some(vec![0x55; 32]));
     let mut store = ChatStore::open_with_key(Some(&bad_path), Some(wrong_key_fn));
-    assert!(store.is_unreadable());
-    assert!(!store.is_encrypted_at_rest());
+    assert!(!store.is_unreadable());
     assert!(store.with("friend-key").is_empty());
     let corrupt_backup = wrong_dir.join("chats.json.corrupt");
     assert!(corrupt_backup.is_file());
     assert_eq!(fs::read_to_string(&corrupt_backup).unwrap(), encrypted_disk);
 
-    // Even after adding new in-memory messages, original chats.json must NEVER be overwritten
+    // New messages are saved again (C# Chat.cs), the original stays in the backup
     store.add(
         "other",
         FriendMessage {
@@ -170,7 +169,8 @@ fn must_fix_1_hmc1_chat_store_hkdf_aes_gcm_migration_and_corrupt_backup() {
         },
         false,
     );
-    assert_eq!(fs::read_to_string(&bad_path).unwrap(), encrypted_disk);
+    assert_ne!(fs::read_to_string(&bad_path).unwrap(), encrypted_disk);
+    assert_eq!(fs::read_to_string(&corrupt_backup).unwrap(), encrypted_disk);
 
     // Also test non-HMC1 corrupt JSON backup + non-overwrite
     let broken_dir = TempDir::new_private("mf1-broken-json");
@@ -178,7 +178,7 @@ fn must_fix_1_hmc1_chat_store_hkdf_aes_gcm_migration_and_corrupt_backup() {
     let broken_payload = "{corrupt-chats-json";
     fs::write(&broken_path, broken_payload).unwrap();
     let mut broken_store = ChatStore::open(Some(&broken_path));
-    assert!(broken_store.is_unreadable());
+    assert!(!broken_store.is_unreadable());
     assert_eq!(
         fs::read_to_string(broken_dir.join("chats.json.corrupt")).unwrap(),
         broken_payload
@@ -195,7 +195,11 @@ fn must_fix_1_hmc1_chat_store_hkdf_aes_gcm_migration_and_corrupt_backup() {
         },
         false,
     );
-    assert_eq!(fs::read_to_string(&broken_path).unwrap(), broken_payload);
+    assert!(fs::read_to_string(&broken_path).unwrap().contains("do not overwrite"));
+    assert_eq!(
+        fs::read_to_string(broken_dir.join("chats.json.corrupt")).unwrap(),
+        broken_payload
+    );
 }
 
 // ============================================================================

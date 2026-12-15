@@ -647,6 +647,8 @@ pub trait SharingHooks: Send + Sync {
     fn stop_phone_share(&mut self) {}
     fn beam_text(&mut self, _text: &str) {}
     fn on_tick(&mut self, _now_ms: u64) {}
+    /// The notch is hidden (by choice or for fullscreen): calls are declined, nobody sees them ring.
+    fn set_notch_hidden(&mut self, _hidden: bool) {}
     fn step_hub_scene(
         &mut self,
         _scene: &mut Scene,

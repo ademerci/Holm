@@ -14,7 +14,7 @@ use holm_core::error_codes::ErrorCodes;
 use holm_core::settings::{AppSettings, Friend};
 use holm_core::sharing::video_call::{CallAnswer, CallProtocol, CallSession};
 use holm_core::sharing::{
-    CancelToken, ChannelError, FriendsService, RelayLink, SecureChannel, ShareCode,
+    CancelToken, ChannelError, FriendsService, RelayError, RelayLink, SecureChannel, ShareCode,
 };
 use holm_core::system::QuietHours;
 use holm_platform::{CallMediaPlatform, UiDispatcher};
@@ -485,6 +485,23 @@ impl VideoCallController {
                             primary_label: None,
                             secondary_label: None,
                             auto_hide_s: Some(3.0),
+                        }),
+                    );
+                } else if matches!(e, RelayError::Unreachable | RelayError::Closed) {
+                    // Their notch never came to the relay within the patience (C# VideoCall.cs).
+                    finish_outgoing(
+                        false,
+                        Some(SocialCommand::ShowTask {
+                            tag: tag.clone(),
+                            title: format!("{} didn't answer", friend.name),
+                            detail: format!(
+                                "Error {} · offline, Holm closed, or the call didn't reach them",
+                                ErrorCodes::PARTNER_NO_SHOW
+                            ),
+                            extra_label: None,
+                            primary_label: None,
+                            secondary_label: None,
+                            auto_hide_s: Some(10.0),
                         }),
                     );
                 } else {

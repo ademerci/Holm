@@ -83,7 +83,7 @@ impl FriendInvite {
                 .chars()
                 .filter(|&c| c != '-' && c != ' ')
                 .collect();
-            if stripped.len() >= 4 && stripped[..4].eq_ignore_ascii_case("HOLM") {
+            if stripped.get(..4).is_some_and(|p| p.eq_ignore_ascii_case("HOLM")) {
                 stripped = stripped[4..].to_string();
             }
             if stripped.len() != Self::LENGTH || !stripped.is_ascii() {
@@ -329,6 +329,12 @@ mod tests {
                 FriendInvite::find_in_message(Some(&format!("Join me: {code}!"))).as_deref(),
                 Some(code.as_str())
             );
+        }
+
+        // Multi-byte input must not panic
+        for text in ["JOSÉ", "JOSÉ123456789012", "日本語のテキスト", "HOLé", "é"] {
+            assert!(FriendInvite::find(Some(text)).is_none());
+            assert!(FriendInvite::find_in_message(Some(text)).is_none());
         }
 
         // Retired 10-char code & plain 16-char in find_in_message rejected
