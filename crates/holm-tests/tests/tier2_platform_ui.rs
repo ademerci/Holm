@@ -846,6 +846,7 @@ pub mod f19 {
                 },
                 cached_layout: None,
                 cached_max_width: None,
+                verbatim: false,
             })),
         );
 

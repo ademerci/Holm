@@ -621,6 +621,12 @@ pub trait SharingHooks: Send + Sync {
     }
     fn set_hub_active(&mut self, _active: bool, _now_ms: u64) {}
     fn on_hub_page_shown(&mut self, _key: &str) {}
+    /// Re-render the shown friends page's lists in place (never rebuild it).
+    fn refresh_hub_social_page(&mut self) {}
+    /// Our own friends public key, for the sidebar card's dev/admin rank.
+    fn my_public_key(&self) -> Option<String> {
+        None
+    }
     fn on_hub_closed(&mut self) {}
     fn has_profile_draft_changes(&self) -> bool {
         false

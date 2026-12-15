@@ -1352,3 +1352,160 @@ fn scroll_view_prevents_subepsilon_wheel_and_setter_drift() {
         assert_eq!(s.offset_y, 0.0);
     }
 }
+
+fn input_state(scene: &Scene, id: holm_ui::NodeId) -> &TextInputState {
+    match &scene.nodes[id].kind {
+        NodeKind::TextInput(inp) => inp,
+        _ => panic!("not a text input"),
+    }
+}
+
+fn editing_scene(w: f32, h: f32, multiline: bool) -> (Scene, holm_ui::NodeId) {
+    let mut scene = Scene::new();
+    scene.set_style(scene.root, fixed_style(400.0, 300.0));
+    let input = scene.add_node(
+        scene.root,
+        positioned_style(10.0, 10.0, w, h),
+        NodeKind::TextInput(TextInputState {
+            multiline,
+            style: TextStyle {
+                font_size: 13.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+    );
+    (scene, input)
+}
+
+#[test]
+fn text_input_undo_redo_groups_typing_and_deleting() {
+    let mut text = TextEngine::new(false);
+    let mut cb = NoClipboardBridge;
+    let (mut scene, input) = editing_scene(200.0, 28.0, false);
+    scene.layout(400.0, 300.0, &mut text);
+    assert!(scene.set_focus(Some(input)));
+
+    for ch in ["h", "e", "l", "l", "o"] {
+        assert!(scene.dispatch_text_input(ch));
+    }
+    scene.dispatch_key_down(KeyCode::Backspace, Modifiers::empty(), &mut cb);
+    scene.dispatch_key_down(KeyCode::Backspace, Modifiers::empty(), &mut cb);
+    assert_eq!(input_state(&scene, input).text, "hel");
+
+    // The two Backspaces undo as one step, then the typed word as one.
+    let r = scene.dispatch_key_down(KeyCode::Char('z'), Modifiers::CTRL, &mut cb);
+    assert!(r.text_changed);
+    assert_eq!(input_state(&scene, input).text, "hello");
+    scene.dispatch_key_down(KeyCode::Char('z'), Modifiers::CTRL, &mut cb);
+    assert_eq!(input_state(&scene, input).text, "");
+    let r = scene.dispatch_key_down(KeyCode::Char('z'), Modifiers::CTRL, &mut cb);
+    assert!(!r.text_changed, "nothing left to undo");
+
+    scene.dispatch_key_down(KeyCode::Char('y'), Modifiers::CTRL, &mut cb);
+    assert_eq!(input_state(&scene, input).text, "hello");
+    scene.dispatch_key_down(KeyCode::Char('z'), Modifiers::CTRL | Modifiers::SHIFT, &mut cb);
+    assert_eq!(input_state(&scene, input).text, "hel");
+    assert_eq!(input_state(&scene, input).caret_index, 3);
+
+    // A new edit drops the redo history.
+    scene.dispatch_key_down(KeyCode::Char('z'), Modifiers::CTRL, &mut cb);
+    assert!(scene.dispatch_text_input("!"));
+    let r = scene.dispatch_key_down(KeyCode::Char('y'), Modifiers::CTRL, &mut cb);
+    assert!(!r.text_changed);
+    assert_eq!(input_state(&scene, input).text, "hello!");
+}
+
+#[test]
+fn text_input_word_moves_and_deletes_and_shift_insert_pastes() {
+    let mut text = TextEngine::new(false);
+    let mut clip = MockClipboard::default();
+    let (mut scene, input) = editing_scene(300.0, 28.0, false);
+    scene.layout(400.0, 300.0, &mut text);
+    assert!(scene.set_focus(Some(input)));
+    assert!(scene.dispatch_text_input("one two  three"));
+
+    scene.dispatch_key_down(KeyCode::Left, Modifiers::CTRL, &mut clip);
+    assert_eq!(input_state(&scene, input).caret_index, 9);
+    scene.dispatch_key_down(KeyCode::Left, Modifiers::CTRL, &mut clip);
+    assert_eq!(input_state(&scene, input).caret_index, 4);
+    scene.dispatch_key_down(KeyCode::Right, Modifiers::CTRL | Modifiers::SHIFT, &mut clip);
+    assert_eq!(input_state(&scene, input).selection_range(), Some((4, 9)));
+
+    scene.dispatch_key_down(KeyCode::End, Modifiers::empty(), &mut clip);
+    scene.dispatch_key_down(KeyCode::Backspace, Modifiers::CTRL, &mut clip);
+    assert_eq!(input_state(&scene, input).text, "one two  ");
+    scene.dispatch_key_down(KeyCode::Home, Modifiers::empty(), &mut clip);
+    scene.dispatch_key_down(KeyCode::Delete, Modifiers::CTRL, &mut clip);
+    assert_eq!(input_state(&scene, input).text, "two  ");
+
+    clip.content = Some("X".to_string());
+    let r = scene.dispatch_key_down(KeyCode::Insert, Modifiers::SHIFT, &mut clip);
+    assert!(r.text_changed);
+    assert_eq!(input_state(&scene, input).text, "Xtwo  ");
+}
+
+#[test]
+fn wrapped_multiline_input_moves_by_laid_out_lines_and_keeps_caret_in_view() {
+    let mut text = TextEngine::new(false);
+    let mut cb = NoClipboardBridge;
+    let (mut scene, input) = editing_scene(90.0, 40.0, true);
+    scene.layout(400.0, 300.0, &mut text);
+    assert!(scene.set_focus(Some(input)));
+    let long = "alpha beta gamma delta epsilon zeta eta theta iota kappa";
+    assert!(scene.dispatch_text_input(long));
+    scene.layout(400.0, 300.0, &mut text);
+    let _ = scene.paint(&mut text);
+    {
+        let inp = input_state(&scene, input);
+        let laid = inp.cached_layout.as_ref().expect("laid out");
+        assert!(laid.line_count > 2, "text must wrap: {}", laid.line_count);
+        assert!(inp.scroll_offset_y > 0.0, "caret at the end must scroll into view");
+    }
+
+    // No '\n' in the text: Up still moves one wrapped line, not to the start.
+    scene.dispatch_key_down(KeyCode::Up, Modifiers::empty(), &mut cb);
+    let up = input_state(&scene, input).caret_index;
+    assert!(up > 0 && up < long.len(), "Up moved to {up}");
+    scene.dispatch_key_down(KeyCode::Down, Modifiers::empty(), &mut cb);
+    assert_eq!(input_state(&scene, input).caret_index, long.len());
+
+    // The caret sits on the last laid-out line, below the first.
+    let inp = input_state(&scene, input);
+    let laid = inp.cached_layout.as_ref().unwrap();
+    assert!(laid.caret_rect(long.len(), 1.0).y > laid.caret_rect(0, 1.0).y);
+    assert!(laid.selection_rects(0, long.len()).len() >= 2);
+}
+
+#[test]
+fn double_and_triple_click_select_and_drag_extends() {
+    let mut text = TextEngine::new(false);
+    let (mut scene, input) = editing_scene(300.0, 28.0, false);
+    scene.layout(400.0, 300.0, &mut text);
+    assert!(scene.set_focus(Some(input)));
+    assert!(scene.dispatch_text_input("hello world"));
+    let _ = scene.paint(&mut text);
+    let rect = scene.nodes[input].window_rect;
+    let y = rect.y + rect.height / 2.0;
+
+    scene.dispatch_pointer_down_ex(rect.x + 3.0, y, PointerButton::Left, 2, false);
+    scene.dispatch_pointer_up(rect.x + 3.0, y, PointerButton::Left);
+    assert_eq!(input_state(&scene, input).selection_range(), Some((0, 5)));
+
+    scene.dispatch_pointer_down_ex(rect.x + 3.0, y, PointerButton::Left, 3, false);
+    scene.dispatch_pointer_up(rect.x + 3.0, y, PointerButton::Left);
+    assert_eq!(input_state(&scene, input).selection_range(), Some((0, 11)));
+
+    // Press at the start, drag to the end, release: all selected.
+    scene.dispatch_pointer_down_ex(rect.x + 0.5, y, PointerButton::Left, 1, false);
+    assert_eq!(input_state(&scene, input).selection_range(), None);
+    scene.dispatch_pointer_move(rect.x + 290.0, y);
+    scene.dispatch_pointer_up(rect.x + 290.0, y, PointerButton::Left);
+    assert_eq!(input_state(&scene, input).selection_range(), Some((0, 11)));
+
+    // Shift+click extends from the caret.
+    scene.dispatch_pointer_down_ex(rect.x + 0.5, y, PointerButton::Left, 1, false);
+    scene.dispatch_pointer_up(rect.x + 0.5, y, PointerButton::Left);
+    scene.dispatch_pointer_down_ex(rect.x + 290.0, y, PointerButton::Left, 1, true);
+    assert_eq!(input_state(&scene, input).selection_range(), Some((0, 11)));
+}

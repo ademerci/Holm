@@ -1516,8 +1516,18 @@ impl WindowRegistry {
                         if let Some(win) = sess.window_mut(SurfaceRole::HubWindow) {
                             win.set_visible(false);
                             self.hub_hidden_for_capture = true;
+                            // shortcut: blocks the UI thread like C#'s 250 ms delay so the hub is
+                            // gone from the screen before the capture; use a timer if it shows.
+                            std::thread::sleep(Duration::from_millis(200));
                         }
-                        let _ = self.trigger_color_picker(sess, false);
+                        // No picker window opened (capture failed): bring the hub back.
+                        if !matches!(self.trigger_color_picker(sess, false), Ok(Some(_)))
+                            && std::mem::take(&mut self.hub_hidden_for_capture)
+                            && let Some(win) = sess.window_mut(SurfaceRole::HubWindow)
+                        {
+                            win.set_visible(true);
+                            win.activate();
+                        }
                     }
                 }
                 HubAction::OpenQrSnip => {
@@ -1605,12 +1615,25 @@ impl WindowRegistry {
                         && let Some(sess) = session.as_deref_mut()
                     {
                         let target_max = !hub.maximized;
-                        let mon = sess.primary_monitor();
+                        let mut mon = sess.primary_monitor();
                         if target_max {
                             if let Some(win) = sess.window(SurfaceRole::HubWindow) {
                                 let (cur_w, cur_h) = win.logical_size();
                                 let (cur_x, cur_y) = self.last_hub_pos.unwrap_or((0, 0));
                                 hub.normal_bounds = Some((cur_x, cur_y, cur_w, cur_h));
+                                // Maximize on the screen the hub is on, not the primary one.
+                                let sc = win.scale().max(0.5);
+                                let cx = cur_x + (f64::from(cur_w) * sc / 2.0) as i32;
+                                let cy = cur_y + (f64::from(cur_h) * sc / 2.0) as i32;
+                                if let Some(m) = sess.monitors().into_iter().find(|m| {
+                                    let b = &m.bounds_px;
+                                    cx >= b.x
+                                        && cy >= b.y
+                                        && cx < b.x + b.width
+                                        && cy < b.y + b.height
+                                }) {
+                                    mon = Some(m);
+                                }
                             }
                             if let Some(m) = mon
                                 && let Some(win) = sess.window_mut(SurfaceRole::HubWindow)
@@ -2335,10 +2358,6 @@ impl WindowRegistry {
                 }
                 SocialCommand::RefreshHubView => {
                     self.sharing.merge_owned_settings(&mut self.state.settings);
-                    let avail_update = self
-                        .notch
-                        .as_ref()
-                        .and_then(|n| n.notify.available_update.clone());
                     if let Some(ref mut hub) = self.hub {
                         hub.refresh_me_card(&mut self.engine, &self.state.settings);
                         hub.refresh_badges(&mut self.engine, &*self.sharing);
@@ -2352,15 +2371,7 @@ impl WindowRegistry {
                                 now_s,
                             );
                         }
-                        hub.refresh_social_page_if_open(
-                            &mut self.engine,
-                            &self.state.settings,
-                            &self.platform,
-                            &mut *self.sharing,
-                            &mut *self.account,
-                            avail_update,
-                            now_s,
-                        );
+                        hub.refresh_social_page_if_open(&mut *self.sharing);
                     }
                 }
                 SocialCommand::SyncSettingsToUi(new_settings) => {

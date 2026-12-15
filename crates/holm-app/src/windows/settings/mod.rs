@@ -219,6 +219,8 @@ pub struct SettingsWindow {
     pub design_page: Option<DesignPageController>,
     pub updates_page: Option<UpdatesPageController>,
     pub profile_page: Option<ProfilePageController>,
+    /// Unapplied profile edits while another page is shown.
+    pub profile_draft: Option<social_shell::ProfileDraft>,
     pub network_page: Option<NetworkPageController>,
     pub language_page: Option<crate::windows::notch::language::LanguagePageController>,
     pub totp_page: Option<totp_settings_page::TotpSettingsController>,
@@ -258,8 +260,13 @@ pub struct SettingsWindow {
     surface_margin: f32,
     me_face_node: NodeId,
     me_face_text_node: NodeId,
+    me_face_image_node: NodeId,
     me_name_node: NodeId,
     me_status_node: NodeId,
+    /// The OS account name: the sidebar card's name until a profile name is set (C# `AccountName`).
+    me_account_name: String,
+    /// The texture of the profile picture and the picture it shows.
+    me_picture: Option<(holm_ui::TextureId, String)>,
     client_size: (f32, f32),
     last_header_click_s: f64,
     last_totp_unix_s: i64,
@@ -309,6 +316,9 @@ impl SettingsWindow {
         let theme = HubTheme::from_look(look.clone());
         let geom = theme.settings_shell_geometry(work_height);
         let groups = build_settings_groups(platform);
+        let me_account_name = Some(platform.identity.account_name())
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| "You".to_string());
         let events = Arc::new(Mutex::new(Vec::new()));
         let jelly = JellyController::new();
         JellyController::init_springs(&mut engine.motion);
@@ -340,6 +350,7 @@ impl SettingsWindow {
             lock_error_node,
             me_face_node,
             me_face_text_node,
+            me_face_image_node,
             me_name_node,
             me_status_node,
         ) = {
@@ -664,7 +675,7 @@ impl SettingsWindow {
                 .profile_name
                 .as_deref()
                 .filter(|s| !s.trim().is_empty())
-                .unwrap_or("You");
+                .unwrap_or(&me_account_name);
             let me_status = settings
                 .profile_status
                 .as_deref()
@@ -674,7 +685,8 @@ impl SettingsWindow {
                 .profile_color
                 .as_deref()
                 .and_then(Designs::try_color)
-                .unwrap_or(0xFF0A_84FF);
+                .unwrap_or_else(|| social_shell::avatar_color(me_name));
+            let me_rank = holm_core::sharing::DevRanks::of(sharing.my_public_key().as_deref());
 
             // Tooltips take the design's raised surface, so light designs stay readable.
             scene.tooltip_look = holm_ui::TooltipLook {
@@ -734,11 +746,34 @@ impl SettingsWindow {
                 },
                 NodeKind::Container {
                     bg: Some(Brush::Solid(Color32(me_color))),
-                    border: None,
+                    // Developers and admins wear their rank's ring (C# `HubTheme.Ringed`).
+                    border: crate::social::chat_ui::rank_border_style(&theme, me_rank, 36.0),
                     radii: [18.0; 4],
                     shadow: None,
                 },
             );
+            let me_face_img = scene.add_node(
+                me_face,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(0.0),
+                        top: length(0.0),
+                        right: length(0.0),
+                        bottom: length(0.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Image(holm_ui::ImageNodeData {
+                    texture: holm_ui::TextureId(0),
+                    intrinsic_size: [36.0, 36.0],
+                    uv: holm_ui::display_list::Rect::new(0.0, 0.0, 1.0, 1.0),
+                    tint: Color32::WHITE,
+                    filter: holm_ui::TextureFilter::Linear,
+                    radii: [18.0; 4],
+                }),
+            );
+            scene.set_visible(me_face_img, false);
             let me_face_t = scene.add_node(
                 me_face,
                 Style::default(),
@@ -778,9 +813,35 @@ impl SettingsWindow {
                     shadow: None,
                 },
             );
-            let me_name_node = scene.add_node(
+            // The name, then the rank's badge right after it (C# `HubTheme.WithRank`).
+            let me_name_row = scene.add_node(
                 me_words,
-                Style::default(),
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            let me_name_node = scene.add_node(
+                me_name_row,
+                Style {
+                    flex_shrink: 1.0,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
                 NodeKind::Text(Box::new(TextNodeData::new(
                     me_name,
                     TextStyle {
@@ -807,7 +868,12 @@ impl SettingsWindow {
                     },
                 ))),
             );
-            for nid in [me_face, me_face_t, me_words, me_name_node, me_status_node] {
+            let me_badge =
+                crate::social::chat_ui::add_rank_badge(scene, me_name_row, &theme, me_rank);
+            for nid in [me_face, me_face_t, me_face_img, me_words, me_name_row, me_name_node, me_status_node]
+                .into_iter()
+                .chain(me_badge)
+            {
                 if let Some(n) = scene.nodes.get_mut(nid) {
                     n.handlers.transparent_to_hit = true;
                 }
@@ -989,7 +1055,7 @@ impl SettingsWindow {
                 "activity",
                 '\u{E716}',
                 "Active now",
-                "What your friends are up to",
+                "",
                 false,
             );
             add_nav(
@@ -1007,7 +1073,7 @@ impl SettingsWindow {
                 "achievements",
                 '\u{E734}',
                 "Achievements",
-                "What you've done with Holm",
+                "",
                 false,
             );
             add_nav(
@@ -1119,7 +1185,7 @@ impl SettingsWindow {
                 "start",
                 '\u{E8A9}',
                 "Start page",
-                "What the open notch shows, and where",
+                "Arrange sections and tools.",
                 false,
             );
             add_nav(
@@ -1128,7 +1194,7 @@ impl SettingsWindow {
                 "design",
                 '\u{E790}',
                 "Design",
-                "How Holm looks: the design, its accent colour, your own designs",
+                "Theme and accent colour.",
                 false,
             );
             add_nav(
@@ -1146,7 +1212,7 @@ impl SettingsWindow {
                 "updates",
                 '\u{E896}',
                 "Updates",
-                "New versions of Holm",
+                "",
                 false,
             );
 
@@ -1929,6 +1995,7 @@ impl SettingsWindow {
                 lock_error_node,
                 me_face,
                 me_face_t,
+                me_face_img,
                 me_name_node,
                 me_status_node,
             )
@@ -1943,6 +2010,7 @@ impl SettingsWindow {
             design_page: None,
             updates_page: None,
             profile_page: None,
+            profile_draft: None,
             network_page: None,
             language_page: None,
             totp_page: None,
@@ -1984,8 +2052,11 @@ impl SettingsWindow {
             surface_margin: geom.outer_margin,
             me_face_node,
             me_face_text_node,
+            me_face_image_node,
             me_name_node,
             me_status_node,
+            me_account_name,
+            me_picture: None,
             client_size: (geom.width, geom.height),
             last_header_click_s: -10.0,
             last_totp_unix_s: 0,
@@ -2128,7 +2199,9 @@ impl SettingsWindow {
         self.start_page = None;
         self.design_page = None;
         self.updates_page = None;
-        self.profile_page = None;
+        if let Some(d) = self.profile_page.take().and_then(|p| p.take_draft()) {
+            self.profile_draft = Some(d);
+        }
         self.network_page = None;
         self.language_page = None;
         self.totp_page = None;
@@ -2146,8 +2219,23 @@ impl SettingsWindow {
 
         self.current_page = target.clone();
 
+        // The back button names the page it goes back to (C# `SettingsWindow` back tooltip).
+        let back_tip = self
+            .history
+            .last()
+            .and_then(|k| self.nav_items.iter().find(|n| &n.key == k))
+            .map_or_else(
+                || "Back (Esc)".to_string(),
+                |n| {
+                    crate::l10n::L10n::format_str(
+                        "Back to {0} (Alt+Left)",
+                        &[&crate::l10n::L10n::t(&n.title)],
+                    )
+                },
+            );
         if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
             scene.set_scroll_offset(self.page_host, 0.0, 0.0);
+            scene.set_tooltip(self.back_btn, Some(&back_tip));
 
             // Detach dynamic children (keep switch group pages in place, hide them)
             let group_roots: Vec<NodeId> = self.group_pages.values().copied().collect();
@@ -2176,6 +2264,10 @@ impl SettingsWindow {
                             settings,
                             account,
                         );
+                        let mut p = p;
+                        if let Some(d) = self.profile_draft.take() {
+                            p.restore_draft(scene, &self.theme, d);
+                        }
                         self.profile_page = Some(p);
                     }
                     "start" => {
@@ -2353,6 +2445,7 @@ impl SettingsWindow {
                 .profile_page
                 .as_ref()
                 .is_some_and(ProfilePageController::has_changes)
+            || self.profile_draft.is_some()
     }
 
     pub fn refresh_apply_state(
@@ -2585,7 +2678,7 @@ impl SettingsWindow {
             HubDialogSpec {
                 kind: DialogKind::WhichFriendCode,
                 title: "Which friend code?".to_string(),
-                message: "This computer has friends under its own friend code, and your account has another one. With the account's, friends reach you the same way on every computer; friends who only know this computer's code get your account's and can add it back. Keeping this computer's makes it the account's code on every computer instead.".to_string(),
+                message: "Choose one code for all devices. If you use your account code, friends who only have the local code can add you again.".to_string(),
                 buttons: vec![
                     ("Keep this computer's".to_string(), 0),
                     ("Use the account's".to_string(), 1),
@@ -2607,6 +2700,9 @@ impl SettingsWindow {
         {
             prof.apply_to(settings);
         }
+        if let Some(d) = self.profile_draft.take() {
+            d.apply_to(settings);
+        }
         settings.save();
         self.refresh_me_card(engine, settings);
         self.refresh_from_settings(engine, settings, platform, now_s);
@@ -2619,12 +2715,12 @@ impl SettingsWindow {
         self.pending_actions.push(HubAction::SettingsApplied);
     }
 
-    pub fn refresh_me_card(&self, engine: &mut UiEngine, settings: &AppSettings) {
+    pub fn refresh_me_card(&mut self, engine: &mut UiEngine, settings: &AppSettings) {
         let name = settings
             .profile_name
             .as_deref()
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or("You")
+            .unwrap_or(&self.me_account_name)
             .to_string();
         let status = settings
             .profile_status
@@ -2636,8 +2732,31 @@ impl SettingsWindow {
             .profile_color
             .as_deref()
             .and_then(Designs::try_color)
-            .unwrap_or(0xFF0A_84FF);
-        let initials = initials_of(&name);
+            .unwrap_or_else(|| social_shell::avatar_color(&name));
+        // The picture covers the initials (C# `ProfileEditor.PictureBrush`).
+        let picture = settings
+            .profile_picture
+            .as_deref()
+            .filter(|b| !b.is_empty())
+            .and_then(|b64| {
+                if self.me_picture.as_ref().is_some_and(|(_, shown)| shown == b64) {
+                    return self.me_picture.as_ref().map(|(id, _)| *id);
+                }
+                let (w, h, rgba) = social_shell::decode_profile_picture_rgba(b64)?;
+                let id = self
+                    .me_picture
+                    .as_ref()
+                    .map_or_else(social_shell::alloc_profile_texture_id, |(id, _)| *id);
+                engine.textures.insert_rgba_straight(id, w, h, &rgba);
+                self.me_picture = Some((id, b64.to_string()));
+                Some(id)
+            });
+        if picture.is_none()
+            && let Some((id, _)) = self.me_picture.take()
+        {
+            engine.textures.remove(id);
+        }
+        let initials = if picture.is_some() { String::new() } else { initials_of(&name) };
         let initials_ink = Look::ink_on_color(Color32(me_color));
         if let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) {
             if let Some(n) = scene.nodes.get_mut(self.me_face_node)
@@ -2658,6 +2777,28 @@ impl SettingsWindow {
                     self.me_face_text_node,
                     DirtyFlags::LAYOUT | DirtyFlags::PAINT,
                 );
+            }
+            if let Some(n) = scene.nodes.get_mut(self.me_face_image_node)
+                && let NodeKind::Image(ref mut img) = n.kind
+                && let Some(id) = picture
+            {
+                img.texture = id;
+                scene.mark_dirty(self.me_face_image_node, DirtyFlags::PAINT);
+            }
+            scene.set_visible(self.me_face_image_node, picture.is_some());
+            // The person's own name and status show as typed; the fallbacks are translated.
+            for (node, verbatim) in [
+                (self.me_name_node, true),
+                (self.me_status_node, settings.profile_status.as_deref().is_some_and(|s| !s.trim().is_empty())),
+            ] {
+                if let Some(n) = scene.nodes.get_mut(node)
+                    && let NodeKind::Text(ref mut td) = n.kind
+                    && td.verbatim != verbatim
+                {
+                    td.verbatim = verbatim;
+                    td.cached_layout = None;
+                    scene.mark_dirty(node, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+                }
             }
             scene.set_text(self.me_name_node, name);
             scene.set_text(self.me_status_node, status);
@@ -2686,34 +2827,15 @@ impl SettingsWindow {
         self.refresh_apply_state(engine, settings, platform);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn refresh_social_page_if_open(
-        &mut self,
-        engine: &mut UiEngine,
-        settings: &AppSettings,
-        platform: &PlatformServices,
-        sharing: &mut dyn SharingHooks,
-        account: &mut dyn AccountHooks,
-        available_update: Option<UpdateRelease>,
-        now_s: f64,
-    ) {
-        let should_rebuild = match self.current_page.as_str() {
-            "activity" | "achievements" | "add" => true,
-            "profile" => !self.has_unsaved_changes(settings, platform) && self.dialog_open.is_none(),
-            _ => false,
-        };
-        if should_rebuild {
-            let page = self.current_page.clone();
-            self.navigate(
-                engine,
-                &page,
-                settings,
-                platform,
-                sharing,
-                account,
-                available_update,
-                now_s,
-            );
+    /// Friends pages re-render their lists in place, as C# does: a rebuild would wipe typed
+    /// text, scroll position, pending results and restart loads (offline Add page looped).
+    /// The profile editor itself was already re-synced by `refresh_from_settings`.
+    pub fn refresh_social_page_if_open(&mut self, sharing: &mut dyn SharingHooks) {
+        if matches!(
+            self.current_page.as_str(),
+            "activity" | "achievements" | "add" | "profile"
+        ) {
+            sharing.refresh_hub_social_page();
         }
     }
 
@@ -2877,6 +2999,14 @@ impl SettingsWindow {
                     now_s,
                     false,
                 );
+            }
+            // Focus came while locked and `on_focus_changed` skipped this: the open chat now
+            // counts as read and GIFs play again (C# `Reading` checks `IsLocked`).
+            if self.active {
+                sharing.set_hub_active(true, (now_s.max(0.0) * 1000.0).round() as u64);
+                if self.current_page == "chat" {
+                    sharing.on_hub_page_shown("chat");
+                }
             }
             self.refresh_badges(engine, sharing);
             true
@@ -3217,9 +3347,11 @@ impl SettingsWindow {
                 .get(&SurfaceRole::HubWindow)
                 .map(|s| s.scale)
                 .unwrap_or(1.0);
+            // A maximized window fills the work area: square corners, as `set_maximized`.
+            let corners = if self.maximized { 0.0 } else { f64::from(geom.corners) };
             engine.set_rounded_window_region(
                 SurfaceRole::HubWindow,
-                (f64::from(geom.corners) * scale).round() as i32,
+                (corners * scale).round() as i32,
             );
         }
     }
@@ -3365,6 +3497,10 @@ impl SettingsWindow {
                         self.pending_actions.push(HubAction::ToggleMaximize);
                     } else {
                         self.last_header_click_s = now_s;
+                        // Dragging a maximized hub restores it first, as Windows does.
+                        if self.maximized {
+                            self.pending_actions.push(HubAction::ToggleMaximize);
+                        }
                         self.pending_actions.push(HubAction::BeginMoveDrag);
                     }
                 }

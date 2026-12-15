@@ -621,7 +621,7 @@ impl DesignPageController {
                     None => Designs::load_imported(),
                 };
                 self.fill_tiles(scene, theme, &imported);
-                self.set_status(scene, &format!("“{}” is imported and chosen.", design.name));
+                self.set_status(scene, &crate::l10n::L10n::format_str("“{0}” is imported and chosen.", &[&design.name]));
                 Ok(design)
             }
             Err(err) => {
