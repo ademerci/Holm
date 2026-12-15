@@ -851,7 +851,7 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "holm-app"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "base64",
  "holm-core",
@@ -888,7 +888,7 @@ dependencies = [
 
 [[package]]
 name = "holm-core"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -897,6 +897,7 @@ dependencies = [
  "http-body",
  "httparse",
  "jiff",
+ "libloading",
  "rand",
  "reqwest",
  "rustls",
@@ -919,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "holm-gif"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "bytes",
  "holm-core",
@@ -935,7 +936,7 @@ dependencies = [
 
 [[package]]
 name = "holm-platform"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "aws-lc-rs",
  "jiff",
@@ -945,7 +946,7 @@ dependencies = [
 
 [[package]]
 name = "holm-platform-linux"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "base64",
  "holm-core",
@@ -970,7 +971,7 @@ dependencies = [
 
 [[package]]
 name = "holm-platform-windows"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "holm-core",
  "holm-platform",
@@ -988,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "holm-tests"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "aws-lc-rs",
  "base64",
@@ -1023,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "holm-ui"
-version = "2.9.2"
+version = "2.10.0"
 dependencies = [
  "bitflags",
  "bytemuck",

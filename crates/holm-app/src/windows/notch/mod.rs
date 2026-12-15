@@ -235,7 +235,8 @@ impl NotchWindow {
         motion.init_scheduler(&mut engine.motion, now_s);
         engine.motion.set_timer(timers::TIMER_LIVE_500MS, 0.5, true, now_s);
         engine.motion.set_timer(timers::TIMER_MINUTE, 60.0, true, now_s);
-        engine.motion.set_timer(timers::TIMER_AI_REFRESH, 120.0, true, now_s);
+        // The first look waits until start-up is over (`StartAiUsage`).
+        engine.motion.set_timer(timers::TIMER_AI_REFRESH, 8.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_VERITY_CALM, 1.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_GIF_40MS, 0.040, false, now_s);
 
@@ -555,8 +556,11 @@ impl NotchWindow {
         inp.mini_idle = state.settings.mini_idle;
         inp.ai_usage = state.settings.ai_usage;
         inp.ai_rings = state.settings.ai_rings;
-        inp.ai_has_claude = self.ai_wings.snapshots.claude.is_some();
-        inp.ai_has_codex = self.ai_wings.snapshots.codex.is_some();
+        // Two rings at most (Claude, Codex, then Cursor): one ring sits on the right, a second
+        // one on the left, as `resolve_notch_state` reads these two flags.
+        let ringed = self.ai_wings.ringed().len();
+        inp.ai_has_claude = ringed > 1;
+        inp.ai_has_codex = ringed > 0;
         inp.verity_closed = state.settings.show_verity && state.settings.verity_in_closed_notch;
         inp.collapsed_scale = state.settings.collapsed_scale;
         inp.expanded_scale = state.settings.expanded_scale;
@@ -1124,10 +1128,6 @@ impl NotchWindow {
             && matches!(state, NotchState::Idle | NotchState::Media | NotchState::Expanded))
             || (state == NotchState::Task && self.notify.has_task_gif());
         engine.motion.set_timer_enabled(timers::TIMER_GIF_40MS, gif_on, now_s);
-
-        let spin_on = self.ai_wings.any_spinning();
-        self.ai_wings
-            .schedule_timer(&mut engine.motion, spin_on, now_s);
     }
 
     /// Steps animations, flushes tween outputs, steps springs, and drains sub-controller actions.
@@ -1574,11 +1574,21 @@ impl NotchWindow {
                 self.pending_commands.push(NotchCommand::SaveSettings);
             }
             timers::TIMER_AI_REFRESH => {
-                if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                    let still = self.ai_wings.step_rings(&mut surf.scene, now_s);
-                    self.ai_wings
-                        .schedule_timer(&mut engine.motion, still, now_s);
+                // Nothing shows over a game: look again when it's over. The self-test shows its own.
+                if state.settings.ai_usage
+                    && !state.inputs.hidden_for_fullscreen
+                    && !self.selftest_mode
+                    && let Some(rt) = self.runtime_handle.as_ref()
+                {
+                    self.ai_wings.refresh_async(rt, &self.dispatcher, &platform.identity);
                 }
+                let page_open = self.tools.active_tool == ActiveTool::Ai;
+                self.ai_wings.schedule_timer(
+                    &mut engine.motion,
+                    state.settings.ai_usage,
+                    page_open,
+                    now_s,
+                );
             }
             media_eq::TIMER_SLEEP => {
                 let now_utc = Timestamp::now();

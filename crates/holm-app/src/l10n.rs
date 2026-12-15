@@ -454,7 +454,7 @@ mod tests {
             assert_eq!(cat.code(), code);
             assert_eq!(
                 cat.entry_count(),
-                1156,
+                1163,
                 "catalog {code} entry count mismatch"
             );
             assert_eq!(cat.t(key), expected, "key lookup failed for {code}");

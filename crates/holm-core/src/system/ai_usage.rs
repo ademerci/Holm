@@ -13,8 +13,9 @@ pub enum AiTool {
     Codex,
 }
 
-/// Extended local AI tool set matching `Holm.Core/AiUsage.cs` 2.9.1.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// Extended local AI tool set matching `Holm.Core/AiUsage.cs` 2.10.0, in the AI page's order.
+/// Cursor keeps no logs Holm reads: only its live limits (`CursorLimits`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LocalAiTool {
     ClaudeCode,
     Codex,
@@ -22,6 +23,7 @@ pub enum LocalAiTool {
     Antigravity,
     GitHubCopilot,
     Pi,
+    Cursor,
 }
 
 impl From<AiTool> for LocalAiTool {
@@ -585,7 +587,7 @@ impl LocalAiUsageReader {
             LocalAiTool::Antigravity => read_antigravity_step(log, &root),
             LocalAiTool::GitHubCopilot => read_copilot_event(log, &root),
             LocalAiTool::Pi => read_pi_message(log, &root),
-            LocalAiTool::ClaudeCode | LocalAiTool::Codex => {}
+            LocalAiTool::ClaudeCode | LocalAiTool::Codex | LocalAiTool::Cursor => {}
         }
     }
 
@@ -1025,6 +1027,7 @@ fn collect_session_files(dir: &Path, tool: LocalAiTool) -> Vec<(PathBuf, Timesta
         LocalAiTool::Codex => {
             collect_matching_files(&dir.join("sessions"), tool, &mut out);
         }
+        LocalAiTool::Cursor => {}
     }
     out
 }

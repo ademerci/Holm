@@ -200,6 +200,31 @@ impl AiMarks {
                 let tex = textures.and_then(|t| t.copilot);
                 paint_ai_tile(bounds, tex, false, list);
             }
+            LocalAiTool::Cursor => {
+                // A plain isometric cube, its top face filled (`AiMarks.Cube`, no brand artwork).
+                let ink = Brush::Solid(color.unwrap_or(Color32::WHITE));
+                list.push(DisplayCommand::PushLayer {
+                    opacity: 1.0,
+                    transform: Affine2D::translate(bounds.x, bounds.y)
+                        * Affine2D::scale(bounds.width / 24.0, bounds.height / 24.0),
+                });
+                list.push(DisplayCommand::FillPath {
+                    path: svg_path_to_vector_path("M12,2.5 L20.5,7.25 L12,12 L3.5,7.25 Z"),
+                    brush: ink.clone(),
+                    even_odd: false,
+                });
+                list.push(DisplayCommand::StrokePath {
+                    path: svg_path_to_vector_path(
+                        "M12,2.5 L20.5,7.25 L20.5,16.75 L12,21.5 L3.5,16.75 L3.5,7.25 Z M3.5,7.25 L12,12 L20.5,7.25 M12,12 L12,21.5",
+                    ),
+                    brush: ink,
+                    width: 1.9,
+                    cap: LineCap::Round,
+                    join: LineJoin::Round,
+                    glow: None,
+                });
+                list.push(DisplayCommand::PopLayer);
+            }
             LocalAiTool::Pi => {
                 let ink = color.unwrap_or(Color32::WHITE);
                 if let Some(engine) = text {
@@ -409,8 +434,9 @@ impl UsageRing {
             LocalAiTool::Codex => "Codex",
             LocalAiTool::GeminiCli => "Gemini CLI",
             LocalAiTool::Antigravity => "Antigravity",
-            LocalAiTool::GitHubCopilot => "GitHub Copilot CLI",
+            LocalAiTool::GitHubCopilot => "GitHub Copilot",
             LocalAiTool::Pi => "Pi",
+            LocalAiTool::Cursor => "Cursor",
         }
     }
 

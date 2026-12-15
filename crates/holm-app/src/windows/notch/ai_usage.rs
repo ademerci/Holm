@@ -14,6 +14,9 @@ use holm_core::system::ai_usage::{
 };
 use holm_core::system::antigravity_limits::AntigravityLimits;
 use holm_core::system::claude_limits::ClaudeLimits;
+use holm_core::system::copilot_limits::CopilotLimits;
+use holm_core::system::cursor_limits::CursorLimits;
+use holm_core::system::electron_safe_storage::DpapiUnprotect;
 use holm_ui::display_list::{Brush, Color32, DisplayCommand, DisplayList, LineCap, LineJoin, Rect, VectorPathBuilder};
 use holm_ui::{AiMarks, CustomControl, TextEngine};
 use jiff::Timestamp;
@@ -50,8 +53,9 @@ pub fn local_ai_tool_name(tool: LocalAiTool) -> &'static str {
         LocalAiTool::Codex => "Codex",
         LocalAiTool::GeminiCli => "Gemini CLI",
         LocalAiTool::Antigravity => "Antigravity",
-        LocalAiTool::GitHubCopilot => "GitHub Copilot CLI",
+        LocalAiTool::GitHubCopilot => "GitHub Copilot",
         LocalAiTool::Pi => "Pi",
+        LocalAiTool::Cursor => "Cursor",
     }
 }
 
@@ -69,17 +73,28 @@ pub fn resolve_ai_directory(env_var: &str, home: &Path, parts: &[&str]) -> PathB
     out
 }
 
-/// Reads all 6 local AI coding tools plus Claude OAuth limits & Antigravity desktop/CLI limits.
+/// Reads all 6 local AI coding tools plus the live limits of Claude, Antigravity, GitHub Copilot
+/// and Cursor. Kept between refreshes: the readers only read what was appended, and the limits'
+/// five-minute floor holds.
 pub struct LocalAiReaderSet {
     pub home: PathBuf,
     pub local_app_data: PathBuf,
     readers: Vec<(LocalAiTool, LocalAiUsageReader)>,
     pub claude_limits: ClaudeLimits,
     pub antigravity_limits: AntigravityLimits,
+    pub cursor_limits: CursorLimits,
+    pub copilot_limits: CopilotLimits,
 }
 
 impl LocalAiReaderSet {
-    pub fn new(home: PathBuf, local_app_data: PathBuf) -> Self {
+    /// `app_data` is the roaming folder on Windows (Cursor's state); `dpapi_unprotect` opens the
+    /// sign-in newer Cursor versions keep encrypted there.
+    pub fn new(
+        home: PathBuf,
+        local_app_data: PathBuf,
+        app_data: PathBuf,
+        dpapi_unprotect: Option<Box<DpapiUnprotect>>,
+    ) -> Self {
         let claude_dir = resolve_ai_directory("CLAUDE_CONFIG_DIR", &home, &[".claude"]);
         let codex_dir = resolve_ai_directory("CODEX_HOME", &home, &[".codex"]);
         let gemini_home = resolve_ai_directory("GEMINI_CLI_HOME", &home, &[]);
@@ -122,19 +137,30 @@ impl LocalAiReaderSet {
 
         let claude_limits = ClaudeLimits::new(&claude_dir);
         let antigravity_limits = AntigravityLimits::new(&home, &local_app_data);
+        let cursor_limits = CursorLimits::new(
+            CursorLimits::default_state_db(&home, &app_data),
+            home.join(".cursor").join("cli-config.json"),
+            dpapi_unprotect,
+        );
+        let copilot_limits =
+            CopilotLimits::new(CopilotLimits::default_directory(&home, &local_app_data));
         Self {
             home,
             local_app_data,
             readers,
             claude_limits,
             antigravity_limits,
+            cursor_limits,
+            copilot_limits,
         }
     }
 
     pub async fn refresh_async(&mut self, now_utc: Timestamp) -> LocalAiBundle {
-        let (_, _) = tokio::join!(
+        tokio::join!(
             self.claude_limits.refresh_async(now_utc),
-            self.antigravity_limits.refresh_async(now_utc)
+            self.antigravity_limits.refresh_async(now_utc),
+            self.cursor_limits.refresh_async(now_utc),
+            self.copilot_limits.refresh_async(now_utc),
         );
         let mut items = Vec::with_capacity(self.readers.len());
         for (tool, reader) in &mut self.readers {
@@ -167,10 +193,47 @@ impl LocalAiReaderSet {
                         snapshot: Some(snap),
                     });
                 }
+                LocalAiTool::GitHubCopilot if !self.copilot_limits.limits.is_empty() => {
+                    let snap = with_live_limits(
+                        reading.as_ref().and_then(|r| r.snapshot.clone()),
+                        &self.copilot_limits.limits,
+                        self.copilot_limits.fetched_at,
+                        self.copilot_limits.is_stale(now_utc),
+                    );
+                    reading = Some(LocalAiUsageSnapshot {
+                        tool: LocalAiTool::GitHubCopilot,
+                        local_usage: reading.as_ref().and_then(|r| r.local_usage),
+                        snapshot: Some(snap),
+                    });
+                }
                 _ => {}
             }
             if let Some(item) = reading {
                 items.push(item);
+            }
+        }
+        // Cursor keeps no logs Holm reads: its section is its live limits, or why there are none.
+        if self.cursor_limits.is_installed() {
+            let cursor = &self.cursor_limits;
+            let snapshot = if !cursor.limits.is_empty() {
+                Some(with_live_limits(
+                    None,
+                    &cursor.limits,
+                    cursor.fetched_at,
+                    cursor.is_stale(now_utc),
+                ))
+            } else {
+                cursor.problem.as_ref().map(|why| AiUsageSnapshot {
+                    label: why.clone(),
+                    ..with_live_limits(None, &[], None, false)
+                })
+            };
+            if let Some(snapshot) = snapshot {
+                items.push(LocalAiUsageSnapshot {
+                    tool: LocalAiTool::Cursor,
+                    local_usage: None,
+                    snapshot: Some(snapshot),
+                });
             }
         }
         LocalAiBundle { items }
@@ -210,6 +273,28 @@ pub fn with_claude_live_limits(
         snap.resets_at = f.resets_at;
     }
     Some(snap)
+}
+
+/// A tool's snapshot with the limits it reports, the first one as the headline percentage
+/// (`NotchWindow.WithLiveLimits`). The snapshot's own `tool` is not used for these tools.
+pub fn with_live_limits(
+    base: Option<AiUsageSnapshot>,
+    limits: &[AiUsageLimit],
+    fetched_at: Option<Timestamp>,
+    is_stale: bool,
+) -> AiUsageSnapshot {
+    let mut snap = merge_antigravity_limits(base, limits.to_vec(), fetched_at, is_stale);
+    snap.is_limit = !limits.is_empty();
+    snap.label = String::new();
+    if let Some(first) = limits.first() {
+        snap.percent = Some(first.used_percent);
+        snap.resets_at = first.resets_at;
+    }
+    snap.week_percent = limits
+        .iter()
+        .find(|l| l.window_minutes == Some(10080))
+        .map(|l| l.used_percent);
+    snap
 }
 
 pub fn merge_antigravity_limits(
@@ -301,6 +386,7 @@ impl LocalAiMarkIcon {
         }
         match tool {
             LocalAiTool::ClaudeCode => AiMarks::paint(AiTool::ClaudeCode, bounds, Some(color), list),
+            LocalAiTool::Cursor => AiMarks::paint_local(tool, bounds, Some(color), list),
             LocalAiTool::Codex => AiMarks::paint(AiTool::Codex, bounds, Some(color), list),
             LocalAiTool::GeminiCli => {
                 // 4-point Gemini diamond spark
@@ -409,7 +495,7 @@ mod tests {
         assert_eq!(local_ai_tool_name(LocalAiTool::GeminiCli), "Gemini CLI");
         assert_eq!(
             local_ai_tool_name(LocalAiTool::GitHubCopilot),
-            "GitHub Copilot CLI"
+            "GitHub Copilot"
         );
         assert_eq!(format_thousands(1234567), "1,234,567");
         assert_eq!(
