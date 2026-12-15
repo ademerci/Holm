@@ -2748,18 +2748,21 @@ fn t3_22_calls_call_pause_media_and_notch_state_call() {
     reg.apply_notch_state(Some(ev_loop.session_mut()), false, t);
     assert_eq!(reg.state.notch_state, NotchState::Media);
 
-    *mock_sensors.activities.lock().unwrap() = vec![SensorActivity {
+    mock_sensors.set(vec![SensorActivity {
         camera: false,
         name: "Discord".into(),
         key: "discord".into(),
         since: Timestamp::now(),
-    }];
+    }]);
     reg.notch
         .as_mut()
         .unwrap()
         .refresh_platform_once(&reg.state.settings, &reg.platform);
     reg.apply_notch_state(Some(ev_loop.session_mut()), false, t + 1.0);
+    // Pausing music for the call shows a brief "Music paused for the call" peek (C# `NotchWindow.Call.cs:165`);
+    // once that 3s peek clears, the notch rests in Call.
     reg.step_frame_with_session(Some(ev_loop.session_mut()), t + 1.05);
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), t + 4.5);
     assert_eq!(reg.state.notch_state, NotchState::Call);
     assert!((reg.notch.as_ref().unwrap().last_resolved.width - 190.0).abs() < 1e-3);
     assert!((reg.notch.as_ref().unwrap().last_resolved.height - 32.0).abs() < 1e-3);
@@ -2770,7 +2773,7 @@ fn t3_22_calls_call_pause_media_and_notch_state_call() {
         "NotchWindow must pause active media via MediaPlatform when a call begins"
     );
 
-    mock_sensors.activities.lock().unwrap().clear();
+    mock_sensors.set(Vec::new());
     reg.notch
         .as_mut()
         .unwrap()

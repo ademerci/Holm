@@ -1570,12 +1570,19 @@ fn stream_offer_task_routes_via_handle_task_action() {
         // Decline via BeamStreamState::handle_task_action("stream-offer:k-eve", 1)
         state.handle_task_action(&offer_tag, 1);
 
-        let hidden = loop {
-            if drain_cmds(&ctx).contains(&SocialCommand::HideTask) {
-                break true;
+        let hidden = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if drain_cmds(&ctx).iter().any(|c| {
+                    matches!(c, SocialCommand::HideTask)
+                        || matches!(c, SocialCommand::HideTaskIfTag(t) if t == &offer_tag)
+                }) {
+                    break true;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        };
+        })
+        .await
+        .expect("stream offer decline never hid task");
         assert!(hidden);
     });
 }
@@ -1621,7 +1628,7 @@ fn send_with_code_default_profile_does_not_deadlock() {
     let cmds = drain_cmds(&ctx);
     assert!(cmds.iter().any(|c| matches!(c, SocialCommand::CopyToClipboard(s) if s.starts_with("Holm Beam code: "))));
     assert!(cmds.iter().any(|c| matches!(c, SocialCommand::ShowTask { title, .. } if title.contains("Code copied"))));
-    assert!(ctx.settings.lock().unwrap().device_id.is_some());
+    assert!(!ctx.friends.my_name().is_empty());
 }
 
 #[test]
@@ -2446,31 +2453,32 @@ fn concurrent_incoming_offers_declined_when_busy() {
                 .unwrap()
         });
 
-        let ask1_tag = loop {
+        // Every wait is bounded: a regression fails here instead of hanging the suite.
+        let ask1_tag = tokio::time::timeout(Duration::from_secs(10), async { loop {
             if let Some(tag) = drain_cmds(&ctx).into_iter().find_map(|c| match c {
-                SocialCommand::ShowTask { tag, detail, primary_label: Some(l), .. }
-                if l == "Accept" && detail.contains("Peer1") => Some(tag),
+                SocialCommand::ShowTask { tag, title, primary_label: Some(l), .. }
+                if l == "Accept" && title.contains("Peer1") => Some(tag),
                 _ => None,
             }) {
                 break tag;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
-        };
+        } }).await.expect("Peer1's offer never asked");
 
         // Incoming #2 arrives while #1's AskAsync prompt is open -> MUST be declined cleanly
         beam.on_nearby_incoming(ch2_recv, "Peer2".to_string());
-        let sent2 = FileTransfer::send_async(&ch2_send, "Peer2", &[f2], None, &c2, false)
-            .await
+        let sent2 = tokio::time::timeout(Duration::from_secs(10), FileTransfer::send_async(&ch2_send, "Peer2", &[f2], None, &c2, false))
+            .await.expect("busy offer was never answered")
             .unwrap();
         assert!(!sent2, "concurrent incoming offer while busy must be declined immediately");
         assert!(
-            !drain_cmds(&ctx).iter().any(|c| matches!(c, SocialCommand::ShowTask { detail, .. } if detail.contains("Peer2"))),
+            !drain_cmds(&ctx).iter().any(|c| matches!(c, SocialCommand::ShowTask { title, .. } if title.contains("Peer2"))),
             "busy offer must NOT clobber Peer1's prompt"
         );
 
         // Now accept Peer1 after 600ms guard check and confirm #1 completes
         beam.on_task_action(&ask1_tag, 0);
-        assert!(send1.await.unwrap());
+        assert!(tokio::time::timeout(Duration::from_secs(10), send1).await.expect("accepted transfer never finished").unwrap());
     });
 }
 

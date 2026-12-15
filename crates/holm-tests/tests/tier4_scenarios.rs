@@ -2127,9 +2127,14 @@ fn t4_12_e2e_productivity_suite_notes_reminders_calc_clipboard_ai_verity() {
             .contains(secret_prompt_marker)
     );
 
-    // 5. Verity pet/eat achievements + placement invariant
+    // 5. Verity achievement (earned when she is switched on, C# `SwitchVerity`), pet/eat + placement invariant
     {
         let notch = reg.notch.as_mut().unwrap();
+        assert_eq!(ach.lock().unwrap().value(AchievementBook::VERITY), 0);
+        reg.state.settings.show_verity = false;
+        notch.apply_saved_settings(&mut reg.engine, &mut reg.state, &reg.platform, &mut *reg.sharing, &mut Some(ev_loop.session_mut()), 0, t + 0.36);
+        reg.state.settings.show_verity = true;
+        notch.apply_saved_settings(&mut reg.engine, &mut reg.state, &reg.platform, &mut *reg.sharing, &mut Some(ev_loop.session_mut()), 0, t + 0.37);
         notch.verity.petted_flag.store(true, Ordering::Release);
         notch.verity.ate_flag.store(true, Ordering::Release);
         notch.hovered = true;
@@ -2141,6 +2146,7 @@ fn t4_12_e2e_productivity_suite_notes_reminders_calc_clipboard_ai_verity() {
         reg.step_frame_with_session(Some(ev_loop.session_mut()), t);
     }
     assert!(ach.lock().unwrap().value(AchievementBook::VERITY) >= 1);
+    assert!(reg.state.settings.verity_fed_at.is_some(), "feeding Verity must be remembered");
     invariants::check_verity_placement(&mut reg, ev_loop.session_mut(), t + 0.1, |_, _| Ok(()))
         .expect("check_verity_placement must pass");
 }

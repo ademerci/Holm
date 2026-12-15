@@ -2794,9 +2794,13 @@ mod m5a3_remediation_regressions {
         let mut platform = PlatformServices::none();
         platform.bluetooth = Arc::clone(&bt) as Arc<dyn BluetoothPlatform>;
 
+        // A real file: the notch drops shelf items whose file is gone when it starts.
+        let shelf_dir = tempfile::tempdir().unwrap();
+        let shelf_item = shelf_dir.path().join("holm-shelf-item.txt");
+        std::fs::write(&shelf_item, "x").unwrap();
         let settings = AppSettings {
             animations: false,
-            shelf: vec!["/tmp/holm-shelf-item.txt".to_string()],
+            shelf: vec![shelf_item.to_string_lossy().into_owned()],
             all_notifications: true,
             ..Default::default()
         };
@@ -3451,11 +3455,22 @@ mod m5a3_remediation_regressions {
             fn set_repeat(&self, _: i32) {}
         }
 
+        // Event-driven like the real backends: the notch reads the sensors when they say so.
         struct CallTestSensors {
             activities: Mutex<Vec<SensorActivity>>,
+            changed: Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>,
+        }
+        impl CallTestSensors {
+            fn set(&self, now: Vec<SensorActivity>) {
+                *self.activities.lock().unwrap() = now;
+                for cb in self.changed.lock().unwrap().iter() {
+                    cb();
+                }
+            }
         }
         impl holm_platform::SensorPlatform for CallTestSensors {
-            fn subscribe_changed(&self, _: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+            fn subscribe_changed(&self, cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+                self.changed.lock().unwrap().push(cb);
                 Subscription::empty()
             }
             fn start(&self) {}
@@ -3475,6 +3490,7 @@ mod m5a3_remediation_regressions {
         });
         let sensors = Arc::new(CallTestSensors {
             activities: Mutex::new(Vec::new()),
+            changed: Mutex::new(Vec::new()),
         });
         let mut platform = PlatformServices::none();
         platform.media = Arc::clone(&media) as Arc<dyn MediaPlatform>;
@@ -3515,12 +3531,12 @@ mod m5a3_remediation_regressions {
         registry.apply_notch_state(Some(ev_loop.session_mut()), false, t);
         assert_eq!(registry.state.notch_state, NotchState::Media);
 
-        *sensors.activities.lock().unwrap() = vec![SensorActivity {
+        sensors.set(vec![SensorActivity {
             camera: false,
             name: "Discord".into(),
             key: "discord".into(),
             since: Timestamp::now(),
-        }];
+        }]);
         registry
             .notch
             .as_mut()
@@ -3533,7 +3549,7 @@ mod m5a3_remediation_regressions {
         assert!((notch.last_resolved.height - 32.0).abs() < 1e-3);
         assert_eq!(media.pauses.load(Ordering::SeqCst), 1);
 
-        sensors.activities.lock().unwrap().clear();
+        sensors.set(Vec::new());
         registry
             .notch
             .as_mut()
@@ -3576,12 +3592,12 @@ mod m5a3_remediation_regressions {
             );
         }
         reg2.apply_notch_state(Some(ev2.session_mut()), false, t2);
-        *sensors.activities.lock().unwrap() = vec![SensorActivity {
+        sensors.set(vec![SensorActivity {
             camera: false,
             name: "Discord".into(),
             key: "discord".into(),
             since: Timestamp::now(),
-        }];
+        }]);
         // Drive via TIMER_LIVE_500MS on step_frame_with_session
         reg2.step_frame_with_session(Some(ev2.session_mut()), t2 + 0.6);
         assert_eq!(reg2.state.notch_state, NotchState::Call);
@@ -3638,7 +3654,7 @@ mod m5a3_remediation_regressions {
         reg2.apply_notch_state(Some(ev2.session_mut()), false, t2 + 0.8);
 
         // Call ends -> must NOT resume because user already resumed manually
-        sensors.activities.lock().unwrap().clear();
+        sensors.set(Vec::new());
         reg2.step_frame_with_session(Some(ev2.session_mut()), t2 + 1.4);
         assert_eq!(media.plays.load(Ordering::SeqCst), 1);
     }

@@ -857,8 +857,9 @@ fn composer_multipart_shift_enter_typed_gif_url_and_file_pick() {
     )));
     state.on_files_picked("chat:k_bob", vec![PathBuf::from("/tmp/sample.txt")]);
     assert_eq!(state.controller().unwrap().sent_files_log().len(), 1);
+    // The Beam task card says what happens next; like C# `SendChatFiles`, no extra peek.
     assert!(
-        social
+        !social
             .drain_commands()
             .iter()
             .any(|c| matches!(c, SocialCommand::ShowPeek { .. }))

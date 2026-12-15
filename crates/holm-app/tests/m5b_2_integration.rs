@@ -775,7 +775,7 @@ fn activity_page_you_card_sections_wave_cooldown_and_remove() {
     let cmds2 = ctx.drain_commands();
     assert!(cmds2.iter().any(|c| matches!(
         c,
-        SocialCommand::ShowPeek { title, .. } if title.contains("Wait ")
+        SocialCommand::ShowPeek { title, .. } if title.contains("You just waved at Alice")
     )));
 
     // 3. 1-minute tick refreshes relative time labels; 3-minute tick calls ping_all safely

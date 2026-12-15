@@ -3815,10 +3815,25 @@ impl ForegroundPlatform for MockForegroundPlatform {
 pub struct MockSensorPlatform {
     pub activities: Arc<Mutex<Vec<SensorActivity>>>,
     pub mic_muted: Arc<Mutex<Option<bool>>>,
+    /// Like the real backends, the notch reads the sensors when they say something changed.
+    #[allow(clippy::type_complexity)]
+    pub changed: Arc<Mutex<Vec<Arc<dyn Fn() + Send + Sync>>>>,
+}
+
+impl MockSensorPlatform {
+    /// Sets what is in use and tells the subscribers, as a real sensor change does.
+    pub fn set(&self, now: Vec<SensorActivity>) {
+        *self.activities.lock().unwrap() = now;
+        let subscribers = self.changed.lock().unwrap().clone();
+        for cb in subscribers {
+            cb();
+        }
+    }
 }
 
 impl SensorPlatform for MockSensorPlatform {
-    fn subscribe_changed(&self, _cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+    fn subscribe_changed(&self, cb: Arc<dyn Fn() + Send + Sync>) -> Subscription {
+        self.changed.lock().unwrap().push(cb);
         Subscription::empty()
     }
     fn start(&self) {}
