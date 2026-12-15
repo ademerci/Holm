@@ -1,36 +1,49 @@
 #![cfg(target_os = "windows")]
 
 //! Win32 native host backend (`CreateWindowExW`, `DwmExtendFrameIntoClientArea`,
-//! PerMonitorV2 DPI, `GetMonitorInfoW`/`GetDpiForMonitor`, Win32 clipboard, `WM_DROPFILES`,
-//! `TrackPopupMenuEx`, `GetOpenFileNameW`, and `MsgWaitForMultipleObjectsEx` + `PostMessageW`).
+//! PerMonitorV2 DPI, `GetMonitorInfoW`/`GetDpiForMonitor`, Win32 clipboard, OLE `IDropTarget`
+//! (`WM_DROPFILES` as fallback), `TrackPopupMenuEx`, `GetOpenFileNameW`, and
+//! `MsgWaitForMultipleObjectsEx` + `PostMessageW`).
 
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
+use std::ffi::c_void;
 use std::mem::size_of;
 use std::path::PathBuf;
 use std::ptr;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use holm_platform::{ClipPrivacy, ClipboardFormats, HitRect, NativeWindow, ScreenImage};
 use holm_platform_windows::win32::native::{from_wide_nul, screens, to_wide};
 use holm_ui::{CursorKind, KeyCode, Modifiers, PointerButton, SurfaceRole};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    E_NOINTERFACE, HWND, LPARAM, LRESULT, POINT, POINTL, RECT, S_OK, WPARAM,
+};
+use windows_sys::core::{GUID, HRESULT};
 use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     ScreenToClient,
 };
+use windows_sys::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, STGMEDIUM, TYMED_HGLOBAL};
 use windows_sys::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, EnumClipboardFormats, GetClipboardData,
-    GetClipboardFormatNameW, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    AddClipboardFormatListener, CloseClipboard, EmptyClipboard, EnumClipboardFormats,
+    GetClipboardData, GetClipboardFormatNameW, OpenClipboard, RegisterClipboardFormatW,
+    RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
-use windows_sys::Win32::System::Ole::OleInitialize;
+use windows_sys::Win32::System::Ole::{
+    CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, OleInitialize, RegisterDragDrop,
+    ReleaseStgMedium, RevokeDragDrop,
+};
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OPENFILENAMEW,
+    GetOpenFileNameW, OFN_ALLOWMULTISELECT, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR,
+    OPENFILENAMEW,
 };
 use windows_sys::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForMonitor,
@@ -42,9 +55,15 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_F11, VK_HOME, VK_LEFT, VK_MENU, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
     VK_LWIN, VK_RWIN,
 };
-use windows_sys::Win32::UI::Shell::{DragAcceptFiles, DragFinish, DragQueryFileW, HDROP};
+use windows_sys::Win32::UI::Shell::{
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, WindowFromPoint,
+    GetCursorPos, GetClientRect, GetSystemMetrics, GetWindowRect, HCURSOR, HTBOTTOM,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IMAGE_ICON,
+    IsZoomed, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON,
+    SM_CYICON, SM_CYSMICON, WM_LBUTTONDBLCLK, WM_MBUTTONDBLCLK, WM_MOUSEHWHEEL,
+    WM_RBUTTONDBLCLK, WM_SETCURSOR, WindowFromPoint,
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
     GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetWindowLongPtrW, GetWindowLongW, GetWindowPlacement,
     HTCAPTION, HTCLIENT, HWND_MESSAGE, HWND_TOP, HWND_TOPMOST, IDC_ARROW, IDC_CROSS, IDC_HAND,
@@ -65,7 +84,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::{
-    DragOutcome, FilePickerOptions, HostBackendKind, HostClipboard, HostError, HostEvent,
+    DragOutcome, FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboard, HostError,
+    HostEvent,
     HostEventLoopDriver, HostSession, HostWaker, HostWindow, HostWindowSpec, MenuItemSpec,
     ScreenMonitorInfo, WakerImpl,
 };
@@ -221,12 +241,22 @@ impl HostClipboard for Win32Clipboard {
     }
 }
 
+/// State the window proc and `Win32Window` both use. One copy, so a DPI change or a resize by
+/// the user reaches `scale()`, `logical_size()`, `set_size` and the context menu too.
+struct WindowShared {
+    scale: Cell<f64>,
+    size: Cell<(u32, u32)>,
+    cursor: Cell<HCURSOR>,
+    allow_drop: Cell<bool>,
+}
+
 pub struct Win32Window {
     hwnd: HWND,
     hinstance: isize,
     spec: HostWindowSpec,
-    size: (u32, u32),
-    scale: f64,
+    shared: Rc<WindowShared>,
+    /// An OLE drop target is registered; otherwise drops fall back to `WM_DROPFILES`.
+    ole_drop: bool,
     pending_events: Arc<Mutex<VecDeque<HostEvent>>>,
     saved_placement: Option<WINDOWPLACEMENT>,
     saved_style: Option<i32>,
@@ -244,11 +274,11 @@ impl HostWindow for Win32Window {
     }
 
     fn logical_size(&self) -> (u32, u32) {
-        self.size
+        self.shared.size.get()
     }
 
     fn scale(&self) -> f64 {
-        self.scale
+        self.shared.scale.get()
     }
 
     fn set_title(&mut self, title: &str) {
@@ -273,9 +303,11 @@ impl HostWindow for Win32Window {
     }
 
     fn set_size(&mut self, width: u32, height: u32) {
-        self.size = (width.max(1), height.max(1));
-        let pw = ((f64::from(self.size.0)) * self.scale).ceil().max(1.0) as i32;
-        let ph = ((f64::from(self.size.1)) * self.scale).ceil().max(1.0) as i32;
+        let size = (width.max(1), height.max(1));
+        self.shared.size.set(size);
+        let scale = self.shared.scale.get();
+        let pw = ((f64::from(size.0)) * scale).ceil().max(1.0) as i32;
+        let ph = ((f64::from(size.1)) * scale).ceil().max(1.0) as i32;
         unsafe {
             SetWindowPos(
                 self.hwnd,
@@ -383,18 +415,22 @@ impl HostWindow for Win32Window {
             CursorKind::NsResize => IDC_SIZENS,
             CursorKind::Crosshair => IDC_CROSS,
         };
+        // SAFETY: system cursors need no instance and are never freed.
+        let cursor = unsafe { LoadCursorW(ptr::null_mut(), id) };
+        // `WM_SETCURSOR` sets it again on every move, so it doesn't flicker back to the arrow.
+        self.shared.cursor.set(cursor);
         unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(LoadCursorW(
-                ptr::null_mut(),
-                id,
-            ));
+            windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(cursor);
         }
     }
 
     fn set_allow_drop(&mut self, allow: bool) {
         self.spec.allow_drop = allow;
-        unsafe {
-            DragAcceptFiles(self.hwnd, i32::from(allow));
+        self.shared.allow_drop.set(allow);
+        if !self.ole_drop {
+            unsafe {
+                DragAcceptFiles(self.hwnd, i32::from(allow));
+            }
         }
     }
 
@@ -418,13 +454,16 @@ impl HostWindow for Win32Window {
 
 struct WindowUserData {
     role: SurfaceRole,
-    scale: f64,
+    shared: Rc<WindowShared>,
     decorations: bool,
+    resizable: bool,
     min_size: Option<(u32, u32)>,
     fullscreen: Arc<AtomicBool>,
     pending: Arc<Mutex<VecDeque<HostEvent>>>,
     /// The pointer is over the window and `WM_MOUSELEAVE` is armed.
     pointer_inside: bool,
+    /// First half of a UTF-16 surrogate pair from `WM_CHAR`, waiting for the second.
+    high_surrogate: Option<u16>,
 }
 
 unsafe extern "system" fn wnd_proc(
@@ -439,10 +478,33 @@ unsafe extern "system" fn wnd_proc(
     }
     let ud = unsafe { &mut *ptr };
     let has_frame = ud.decorations && !ud.fullscreen.load(Ordering::Acquire);
+    let scale = ud.shared.scale.get();
 
     match msg {
         WM_NCCALCSIZE if wparam != 0 && !has_frame => 0,
-        WM_NCHITTEST if !has_frame => HTCLIENT as LRESULT,
+        WM_NCHITTEST if !has_frame => {
+            let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: `r` is a valid out pointer; `hwnd` is this window.
+            let sizable = ud.resizable
+                && !ud.fullscreen.load(Ordering::Acquire)
+                && unsafe { IsZoomed(hwnd) } == 0
+                && unsafe { GetWindowRect(hwnd, &mut r) } != 0;
+            if !sizable {
+                return HTCLIENT as LRESULT;
+            }
+            let x = i32::from((lparam & 0xFFFF) as i16) - r.left;
+            let y = i32::from(((lparam >> 16) & 0xFFFF) as i16) - r.top;
+            // Grips as in the C# hub: 6 px edges, 12 px corners.
+            let px = |v: f64| (v * scale).round() as i32;
+            resize_hit(x, y, r.right - r.left, r.bottom - r.top, px(6.0), px(12.0)) as LRESULT
+        }
+        WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
+            // SAFETY: the cursor is a shared system cursor.
+            unsafe {
+                windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(ud.shared.cursor.get());
+            }
+            1
+        }
         WM_GETMINMAXINFO => {
             if !ud.fullscreen.load(Ordering::Acquire)
                 && let Some((mw, mh)) = ud.min_size
@@ -451,13 +513,13 @@ unsafe extern "system" fn wnd_proc(
                 let mut r = RECT {
                     left: 0,
                     top: 0,
-                    right: ((f64::from(mw.max(1)) * ud.scale).round() as i32).max(1),
-                    bottom: ((f64::from(mh.max(1)) * ud.scale).round() as i32).max(1),
+                    right: ((f64::from(mw.max(1)) * scale).round() as i32).max(1),
+                    bottom: ((f64::from(mh.max(1)) * scale).round() as i32).max(1),
                 };
                 if ud.decorations {
                     let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) as u32 };
                     let ex_style = unsafe { GetWindowLongW(hwnd, GWL_EXSTYLE) as u32 };
-                    let dpi = (ud.scale * 96.0).round() as u32;
+                    let dpi = (scale * 96.0).round() as u32;
                     unsafe {
                         AdjustWindowRectExForDpi(&mut r, style, 0, ex_style, dpi);
                     }
@@ -490,24 +552,18 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_SIZE => {
-            let pw = (lparam & 0xFFFF) as u32;
-            let ph = ((lparam >> 16) & 0xFFFF) as u32;
-            let lw = ((f64::from(pw) / ud.scale).round() as u32).max(1);
-            let lh = ((f64::from(ph) / ud.scale).round() as u32).max(1);
-            ud.pending
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push_back(HostEvent::Resized {
-                    role: ud.role,
-                    width: lw,
-                    height: lh,
-                    scale: ud.scale,
-                });
+            // Minimized reports 0×0: keep the last size rather than shrink the surface to a pixel.
+            if wparam as u32 != SIZE_MINIMIZED {
+                let pw = (lparam & 0xFFFF) as u32;
+                let ph = ((lparam >> 16) & 0xFFFF) as u32;
+                push_resized(ud, pw, ph);
+            }
             0
         }
         WM_DPICHANGED => {
             let dpi = (wparam & 0xFFFF) as f64;
-            ud.scale = (dpi / 96.0).clamp(0.5, 4.0);
+            ud.shared.scale.set((dpi / 96.0).clamp(0.5, 4.0));
+            // SAFETY: for WM_DPICHANGED, lparam points at the suggested window RECT.
             let rect = unsafe { &*(lparam as *const RECT) };
             unsafe {
                 SetWindowPos(
@@ -519,6 +575,12 @@ unsafe extern "system" fn wnd_proc(
                     rect.bottom - rect.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+            }
+            // The pixel size may not change (no WM_SIZE), but the logical size does.
+            let mut c = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+            // SAFETY: `c` is a valid out pointer.
+            if unsafe { GetClientRect(hwnd, &mut c) } != 0 {
+                push_resized(ud, (c.right - c.left) as u32, (c.bottom - c.top) as u32);
             }
             0
         }
@@ -543,8 +605,8 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_MOUSEMOVE => {
-            let x = f64::from((lparam & 0xFFFF) as i16) / ud.scale;
-            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / ud.scale;
+            let x = f64::from((lparam & 0xFFFF) as i16) / scale;
+            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / scale;
             let mut pending = ud.pending.lock().unwrap_or_else(|e| e.into_inner());
             // Windows has no enter message: the first move is the enter, and it arms the leave.
             // Without this pair the notch never opens on hover (X11 and Wayland send both).
@@ -585,15 +647,19 @@ unsafe extern "system" fn wnd_proc(
                 .push_back(HostEvent::PointerLeave(ud.role));
             0
         }
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN => {
-            let x = f64::from((lparam & 0xFFFF) as i16) / ud.scale;
-            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / ud.scale;
+        // CS_DBLCLKS turns every second quick press into a DBLCLK instead of a DOWN.
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK
+        | WM_MBUTTONDBLCLK => {
+            let x = f64::from((lparam & 0xFFFF) as i16) / scale;
+            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / scale;
             let button = match msg {
-                WM_LBUTTONDOWN => PointerButton::Left,
-                WM_RBUTTONDOWN => PointerButton::Right,
+                WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => PointerButton::Left,
+                WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => PointerButton::Right,
                 _ => PointerButton::Middle,
             };
-            if msg == WM_LBUTTONDOWN {
+            let double = matches!(msg, WM_LBUTTONDBLCLK | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK);
+            let click_count = if double { 2 } else { 1 };
+            if button == PointerButton::Left {
                 // A drag (slider, scroll bar) keeps getting moves outside the window's region,
                 // and no leave arrives until the button is up: the notch stays open meanwhile.
                 // SAFETY: `hwnd` is this thread's own window.
@@ -607,13 +673,13 @@ unsafe extern "system" fn wnd_proc(
                     x,
                     y,
                     button,
-                    click_count: 1,
+                    click_count,
                 });
             0
         }
         WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
-            let x = f64::from((lparam & 0xFFFF) as i16) / ud.scale;
-            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / ud.scale;
+            let x = f64::from((lparam & 0xFFFF) as i16) / scale;
+            let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / scale;
             let button = match msg {
                 WM_LBUTTONUP => PointerButton::Left,
                 WM_RBUTTONUP => PointerButton::Right,
@@ -648,8 +714,14 @@ unsafe extern "system" fn wnd_proc(
             }
             0
         }
-        WM_MOUSEWHEEL => {
+        WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
             let delta = ((wparam >> 16) as i16) as f64 / 120.0;
+            // Wheel forward scrolls up (negative dy); tilting right scrolls right (positive dx).
+            let (dx, dy) = if msg == WM_MOUSEHWHEEL {
+                (delta * 32.0, 0.0)
+            } else {
+                (0.0, -delta * 32.0)
+            };
             let mut pt = POINT {
                 x: i32::from((lparam & 0xFFFF) as i16),
                 y: i32::from(((lparam >> 16) & 0xFFFF) as i16),
@@ -657,8 +729,8 @@ unsafe extern "system" fn wnd_proc(
             unsafe {
                 ScreenToClient(hwnd, &mut pt);
             }
-            let x = f64::from(pt.x) / ud.scale;
-            let y = f64::from(pt.y) / ud.scale;
+            let x = f64::from(pt.x) / scale;
+            let y = f64::from(pt.y) / scale;
             ud.pending
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -666,8 +738,8 @@ unsafe extern "system" fn wnd_proc(
                     role: ud.role,
                     x,
                     y,
-                    dx: 0.0,
-                    dy: -delta * 32.0,
+                    dx,
+                    dy,
                 });
             0
         }
@@ -685,8 +757,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_CHAR => {
-            let ch_u16 = wparam as u16;
-            if let Some(ch) = char::from_u32(u32::from(ch_u16))
+            if let Some(ch) = utf16_char(&mut ud.high_surrogate, wparam as u16)
                 && !ch.is_control()
             {
                 ud.pending
@@ -701,25 +772,21 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DROPFILES => {
             let hdrop = wparam as HDROP;
-            let count = unsafe { DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0) };
-            let mut paths = Vec::new();
-            for i in 0..count {
-                let len = unsafe { DragQueryFileW(hdrop, i, ptr::null_mut(), 0) };
-                if len > 0 {
-                    let mut buf = vec![0u16; (len + 1) as usize];
-                    unsafe { DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1) };
-                    paths.push(PathBuf::from(from_wide_nul(&buf)));
-                }
+            // SAFETY: `hdrop` comes with WM_DROPFILES and is released once, here.
+            let paths = unsafe { hdrop_paths(hdrop) };
+            let mut pt = POINT { x: 0, y: 0 };
+            unsafe {
+                DragQueryPoint(hdrop, &mut pt);
+                DragFinish(hdrop);
             }
-            unsafe { DragFinish(hdrop) };
             if !paths.is_empty() {
                 ud.pending
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push_back(HostEvent::Drop {
                         role: ud.role,
-                        x: 0.0,
-                        y: 0.0,
+                        x: f64::from(pt.x) / scale,
+                        y: f64::from(pt.y) / scale,
                         paths,
                     });
             }
@@ -749,6 +816,9 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_DESTROY => {
             unsafe {
+                // Both fail harmlessly when the window never registered.
+                RevokeDragDrop(hwnd);
+                RemoveClipboardFormatListener(hwnd);
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 drop(Box::from_raw(ptr));
             }
@@ -756,6 +826,340 @@ unsafe extern "system" fn wnd_proc(
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
+}
+
+/// Stores the new client size (physical px) as logical size and tells the app.
+fn push_resized(ud: &WindowUserData, pw: u32, ph: u32) {
+    let scale = ud.shared.scale.get();
+    let size = (
+        ((f64::from(pw) / scale).round() as u32).max(1),
+        ((f64::from(ph) / scale).round() as u32).max(1),
+    );
+    ud.shared.size.set(size);
+    ud.pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push_back(HostEvent::Resized {
+            role: ud.role,
+            width: size.0,
+            height: size.1,
+            scale,
+        });
+}
+
+/// Hit-test code for `(x, y)` in a borderless `w`×`h` window: `edge`-wide strips along the sides,
+/// `corner`-sized squares in the corners, the rest client.
+fn resize_hit(x: i32, y: i32, w: i32, h: i32, edge: i32, corner: i32) -> u32 {
+    let (cl, cr, ct, cb) = (x < corner, x >= w - corner, y < corner, y >= h - corner);
+    match () {
+        _ if ct && cl => HTTOPLEFT,
+        _ if ct && cr => HTTOPRIGHT,
+        _ if cb && cl => HTBOTTOMLEFT,
+        _ if cb && cr => HTBOTTOMRIGHT,
+        _ if x < edge => HTLEFT,
+        _ if x >= w - edge => HTRIGHT,
+        _ if y < edge => HTTOP,
+        _ if y >= h - edge => HTBOTTOM,
+        _ => HTCLIENT,
+    }
+}
+
+/// Joins the UTF-16 units `WM_CHAR` sends one by one: a high surrogate waits for its low half
+/// (emoji from Win+. or an IME), a stray half is dropped.
+fn utf16_char(pending_high: &mut Option<u16>, unit: u16) -> Option<char> {
+    if (0xD800..0xDC00).contains(&unit) {
+        *pending_high = Some(unit);
+        return None;
+    }
+    match pending_high.take() {
+        Some(high) => char::decode_utf16([high, unit]).next()?.ok(),
+        None => char::from_u32(u32::from(unit)),
+    }
+}
+
+/// The open-file dialog's `lpstrFilter`: `Name\0*.a;*.b\0…\0\0`, then "All files".
+fn ofn_filter(filters: &[FileFilterSpec]) -> Vec<u16> {
+    let mut out = String::new();
+    for f in filters.iter().filter(|f| !f.extensions.is_empty()) {
+        let pattern = f
+            .extensions
+            .iter()
+            .map(|e| format!("*.{}", e.trim_start_matches('.')))
+            .collect::<Vec<_>>()
+            .join(";");
+        out.push_str(&format!("{}\0{pattern}\0", f.name));
+    }
+    out.push_str("All files\0*.*\0\0");
+    out.encode_utf16().collect()
+}
+
+/// The files in a `CF_HDROP` handle. Does not release it.
+///
+/// # Safety
+/// `hdrop` must be a valid `HDROP`.
+unsafe fn hdrop_paths(hdrop: HDROP) -> Vec<PathBuf> {
+    let count = unsafe { DragQueryFileW(hdrop, u32::MAX, ptr::null_mut(), 0) };
+    let mut paths = Vec::new();
+    for i in 0..count {
+        let len = unsafe { DragQueryFileW(hdrop, i, ptr::null_mut(), 0) };
+        if len > 0 {
+            let mut buf = vec![0u16; (len + 1) as usize];
+            unsafe { DragQueryFileW(hdrop, i, buf.as_mut_ptr(), len + 1) };
+            paths.push(PathBuf::from(from_wide_nul(&buf)));
+        }
+    }
+    paths
+}
+
+/// Start of the `IDataObject` vtable, up to `GetData`.
+#[repr(C)]
+struct DataObjectVtbl {
+    _query_interface: usize,
+    _add_ref: usize,
+    _release: usize,
+    get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
+}
+
+/// The files a drag carries (`CF_HDROP`), empty for text, images and other data.
+///
+/// # Safety
+/// `data` must be null or a live `IDataObject`.
+unsafe fn data_object_paths(data: *mut c_void) -> Vec<PathBuf> {
+    if data.is_null() {
+        return Vec::new();
+    }
+    let format = FORMATETC {
+        cfFormat: CF_HDROP,
+        ptd: ptr::null_mut(),
+        dwAspect: DVASPECT_CONTENT,
+        lindex: -1,
+        tymed: TYMED_HGLOBAL as u32,
+    };
+    // `STGMEDIUM` needs windows-sys' `Win32_System_Com_StructuredStorage`, which
+    // holm-platform-windows enables for the whole build.
+    // SAFETY: `data` is an IDataObject (caller); its vtable starts as declared above.
+    unsafe {
+        let mut medium: STGMEDIUM = std::mem::zeroed();
+        let vtbl = *(data as *const *const DataObjectVtbl);
+        if ((*vtbl).get_data)(data, &format, &mut medium) < 0 {
+            return Vec::new();
+        }
+        let paths = if medium.tymed == TYMED_HGLOBAL as u32 {
+            hdrop_paths(medium.u.hGlobal as HDROP)
+        } else {
+            Vec::new()
+        };
+        ReleaseStgMedium(&mut medium);
+        paths
+    }
+}
+
+const IID_IUNKNOWN: GUID = GUID::from_u128(0x00000000_0000_0000_c000_000000000046);
+const IID_IDROPTARGET: GUID = GUID::from_u128(0x00000122_0000_0000_c000_000000000046);
+
+#[repr(C)]
+struct DropTargetVtbl {
+    query_interface:
+        unsafe extern "system" fn(*mut DropTarget, *const GUID, *mut *mut c_void) -> HRESULT,
+    add_ref: unsafe extern "system" fn(*mut DropTarget) -> u32,
+    release: unsafe extern "system" fn(*mut DropTarget) -> u32,
+    drag_enter:
+        unsafe extern "system" fn(*mut DropTarget, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+    drag_over: unsafe extern "system" fn(*mut DropTarget, u32, POINTL, *mut u32) -> HRESULT,
+    drag_leave: unsafe extern "system" fn(*mut DropTarget) -> HRESULT,
+    drop: unsafe extern "system" fn(*mut DropTarget, *mut c_void, u32, POINTL, *mut u32) -> HRESULT,
+}
+
+/// OLE `IDropTarget` for one window: tells the app where a file drag is while it hovers
+/// (the notch opens its Beam drop zone), not only when it is dropped. OLE calls it on the
+/// UI thread (the window's STA), so the `Rc`/`Cell` state is never shared across threads.
+#[repr(C)]
+struct DropTarget {
+    vtbl: *const DropTargetVtbl,
+    refs: AtomicU32,
+    hwnd: HWND,
+    role: SurfaceRole,
+    shared: Rc<WindowShared>,
+    pending: Arc<Mutex<VecDeque<HostEvent>>>,
+    /// The drag in progress carries files and the window accepts them.
+    entered: Cell<bool>,
+}
+
+static DROP_TARGET_VTBL: DropTargetVtbl = DropTargetVtbl {
+    query_interface: drop_target_query_interface,
+    add_ref: drop_target_add_ref,
+    release: drop_target_release,
+    drag_enter: drop_target_drag_enter,
+    drag_over: drop_target_drag_over,
+    drag_leave: drop_target_drag_leave,
+    drop: drop_target_drop,
+};
+
+impl DropTarget {
+    /// Registers a new drop target on `hwnd`; false when OLE refuses (then `WM_DROPFILES` is used).
+    fn register(
+        hwnd: HWND,
+        role: SurfaceRole,
+        shared: Rc<WindowShared>,
+        pending: Arc<Mutex<VecDeque<HostEvent>>>,
+    ) -> bool {
+        let target = Box::into_raw(Box::new(DropTarget {
+            vtbl: &DROP_TARGET_VTBL,
+            refs: AtomicU32::new(1),
+            hwnd,
+            role,
+            shared,
+            pending,
+            entered: Cell::new(false),
+        }));
+        // SAFETY: `target` is a valid IDropTarget; OLE takes its own reference on success,
+        // and ours is released right after (RevokeDragDrop in WM_DESTROY drops OLE's).
+        unsafe {
+            let ok = RegisterDragDrop(hwnd, target.cast()) == S_OK;
+            drop_target_release(target);
+            ok
+        }
+    }
+
+    /// Screen point to logical client coordinates.
+    fn client_pos(&self, pt: POINTL) -> (f64, f64) {
+        let mut p = POINT { x: pt.x, y: pt.y };
+        // SAFETY: `p` is a valid in/out pointer.
+        unsafe { ScreenToClient(self.hwnd, &mut p) };
+        let scale = self.shared.scale.get();
+        (f64::from(p.x) / scale, f64::from(p.y) / scale)
+    }
+
+    fn push(&self, event: HostEvent) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(event);
+    }
+}
+
+unsafe extern "system" fn drop_target_query_interface(
+    this: *mut DropTarget,
+    iid: *const GUID,
+    out: *mut *mut c_void,
+) -> HRESULT {
+    // SAFETY: OLE passes valid pointers.
+    unsafe {
+        let iid = &*iid;
+        let known = |g: &GUID| {
+            g.data1 == iid.data1
+                && g.data2 == iid.data2
+                && g.data3 == iid.data3
+                && g.data4 == iid.data4
+        };
+        if known(&IID_IUNKNOWN) || known(&IID_IDROPTARGET) {
+            drop_target_add_ref(this);
+            *out = this.cast();
+            S_OK
+        } else {
+            *out = ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+}
+
+unsafe extern "system" fn drop_target_add_ref(this: *mut DropTarget) -> u32 {
+    // SAFETY: `this` is alive while someone holds a reference.
+    unsafe { (*this).refs.fetch_add(1, Ordering::AcqRel) + 1 }
+}
+
+unsafe extern "system" fn drop_target_release(this: *mut DropTarget) -> u32 {
+    // SAFETY: `this` came from `Box::into_raw` in `register`; the last release frees it.
+    unsafe {
+        let left = (*this).refs.fetch_sub(1, Ordering::AcqRel) - 1;
+        if left == 0 {
+            drop(Box::from_raw(this));
+        }
+        left
+    }
+}
+
+/// Copy when the drag source allows it (the input effect), else refuse.
+fn copy_effect(allowed: u32) -> u32 {
+    if allowed & DROPEFFECT_COPY != 0 { DROPEFFECT_COPY } else { DROPEFFECT_NONE }
+}
+
+unsafe extern "system" fn drop_target_drag_enter(
+    this: *mut DropTarget,
+    data: *mut c_void,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    // SAFETY: OLE passes a live target, data object and effect pointer.
+    unsafe {
+        let t = &*this;
+        let paths = if t.shared.allow_drop.get() { data_object_paths(data) } else { Vec::new() };
+        t.entered.set(!paths.is_empty());
+        if t.entered.get() {
+            let (x, y) = t.client_pos(pt);
+            t.push(HostEvent::DragEnter { role: t.role, x, y, paths });
+            *effect = copy_effect(*effect);
+        } else {
+            *effect = DROPEFFECT_NONE;
+        }
+    }
+    S_OK
+}
+
+unsafe extern "system" fn drop_target_drag_over(
+    this: *mut DropTarget,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    // SAFETY: OLE passes a live target and effect pointer.
+    unsafe {
+        let t = &*this;
+        if t.entered.get() {
+            let (x, y) = t.client_pos(pt);
+            t.push(HostEvent::DragOver { role: t.role, x, y, paths: Vec::new() });
+            *effect = copy_effect(*effect);
+        } else {
+            *effect = DROPEFFECT_NONE;
+        }
+    }
+    S_OK
+}
+
+unsafe extern "system" fn drop_target_drag_leave(this: *mut DropTarget) -> HRESULT {
+    // SAFETY: OLE passes a live target.
+    let t = unsafe { &*this };
+    if t.entered.replace(false) {
+        t.push(HostEvent::DragLeave(t.role));
+    }
+    S_OK
+}
+
+unsafe extern "system" fn drop_target_drop(
+    this: *mut DropTarget,
+    data: *mut c_void,
+    _keys: u32,
+    pt: POINTL,
+    effect: *mut u32,
+) -> HRESULT {
+    // SAFETY: OLE passes a live target, data object and effect pointer.
+    unsafe {
+        let t = &*this;
+        let allowed = copy_effect(*effect);
+        *effect = DROPEFFECT_NONE;
+        if t.entered.replace(false) {
+            let paths = data_object_paths(data);
+            if paths.is_empty() {
+                t.push(HostEvent::DragLeave(t.role));
+            } else {
+                let (x, y) = t.client_pos(pt);
+                t.push(HostEvent::Drop { role: t.role, x, y, paths });
+                *effect = allowed;
+            }
+        }
+    }
+    S_OK
 }
 
 fn win32_modifiers() -> Modifiers {
@@ -891,7 +1295,8 @@ impl HostSession for Win32Session {
             SurfaceRole::ColorPickerOverlay => {
                 (WS_POPUP, WS_EX_TOPMOST | WS_EX_TOOLWINDOW)
             }
-            SurfaceRole::HubWindow => (WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, 0),
+            // WS_THICKFRAME lets the edge hit-test codes resize; WM_NCCALCSIZE hides the frame.
+            SurfaceRole::HubWindow => (WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU | WS_THICKFRAME, 0),
             SurfaceRole::StreamViewer => (
                 WS_POPUP | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU | WS_THICKFRAME,
                 0,
@@ -955,14 +1360,23 @@ impl HostSession for Win32Session {
         };
 
         let fullscreen_flag = Arc::new(AtomicBool::new(spec.fullscreen));
+        let shared = Rc::new(WindowShared {
+            scale: Cell::new(actual_scale),
+            size: Cell::new((spec.width.max(1), spec.height.max(1))),
+            // SAFETY: system cursors need no instance and are never freed.
+            cursor: Cell::new(unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) }),
+            allow_drop: Cell::new(spec.allow_drop),
+        });
         let ud = Box::new(WindowUserData {
             role: spec.role,
-            scale: actual_scale,
+            shared: Rc::clone(&shared),
             decorations: spec.decorations,
+            resizable: spec.resizable,
             min_size: spec.min_size,
             fullscreen: Arc::clone(&fullscreen_flag),
             pending: Arc::clone(&self.pending_events),
             pointer_inside: false,
+            high_surrogate: None,
         });
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, Box::into_raw(ud) as isize);
@@ -986,8 +1400,20 @@ impl HostSession for Win32Session {
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
             }
-            if spec.allow_drop {
+        }
+        let ole_drop = DropTarget::register(
+            hwnd,
+            spec.role,
+            Rc::clone(&shared),
+            Arc::clone(&self.pending_events),
+        );
+        unsafe {
+            if !ole_drop && spec.allow_drop {
                 DragAcceptFiles(hwnd, 1);
+            }
+            // Clipboard history, password wipe and 2FA codes listen through the notch.
+            if spec.role == SurfaceRole::OverlayNotch {
+                AddClipboardFormatListener(hwnd);
             }
             ShowWindow(
                 hwnd,
@@ -1000,7 +1426,6 @@ impl HostSession for Win32Session {
         }
 
         let role = spec.role;
-        let size = (spec.width.max(1), spec.height.max(1));
         let native = NativeWindow::win32(hwnd as isize, Some(self.hinstance))
             .unwrap_or(NativeWindow::Headless);
         self.windows.insert(
@@ -1009,8 +1434,8 @@ impl HostSession for Win32Session {
                 hwnd,
                 hinstance: self.hinstance,
                 spec,
-                size,
-                scale: actual_scale,
+                shared,
+                ole_drop,
                 pending_events: Arc::clone(&self.pending_events),
                 saved_placement: None,
                 saved_style: None,
@@ -1064,9 +1489,10 @@ impl HostSession for Win32Session {
             let mut id_map = Vec::<String>::new();
             populate_win32_menu(hmenu, items, &mut id_map);
 
+            let scale = win.shared.scale.get();
             let mut pt = POINT {
-                x: (x * win.scale).round() as i32,
-                y: (y * win.scale).round() as i32,
+                x: (x * scale).round() as i32,
+                y: (y * scale).round() as i32,
             };
             windows_sys::Win32::Graphics::Gdi::ClientToScreen(win.hwnd, &mut pt);
             SetForegroundWindow(win.hwnd);
@@ -1109,6 +1535,7 @@ impl HostSession for Win32Session {
             .unwrap_or(ptr::null_mut());
         let mut buf = vec![0u16; 32768];
         let title_w = to_wide(&options.title);
+        let filter_w = ofn_filter(&options.filters);
         let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
         ofn.lStructSize = size_of::<OPENFILENAMEW>() as u32;
         ofn.hwndOwner = owner;
@@ -1117,7 +1544,10 @@ impl HostSession for Win32Session {
         if !options.title.is_empty() {
             ofn.lpstrTitle = title_w.as_ptr();
         }
-        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST;
+        ofn.lpstrFilter = filter_w.as_ptr();
+        ofn.nFilterIndex = 1;
+        // NOCHANGEDIR: relative paths elsewhere in the app keep meaning the same folder.
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR;
         if options.allow_multiple {
             ofn.Flags |= OFN_ALLOWMULTISELECT;
         }
@@ -1215,6 +1645,18 @@ impl Win32HostDriver {
         }
         let hinstance = unsafe { GetModuleHandleW(ptr::null()) } as isize;
         let class_name = to_wide("HolmWindowClass");
+        // Icon 1 is the exe's own (build.rs embeds Holm.App/Assets/notch.ico); null: default icon.
+        // SAFETY: LR_SHARED icons belong to the system and are never destroyed by us.
+        let icon = |cx, cy| unsafe {
+            LoadImageW(
+                hinstance as _,
+                1 as _,
+                IMAGE_ICON,
+                GetSystemMetrics(cx),
+                GetSystemMetrics(cy),
+                LR_DEFAULTCOLOR | LR_SHARED,
+            )
+        };
         let wc = WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
             style: 0x0008, // CS_DBLCLKS
@@ -1222,12 +1664,12 @@ impl Win32HostDriver {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance as _,
-            hIcon: ptr::null_mut(),
+            hIcon: icon(SM_CXICON, SM_CYICON),
             hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
             hbrBackground: ptr::null_mut(),
             lpszMenuName: ptr::null(),
             lpszClassName: class_name.as_ptr(),
-            hIconSm: ptr::null_mut(),
+            hIconSm: icon(SM_CXSMICON, SM_CYSMICON),
         };
         unsafe {
             RegisterClassExW(&wc);
@@ -1342,5 +1784,51 @@ impl HostEventLoopDriver for Win32HostDriver {
 
     fn should_quit(&self) -> bool {
         self.session.quit
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wm_char_joins_surrogate_pairs() {
+        let mut high = None;
+        let units: Vec<u16> = "a😀é".encode_utf16().collect();
+        let got: String = units.iter().filter_map(|&u| utf16_char(&mut high, u)).collect();
+        assert_eq!(got, "a😀é");
+        // A lone low half, or a high half followed by a normal unit, yields nothing broken.
+        assert_eq!(utf16_char(&mut high, 0xDE00), None);
+        assert_eq!(utf16_char(&mut high, 0xD83D), None);
+        assert_eq!(utf16_char(&mut high, u16::from(b'x')), None);
+        assert_eq!(utf16_char(&mut high, u16::from(b'y')), Some('y'));
+    }
+
+    #[test]
+    fn resize_hit_matches_the_hub_grips() {
+        let hit = |x, y| resize_hit(x, y, 800, 600, 6, 12);
+        assert_eq!(hit(0, 0), HTTOPLEFT);
+        assert_eq!(hit(11, 11), HTTOPLEFT);
+        assert_eq!(hit(799, 0), HTTOPRIGHT);
+        assert_eq!(hit(0, 599), HTBOTTOMLEFT);
+        assert_eq!(hit(799, 599), HTBOTTOMRIGHT);
+        assert_eq!(hit(3, 300), HTLEFT);
+        assert_eq!(hit(796, 300), HTRIGHT);
+        assert_eq!(hit(400, 5), HTTOP);
+        assert_eq!(hit(400, 594), HTBOTTOM);
+        assert_eq!(hit(400, 300), HTCLIENT);
+        assert_eq!(hit(6, 300), HTCLIENT);
+    }
+
+    #[test]
+    fn ofn_filter_lists_patterns_then_all_files() {
+        let f = ofn_filter(&[FileFilterSpec {
+            name: "Images".to_string(),
+            extensions: vec!["png".to_string(), ".jpg".to_string()],
+        }]);
+        assert_eq!(
+            String::from_utf16(&f).unwrap(),
+            "Images\0*.png;*.jpg\0All files\0*.*\0\0"
+        );
     }
 }
