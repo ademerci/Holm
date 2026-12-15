@@ -3,11 +3,13 @@
 //! XDND v5, and `rustix::event::poll` + `eventfd` zero-idle-CPU event loop).
 
 use std::collections::{HashMap, VecDeque};
+use std::ffi::{CString, c_char};
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::path::PathBuf;
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use holm_platform::{ClipPrivacy, ClipboardFormats, HitRect, NativeWindow, ScreenImage};
 use holm_ui::{CursorKind, KeyCode, Modifiers, PointerButton, SurfaceRole};
@@ -15,6 +17,7 @@ use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use x11rb::connection::Connection;
 use x11rb::protocol::Event;
 use x11rb::protocol::randr::{self, NotifyMask};
+use x11rb::protocol::xkb;
 use x11rb::protocol::xfixes::{self, SelectionEventMask};
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ColormapAlloc, ConfigureWindowAux,
@@ -69,6 +72,7 @@ struct X11Atoms {
     net_wm_state_skip_pager: u32,
     net_wm_state_fullscreen: u32,
     net_wm_moveresize: u32,
+    net_active_window: u32,
     net_wm_name: u32,
     utf8_string: u32,
     motif_wm_hints: u32,
@@ -79,6 +83,7 @@ struct X11Atoms {
     xdnd_aware: u32,
     xdnd_enter: u32,
     xdnd_position: u32,
+    xdnd_leave: u32,
     xdnd_status: u32,
     xdnd_drop: u32,
     xdnd_finished: u32,
@@ -101,6 +106,7 @@ impl X11Atoms {
             net_wm_state_skip_pager: intern_atom(conn, "_NET_WM_STATE_SKIP_PAGER")?,
             net_wm_state_fullscreen: intern_atom(conn, "_NET_WM_STATE_FULLSCREEN")?,
             net_wm_moveresize: intern_atom(conn, "_NET_WM_MOVERESIZE")?,
+            net_active_window: intern_atom(conn, "_NET_ACTIVE_WINDOW")?,
             net_wm_name: intern_atom(conn, "_NET_WM_NAME")?,
             utf8_string: intern_atom(conn, "UTF8_STRING")?,
             motif_wm_hints: intern_atom(conn, "_MOTIF_WM_HINTS")?,
@@ -111,6 +117,7 @@ impl X11Atoms {
             xdnd_aware: intern_atom(conn, "XdndAware")?,
             xdnd_enter: intern_atom(conn, "XdndEnter")?,
             xdnd_position: intern_atom(conn, "XdndPosition")?,
+            xdnd_leave: intern_atom(conn, "XdndLeave")?,
             xdnd_status: intern_atom(conn, "XdndStatus")?,
             xdnd_drop: intern_atom(conn, "XdndDrop")?,
             xdnd_finished: intern_atom(conn, "XdndFinished")?,
@@ -126,9 +133,15 @@ struct X11Clipboard {
     owner_win: XWindow,
     atoms: X11Atoms,
     owned_text: Arc<Mutex<Option<String>>>,
+    /// Events read while waiting for a selection reply; the event loop handles them next.
+    stash: Arc<Mutex<VecDeque<Event>>>,
 }
 
 impl X11Clipboard {
+    fn owns_text(&self) -> bool {
+        self.owned_text.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     fn request_selection(&self, target: u32) -> Option<Vec<u8>> {
         let _ = self.conn.delete_property(self.owner_win, self.atoms.holm_clip_prop);
         self.conn
@@ -145,20 +158,27 @@ impl X11Clipboard {
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
         while std::time::Instant::now() < deadline {
             while let Ok(Some(ev)) = self.conn.poll_for_event() {
-                if let Event::SelectionNotify(sn) = ev
-                    && sn.requestor == self.owner_win
-                {
-                    if sn.property == x11rb::NONE {
-                        return None;
-                    }
-                    let reply = self
-                        .conn
-                        .get_property(true, self.owner_win, sn.property, AtomEnum::ANY, 0, 1 << 20)
-                        .ok()?
-                        .reply()
-                        .ok()?;
-                    return Some(reply.value);
+                let Event::SelectionNotify(sn) = ev else {
+                    self.stash.lock().unwrap_or_else(|e| e.into_inner()).push_back(ev);
+                    continue;
+                };
+                if sn.requestor != self.owner_win {
+                    self.stash
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back(Event::SelectionNotify(sn));
+                    continue;
                 }
+                if sn.property == x11rb::NONE {
+                    return None;
+                }
+                let reply = self
+                    .conn
+                    .get_property(true, self.owner_win, sn.property, AtomEnum::ANY, 0, 1 << 20)
+                    .ok()?
+                    .reply()
+                    .ok()?;
+                return Some(reply.value);
             }
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -173,6 +193,10 @@ impl X11Clipboard {
 
 impl HostClipboard for X11Clipboard {
     fn read_privacy(&self) -> ClipPrivacy {
+        // Asking ourselves would wait for our own SelectionRequest, which only the loop answers.
+        if self.owns_text() {
+            return ClipboardFormats::judge(["UTF8_STRING", "STRING"], None);
+        }
         let Some(raw) = self.request_selection(self.atoms.targets) else {
             return ClipPrivacy::Keep;
         };
@@ -219,6 +243,9 @@ impl HostClipboard for X11Clipboard {
     }
 
     fn read_image_bgra(&self) -> Option<ScreenImage> {
+        if self.owns_text() {
+            return None;
+        }
         let png_bytes = self.request_selection(self.atoms.image_png)?;
         let img = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png).ok()?;
         let rgba = img.to_rgba8();
@@ -250,6 +277,8 @@ pub struct X11Window {
     position: (i32, i32),
     scale: f64,
     pending_redraw: Arc<Mutex<VecDeque<HostEvent>>>,
+    /// Server time of the last click or key press; window managers check it before activating.
+    user_time: Arc<AtomicU32>,
     cursor_font: Option<u32>,
     current_cursor: Option<u32>,
     last_cursor_kind: Option<CursorKind>,
@@ -347,6 +376,23 @@ impl HostWindow for X11Window {
 
     fn activate(&mut self) {
         let _ = self.conn.map_window(self.window);
+        let _ = self.conn.configure_window(
+            self.window,
+            &ConfigureWindowAux::new().stack_mode(x11rb::protocol::xproto::StackMode::ABOVE),
+        );
+        // EWMH: source 1 = application; the window manager raises and focuses the window.
+        let ev = ClientMessageEvent::new(
+            32,
+            self.window,
+            self.atoms.net_active_window,
+            [1, self.user_time.load(Ordering::Relaxed), 0, 0, 0],
+        );
+        let _ = self.conn.send_event(
+            false,
+            self.root,
+            EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+            ev,
+        );
         let _ = self.conn.set_input_focus(
             x11rb::protocol::xproto::InputFocus::PARENT,
             self.window,
@@ -497,7 +543,15 @@ pub struct X11Session {
     monitors: Vec<ScreenMonitorInfo>,
     scale: f64,
     pending_events: Arc<Mutex<VecDeque<HostEvent>>>,
+    stash: Arc<Mutex<VecDeque<Event>>>,
+    user_time: Arc<AtomicU32>,
+    keymap: CoreKeymap,
+    compose: Option<Compose>,
+    clicks: ClickCounter,
     xdnd_source: Option<XWindow>,
+    xdnd_role: Option<SurfaceRole>,
+    xdnd_pos: (f64, f64),
+    xdnd_over: bool,
     quit: bool,
 }
 
@@ -577,20 +631,34 @@ impl X11Session {
         }]
     }
 
-    fn keycode_to_key(&self, detail: u8, state: KeyButMask) -> (KeyCode, Option<String>) {
-        let shift = state.contains(KeyButMask::SHIFT);
-        if let Ok(cookie) = self.conn.get_keyboard_mapping(detail, 1)
-            && let Ok(reply) = cookie.reply()
-            && !reply.keysyms.is_empty()
-        {
-            let sym = if shift && reply.keysyms.len() > 1 && reply.keysyms[1] != 0 {
-                reply.keysyms[1]
-            } else {
-                reply.keysyms[0]
-            };
-            return x11_keysym_to_key(sym);
+    fn keycode_to_key(&mut self, detail: u8, state: KeyButMask) -> (KeyCode, Option<String>) {
+        let sym = self.keymap.keysym(detail, u16::from(state));
+        if sym == 0 {
+            return (KeyCode::Other(u32::from(detail)), None);
         }
-        (KeyCode::Other(u32::from(detail)), None)
+        let (key, text) = x11_keysym_to_key(sym);
+        match self.compose.as_mut().map(|c| c.feed(sym)) {
+            Some(Composed::Swallow) => (key, None),
+            Some(Composed::Text(t)) => (key, Some(t)),
+            _ => (key, text),
+        }
+    }
+
+    /// Root coordinates of an XdndPosition message, in the window's logical units.
+    fn xdnd_local(&self, window: XWindow, packed: u32) -> (f64, f64) {
+        let (rx, ry) = ((packed >> 16) as i16, (packed & 0xFFFF) as i16);
+        let scale = self
+            .by_xid
+            .get(&window)
+            .and_then(|r| self.windows.get(r))
+            .map_or(1.0, |w| w.scale);
+        self.conn
+            .translate_coordinates(self.root, window, rx, ry)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .map_or((0.0, 0.0), |r| {
+                (f64::from(r.dst_x) / scale, f64::from(r.dst_y) / scale)
+            })
     }
 
     fn handle_x11_event(&mut self, ev: Event) {
@@ -689,33 +757,29 @@ impl X11Session {
                 }
             }
             Event::ButtonPress(e) => {
+                self.user_time.store(e.time, Ordering::Relaxed);
                 if let Some(&role) = self.by_xid.get(&e.event) {
                     let s = self.windows.get(&role).map(|w| w.scale).unwrap_or(1.0);
                     let x = f64::from(e.event_x) / s;
                     let y = f64::from(e.event_y) / s;
                     let mut q = self.pending_events.lock().unwrap_or_else(|e| e.into_inner());
+                    let button = match e.detail {
+                        1 => Some(PointerButton::Left),
+                        2 => Some(PointerButton::Middle),
+                        3 => Some(PointerButton::Right),
+                        _ => None,
+                    };
+                    if let Some(button) = button {
+                        let click_count = self.clicks.press(Instant::now(), role, button, x, y);
+                        q.push_back(HostEvent::PointerDown {
+                            role,
+                            x,
+                            y,
+                            button,
+                            click_count,
+                        });
+                    }
                     match e.detail {
-                        1 => q.push_back(HostEvent::PointerDown {
-                            role,
-                            x,
-                            y,
-                            button: PointerButton::Left,
-                            click_count: 1,
-                        }),
-                        2 => q.push_back(HostEvent::PointerDown {
-                            role,
-                            x,
-                            y,
-                            button: PointerButton::Middle,
-                            click_count: 1,
-                        }),
-                        3 => q.push_back(HostEvent::PointerDown {
-                            role,
-                            x,
-                            y,
-                            button: PointerButton::Right,
-                            click_count: 1,
-                        }),
                         4 => q.push_back(HostEvent::Wheel {
                             role,
                             x,
@@ -768,6 +832,7 @@ impl X11Session {
                 }
             }
             Event::KeyPress(e) => {
+                self.user_time.store(e.time, Ordering::Relaxed);
                 if let Some(&role) = self.by_xid.get(&e.event) {
                     let modifiers = x11_modifiers(e.state);
                     let (key, text) = self.keycode_to_key(e.detail, e.state);
@@ -797,20 +862,13 @@ impl X11Session {
                             .push_back(HostEvent::CloseRequested(role));
                     }
                 } else if cm.type_ == self.atoms.xdnd_enter {
+                    // DragEnter waits for the first XdndPosition, which carries the pointer.
                     self.xdnd_source = Some(cm.data.as_data32()[0]);
-                    if let Some(&role) = self.by_xid.get(&cm.window) {
-                        self.pending_events
-                            .lock()
-                            .unwrap_or_else(|e| e.into_inner())
-                            .push_back(HostEvent::DragEnter {
-                                role,
-                                x: 0.0,
-                                y: 0.0,
-                                paths: Vec::new(),
-                            });
-                    }
+                    self.xdnd_role = self.by_xid.get(&cm.window).copied();
+                    self.xdnd_over = false;
                 } else if cm.type_ == self.atoms.xdnd_position {
-                    let src = cm.data.as_data32()[0];
+                    let data = cm.data.as_data32();
+                    let src = data[0];
                     let status = ClientMessageEvent::new(
                         32,
                         src,
@@ -819,6 +877,32 @@ impl X11Session {
                     );
                     let _ = self.conn.send_event(false, src, EventMask::NO_EVENT, status);
                     let _ = self.conn.flush();
+                    if self.xdnd_role.is_none() {
+                        self.xdnd_role = self.by_xid.get(&cm.window).copied();
+                    }
+                    if let Some(role) = self.xdnd_role {
+                        let (x, y) = self.xdnd_local(cm.window, data[2]);
+                        self.xdnd_pos = (x, y);
+                        let paths = Vec::new();
+                        let ev = if std::mem::replace(&mut self.xdnd_over, true) {
+                            HostEvent::DragOver { role, x, y, paths }
+                        } else {
+                            HostEvent::DragEnter { role, x, y, paths }
+                        };
+                        self.pending_events
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_back(ev);
+                    }
+                } else if cm.type_ == self.atoms.xdnd_leave {
+                    self.xdnd_source = None;
+                    self.xdnd_over = false;
+                    if let Some(role) = self.xdnd_role.take() {
+                        self.pending_events
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push_back(HostEvent::DragLeave(role));
+                    }
                 } else if cm.type_ == self.atoms.xdnd_drop {
                     let src = cm.data.as_data32()[0];
                     let _ = self.conn.convert_selection(
@@ -834,31 +918,31 @@ impl X11Session {
             }
             Event::SelectionNotify(sn) => {
                 if sn.selection == self.atoms.xdnd_selection
-                    && sn.property != x11rb::NONE
                     && let Some(&role) = self.by_xid.get(&sn.requestor)
                 {
-                    if let Ok(cookie) = self.conn.get_property(
-                        true,
-                        sn.requestor,
-                        sn.property,
-                        AtomEnum::ANY,
-                        0,
-                        1 << 18,
-                    ) && let Ok(reply) = cookie.reply()
-                    {
-                        let paths = decode_uri_list(&reply.value);
-                        if !paths.is_empty() {
-                            self.pending_events
-                                .lock()
-                                .unwrap_or_else(|e| e.into_inner())
-                                .push_back(HostEvent::Drop {
-                                    role,
-                                    x: 0.0,
-                                    y: 0.0,
-                                    paths,
-                                });
-                        }
-                    }
+                    let paths = if sn.property == x11rb::NONE {
+                        Vec::new()
+                    } else {
+                        self.conn
+                            .get_property(true, sn.requestor, sn.property, AtomEnum::ANY, 0, 1 << 18)
+                            .ok()
+                            .and_then(|c| c.reply().ok())
+                            .map(|r| decode_uri_list(&r.value))
+                            .unwrap_or_default()
+                    };
+                    let (x, y) = self.xdnd_pos;
+                    self.xdnd_role = None;
+                    self.xdnd_over = false;
+                    // An empty drop still has to close the drop area.
+                    let ev = if paths.is_empty() {
+                        HostEvent::DragLeave(role)
+                    } else {
+                        HostEvent::Drop { role, x, y, paths }
+                    };
+                    self.pending_events
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push_back(ev);
                     if let Some(src) = self.xdnd_source.take() {
                         let fin = ClientMessageEvent::new(
                             32,
@@ -917,6 +1001,13 @@ impl X11Session {
                     .conn
                     .send_event(false, req.requestor, EventMask::NO_EVENT, notify);
                 let _ = self.conn.flush();
+            }
+            Event::SelectionClear(e) if e.selection == self.atoms.clipboard => {
+                // Another client took the clipboard: stop answering reads with our old text.
+                *self.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            }
+            Event::MappingNotify(_) => {
+                self.keymap = CoreKeymap::load(&self.conn);
             }
             Event::XfixesSelectionNotify(_) => {
                 self.pending_events
@@ -1092,6 +1183,7 @@ impl HostSession for X11Session {
             position: (x, y),
             scale: self.scale,
             pending_redraw: Arc::clone(&self.pending_events),
+            user_time: Arc::clone(&self.user_time),
             cursor_font: None,
             current_cursor: None,
             last_cursor_kind: None,
@@ -1232,6 +1324,9 @@ impl X11HostDriver {
             root,
             NotifyMask::SCREEN_CHANGE | NotifyMask::OUTPUT_CHANGE,
         );
+        // XKB-aware clients get the layout group in bits 13-14 of key event states.
+        let _ = xkb::ConnectionExt::xkb_use_extension(&*conn, 1, 0).map(|c| c.reply());
+        let keymap = CoreKeymap::load(&conn);
         let _ = conn.flush();
 
         let scale = X11Session::query_scale(&conn, root);
@@ -1243,11 +1338,13 @@ impl X11HostDriver {
         );
         let waker = HostWaker::new(Arc::new(EventFdWaker(Arc::clone(&wake_fd))));
         let owned_text = Arc::new(Mutex::new(None));
+        let stash = Arc::new(Mutex::new(VecDeque::new()));
         let clipboard = X11Clipboard {
             conn: Arc::clone(&conn),
             owner_win: clip_win,
             atoms,
             owned_text: Arc::clone(&owned_text),
+            stash: Arc::clone(&stash),
         };
 
         Ok(Self {
@@ -1267,7 +1364,15 @@ impl X11HostDriver {
                 monitors,
                 scale,
                 pending_events: Arc::new(Mutex::new(VecDeque::new())),
+                stash,
+                user_time: Arc::new(AtomicU32::new(0)),
+                keymap,
+                compose: Compose::new(),
+                clicks: ClickCounter::default(),
                 xdnd_source: None,
+                xdnd_role: None,
+                xdnd_pos: (0.0, 0.0),
+                xdnd_over: false,
                 quit: false,
             },
         })
@@ -1293,9 +1398,7 @@ impl HostEventLoopDriver for X11HostDriver {
 
     fn wait_and_drain(&mut self, timeout: Option<Duration>, out: &mut Vec<HostEvent>) {
         let _ = self.session.conn.flush();
-        while let Ok(Some(ev)) = self.session.conn.poll_for_event() {
-            self.session.handle_x11_event(ev);
-        }
+        self.pump();
 
         let has_pending = !self
             .session
@@ -1315,6 +1418,7 @@ impl HostEventLoopDriver for X11HostDriver {
                 tv_nsec: d.subsec_nanos() as i64,
             });
             let _ = poll(&mut fds, ts.as_ref());
+            let hung_up = fds[0].revents().intersects(PollFlags::HUP | PollFlags::ERR);
 
             if !fds[1].revents().is_empty() {
                 drain_eventfd(&self.wake_fd);
@@ -1324,8 +1428,10 @@ impl HostEventLoopDriver for X11HostDriver {
                     .unwrap_or_else(|e| e.into_inner())
                     .push_back(HostEvent::Wakeup);
             }
-            while let Ok(Some(ev)) = self.session.conn.poll_for_event() {
-                self.session.handle_x11_event(ev);
+            self.pump();
+            if hung_up && !self.session.quit {
+                tracing::warn!("X11 connection hung up, quitting");
+                self.session.quit = true;
             }
         }
 
@@ -1341,6 +1447,28 @@ impl HostEventLoopDriver for X11HostDriver {
 
     fn should_quit(&self) -> bool {
         self.session.quit
+    }
+}
+
+impl X11HostDriver {
+    /// Handles stashed and queued X events; a broken connection ends the loop instead of spinning.
+    fn pump(&mut self) {
+        loop {
+            let stashed = self.session.stash.lock().unwrap_or_else(|e| e.into_inner()).pop_front();
+            let Some(ev) = stashed else { break };
+            self.session.handle_x11_event(ev);
+        }
+        loop {
+            match self.session.conn.poll_for_event() {
+                Ok(Some(ev)) => self.session.handle_x11_event(ev),
+                Ok(None) => break,
+                Err(err) => {
+                    tracing::warn!("X11 connection lost ({err}), quitting");
+                    self.session.quit = true;
+                    break;
+                }
+            }
+        }
     }
 }
 
@@ -1372,6 +1500,9 @@ pub(crate) fn open_files_linux(options: &FilePickerOptions) -> Vec<PathBuf> {
         if options.allow_multiple {
             cmd.arg("--multiple").arg("--separator=\n");
         }
+        for (name, patterns) in picker_filters(options) {
+            cmd.arg(format!("--file-filter={name} | {patterns}"));
+        }
         if let Ok(output) = cmd.output()
             && output.status.success()
         {
@@ -1385,9 +1516,19 @@ pub(crate) fn open_files_linux(options: &FilePickerOptions) -> Vec<PathBuf> {
     }
     if let Some(kdialog) = holm_platform_linux::x11::find_exe("kdialog") {
         let mut cmd = Command::new(kdialog);
+        if !options.title.is_empty() {
+            cmd.arg("--title").arg(&options.title);
+        }
         cmd.arg("--getopenfilename");
         if options.allow_multiple {
             cmd.arg("--multiple").arg("--separate-output");
+        }
+        let filters: Vec<String> = picker_filters(options)
+            .into_iter()
+            .map(|(name, patterns)| format!("{name} ({patterns})"))
+            .collect();
+        if !filters.is_empty() {
+            cmd.arg(".").arg(filters.join("\n"));
         }
         if let Ok(output) = cmd.output()
             && output.status.success()
@@ -1420,60 +1561,300 @@ fn x11_modifiers(state: KeyButMask) -> Modifiers {
     m
 }
 
+/// `(name, "*.png *.jpg")` pairs for zenity and kdialog; filters without extensions are skipped.
+fn picker_filters(options: &FilePickerOptions) -> Vec<(String, String)> {
+    options
+        .filters
+        .iter()
+        .filter(|f| !f.extensions.is_empty())
+        .map(|f| {
+            let patterns: Vec<String> = f
+                .extensions
+                .iter()
+                .map(|e| format!("*.{}", e.trim_start_matches("*.").trim_start_matches('.')))
+                .collect();
+            (f.name.clone(), patterns.join(" "))
+        })
+        .collect()
+}
+
+/// Maps an X keysym (also used for Wayland/xkbcommon) to Holm's key and the text it types.
 pub(crate) fn x11_keysym_to_key(sym: u32) -> (KeyCode, Option<String>) {
-    match sym {
-        0xFF51 => (KeyCode::Left, None),
-        0xFF53 => (KeyCode::Right, None),
-        0xFF52 => (KeyCode::Up, None),
-        0xFF54 => (KeyCode::Down, None),
-        0xFF50 => (KeyCode::Home, None),
-        0xFF57 => (KeyCode::End, None),
-        0xFF08 => (KeyCode::Backspace, None),
-        0xFFFF => (KeyCode::Delete, None),
-        0xFF0D | 0xFF8D => (KeyCode::Enter, None),
-        0xFF1B => (KeyCode::Escape, None),
-        0xFF09 => (KeyCode::Tab, None),
-        0x0020 => (KeyCode::Space, Some(" ".to_string())),
-        0x0061 | 0x0041 => (
-            KeyCode::A,
-            Some(if sym == 0x0041 { "A" } else { "a" }.to_string()),
-        ),
-        0x0063 | 0x0043 => (
-            KeyCode::C,
-            Some(if sym == 0x0043 { "C" } else { "c" }.to_string()),
-        ),
-        0x0076 | 0x0056 => (
-            KeyCode::V,
-            Some(if sym == 0x0056 { "V" } else { "v" }.to_string()),
-        ),
-        0x0078 | 0x0058 => (
-            KeyCode::X,
-            Some(if sym == 0x0058 { "X" } else { "x" }.to_string()),
-        ),
-        0x0079 | 0x0059 => (
-            KeyCode::Y,
-            Some(if sym == 0x0059 { "Y" } else { "y" }.to_string()),
-        ),
-        0x007A | 0x005A => (
-            KeyCode::Z,
-            Some(if sym == 0x005A { "Z" } else { "z" }.to_string()),
-        ),
-        0xFFC8 => (KeyCode::F11, None),
-        0x0021..=0x007E | 0x00A0..=0x00FF => {
-            if let Some(ch) = char::from_u32(sym) {
-                (KeyCode::Char(ch), Some(ch.to_string()))
-            } else {
-                (KeyCode::Other(sym), None)
+    let key = match sym {
+        0xFF51 | 0xFF96 => KeyCode::Left,
+        0xFF53 | 0xFF98 => KeyCode::Right,
+        0xFF52 | 0xFF97 => KeyCode::Up,
+        0xFF54 | 0xFF99 => KeyCode::Down,
+        0xFF50 | 0xFF95 => KeyCode::Home,
+        0xFF57 | 0xFF9C => KeyCode::End,
+        0xFF08 => KeyCode::Backspace,
+        0xFFFF | 0xFF9F => KeyCode::Delete,
+        0xFF0D | 0xFF8D => KeyCode::Enter,
+        0xFF1B => KeyCode::Escape,
+        0xFF09 | 0xFF89 | 0xFE20 => KeyCode::Tab,
+        0xFFC8 => KeyCode::F11,
+        _ => {
+            return match xkeysym::Keysym::new(sym).key_char().filter(|c| !c.is_control()) {
+                Some(ch) => (char_key(ch), Some(ch.to_string())),
+                None => (KeyCode::Other(sym), None),
+            };
+        }
+    };
+    (key, None)
+}
+
+fn char_key(ch: char) -> KeyCode {
+    match ch {
+        ' ' => KeyCode::Space,
+        'a' | 'A' => KeyCode::A,
+        'c' | 'C' => KeyCode::C,
+        'v' | 'V' => KeyCode::V,
+        'x' | 'X' => KeyCode::X,
+        'y' | 'Y' => KeyCode::Y,
+        'z' | 'Z' => KeyCode::Z,
+        _ => KeyCode::Char(ch),
+    }
+}
+
+/// The server's core keyboard mapping, fetched once and again on `MappingNotify`.
+#[derive(Default)]
+struct CoreKeymap {
+    min_keycode: u8,
+    per: usize,
+    syms: Vec<u32>,
+    mods: KeyMods,
+}
+
+/// Modifier bits that hold Num_Lock and ISO_Level3_Shift (AltGr). The layout group comes
+/// from XKB state bits 13-14, not Mode_switch, which XKB servers often share with Mod5.
+#[derive(Default, Clone, Copy)]
+struct KeyMods {
+    num_lock: u16,
+    level3: u16,
+}
+
+impl CoreKeymap {
+    fn load(conn: &RustConnection) -> Self {
+        let (min, max) = (conn.setup().min_keycode, conn.setup().max_keycode);
+        let Some(map) = conn
+            .get_keyboard_mapping(min, max.saturating_sub(min).saturating_add(1))
+            .ok()
+            .and_then(|c| c.reply().ok())
+        else {
+            return Self::default();
+        };
+        let mut km = Self {
+            min_keycode: min,
+            per: usize::from(map.keysyms_per_keycode),
+            syms: map.keysyms,
+            mods: KeyMods::default(),
+        };
+        if let Some(modmap) = conn.get_modifier_mapping().ok().and_then(|c| c.reply().ok()) {
+            let per_mod = (modmap.keycodes.len() / 8).max(1);
+            let mut mods = KeyMods::default();
+            for (i, codes) in modmap.keycodes.chunks(per_mod).take(8).enumerate() {
+                let bit = 1u16 << i;
+                for &code in codes.iter().filter(|&&c| c != 0) {
+                    for &sym in km.syms_for(code) {
+                        match sym {
+                            0xFF7F => mods.num_lock |= bit,
+                            0xFE03 => mods.level3 |= bit,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            km.mods = mods;
+        }
+        km
+    }
+
+    fn syms_for(&self, keycode: u8) -> &[u32] {
+        let Some(idx) = keycode.checked_sub(self.min_keycode) else {
+            return &[];
+        };
+        let start = usize::from(idx) * self.per;
+        self.syms.get(start..start + self.per).unwrap_or(&[])
+    }
+
+    fn keysym(&self, keycode: u8, state: u16) -> u32 {
+        pick_keysym(self.syms_for(keycode), state, self.mods)
+    }
+}
+
+/// Core-protocol keysym selection (X11 protocol §5 plus the XKB core-map column order:
+/// G1L1 G1L2 G2L1 G2L2 G1L3 G1L4 G2L3 G2L4). Returns 0 (NoSymbol) when the key has none.
+fn pick_keysym(syms: &[u32], state: u16, mods: KeyMods) -> u32 {
+    const SHIFT: u16 = 1;
+    const LOCK: u16 = 2;
+    let col = |i: usize| syms.get(i).copied().filter(|&s| s != 0);
+    let group2 = (state >> 13) & 3 != 0;
+    let level3 = state & mods.level3 != 0;
+    let base = usize::from(group2) * 2 + usize::from(level3) * 4;
+    let (k1, k2) = match col(base) {
+        Some(k1) => (k1, col(base + 1)),
+        None => match col(0) {
+            Some(k1) => (k1, col(1)),
+            None => return 0,
+        },
+    };
+    let (k1, k2) = match k2 {
+        Some(k2) => (k1, k2),
+        None => (keysym_case(k1, false), keysym_case(k1, true)),
+    };
+    let shift = state & SHIFT != 0;
+    if state & mods.num_lock != 0 && xkeysym::Keysym::new(k2).is_keypad_key() {
+        return if shift { k1 } else { k2 };
+    }
+    let sym = if shift { k2 } else { k1 };
+    // Caps Lock inverts the case Shift chose, like XKB's ALPHABETIC type.
+    if state & LOCK != 0 {
+        keysym_case(sym, !shift)
+    } else {
+        sym
+    }
+}
+
+/// The upper- or lowercase form of a keysym, or the keysym itself if it has no case.
+fn keysym_case(sym: u32, upper: bool) -> u32 {
+    let Some(ch) = xkeysym::Keysym::new(sym).key_char() else {
+        return sym;
+    };
+    let mut mapped = if upper {
+        ch.to_uppercase().collect::<Vec<_>>()
+    } else {
+        ch.to_lowercase().collect::<Vec<_>>()
+    };
+    match (mapped.pop(), mapped.is_empty()) {
+        (Some(c), true) if c != ch => xkeysym::Keysym::from_char(c).raw(),
+        _ => sym,
+    }
+}
+
+/// Dead keys and the Compose key through libxkbcommon's compose tables (loaded at run time).
+pub(crate) struct Compose {
+    lib: &'static xkbcommon_dl::XkbCommonCompose,
+    table: *mut xkbcommon_dl::xkb_compose_table,
+    state: *mut xkbcommon_dl::xkb_compose_state,
+}
+
+pub(crate) enum Composed {
+    /// Not part of a sequence: use the key's own text.
+    Pass,
+    /// Inside a sequence or a cancelled one: type nothing.
+    Swallow,
+    Text(String),
+}
+
+impl Compose {
+    pub(crate) fn new() -> Option<Self> {
+        use xkbcommon_dl::{xkb_compose_compile_flags, xkb_compose_state_flags, xkb_context_flags};
+        let xkb = xkbcommon_dl::xkbcommon_option()?;
+        let lib = xkbcommon_dl::xkbcommon_compose_option()?;
+        let locale = ["LC_ALL", "LC_CTYPE", "LANG"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+            .unwrap_or_else(|| "C".to_string());
+        let locale = CString::new(locale).ok()?;
+        // SAFETY: plain libxkbcommon calls; every pointer is checked before use and owned by Self.
+        unsafe {
+            let ctx = (xkb.xkb_context_new)(xkb_context_flags::XKB_CONTEXT_NO_FLAGS);
+            if ctx.is_null() {
+                return None;
+            }
+            let table = (lib.xkb_compose_table_new_from_locale)(
+                ctx,
+                locale.as_ptr(),
+                xkb_compose_compile_flags::XKB_COMPOSE_COMPILE_NO_FLAGS,
+            );
+            (xkb.xkb_context_unref)(ctx);
+            if table.is_null() {
+                return None;
+            }
+            let state = (lib.xkb_compose_state_new)(
+                table,
+                xkb_compose_state_flags::XKB_COMPOSE_STATE_NO_FLAGS,
+            );
+            if state.is_null() {
+                (lib.xkb_compose_table_unref)(table);
+                return None;
+            }
+            Some(Self { lib, table, state })
+        }
+    }
+
+    pub(crate) fn feed(&mut self, sym: u32) -> Composed {
+        use xkbcommon_dl::{xkb_compose_feed_result, xkb_compose_status};
+        // SAFETY: `state` is valid for the life of Self.
+        unsafe {
+            if (self.lib.xkb_compose_state_feed)(self.state, sym)
+                == xkb_compose_feed_result::XKB_COMPOSE_FEED_IGNORED
+            {
+                return Composed::Pass;
+            }
+            match (self.lib.xkb_compose_state_get_status)(self.state) {
+                xkb_compose_status::XKB_COMPOSE_NOTHING => Composed::Pass,
+                xkb_compose_status::XKB_COMPOSE_COMPOSED => {
+                    let mut buf = [0 as c_char; 64];
+                    let n = (self.lib.xkb_compose_state_get_utf8)(self.state, buf.as_mut_ptr(), buf.len());
+                    let bytes: Vec<u8> = buf[..usize::try_from(n).unwrap_or(0).min(63)]
+                        .iter()
+                        .map(|&b| b as u8)
+                        .collect();
+                    match String::from_utf8(bytes) {
+                        Ok(t) if !t.is_empty() => Composed::Text(t),
+                        _ => Composed::Swallow,
+                    }
+                }
+                _ => Composed::Swallow,
             }
         }
-        0x01000000..=0x0110FFFF => {
-            if let Some(ch) = char::from_u32(sym - 0x01000000) {
-                (KeyCode::Char(ch), Some(ch.to_string()))
-            } else {
-                (KeyCode::Other(sym), None)
-            }
+    }
+}
+
+impl Drop for Compose {
+    fn drop(&mut self) {
+        // SAFETY: both pointers came from libxkbcommon and are released once.
+        unsafe {
+            (self.lib.xkb_compose_state_unref)(self.state);
+            (self.lib.xkb_compose_table_unref)(self.table);
         }
-        _ => (KeyCode::Other(sym), None),
+    }
+}
+
+/// Counts double and triple clicks: same button and window, within 500 ms and 4 logical px.
+#[derive(Default)]
+pub(crate) struct ClickCounter {
+    last: Option<(Instant, SurfaceRole, PointerButton, f64, f64)>,
+    count: u8,
+}
+
+impl ClickCounter {
+    const INTERVAL: Duration = Duration::from_millis(500);
+    const SLOP: f64 = 4.0;
+
+    pub(crate) fn press(
+        &mut self,
+        now: Instant,
+        role: SurfaceRole,
+        button: PointerButton,
+        x: f64,
+        y: f64,
+    ) -> u8 {
+        self.count = match self.last {
+            Some((t, r, b, lx, ly))
+                if r == role
+                    && b == button
+                    && now.saturating_duration_since(t) <= Self::INTERVAL
+                    && (x - lx).abs() <= Self::SLOP
+                    && (y - ly).abs() <= Self::SLOP =>
+            {
+                self.count.saturating_add(1)
+            }
+            _ => 1,
+        };
+        self.last = Some((now, role, button, x, y));
+        self.count
     }
 }
 
@@ -1494,6 +1875,13 @@ mod tests {
             (KeyCode::C, Some("C".to_string()))
         );
 
+        assert_eq!(x11_keysym_to_key(0xFFB7), (KeyCode::Char('7'), Some("7".to_string())));
+        assert_eq!(x11_keysym_to_key(0xFF95), (KeyCode::Home, None));
+        assert_eq!(x11_keysym_to_key(0xFE20), (KeyCode::Tab, None));
+        assert_eq!(x11_keysym_to_key(0x20AC), (KeyCode::Char('€'), Some("€".to_string())));
+        assert_eq!(x11_keysym_to_key(0x01B1), (KeyCode::Char('ą'), Some("ą".to_string())));
+        assert_eq!(x11_keysym_to_key(0xFFE1), (KeyCode::Other(0xFFE1), None));
+
         let raw = b"# comment\r\nfile:///tmp/hello%20world.txt\r\nhttps://example.com/skip\nfile:///var/log/a.log\n";
         let paths = decode_uri_list(raw);
         assert_eq!(
@@ -1502,6 +1890,67 @@ mod tests {
                 PathBuf::from("/tmp/hello world.txt"),
                 PathBuf::from("/var/log/a.log"),
             ]
+        );
+    }
+
+    #[test]
+    fn core_keymap_picks_level_group_caps_and_numlock() {
+        let mods = KeyMods { num_lock: 0x10, level3: 0x80 };
+        // German "q" key: q Q q Q @ Ω
+        let q = [0x71, 0x51, 0x71, 0x51, 0x40, 0x7D9];
+        assert_eq!(pick_keysym(&q, 0, mods), 0x71);
+        assert_eq!(pick_keysym(&q, 1, mods), 0x51);
+        assert_eq!(pick_keysym(&q, 2, mods), 0x51, "Caps Lock");
+        assert_eq!(pick_keysym(&q, 3, mods), 0x71, "Shift cancels Caps Lock");
+        assert_eq!(pick_keysym(&q, 0x80, mods), 0x40, "AltGr");
+        // Single keysym: the core rules derive the uppercase form.
+        assert_eq!(pick_keysym(&[0xE4], 1, mods), 0xC4);
+        assert_eq!(pick_keysym(&[0x31, 0x21], 2, mods), 0x31, "Caps Lock leaves digits");
+        // Second group (bits 13-14), with fallback to group 1 when it is empty.
+        let ru = [0x61, 0x41, 0x6C6, 0x6E6];
+        assert_eq!(pick_keysym(&ru, 1 << 13, mods), 0x6C6);
+        assert_eq!(pick_keysym(&[0x61, 0x41], 1 << 13, mods), 0x61);
+        // Keypad 7: Home without Num Lock, 7 with it, Home again with Shift.
+        let kp7 = [0xFF95, 0xFFB7];
+        assert_eq!(pick_keysym(&kp7, 0, mods), 0xFF95);
+        assert_eq!(pick_keysym(&kp7, 0x10, mods), 0xFFB7);
+        assert_eq!(pick_keysym(&kp7, 0x11, mods), 0xFF95);
+        assert_eq!(pick_keysym(&[], 0, mods), 0);
+    }
+
+    #[test]
+    fn click_counter_counts_double_and_triple_clicks() {
+        let mut c = ClickCounter::default();
+        let t = Instant::now();
+        let role = SurfaceRole::HubWindow;
+        let left = PointerButton::Left;
+        assert_eq!(c.press(t, role, left, 10.0, 10.0), 1);
+        assert_eq!(c.press(t + Duration::from_millis(200), role, left, 12.0, 11.0), 2);
+        assert_eq!(c.press(t + Duration::from_millis(400), role, left, 12.0, 11.0), 3);
+        assert_eq!(c.press(t + Duration::from_millis(1000), role, left, 12.0, 11.0), 1, "too slow");
+        assert_eq!(c.press(t + Duration::from_millis(1100), role, left, 30.0, 11.0), 1, "moved");
+        assert_eq!(c.press(t + Duration::from_millis(1200), role, PointerButton::Right, 30.0, 11.0), 1);
+    }
+
+    #[test]
+    fn file_picker_filters_become_glob_lists() {
+        let options = FilePickerOptions {
+            title: String::new(),
+            allow_multiple: false,
+            filters: vec![
+                super::super::FileFilterSpec {
+                    name: "Images".to_string(),
+                    extensions: vec!["png".to_string(), ".jpg".to_string(), "*.gif".to_string()],
+                },
+                super::super::FileFilterSpec {
+                    name: "Empty".to_string(),
+                    extensions: Vec::new(),
+                },
+            ],
+        };
+        assert_eq!(
+            picker_filters(&options),
+            vec![("Images".to_string(), "*.png *.jpg *.gif".to_string())]
         );
     }
 }

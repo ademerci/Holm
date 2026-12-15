@@ -328,7 +328,12 @@ impl WindowRegistry {
 
         let mut spec = HostWindowSpec::for_role(SurfaceRole::OverlayNotch, w, h);
         if let Some(mon) = session.primary_monitor() {
-            let scaled_w = (f64::from(w) * mon.scale).round() as i32;
+            // Wayland monitor bounds and layer-shell margins are logical; X11/Win32 use pixels.
+            let scaled_w = if self.backend_kind == HostBackendKind::Wayland {
+                w as i32
+            } else {
+                (f64::from(w) * mon.scale).round() as i32
+            };
             let left = NotchPlacement::left(
                 mon.bounds_px.x,
                 mon.bounds_px.x + mon.bounds_px.width,
