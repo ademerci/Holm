@@ -1,5 +1,12 @@
 # Changelog
 
+## 2.10.0 – 2026-12-15
+
+### Added
+
+- **Cursor usage in the AI page and rings.** Holm reads Cursor's included usage (Auto and Composer, API models) and the reset date, the numbers Cursor's dashboard shows, with the sign-in Cursor keeps on this PC. Newer Cursor versions encrypt that sign-in; Holm opens it for the same user only (Windows DPAPI, Linux's basic safe storage). It is only sent to Cursor, at most every five minutes, and an expired one is never sent. Cursor gets its own mark and can take a ring in the closed notch after Claude and Codex.
+- **GitHub Copilot quotas.** Premium requests (or chat and code completions on the free plan) and their monthly reset appear under GitHub Copilot when a Copilot editor plugin is signed in on this PC.
+
 ## 2.9.2 – 2026-12-12
 
 ### Security

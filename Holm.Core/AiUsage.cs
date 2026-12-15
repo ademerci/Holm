@@ -14,7 +14,7 @@ namespace WinNotch;
 // is written, and nothing here ever leaves the PC. A reader remembers how far it got in each log, so a refresh only
 // reads what was appended since the last one.
 
-public enum AiTool { ClaudeCode, Codex, GeminiCli, Antigravity, GitHubCopilot, Pi }
+public enum AiTool { ClaudeCode, Codex, GeminiCli, Antigravity, GitHubCopilot, Pi, Cursor }
 
 /// <summary>Activity found on this device during the past 24 hours.</summary>
 public sealed record AiLocalUsage(long Tokens, int Prompts, int Sessions);

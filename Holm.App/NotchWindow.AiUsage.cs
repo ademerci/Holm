@@ -39,8 +39,9 @@ internal sealed class UsageRing
         AiTool.Codex => "Codex",
         AiTool.GeminiCli => "Gemini CLI",
         AiTool.Antigravity => "Antigravity",
-        AiTool.GitHubCopilot => "GitHub Copilot CLI",
+        AiTool.GitHubCopilot => "GitHub Copilot",
         AiTool.Pi => "Pi",
+        AiTool.Cursor => "Cursor",
         _ => tool.ToString(),
     };
 
@@ -142,6 +143,9 @@ public sealed partial class NotchWindow
     AiUsageReader[]? _aiReaders;
     ClaudeLimits? _claudeLimits;
     AntigravityLimits? _antigravityLimits;
+    CursorLimits? _cursorLimits;
+    readonly Holm.Platform.IIdentityPlatform _identity;
+    CopilotLimits? _copilotLimits;
     DispatcherTimer? _aiTimer;
     bool _aiReading, _aiRingHot;
     Grid? _aiWings;
@@ -208,12 +212,19 @@ public sealed partial class NotchWindow
                 new AiUsageReader(AiTool.Pi, AiDirectory("PI_CODING_AGENT_SESSION_DIR", piHome, "sessions")),
             };
             var limits = _claudeLimits ??= new ClaudeLimits(claudeDir);
-            var agy = _antigravityLimits ??= new AntigravityLimits(home, Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            var agy = _antigravityLimits ??= new AntigravityLimits(home, localAppData);
+            var cursor = _cursorLimits ??= new CursorLimits(
+                CursorLimits.DefaultStateDb(home, Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData)),
+                System.IO.Path.Combine(home, ".cursor", "cli-config.json"),
+                // Cursor's key is sealed with Windows' DPAPI for this user (no entropy); Linux needs none.
+                OperatingSystem.IsWindows() ? sealedKey => _identity.Unprotect(sealedKey, Array.Empty<byte>()) : null);
+            var copilot = _copilotLimits ??= new CopilotLimits(CopilotLimits.DefaultDirectory(home, localAppData));
             var now = DateTime.UtcNow;
             var found = await Task.Run(async () =>
             {
-                var refresh = Task.WhenAll(limits.RefreshAsync(now), agy.RefreshAsync(now));
-                var local = readers.Select(reader => reader.Read(now)).ToArray();
+                var refresh = Task.WhenAll(limits.RefreshAsync(now), agy.RefreshAsync(now), cursor.RefreshAsync(now), copilot.RefreshAsync(now));
+                var local = readers.Select(reader => reader.Read(now)).Append(null).ToArray();
                 await refresh;
                 local[0] = WithLiveLimits(local[0], limits, now);
                 if (agy.Limits.Count > 0)
@@ -221,6 +232,12 @@ public sealed partial class NotchWindow
                     var snapshot = local[2] ?? new AiUsageSnapshot(AiTool.Antigravity, null, "", null, 0, Array.Empty<AiSession>());
                     local[2] = snapshot with { IsLimit = true, Limits = agy.Limits, ReportedAt = agy.FetchedAt, IsStale = agy.IsStale(now) };
                 }
+                if (copilot.Limits.Count > 0)
+                    local[4] = WithLiveLimits(local[4], AiTool.GitHubCopilot, copilot.Limits, copilot.FetchedAt, copilot.IsStale(now), copilot.Problem);
+                // Cursor keeps no logs Holm reads: its section is its live limits, or why there are none.
+                if (cursor.IsInstalled)
+                    local[^1] = WithLiveLimits(null, AiTool.Cursor, cursor.Limits, cursor.FetchedAt, cursor.IsStale(now), cursor.Problem)
+                        ?? (cursor.Problem is { } why ? new AiUsageSnapshot(AiTool.Cursor, null, why, null, 0, Array.Empty<AiSession>()) : null);
                 return local;
             });
             if (!_settings.AiUsage) return;
@@ -228,6 +245,8 @@ public sealed partial class NotchWindow
             ShowAiUsage(usage);
             // Numbers only: what the agents work on, and the sign-in, stay out of the log.
             if (limits.Problem != null) Diag.Log("AI usage: Claude limits: " + limits.Problem);
+            if (cursor.Problem != null) Diag.Log("AI usage: Cursor limits: " + cursor.Problem);
+            if (copilot.Problem != null) Diag.Log("AI usage: Copilot limits: " + copilot.Problem);
             if (usage.Count == 0 && !_aiPage.IsVisible) _aiTimer.Interval = TimeSpan.FromMinutes(5);
         }
         catch (Exception ex) { Diag.Log("AI usage: " + ex.GetType().Name + ": " + ex.Message); }
@@ -242,10 +261,14 @@ public sealed partial class NotchWindow
         => WithLiveLimits(logs, limits.Limits, limits.FetchedAt, limits.IsStale(nowUtc), limits.Problem);
 
     internal static AiUsageSnapshot? WithLiveLimits(AiUsageSnapshot? logs, IReadOnlyList<AiUsageLimit> limits, DateTime? fetchedAt, bool stale, string? problem)
+        => WithLiveLimits(logs, AiTool.ClaudeCode, limits, fetchedAt, stale, problem);
+
+    /// <summary>A tool's snapshot with the limits it reports, the first one as the headline percentage.</summary>
+    internal static AiUsageSnapshot? WithLiveLimits(AiUsageSnapshot? logs, AiTool tool, IReadOnlyList<AiUsageLimit> limits, DateTime? fetchedAt, bool stale, string? problem)
     {
         if (limits.Count == 0) return logs is null || problem is null ? logs : logs with { Label = problem };
         var first = limits[0];
-        var basis = logs ?? new AiUsageSnapshot(AiTool.ClaudeCode, null, "", null, 0, Array.Empty<AiSession>());
+        var basis = logs ?? new AiUsageSnapshot(tool, null, "", null, 0, Array.Empty<AiSession>());
         return basis with
         {
             Percent = first.UsedPercent, ResetsAt = first.ResetsAt, Label = "", IsLimit = true, Limits = limits, ReportedAt = fetchedAt, IsStale = stale,
@@ -255,7 +278,9 @@ public sealed partial class NotchWindow
 
     internal void ShowAiUsage(IReadOnlyList<AiUsageSnapshot> usage)
     {
-        _aiUsage = usage.Where(u => u.Percent != null || u.Active.Count > 0 || u.LocalUsage != null || u.Limits.Count > 0).OrderBy(u => u.Tool).ToList();
+        // Cursor shows even without numbers, so a missing sign-in says why.
+        _aiUsage = usage.Where(u => u.Percent != null || u.Active.Count > 0 || u.LocalUsage != null || u.Limits.Count > 0 || u.Tool == AiTool.Cursor)
+                        .OrderBy(u => u.Tool).ToList();
         if (_aiPage.IsVisible) FillAiPage();
         RefreshToolBar();
         ApplyState(animate: true);
@@ -269,12 +294,12 @@ public sealed partial class NotchWindow
     /// </summary>
     double PlaceAiWings(NotchState target, bool mini)
     {
-        var claude = _aiUsage.FirstOrDefault(u => u.Tool == AiTool.ClaudeCode);
-        var codex = _aiUsage.FirstOrDefault(u => u.Tool == AiTool.Codex);
-        bool on = _settings.AiUsage && _settings.AiRings && !mini && !_hiddenForFullscreen && (claude != null || codex != null)
+        // Two rings at most: Claude, then Codex, then Cursor (once it reports a percentage).
+        var ringed = RingTools(_aiUsage);
+        bool on = _settings.AiUsage && _settings.AiRings && !mini && !_hiddenForFullscreen && ringed.Count > 0
                   && target is NotchState.Idle or NotchState.Media or NotchState.Badge or NotchState.Timer or NotchState.Focumon or NotchState.Call or NotchState.Dictation;
-        var left = on && claude != null && codex != null ? claude : null;
-        var right = on ? codex ?? claude : null;
+        var left = on && ringed.Count > 1 ? ringed[0] : null;
+        var right = on ? ringed[^1] : null;
         if (left != null || right != null) EnsureAiWings();
         if (_aiLeft is { } l) ShowWing(l, left);
         if (_aiRight is { } r) ShowWing(r, right);
@@ -287,6 +312,14 @@ public sealed partial class NotchWindow
         }
         return (left != null ? AiWing : 0) + (right != null ? AiWing : 0);
     }
+
+    static readonly AiTool[] RingOrder = { AiTool.ClaudeCode, AiTool.Codex, AiTool.Cursor };
+
+    /// <summary>The tools that get a ring in the closed notch, the left one first; a single one sits on the right.</summary>
+    internal static IReadOnlyList<AiUsageSnapshot> RingTools(IReadOnlyList<AiUsageSnapshot> usage)
+        => RingOrder.Select(tool => usage.FirstOrDefault(u => u.Tool == tool))
+                    .Where(u => u != null && (u.Tool != AiTool.Cursor || u.Percent != null))
+                    .Take(2).Select(u => u!).ToList();
 
     void ShowWing((StackPanel Panel, UsageRing Ring, TextBlock Number) wing, AiUsageSnapshot? usage)
     {
@@ -422,6 +455,8 @@ public sealed partial class NotchWindow
             section.Children.Add(Note(L10n.T("Last reported ") + (usage.ReportedAt is { } at ? LimitReset(at) : "earlier") + " · may be outdated"));
         if (usage.Tool == AiTool.Antigravity && usage.Limits.Count == 0)
             section.Children.Add(Note(L10n.T("Live limits unavailable")));
+        if (usage.Tool == AiTool.Cursor && usage.Limits.Count == 0)
+            section.Children.Add(Note(usage.Label is { Length: > 0 } why ? why : L10n.T("Live limits unavailable")));
 
         foreach (var session in usage.Active.Take(2))
         {
