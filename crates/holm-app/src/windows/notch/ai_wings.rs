@@ -546,16 +546,14 @@ impl AiWingsController {
         look: &Look,
         settings: &AppSettings,
     ) {
-        let Some(ref ai_id) = settings.ai else {
+        let Some(name) = crate::windows::notch::ai_launcher::ai_name(settings) else {
             scene.set_visible(self.launcher_btn_node, false);
             return;
         };
-        let trimmed = ai_id.trim().to_lowercase();
-        if trimmed.is_empty() || trimmed == "off" {
-            scene.set_visible(self.launcher_btn_node, false);
-            return;
-        }
+        let trimmed = settings.ai.as_deref().unwrap_or_default().trim().to_lowercase();
         scene.set_visible(self.launcher_btn_node, true);
+        let tip = format!("{}{name}", L10n::t("Open "));
+        scene.set_tooltip(self.launcher_btn_node, Some(&tip));
 
         if let Some(bytes) = ai_launcher_png(&trimmed) {
             let need_upload = self
@@ -614,7 +612,7 @@ impl AiWingsController {
                 return;
             }
         }
-        // Fallback glyph
+        // A chosen app: the C# app glyph instead of a mark.
         let children = scene
             .nodes
             .get(self.launcher_btn_node)
@@ -623,7 +621,9 @@ impl AiWingsController {
         for c in children {
             scene.remove_node(c);
         }
-        self.launcher_btn.set_label("");
+        self.launcher_btn
+            .set_content(NotchButtonContent::Icon('\u{E71D}', 15.0));
+        scene.mark_dirty(self.launcher_btn_node, DirtyFlags::PAINT);
     }
 
     pub fn build_ai_page(&self, scene: &mut Scene, look: &Look) {

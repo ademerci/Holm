@@ -223,6 +223,7 @@ impl ClipboardPrivacy {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ClipboardWipe {
     armed: Option<u32>,
+    sequence: u32,
 }
 
 impl ClipboardWipe {
@@ -246,6 +247,17 @@ impl ClipboardWipe {
         self.armed = None;
     }
 
+    /// The clipboard changed: its new number (counts every change Holm is told of).
+    pub fn changed(&mut self) -> u32 {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.sequence
+    }
+
+    /// The number of the clipboard's latest change.
+    pub fn sequence(&self) -> u32 {
+        self.sequence
+    }
+
     /// Whether to wipe now; `true` at most once per password.
     pub fn take_due(&mut self, current_sequence: u32) -> bool {
         let due = self.armed == Some(current_sequence);
@@ -261,6 +273,20 @@ mod tests {
 
     fn make_text(text: &str) -> ClipEntry {
         ClipEntry::text(text, Timestamp::now())
+    }
+
+    #[test]
+    fn wipe_only_when_nothing_was_copied_since() {
+        let mut wipe = ClipboardWipe::new();
+        let seq = wipe.changed();
+        wipe.arm(seq);
+        assert!(wipe.take_due(wipe.sequence()));
+        assert!(!wipe.take_due(wipe.sequence()), "once per password");
+
+        let seq = wipe.changed();
+        wipe.arm(seq);
+        wipe.changed(); // something else copied
+        assert!(!wipe.take_due(wipe.sequence()));
     }
 
     #[test]

@@ -33,6 +33,39 @@ pub struct VerityController {
     pub last_step_s: f64,
     pub hovered_lane_height: Arc<Mutex<f64>>,
     pub lane_in_media: bool,
+    /// Her switch as last seen: turning it on unlocks her achievement (`SwitchVerity`).
+    pub was_on: bool,
+    /// The volume she last heard (`_verityHeardVolume`).
+    heard_volume: f32,
+}
+
+/// Her own right-click menu (`Verity.cs`): "Feed Verity", "Pet Verity".
+pub fn verity_menu() -> Vec<crate::host::MenuItemSpec> {
+    [("verity_feed", "Feed Verity"), ("verity_pet", "Pet Verity")]
+        .into_iter()
+        .map(|(id, label)| crate::host::MenuItemSpec::Action {
+            id: id.into(),
+            label: label.into(),
+            enabled: true,
+            checked: None,
+        })
+        .collect()
+}
+
+impl super::NotchWindow {
+    /// Something happened (a new message, an achievement): she reacts if she is home.
+    pub fn verity_react(&self, settings: &AppSettings, cue: VerityCue, now_s: f64) {
+        if settings.show_verity {
+            self.verity.react_with(cue, settings.animations, now_s);
+        }
+    }
+
+    /// The volume changed: loud (90 % or more, from below) makes her start.
+    pub fn verity_hears_volume(&mut self, settings: &AppSettings, level: f32, muted: bool, now_s: f64) {
+        if settings.show_verity {
+            self.verity.hears_volume(level, muted, settings.animations, now_s);
+        }
+    }
 }
 
 impl VerityController {
@@ -169,14 +202,17 @@ impl VerityController {
             let lane_move = lane.clone();
             let lane_up = lane.clone();
             let lane_h = Arc::clone(&hovered_lane_height);
-            let now_ref = Arc::new(Mutex::new(now_s));
-            let nr_down = Arc::clone(&now_ref);
-            let nr_move = Arc::clone(&now_ref);
-            let nr_up = Arc::clone(&now_ref);
+            // The pointer handlers run between frames: they read the clock themselves, in the
+            // host's time base, so a throw has a real speed (a fixed time made every throw a drop).
+            let clock_start = std::time::Instant::now();
+            let clock = Arc::new(move || now_s + clock_start.elapsed().as_secs_f64());
+            let nr_down = Arc::clone(&clock);
+            let nr_move = Arc::clone(&clock);
+            let nr_up = Arc::clone(&clock);
             if let Some(n) = scene.nodes.get_mut(lane_node) {
                 n.cursor = holm_ui::CursorKind::Grab;
                 n.handlers.on_pointer_down = Some(Arc::new(move |_, ev| {
-                    let t = *nr_down.lock().unwrap_or_else(|e| e.into_inner());
+                    let t = nr_down();
                     if ev.button == Some(PointerButton::Left) {
                         let lx = (ev.x - ev.target_rect.x) as f64;
                         let ly = (ev.y - ev.target_rect.y) as f64;
@@ -190,7 +226,7 @@ impl VerityController {
                     }
                 }));
                 n.handlers.on_pointer_move = Some(Arc::new(move |_, ev| {
-                    let t = *nr_move.lock().unwrap_or_else(|e| e.into_inner());
+                    let t = nr_move();
                     let lx = (ev.x - ev.target_rect.x) as f64;
                     let ly = (ev.y - ev.target_rect.y) as f64;
                     let h = *lane_h.lock().unwrap_or_else(|e| e.into_inner());
@@ -198,7 +234,7 @@ impl VerityController {
                 }));
                 n.handlers.on_pointer_up = Some(Arc::new(move |_, ev| {
                     if ev.button == Some(PointerButton::Left) {
-                        let t = *nr_up.lock().unwrap_or_else(|e| e.into_inner());
+                        let t = nr_up();
                         lane_up.pointer_up(t);
                         ev.capture = Some(false);
                         ev.handled = true;
@@ -229,6 +265,8 @@ impl VerityController {
             last_step_s: now_s,
             hovered_lane_height,
             lane_in_media: false,
+            was_on: settings.show_verity,
+            heard_volume: 0.0,
         }
     }
 
@@ -362,10 +400,44 @@ impl VerityController {
         self.lane.feed(w.max(48.0));
     }
 
+    /// Something happened: whichever of her shows reacts and hops (`VerityReact`).
     pub fn react(&self, cue: VerityCue, now_s: f64) {
-        self.idle_face.express(cue, now_s);
-        self.compact_face.express(cue, now_s);
-        self.lane.react(cue, now_s);
+        self.react_with(cue, true, now_s);
+    }
+
+    pub fn react_with(&self, cue: VerityCue, animations: bool, now_s: f64) {
+        for face in [&self.idle_face, &self.compact_face] {
+            if !face.is_active() {
+                continue;
+            }
+            face.express(cue, now_s);
+            if animations {
+                face.hop(now_s);
+            }
+        }
+        if self.lane.is_timer_active() {
+            self.lane.react(cue, now_s);
+        }
+    }
+
+    /// The volume turned loud (90 % or more, from below): she starts (`VerityHearsVolume`).
+    pub fn hears_volume(&mut self, level: f32, muted: bool, animations: bool, now_s: f64) {
+        let loud = !muted && level >= 0.9;
+        if loud && self.heard_volume < 0.9 {
+            self.react_with(VerityCue::Surprised, animations, now_s);
+        }
+        self.heard_volume = if muted { 0.0 } else { level };
+    }
+
+    /// The point (window coordinates) is on her in the open notch: her own menu, not the notch's.
+    pub fn face_hit(&self, scene: &Scene, x: f32, y: f32) -> bool {
+        let Some(n) = scene.nodes.get(self.lane_node).filter(|n| n.visible) else {
+            return false;
+        };
+        let r = n.window_rect;
+        let (roam_x, _, _, _) = self.lane.position();
+        let cx = r.x as f64 + roam_x;
+        (x as f64 - cx).abs() <= VerityLane::SIZE * 0.6 && y >= r.y && y <= r.y + r.height
     }
 
     pub fn on_pointer_move_expanded(&self, scene: &Scene, window_x: f64) {

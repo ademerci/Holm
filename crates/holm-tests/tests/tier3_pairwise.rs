@@ -1145,7 +1145,7 @@ fn t3_09_clipboard_history_privacy_formats_and_30s_password_wipe() {
         assert!(!notch.notify.clipboard_wipe.armed());
         assert_eq!(
             notch.notify.peek.as_ref().map(|p| p.title.as_str()),
-            Some("Clipboard cleared")
+            Some("Password cleared from the clipboard")
         );
     }
 
@@ -2092,7 +2092,7 @@ fn t3_17_reminders_en_de_parser_today_and_sound_alarm() {
             )
             .unwrap(),
         );
-        let _ = notch.notify.tick_timer(&reg.platform, t + 1.0, &mut reg.engine.motion);
+        let _ = notch.on_timer_tick(&reg.platform, false, &mut reg.engine.motion, t + 1.0);
         notch.expanded_request = false;
         notch.hovered = false;
         notch.tools.show_tool(

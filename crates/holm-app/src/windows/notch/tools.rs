@@ -28,6 +28,7 @@ use jiff::tz::TimeZone;
 use taffy::prelude::*;
 
 use crate::host::{HostClipboard, HostSession};
+use crate::l10n::L10n;
 use crate::state::{ActiveTool, AppState, SharingHooks, timers};
 use crate::windows::notch::ai_wings::{AiWingsController, wire_notch_button};
 use crate::windows::notch::calculator::CalculatorKeypadController;
@@ -261,6 +262,8 @@ pub struct ToolsController {
     pub reminders_scroll: NodeId,
     pub reminders: ReminderList,
     pub last_reminder_remove_s: f64,
+    /// The text of the reminder whose card shows, for its "+10 min".
+    pub due_reminder: Option<String>,
 
     pub calc_page: NodeId,
     pub calc_typed_box: NodeId,
@@ -289,7 +292,10 @@ pub struct ToolsController {
     pub mixer_empty: NodeId,
     pub mixer_list: NodeId,
     pub mixer_open: bool,
-    pub mixer_dragging: bool,
+    /// A slider is held: the list isn't rebuilt under it (`_mixerDragging`).
+    pub mixer_dragging: Arc<AtomicBool>,
+    /// Each app's icon, looked up once (`_mixerIcons`).
+    mixer_icons: HashMap<String, Option<TextureId>>,
     pub mixer_rows: Vec<AppVolume>,
     pub mixer_sub: Option<Subscription>,
     pub mixer_dirty: Arc<AtomicBool>,
@@ -1194,6 +1200,7 @@ impl ToolsController {
             Diag::folder(),
             Arc::clone(&PlatformServices::none().identity),
         );
+        ReminderParser::set_language(&L10n::current_code());
         let reminders = ReminderList::from_settings(&settings.reminder_list);
 
         let mut ctrl = Self {
@@ -1212,6 +1219,7 @@ impl ToolsController {
             reminders_scroll,
             reminders,
             last_reminder_remove_s: -10.0,
+            due_reminder: None,
             calc_page,
             calc_typed_box,
             calc_input,
@@ -1236,7 +1244,8 @@ impl ToolsController {
             mixer_empty,
             mixer_list,
             mixer_open: false,
-            mixer_dragging: false,
+            mixer_dragging: Arc::new(AtomicBool::new(false)),
+            mixer_icons: HashMap::new(),
             mixer_rows: Vec::new(),
             mixer_sub: None,
             mixer_dirty: Arc::new(AtomicBool::new(false)),
@@ -1406,6 +1415,7 @@ impl ToolsController {
 
             let nid = scene.add_node(self.tool_bar, style, NodeKind::Custom(Box::new(btn.clone())));
             wire_notch_button(scene, nid, &btn);
+            scene.set_tooltip(nid, Some(tool_tip(tool_id)));
             if look.instrument {
                 let font_size = if very_crowded {
                     if look.current.caps { 8.5 } else { 9.2 }
@@ -1757,7 +1767,7 @@ impl ToolsController {
         now_utc: Timestamp,
     ) {
         if text.trim().is_empty() {
-            scene.set_text(self.reminders_hint, "Type a time and what to remember");
+            scene.set_text(self.reminders_hint, "Type a time and what for \u{2013} Enter to add");
             set_hint_color(scene, self.reminders_hint, look.dim_notch);
             return;
         }
@@ -1766,13 +1776,13 @@ impl ToolsController {
             let desc = ReminderParser::describe(parsed.due, now_utc, &tz);
             scene.set_text(
                 self.reminders_hint,
-                format!("{} · {}", parsed.text, desc),
+                L10n::format_str("{0} \u{b7} {1} \u{b7} Enter to add", &[&parsed.text, &desc]),
             );
             set_hint_color(scene, self.reminders_hint, look.accent);
         } else {
             scene.set_text(
                 self.reminders_hint,
-                "Include a time, e.g. 20 min laundry or 14:30 dentist",
+                "Add a time: 20 min, 1 h, 14:30, 9 Uhr, tomorrow 8:15",
             );
             set_hint_color(scene, self.reminders_hint, look.dim_notch);
         }
@@ -1788,6 +1798,12 @@ impl ToolsController {
     ) -> bool {
         let tz = TimeZone::system();
         let Some(parsed) = ReminderParser::try_parse(Some(text), now_utc, &tz) else {
+            if !text.trim().is_empty() {
+                scene.set_text(
+                    self.reminders_hint,
+                    "Couldn\u{2019}t find a time \u{2013} try \u{201c}20 min laundry\u{201d} or \u{201c}14:30 dentist\u{201d}",
+                );
+            }
             return false;
         };
         self.reminders.add(parsed.text, parsed.due);
@@ -1951,10 +1967,17 @@ impl ToolsController {
         self.calc_result = Calculator::evaluate(Some(text)).map(Calculator::format);
         let display = match &self.calc_result {
             Some(v) => format!("= {v}"),
+            None if text.trim().is_empty() => String::new(),
             None => "…".to_string(),
         };
         scene.set_text(self.calc_result_text, display);
-        scene.set_text(self.calc_hint, "Click result or press Enter to copy");
+        // No result yet: what it understands (`OnCalcChanged`).
+        let hint = if self.calc_result.is_some() {
+            "Click or Enter to copy"
+        } else {
+            "+ \u{2212} \u{d7} \u{f7} ^ % ( ) \u{b7} sqrt, sin, ln, pi"
+        };
+        scene.set_text(self.calc_hint, hint);
         set_hint_color(scene, self.calc_hint, look.dim_notch);
     }
 
@@ -1968,10 +1991,11 @@ impl ToolsController {
             return false;
         };
         if clipboard.set_text(res) {
-            scene.set_text(self.calc_hint, format!("{res} copied"));
+            scene.set_text(self.calc_hint, L10n::format_str("{0} copied", &[res]));
             set_hint_color(scene, self.calc_hint, look.accent);
             true
         } else {
+            scene.set_text(self.calc_hint, "Clipboard busy, try again");
             false
         }
     }
@@ -2002,6 +2026,50 @@ impl ToolsController {
         true
     }
 
+    /// Keeps a copied picture: hashed, written as a private PNG (`KeepImageAsync`).
+    pub fn record_clipboard_image(
+        &mut self,
+        scene: &mut Scene,
+        look: &Look,
+        img: &holm_platform::ScreenImage,
+        now_utc: Timestamp,
+    ) -> bool {
+        let (w, h) = (img.width, img.height);
+        if w <= 0 || h <= 0 || i64::from(w) * i64::from(h) > MAX_CLIP_PIXELS {
+            return false;
+        }
+        let key = ClipboardHistory::image_key(&img.bgra, w, h);
+        // Our own restore, or the same picture again: it moves up, it isn't stored twice.
+        if self.restoring_key.as_deref() == Some(key.as_str()) {
+            self.restoring_key = None;
+        }
+        if !self.clips.bump(&key, now_utc) {
+            // shortcut: the PNG is written on the UI thread; move to a worker if big pictures stutter.
+            let Some(path) = write_clip_png(img) else {
+                return false;
+            };
+            let gone = self.clips.add(ClipEntry::image(key, path, w, h, now_utc));
+            self.forget_clips(gone);
+        }
+        if self.active_tool == ActiveTool::Clipboard {
+            self.rebuild_clipboard_rows(scene, look, now_utc);
+        }
+        true
+    }
+
+    /// Deletes the picture files of entries that left the list (`ForgetClips`).
+    fn forget_clips(&self, gone: Vec<ClipEntry>) {
+        for entry in gone {
+            if let Some(path) = entry.image_path
+                && !self.clips.items().iter().any(|e| e.image_path.as_ref() == Some(&path))
+                && !holm_core::security::SecurityGuards::is_link(&path)
+            {
+                let _ = std::fs::remove_file(&path);
+            }
+        }
+    }
+
+    /// Puts an entry back on the clipboard, ready to paste (`RestoreClip`).
     pub fn restore_clipboard_entry(
         &mut self,
         scene: &mut Scene,
@@ -2016,12 +2084,21 @@ impl ToolsController {
         self.restoring_key = Some(entry.key.clone());
         let ok = if let Some(ref txt) = entry.text {
             clipboard.set_text(txt)
+        } else if let Some(img) = entry.image_path.as_deref().and_then(read_clip_png) {
+            clipboard.set_image_bgra(&img)
         } else {
             false
         };
         if ok {
             self.clips.bump(&entry.key, now_utc);
             self.rebuild_clipboard_rows(scene, look, now_utc);
+            scene.set_text(
+                self.clip_hint,
+                L10n::format_str("Copied \u{2013} paste it with {0}", &[PASTE_KEYS]),
+            );
+        } else {
+            self.restoring_key = None;
+            scene.set_text(self.clip_hint, "Clipboard busy, try again");
         }
         ok
     }
@@ -2033,12 +2110,17 @@ impl ToolsController {
         key: &str,
         now_utc: Timestamp,
     ) {
-        self.clips.remove(key);
+        if let Some(gone) = self.clips.remove(key) {
+            self.forget_clips(vec![gone]);
+        }
         self.rebuild_clipboard_rows(scene, look, now_utc);
     }
 
+    /// Forgets everything (also when the history is switched off: C# `ClearClips`).
     pub fn clear_clipboard_history(&mut self, scene: &mut Scene, look: &Look, now_utc: Timestamp) {
-        self.clips.clear();
+        let gone = self.clips.clear();
+        self.forget_clips(gone);
+        self.restoring_key = None;
         self.rebuild_clipboard_rows(scene, look, now_utc);
     }
 
@@ -2104,6 +2186,7 @@ impl ToolsController {
                 NodeKind::Custom(Box::new(restore_btn.clone())),
             );
             wire_notch_button(scene, rn, &restore_btn);
+            scene.set_tooltip(rn, Some("Copy again"));
 
             scene.add_node(
                 row,
@@ -2150,6 +2233,7 @@ impl ToolsController {
                 NodeKind::Custom(Box::new(del_btn.clone())),
             );
             wire_notch_button(scene, dn, &del_btn);
+            scene.set_tooltip(dn, Some("Remove"));
         }
     }
 
@@ -2188,7 +2272,7 @@ impl ToolsController {
             return;
         }
         self.mixer_open = false;
-        self.mixer_dragging = false;
+        self.mixer_dragging.store(false, Ordering::Release);
         self.mixer_sub = None;
         platform.app_volumes.stop();
     }
@@ -2199,10 +2283,22 @@ impl ToolsController {
         app_volumes: &dyn AppVolumePlatform,
         look: &Look,
     ) {
-        if !self.mixer_open || self.mixer_dragging || !app_volumes.supported() {
+        if !self.mixer_open
+            || self.mixer_dragging.load(Ordering::Acquire)
+            || !app_volumes.supported()
+        {
             return;
         }
+
         let entries = app_volumes.read();
+        for e in &entries {
+            if !self.mixer_icons.contains_key(&e.key) {
+                let tex = app_volumes
+                    .icon_of(&e.key)
+                    .and_then(|icon| upload_app_icon(&mut engine.textures, &e.key, icon));
+                self.mixer_icons.insert(e.key.clone(), tex);
+            }
+        }
         let mut rows: Vec<AppVolume> = entries
             .into_iter()
             .map(|e| AppVolume {
@@ -2284,10 +2380,16 @@ impl ToolsController {
             });
             let pa = Arc::clone(&self.pending_actions);
             let key_vol = app.key.clone();
+            let held = Arc::clone(&self.mixer_dragging);
             slider.set_on_changing(Some(Arc::new(move |v| {
+                held.store(true, Ordering::Release);
                 pa.lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .push(ToolAction::MixerSetVolume(key_vol.clone(), v as f32));
+            })));
+            let held = Arc::clone(&self.mixer_dragging);
+            slider.set_on_committed(Some(Arc::new(move |_| {
+                held.store(false, Ordering::Release);
             })));
             slider.attach_to_scene(
                 scene,
@@ -2307,7 +2409,13 @@ impl ToolsController {
                 },
             );
             let mute_glyph = if app.muted { '\u{E74F}' } else { '\u{E995}' };
-            let mute_btn = NotchButton::default_round(look, NotchButtonContent::Icon(mute_glyph, 13.0));
+            let icon = self.mixer_icons.get(&app.key).copied().flatten();
+            let content = if icon.is_some() {
+                NotchButtonContent::None
+            } else {
+                NotchButtonContent::Icon(mute_glyph, 13.0)
+            };
+            let mute_btn = NotchButton::default_round(look, content);
             let pa_m = Arc::clone(&self.pending_actions);
             let key_m = app.key.clone();
             mute_btn.set_on_click(Some(Arc::new(move || {
@@ -2328,6 +2436,45 @@ impl ToolsController {
                 NodeKind::Custom(Box::new(mute_btn.clone())),
             );
             wire_notch_button(scene, mn, &mute_btn);
+            scene.set_tooltip(mn, Some(if app.muted { "Unmute" } else { "Mute" }));
+            if let Some(texture) = icon {
+                // The app's own icon mutes it, faint while muted (C# `Opacity = 0.35`).
+                let alpha = if app.muted { 0x59 } else { 0xFF };
+                let img = scene.add_node(
+                    mn,
+                    Style {
+                        size: Size {
+                            width: length(18.0),
+                            height: length(18.0),
+                        },
+                        margin: taffy::Rect {
+                            left: length(4.0),
+                            top: length(4.0),
+                            right: length(4.0),
+                            bottom: length(4.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Image(holm_ui::ImageNodeData {
+                        texture,
+                        intrinsic_size: [18.0, 18.0],
+                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        tint: Color32((alpha << 24) | 0x00FF_FFFF),
+                        filter: holm_ui::TextureFilter::Linear,
+                        radii: [0.0; 4],
+                    }),
+                );
+                if let Some(n) = scene.nodes.get_mut(img) {
+                    n.handlers.transparent_to_hit = true;
+                }
+            }
+        }
+    }
+
+    /// The system said the apps changed: read once a burst has settled (`_mixerSoon`, 150 ms).
+    pub fn poll_mixer_changed(&self, motion: &mut MotionScheduler, now_s: f64) {
+        if self.mixer_dirty.swap(false, Ordering::AcqRel) && self.mixer_open {
+            motion.set_timer(TIMER_MIXER_SETTLE, 0.150, true, now_s);
         }
     }
 }
@@ -2354,6 +2501,102 @@ fn add_page_title(scene: &mut Scene, parent: NodeId, look: &Look, title: &str) -
             },
         ))),
     )
+}
+
+/// Each tool button's tooltip (`BuildToolRow`).
+fn tool_tip(tool_id: &str) -> &'static str {
+    match tool_id {
+        HomeLayout::NOTES => "Notes",
+        HomeLayout::REMINDERS => "Reminders",
+        HomeLayout::CALCULATOR => "Calculator",
+        HomeLayout::SEARCH => "Search the web",
+        HomeLayout::CHATS => "Chats",
+        HomeLayout::TOTP => "Authenticator",
+        HomeLayout::BEAM => "Beam: send and receive files",
+        HomeLayout::CLIPBOARD => "Clipboard history",
+        HomeLayout::MIXER => "Volume per app",
+        HomeLayout::AI => "AI usage",
+        HomeLayout::COLOR_PICKER => "Pick a color from the screen (Esc cancels)",
+        _ => "Settings",
+    }
+}
+
+/// The notch tools' own timer range (201+, see `media_eq::TIMER_SLEEP`).
+pub const TIMER_MIXER_SETTLE: u64 = 203;
+
+/// Uploads an app's icon (a PNG/JPEG file, or BGRA pixels) as a premultiplied texture.
+fn upload_app_icon(
+    textures: &mut TextureStore,
+    key: &str,
+    icon: holm_platform::AppIcon,
+) -> Option<TextureId> {
+    let rgba = match icon {
+        holm_platform::AppIcon::File(path) => {
+            image::ImageReader::open(&path).ok()?.with_guessed_format().ok()?.decode().ok()?.into_rgba8()
+        }
+        holm_platform::AppIcon::Pixels(img) => {
+            let mut px = img.bgra;
+            for p in px.as_chunks_mut::<4>().0 {
+                p.swap(0, 2);
+            }
+            image::RgbaImage::from_raw(img.width.max(0) as u32, img.height.max(0) as u32, px)?
+        }
+    };
+    let (w, h) = rgba.dimensions();
+    let mut premul = rgba.into_raw();
+    for px in premul.as_chunks_mut::<4>().0 {
+        let a = u16::from(px[3]);
+        for c in &mut px[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let id = TextureId(0x5300_0000_0000_0000 | (hasher.finish() & 0x00FF_FFFF_FFFF_FFFF));
+    textures.insert_rgba_premul(id, w, h, premul);
+    Some(id)
+}
+
+/// Bigger pictures are left out (`MaxClipPixels`).
+const MAX_CLIP_PIXELS: i64 = 40_000_000;
+const PASTE_KEYS: &str = "Ctrl+V";
+
+/// Writes a copied picture as a PNG only this user can read, in Holm's private temp folder.
+fn write_clip_png(img: &holm_platform::ScreenImage) -> Option<PathBuf> {
+    use image::ImageEncoder;
+    let folder = holm_core::security::SecurityGuards::get_private_temp_directory("Clipboard").ok()?;
+    let (path, file) =
+        holm_core::security::SecurityGuards::create_private_temp_file(&folder, ".png", None).ok()?;
+    let mut rgba = img.bgra.clone();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let written = image::codecs::png::PngEncoder::new(std::io::BufWriter::new(file)).write_image(
+        &rgba,
+        img.width as u32,
+        img.height as u32,
+        image::ExtendedColorType::Rgba8,
+    );
+    if written.is_err() {
+        Diag::log("Clipboard picture: not written");
+        let _ = std::fs::remove_file(&path);
+        return None;
+    }
+    Some(path)
+}
+
+fn read_clip_png(path: &std::path::Path) -> Option<holm_platform::ScreenImage> {
+    if holm_core::security::SecurityGuards::is_link(path) {
+        return None;
+    }
+    let img = image::ImageReader::open(path).ok()?.decode().ok()?.into_rgba8();
+    let (width, height) = (img.width() as i32, img.height() as i32);
+    let mut bgra = img.into_raw();
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    Some(holm_platform::ScreenImage { width, height, bgra })
 }
 
 fn set_hint_color(scene: &mut Scene, node_id: NodeId, color: Color32) {

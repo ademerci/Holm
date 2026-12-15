@@ -2922,25 +2922,47 @@ impl WindowRegistry {
             }
             HostEvent::ClipboardReady => {
                 let privacy = session.clipboard().read_privacy();
+                // Every change gets its own number; a password is armed only while it is still
+                // the latest (`NotchWindow.PasswordWipe.cs`). Skip (no history) isn't a password.
+                if let Some(ref mut notch) = self.notch {
+                    let seq = notch.notify.clipboard_wipe.changed();
+                    let wipe_timer = crate::windows::notch::notify_center::notify_timers::CLIP_WIPE;
+                    if privacy == ClipPrivacy::Private && self.state.settings.clear_passwords {
+                        notch.notify.clipboard_wipe.arm(seq);
+                        self.engine.motion.set_timer(wipe_timer, 30.0, true, now_s);
+                    } else {
+                        notch.notify.clipboard_wipe.disarm();
+                        self.engine.motion.set_timer_enabled(wipe_timer, false, now_s);
+                    }
+                }
                 let text_opt = session.clipboard().read_text();
                 // Beam learns every change, an empty one too, so it never acts on an old code.
                 let keep_text = text_opt.as_deref().filter(|_| privacy == ClipPrivacy::Keep);
                 self.sharing.on_clipboard_changed(keep_text.unwrap_or(""));
                 if privacy == ClipPrivacy::Keep {
-                    if let Some(ref mut notch) = self.notch {
-                        notch.notify.clipboard_wipe.disarm();
-                    }
-                    if let Some(ref text) = text_opt
-                        && self.state.settings.clipboard_history
+                    if let Some(ref text) = text_opt {
+                        if self.state.settings.clipboard_history
+                            && let Some(ref mut notch) = self.notch
+                            && let Some(surf) =
+                                self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
+                        {
+                            let _ = notch.tools.record_clipboard_text(
+                                &mut surf.scene,
+                                &self.state.look,
+                                text,
+                                privacy,
+                                jiff::Timestamp::now(),
+                            );
+                        }
+                    } else if self.state.settings.clipboard_history
                         && let Some(ref mut notch) = self.notch
-                        && let Some(surf) =
-                            self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
+                        && let Some(img) = session.clipboard().read_image_bgra()
+                        && let Some(surf) = self.engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
                     {
-                        let _ = notch.tools.record_clipboard_text(
+                        let _ = notch.tools.record_clipboard_image(
                             &mut surf.scene,
                             &self.state.look,
-                            text,
-                            privacy,
+                            &img,
                             jiff::Timestamp::now(),
                         );
                     }
@@ -2957,21 +2979,6 @@ impl WindowRegistry {
                             now_s,
                         );
                     }
-                } else if self.state.settings.clear_passwords
-                    && let Some(ref mut notch) = self.notch
-                {
-                    let seq = self
-                        .platform
-                        .clipboard
-                        .owner_process()
-                        .map_or(1, |s| s.len() as u64);
-                    notch.notify.clipboard_wipe.arm(seq as u32);
-                    self.engine.motion.set_timer(
-                        crate::windows::notch::notify_center::notify_timers::CLIP_WIPE,
-                        30.0,
-                        true,
-                        now_s,
-                    );
                 }
             }
             HostEvent::PointerMove { role, x, y } | HostEvent::PointerEnter { role, x, y }

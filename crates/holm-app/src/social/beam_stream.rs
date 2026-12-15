@@ -847,15 +847,12 @@ impl BeamController {
                 Shelf::add(&mut s.shelf, str_paths)
             };
             ctx.push_cmd(SocialCommand::SettingsMutated);
-            let title = if added > 0 {
-                "Added to Shelf".to_string()
-            } else {
-                "Already on Shelf".to_string()
-            };
+            let count = ctx.settings.lock().unwrap_or_else(|e| e.into_inner()).shelf.len();
+            let (title, subtitle) = shelf_peek(added, count);
             ctx.push_cmd(SocialCommand::ShowPeek {
                 glyph: Some("\u{E7B8}".to_string()),
                 title,
-                subtitle: String::new(),
+                subtitle,
                 duration_s: 2.5,
             });
             return;
@@ -5293,6 +5290,22 @@ impl BeamStreamState {
             })
         })));
     }
+}
+
+
+/// The peek after something went on the shelf (`AddToShelf`): what was added, and how full it is.
+pub(crate) fn shelf_peek(added: usize, count: usize) -> (String, String) {
+    let title = match added {
+        0 => crate::l10n::L10n::t("Already on the shelf"),
+        1 => crate::l10n::L10n::t("On the shelf"),
+        n => crate::l10n::L10n::format_str("{0} items on the shelf", &[n.to_string().as_str()]),
+    };
+    let subtitle = if count == 1 {
+        crate::l10n::L10n::t("1 item")
+    } else {
+        crate::l10n::L10n::format_str("{0} items", &[count.to_string().as_str()])
+    };
+    (title, subtitle)
 }
 
 #[cfg(test)]

@@ -24,6 +24,11 @@ pub enum MenuCommand {
     OpenSleepTimer,
     SetSleepMinutes(u32),
     CancelSleep,
+    ToggleSleepMoon,
+    Timer(super::timer::TimerMenuPick),
+    Ai(super::ai_launcher::AiMenuPick),
+    VerityFeed,
+    VerityPet,
     BeamClipboardText,
     BeamReceiveCopiedCode,
     BeamReceivePhone,
@@ -72,6 +77,8 @@ pub struct NotchContextMenu {
     sub2_rect: Option<Rect>,
     pending_picks: Arc<Mutex<Vec<PendingPopupPick>>>,
     pending_commands: Vec<MenuCommand>,
+    /// Filled by the tools before `open`: each replaces the action of that id (Timer, AI button).
+    pub replacements: Vec<(&'static str, MenuItemSpec)>,
 }
 
 impl Default for NotchContextMenu {
@@ -98,6 +105,7 @@ impl NotchContextMenu {
             sub2_rect: None,
             pending_picks: Arc::new(Mutex::new(Vec::new())),
             pending_commands: Vec::new(),
+            replacements: Vec::new(),
         }
     }
 
@@ -341,6 +349,9 @@ impl NotchContextMenu {
             "sleep_30" => Some(MenuCommand::SetSleepMinutes(30)),
             "sleep_60" => Some(MenuCommand::SetSleepMinutes(60)),
             "sleep_off" => Some(MenuCommand::CancelSleep),
+            "sleep_moon" => Some(MenuCommand::ToggleSleepMoon),
+            "verity_feed" => Some(MenuCommand::VerityFeed),
+            "verity_pet" => Some(MenuCommand::VerityPet),
             "beam_text" => Some(MenuCommand::BeamClipboardText),
             "beam_receive_code" => Some(MenuCommand::BeamReceiveCopiedCode),
             "beam_receive_phone" => Some(MenuCommand::BeamReceivePhone),
@@ -368,7 +379,9 @@ impl NotchContextMenu {
             "quit" => Some(MenuCommand::Quit),
             other => other
                 .strip_prefix("display:")
-                .map(|d| MenuCommand::SelectDisplay(d.to_string())),
+                .map(|d| MenuCommand::SelectDisplay(d.to_string()))
+                .or_else(|| super::timer::TimerMenuPick::parse(other).map(MenuCommand::Timer))
+                .or_else(|| super::ai_launcher::AiMenuPick::parse(other).map(MenuCommand::Ai)),
         }
     }
 
@@ -388,7 +401,10 @@ impl NotchContextMenu {
         popups_muted: bool,
         timer_running: bool,
     ) {
-        let items = Self::build_items(settings, monitors, popups_muted, timer_running);
+        let mut items = Self::build_items(settings, monitors, popups_muted, timer_running);
+        for (id, with) in std::mem::take(&mut self.replacements) {
+            replace_action(&mut items, id, with);
+        }
         self.open_custom_items(scene, session, overlay_root, look, x, y, window_w, items);
     }
 
@@ -406,6 +422,7 @@ impl NotchContextMenu {
         sleep_running: bool,
         active_minutes: Option<u32>,
         remaining_short: Option<&str>,
+        moon_button: bool,
     ) {
         let mut items = vec![
             MenuItemSpec::Action {
@@ -439,6 +456,13 @@ impl NotchContextMenu {
                 checked: None,
             });
         }
+        items.push(MenuItemSpec::Separator);
+        items.push(MenuItemSpec::Action {
+            id: "sleep_moon".into(),
+            label: "Moon button in the player".into(),
+            enabled: true,
+            checked: Some(moon_button),
+        });
         self.open_custom_items(scene, session, overlay_root, look, x, y, window_w, items);
     }
 
@@ -1096,6 +1120,25 @@ impl NotchContextMenu {
             .sum();
         rows + 14.0
     }
+}
+
+/// Puts `with` in place of the action `id`, wherever it is in the tree.
+fn replace_action(items: &mut [MenuItemSpec], id: &str, with: MenuItemSpec) -> bool {
+    for item in items.iter_mut() {
+        match item {
+            MenuItemSpec::Action { id: own, .. } if own == id => {
+                *item = with;
+                return true;
+            }
+            MenuItemSpec::Submenu { items, .. } => {
+                if replace_action(items, id, with.clone()) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 #[cfg(test)]
