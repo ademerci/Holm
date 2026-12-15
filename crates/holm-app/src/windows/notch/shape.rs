@@ -694,7 +694,12 @@ impl NotchShape {
         let Some(screen) = Self::chosen_screen(session, settings) else {
             return;
         };
-        let width_px = (self.window_width * screen.scale).round() as i32;
+        // Wayland monitor bounds and layer-shell margins are logical; X11/Win32 use pixels.
+        let width_px = if self.backend_kind == HostBackendKind::Wayland {
+            self.window_width.round() as i32
+        } else {
+            (self.window_width * screen.scale).round() as i32
+        };
         let top_px = screen.bounds_px.y + dev_top;
         let left_px = NotchPlacement::left(
             screen.bounds_px.x,

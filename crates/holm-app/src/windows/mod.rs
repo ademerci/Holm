@@ -805,16 +805,26 @@ impl WindowRegistry {
                 let shape = self.state.resolve_shape();
                 (shape.height, shape.scale)
             });
-        let win_w_px = (BASE_WIDTH * mon.scale).round() as i32;
+        let is_wayland = self.backend_kind == HostBackendKind::Wayland;
+        let win_w = if is_wayland {
+            BASE_WIDTH.round() as i32
+        } else {
+            (BASE_WIDTH * mon.scale).round() as i32
+        };
         let notch_left = NotchPlacement::left(
             mon.bounds_px.x,
             mon.bounds_px.x + mon.bounds_px.width,
-            win_w_px,
+            win_w,
             self.state.settings.notch_position,
         );
-        let center_x = notch_left + win_w_px / 2;
+        let center_x = notch_left + win_w / 2;
+        let mut badge_mon = mon;
+        if is_wayland {
+            // Wayland monitor bounds and layer-shell margins are logical.
+            badge_mon.scale = 1.0;
+        }
         Some(compute_badge_position(
-            &mon,
+            &badge_mon,
             center_x,
             notch_h,
             notch_scale,
@@ -1948,14 +1958,29 @@ impl WindowRegistry {
             && self.open_surfaces.contains_key(&SurfaceRole::OverlayNotch)
         {
             let (win_left_px, win_top_px) = if let Some(ref m) = mon {
-                let win_w_px = (notch.shape.window_width * mon_scale).round() as i32;
-                let left_px = NotchPlacement::left(
-                    m.bounds_px.x,
-                    m.bounds_px.x + m.bounds_px.width,
-                    win_w_px,
-                    self.state.settings.notch_position,
-                );
-                (left_px, m.bounds_px.y + self.dev_top)
+                if self.backend_kind == HostBackendKind::Wayland {
+                    // Wayland monitor bounds are logical; scale back to capture pixels.
+                    let win_w_dip = notch.shape.window_width.round() as i32;
+                    let left_dip = NotchPlacement::left(
+                        m.bounds_px.x,
+                        m.bounds_px.x + m.bounds_px.width,
+                        win_w_dip,
+                        self.state.settings.notch_position,
+                    );
+                    (
+                        (f64::from(left_dip) * mon_scale).round() as i32,
+                        (f64::from(m.bounds_px.y + self.dev_top) * mon_scale).round() as i32,
+                    )
+                } else {
+                    let win_w_px = (notch.shape.window_width * mon_scale).round() as i32;
+                    let left_px = NotchPlacement::left(
+                        m.bounds_px.x,
+                        m.bounds_px.x + m.bounds_px.width,
+                        win_w_px,
+                        self.state.settings.notch_position,
+                    );
+                    (left_px, m.bounds_px.y + self.dev_top)
+                }
             } else {
                 (0, self.dev_top)
             };
