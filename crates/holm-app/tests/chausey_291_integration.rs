@@ -1151,7 +1151,14 @@ fn totp_settings_and_qr_snip_plus_color_picker_page_end_to_end() {
         },
         1.14,
     );
-    reg.step_frame_with_session(Some(ev_loop.session_mut()), 1.16);
+    // The QR code is read on a worker thread: step until its answer arrives.
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let mut t = 1.16;
+    while reg.qr_snip.is_some() && std::time::Instant::now() < deadline {
+        reg.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        t += 0.02;
+        std::thread::sleep(Duration::from_millis(5));
+    }
 
     assert!(reg.qr_snip.is_none(), "QrSnip overlay must close after snip");
     assert_eq!(

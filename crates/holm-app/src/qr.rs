@@ -652,7 +652,7 @@ fn compute_penalty(grid: &[bool], size: usize) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// Pure-Rust ISO/IEC 18004 QR Code Decoder (Versions 1..=20, ECC L/M/Q/H)
+// Pure-Rust ISO/IEC 18004 QR Code Decoder (Versions 1..=40, ECC L/M/Q/H)
 // ---------------------------------------------------------------------------
 // Built for `QrSnipWindow` so desktop 2FA / TOTP screen snips work offline with
 // zero external QR dependencies.
@@ -701,9 +701,9 @@ const fn ecb(
     }
 }
 
-/// ISO/IEC 18004 Table 9 EC block structure for Versions 1..=20 across [M, L, H, Q].
+/// ISO/IEC 18004 Table 9 EC block structure for Versions 1..=40 across [M, L, H, Q].
 /// Indexed as `EC_TABLE[version - 1][ecc_level as usize]`.
-const EC_TABLE: [[EcBlockSpec; 4]; 20] = [
+const EC_TABLE: [[EcBlockSpec; 4]; 40] = [
     // V1 (26 total)
     [ecb(10, 1, 16, 0, 0), ecb(7, 1, 19, 0, 0), ecb(17, 1, 9, 0, 0), ecb(13, 1, 13, 0, 0)],
     // V2 (44 total)
@@ -744,9 +744,49 @@ const EC_TABLE: [[EcBlockSpec; 4]; 20] = [
     [ecb(26, 3, 44, 11, 45), ecb(28, 3, 113, 4, 114), ecb(26, 9, 13, 16, 14), ecb(26, 17, 21, 4, 22)],
     // V20 (1085 total)
     [ecb(26, 3, 41, 13, 42), ecb(28, 3, 107, 5, 108), ecb(28, 15, 15, 10, 16), ecb(30, 15, 24, 5, 25)],
+    // V21 (1156 total)
+    [ecb(26, 17, 42, 0, 0), ecb(28, 4, 116, 4, 117), ecb(30, 19, 16, 6, 17), ecb(28, 17, 22, 6, 23)],
+    // V22 (1258 total)
+    [ecb(28, 17, 46, 0, 0), ecb(28, 2, 111, 7, 112), ecb(24, 34, 13, 0, 0), ecb(30, 7, 24, 16, 25)],
+    // V23 (1364 total)
+    [ecb(28, 4, 47, 14, 48), ecb(30, 4, 121, 5, 122), ecb(30, 16, 15, 14, 16), ecb(30, 11, 24, 14, 25)],
+    // V24 (1474 total)
+    [ecb(28, 6, 45, 14, 46), ecb(30, 6, 117, 4, 118), ecb(30, 30, 16, 2, 17), ecb(30, 11, 24, 16, 25)],
+    // V25 (1588 total)
+    [ecb(28, 8, 47, 13, 48), ecb(26, 8, 106, 4, 107), ecb(30, 22, 15, 13, 16), ecb(30, 7, 24, 22, 25)],
+    // V26 (1706 total)
+    [ecb(28, 19, 46, 4, 47), ecb(28, 10, 114, 2, 115), ecb(30, 33, 16, 4, 17), ecb(28, 28, 22, 6, 23)],
+    // V27 (1828 total)
+    [ecb(28, 22, 45, 3, 46), ecb(30, 8, 122, 4, 123), ecb(30, 12, 15, 28, 16), ecb(30, 8, 23, 26, 24)],
+    // V28 (1921 total)
+    [ecb(28, 3, 45, 23, 46), ecb(30, 3, 117, 10, 118), ecb(30, 11, 15, 31, 16), ecb(30, 4, 24, 31, 25)],
+    // V29 (2051 total)
+    [ecb(28, 21, 45, 7, 46), ecb(30, 7, 116, 7, 117), ecb(30, 19, 15, 26, 16), ecb(30, 1, 23, 37, 24)],
+    // V30 (2185 total)
+    [ecb(28, 19, 47, 10, 48), ecb(30, 5, 115, 10, 116), ecb(30, 23, 15, 25, 16), ecb(30, 15, 24, 25, 25)],
+    // V31 (2323 total)
+    [ecb(28, 2, 46, 29, 47), ecb(30, 13, 115, 3, 116), ecb(30, 23, 15, 28, 16), ecb(30, 42, 24, 1, 25)],
+    // V32 (2465 total)
+    [ecb(28, 10, 46, 23, 47), ecb(30, 17, 115, 0, 0), ecb(30, 19, 15, 35, 16), ecb(30, 10, 24, 35, 25)],
+    // V33 (2611 total)
+    [ecb(28, 14, 46, 21, 47), ecb(30, 17, 115, 1, 116), ecb(30, 11, 15, 46, 16), ecb(30, 29, 24, 19, 25)],
+    // V34 (2761 total)
+    [ecb(28, 14, 46, 23, 47), ecb(30, 13, 115, 6, 116), ecb(30, 59, 16, 1, 17), ecb(30, 44, 24, 7, 25)],
+    // V35 (2876 total)
+    [ecb(28, 12, 47, 26, 48), ecb(30, 12, 121, 7, 122), ecb(30, 22, 15, 41, 16), ecb(30, 39, 24, 14, 25)],
+    // V36 (3034 total)
+    [ecb(28, 6, 47, 34, 48), ecb(30, 6, 121, 14, 122), ecb(30, 2, 15, 64, 16), ecb(30, 46, 24, 10, 25)],
+    // V37 (3196 total)
+    [ecb(28, 29, 46, 14, 47), ecb(30, 17, 122, 4, 123), ecb(30, 24, 15, 46, 16), ecb(30, 49, 24, 10, 25)],
+    // V38 (3362 total)
+    [ecb(28, 13, 46, 32, 47), ecb(30, 4, 122, 18, 123), ecb(30, 42, 15, 32, 16), ecb(30, 48, 24, 14, 25)],
+    // V39 (3532 total)
+    [ecb(28, 40, 47, 7, 48), ecb(30, 20, 117, 4, 118), ecb(30, 10, 15, 67, 16), ecb(30, 43, 24, 22, 25)],
+    // V40 (3706 total)
+    [ecb(28, 18, 47, 31, 48), ecb(30, 19, 118, 6, 119), ecb(30, 20, 15, 61, 16), ecb(30, 34, 24, 34, 25)],
 ];
 
-const ALIGNMENT_COORDS: [&[usize]; 20] = [
+const ALIGNMENT_COORDS: [&[usize]; 40] = [
     &[],
     &[6, 18],
     &[6, 22],
@@ -767,6 +807,26 @@ const ALIGNMENT_COORDS: [&[usize]; 20] = [
     &[6, 30, 56, 82],
     &[6, 30, 58, 86],
     &[6, 34, 62, 90],
+    &[6, 28, 50, 72, 94],
+    &[6, 26, 50, 74, 98],
+    &[6, 30, 54, 78, 102],
+    &[6, 28, 54, 80, 106],
+    &[6, 32, 58, 84, 110],
+    &[6, 30, 58, 86, 114],
+    &[6, 34, 62, 90, 118],
+    &[6, 26, 50, 74, 98, 122],
+    &[6, 30, 54, 78, 102, 126],
+    &[6, 26, 52, 78, 104, 130],
+    &[6, 30, 56, 82, 108, 134],
+    &[6, 34, 60, 86, 112, 138],
+    &[6, 30, 58, 86, 114, 142],
+    &[6, 34, 62, 90, 118, 146],
+    &[6, 30, 54, 78, 102, 126, 150],
+    &[6, 24, 50, 76, 102, 128, 154],
+    &[6, 28, 54, 80, 106, 132, 158],
+    &[6, 32, 58, 84, 110, 136, 162],
+    &[6, 26, 54, 82, 110, 138, 166],
+    &[6, 30, 58, 86, 114, 142, 170],
 ];
 
 const ALPHANUMERIC_CHARS: &[u8; 45] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ $%*+-./:";
@@ -1376,12 +1436,12 @@ fn decode_binary_image(dark: &[bool], width: usize, height: usize) -> Option<Str
                 }
 
                 let raw_dim = ((dist_tr + dist_bl) * 0.5 / avg_mod).round() as isize + 7;
-                let base_dim = (((raw_dim - 17 + 2) / 4) * 4 + 17).clamp(21, 97);
+                let base_dim = (((raw_dim - 17 + 2) / 4) * 4 + 17).clamp(21, 177);
 
                 for delta in [0isize, -4, 4] {
-                    let size = (base_dim + delta).clamp(21, 97) as usize;
+                    let size = (base_dim + delta).clamp(21, 177) as usize;
                     let version = (size - 17) / 4;
-                    if !(1..=20).contains(&version) {
+                    if !(1..=40).contains(&version) {
                         continue;
                     }
                     let align_pos = size as f64 - 6.5;
@@ -1519,13 +1579,13 @@ fn build_function_mask(version: usize, size: usize) -> Vec<bool> {
     reserved
 }
 
-/// Decodes a QR boolean matrix (`dark = true`, `size x size`) for Versions 1..=20.
+/// Decodes a QR boolean matrix (`dark = true`, `size x size`) for Versions 1..=40.
 pub fn decode_matrix(grid: &[bool], size: usize) -> Option<String> {
     if size < 21 || !(size - 17).is_multiple_of(4) || grid.len() != size * size {
         return None;
     }
     let version = (size - 17) / 4;
-    if !(1..=20).contains(&version) {
+    if !(1..=40).contains(&version) {
         return None;
     }
 
@@ -1837,16 +1897,23 @@ impl<'a> BitReader<'a> {
 }
 
 fn char_count_bits(version: usize, mode: u32) -> Option<usize> {
-    let tier = if version <= 9 { 0 } else { 1 };
+    let tier = match version {
+        ..=9 => 0,
+        10..=26 => 1,
+        _ => 2,
+    };
     match (mode, tier) {
         (0b0001, 0) => Some(10), // Numeric
         (0b0001, 1) => Some(12),
+        (0b0001, _) => Some(14),
         (0b0010, 0) => Some(9), // Alphanumeric
         (0b0010, 1) => Some(11),
+        (0b0010, _) => Some(13),
         (0b0100, 0) => Some(8), // Byte
-        (0b0100, 1) => Some(16),
+        (0b0100, _) => Some(16),
         (0b1000, 0) => Some(8), // Kanji
         (0b1000, 1) => Some(10),
+        (0b1000, _) => Some(12),
         _ => None,
     }
 }
@@ -2070,8 +2137,8 @@ mod tests {
     }
 
     #[test]
-    fn qr_ec_table_sums_match_available_codewords_across_v1_to_v20() {
-        for version in 1..=20 {
+    fn qr_ec_table_sums_match_available_codewords_across_v1_to_v40() {
+        for version in 1..=40 {
             let size = 4 * version + 17;
             let reserved = build_function_mask(version, size);
             let free_bits = reserved.iter().filter(|&&r| !r).count();

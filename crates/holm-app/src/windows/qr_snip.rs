@@ -53,6 +53,7 @@ pub struct QrSnipWindow {
     dim_left: NodeId,
     dim_right: NodeId,
     selection_box: NodeId,
+    hint_txt: NodeId,
     events: Arc<Mutex<Vec<QrSnipAction>>>,
 }
 
@@ -81,7 +82,7 @@ impl QrSnipWindow {
             .textures
             .insert_rgba_premul(bg_tex, sw as u32, sh as u32, bg_rgba);
 
-        let (dim_top, dim_bottom, dim_left, dim_right, selection_box) = {
+        let (dim_top, dim_bottom, dim_left, dim_right, selection_box, hint_txt) = {
             let scene = engine
                 .scene_mut(SurfaceRole::ColorPickerOverlay)
                 .expect("ColorPickerOverlay surface must exist before QrSnipWindow::build");
@@ -253,7 +254,7 @@ impl QrSnipWindow {
                 }
             }
 
-            (dim_top, dim_bottom, dim_left, dim_right, selection_box)
+            (dim_top, dim_bottom, dim_left, dim_right, selection_box, hint_txt)
         };
 
         let win = Self {
@@ -272,6 +273,7 @@ impl QrSnipWindow {
             dim_left,
             dim_right,
             selection_box,
+            hint_txt,
             events: Arc::new(Mutex::new(Vec::new())),
         };
         win.redraw_selection(engine);
@@ -356,8 +358,31 @@ impl QrSnipWindow {
             self.finish(QrSnipResult::NoQrFound);
             return;
         };
-        let result = decode_qr_region(&self.shot, px_x, px_y, px_w, px_h);
-        self.finish(result);
+        // The box is copied here; the search itself (slow for a big box) runs off the UI thread (C#).
+        let Some((cw, ch, cropped)) = crop_bgra_region(&self.shot, px_x, px_y, px_w, px_h) else {
+            self.finish(QrSnipResult::NoQrFound);
+            return;
+        };
+        self.done = true; // reading: no second drag, Esc or focus loss
+        if let Some(scene) = engine.scene_mut(SurfaceRole::ColorPickerOverlay) {
+            scene.set_text(self.hint_txt, tr("Reading the QR code…"));
+        }
+        let events = Arc::clone(&self.events);
+        let wake = Arc::clone(&engine.dispatcher);
+        let spawned = std::thread::Builder::new()
+            .name("holm-qr-decode".into())
+            .spawn(move || {
+                let result = decode_qr_crop(&cropped, cw, ch);
+                events
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(QrSnipAction::Completed(result));
+                wake.post(Box::new(|| {}));
+            });
+        if spawned.is_err() {
+            self.done = false;
+            self.finish(QrSnipResult::NoQrFound);
+        }
     }
 
     pub fn on_key_down(&mut self, key: KeyCode) {
@@ -546,7 +571,11 @@ pub fn decode_qr_region(
     let Some((cw, ch, cropped)) = crop_bgra_region(shot, px_x, px_y, px_w, px_h) else {
         return QrSnipResult::NoQrFound;
     };
-    let Some(payload) = crate::qr::decode_bgra(&cropped, cw, ch) else {
+    decode_qr_crop(&cropped, cw, ch)
+}
+
+fn decode_qr_crop(cropped: &[u8], cw: usize, ch: usize) -> QrSnipResult {
+    let Some(payload) = crate::qr::decode_bgra(cropped, cw, ch) else {
         return QrSnipResult::NoQrFound;
     };
     let entries = TotpParser::parse_any(Some(&payload), None);
@@ -668,7 +697,12 @@ mod tests {
             PointerButton::Left,
         );
         assert!(win.done);
-        let acts = win.take_actions();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut acts = win.take_actions();
+        while acts.is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            acts = win.take_actions();
+        }
         assert_eq!(acts.len(), 1);
         match &acts[0] {
             QrSnipAction::Completed(QrSnipResult::Decoded { payload, entries }) => {
