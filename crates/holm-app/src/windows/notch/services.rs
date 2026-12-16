@@ -16,15 +16,16 @@ use std::time::Duration;
 use holm_core::settings::AppSettings;
 use holm_core::system::{Browsers, Calls, Sensor, SensorUse, UsbDrives};
 use holm_platform::{
-    AudioOutput, BluetoothDeviceState, MediaKey, MediaKeysMath, NotificationSnapshot,
+    AudioOutput, BluetoothDeviceState, MediaKey, MediaKeysMath, NotificationSnapshot, PairedDevice,
     PlatformServices, PowerState, RemovableDrive, SensorActivity, Subscription, UiDispatcher,
 };
-use holm_ui::{MotionScheduler, SurfaceRole, UiEngine};
+use holm_ui::{MotionScheduler, NodeId, SurfaceRole, UiEngine};
 use jiff::Timestamp;
 
 use super::shape::NotchShape;
 use super::{NotchWindow, is_node_effectively_visible};
-use crate::host::HostSession;
+use crate::host::{HostSession, MenuItemSpec};
+use crate::l10n::L10n;
 use crate::social::call_window::format_elapsed;
 use crate::state::{AppState, NotchState, SharingHooks};
 
@@ -54,6 +55,12 @@ struct Pending {
     /// `(name, connect, done)` of a Bluetooth device asked to connect or disconnect.
     bluetooth_asked: Vec<(String, bool, bool)>,
     outputs: Option<(Vec<AudioOutput>, Option<String>)>,
+    /// Whether Bluetooth is on now (`None` without Bluetooth).
+    radio: Option<Option<bool>>,
+    /// The state Bluetooth couldn't be switched to.
+    radio_failed: Option<bool>,
+    /// The paired devices, listed for the Bluetooth menu.
+    paired: Option<Vec<PairedDevice>>,
     /// Buttons of the cards shown from here: `(tag, index)`.
     task_buttons: Vec<(String, usize)>,
 }
@@ -99,6 +106,7 @@ pub struct ServicesState {
     power_known: bool,
     bt_known: bool,
     bt_scanning: bool,
+    bt_listing: bool,
     /// Every app using the camera or microphone now, whatever the dot's switch says.
     all_sensors: Vec<SensorUse>,
     /// What the dot already announced (`Privacy.cs` `_knownSensors`).
@@ -185,6 +193,7 @@ impl ServicesState {
             power_known: false,
             bt_known: false,
             bt_scanning: false,
+            bt_listing: false,
             all_sensors: Vec::new(),
             known_sensors: HashSet::new(),
             usb_shown: None,
@@ -240,6 +249,58 @@ pub fn bluetooth_peek(
     arrived
         .or(low)
         .map(|d| (d.name.clone(), format!("{}%", d.battery)))
+}
+
+/// `ShowBluetoothMenuAsync`: the switch, then the paired devices (connected ones first, ticked),
+/// then the system's Bluetooth settings.
+pub fn bluetooth_menu(on: bool, paired: &[PairedDevice], settings_link: bool) -> Vec<MenuItemSpec> {
+    let action = |id: String, label: String, enabled: bool, checked: Option<bool>| MenuItemSpec::Action {
+        id,
+        label,
+        enabled,
+        checked,
+    };
+    let switch_to = if on { "off" } else { "on" };
+    let mut items = vec![action(
+        format!("bt_radio:{switch_to}"),
+        "Bluetooth".into(),
+        true,
+        Some(on),
+    )];
+    if on {
+        items.push(MenuItemSpec::Separator);
+        if paired.is_empty() {
+            items.push(action(String::new(), L10n::t("No paired devices"), false, None));
+        }
+        let mut devices: Vec<&PairedDevice> = paired.iter().collect();
+        devices.sort_by_key(|d| !d.connected);
+        items.extend(devices.into_iter().map(|d| {
+            let label = if d.connected && d.battery >= 0 {
+                format!("{}  {}%", d.name, d.battery)
+            } else {
+                d.name.clone()
+            };
+            action(format!("bt_device:{}", d.id), label, d.can_connect, Some(d.connected))
+        }));
+    }
+    if settings_link {
+        items.push(MenuItemSpec::Separator);
+        items.push(action("bt_settings".into(), L10n::t("Bluetooth settings"), true, None));
+    }
+    items
+}
+
+/// `ShowOutputMenu`: each output, the current one ticked.
+pub fn output_menu(outputs: &[AudioOutput], current: Option<&str>) -> Vec<MenuItemSpec> {
+    outputs
+        .iter()
+        .map(|o| MenuItemSpec::Action {
+            id: format!("output:{}", o.id),
+            label: o.name.clone(),
+            enabled: true,
+            checked: Some(current == Some(o.id.as_str())),
+        })
+        .collect()
 }
 
 /// `Privacy.cs` `OnSensorsChanged`: the apps that started now and should be announced.
@@ -405,16 +466,36 @@ impl NotchWindow {
             }
             dirty = true;
         }
-        if let Some((outputs, current)) = p.outputs
+        let buttons_changed = p.outputs.is_some() || p.radio.is_some();
+        if let Some((outputs, current)) = p.outputs {
+            self.home.outputs = outputs;
+            self.home.current_output = current;
+        }
+        if let Some(on) = p.radio {
+            self.home.radio_on = on;
+        }
+        if let Some(wanted) = p.radio_failed {
+            let title = if wanted {
+                "Can't turn Bluetooth on"
+            } else {
+                "Can't turn Bluetooth off"
+            };
+            self.notify
+                .show_peek(&crate::l10n::L10n::t(title), "", 3.0, now_s, &mut engine.motion);
+        }
+        if buttons_changed
             && let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch)
         {
-            self.home.refresh_output_buttons(
-                &mut surf.scene,
-                &state.look,
-                &outputs,
-                current.as_deref(),
-            );
+            self.home.refresh_output_buttons(&mut surf.scene, &state.look);
             dirty = true;
+        }
+        if let Some(paired) = p.paired {
+            self.services.bt_listing = false;
+            // Not when the notch closed while the devices were listed.
+            if state.notch_state == NotchState::Expanded {
+                self.open_bluetooth_menu(engine, state, platform, session, &paired);
+                dirty = true;
+            }
         }
 
         if p.power {
@@ -658,7 +739,123 @@ impl NotchWindow {
         }
         let _ = self.read_power(platform, now_s, motion);
         self.read_outputs(platform);
+        self.read_radio(platform);
         self.scan_bluetooth(platform);
+    }
+
+    /// Whether Bluetooth is on (`RefreshOutputButtons`); the button shows once it is known.
+    fn read_radio(&self, platform: &PlatformServices) {
+        let Some(rt) = self.runtime_handle.as_ref() else {
+            return;
+        };
+        let bluetooth = Arc::clone(&platform.bluetooth);
+        let (q, w) = (Arc::clone(&self.services.q), Arc::clone(&self.dispatcher));
+        rt.spawn(async move {
+            let on = bluetooth.radio_async().await;
+            post(&q, &w, |p| p.radio = Some(on));
+        });
+    }
+
+    /// The menu's switch: Bluetooth on or off, then how it is now.
+    pub(super) fn set_radio(&self, platform: &PlatformServices, on: bool) {
+        let Some(rt) = self.runtime_handle.as_ref() else {
+            return;
+        };
+        let bluetooth = Arc::clone(&platform.bluetooth);
+        let (q, w) = (Arc::clone(&self.services.q), Arc::clone(&self.dispatcher));
+        rt.spawn(async move {
+            let done = bluetooth.set_radio_async(on).await;
+            let now = bluetooth.radio_async().await;
+            post(&q, &w, |p| {
+                p.radio = Some(now);
+                if !done {
+                    p.radio_failed = Some(on);
+                }
+            });
+        });
+    }
+
+    /// The Bluetooth button: with Bluetooth on, its paired devices first (`ShowBluetoothMenuAsync`).
+    pub(super) fn ask_bluetooth_menu(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        session: &mut Option<&mut dyn HostSession>,
+    ) {
+        match self.home.radio_on {
+            Some(true) => {
+                if std::mem::replace(&mut self.services.bt_listing, true) {
+                    return;
+                }
+                let bluetooth = Arc::clone(&platform.bluetooth);
+                let (q, w) = (Arc::clone(&self.services.q), Arc::clone(&self.dispatcher));
+                self.off_ui(move || {
+                    let paired = bluetooth.paired();
+                    post(&q, &w, |p| p.paired = Some(paired));
+                });
+            }
+            Some(false) => self.open_bluetooth_menu(engine, state, platform, session, &[]),
+            None => {}
+        }
+    }
+
+    fn open_bluetooth_menu(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        session: &mut Option<&mut dyn HostSession>,
+        paired: &[PairedDevice],
+    ) {
+        let Some(on) = self.home.radio_on else {
+            return;
+        };
+        let items = bluetooth_menu(on, paired, platform.bluetooth.settings_link().is_some());
+        self.open_menu_under(engine, state, session, self.home.bluetooth_btn_node, items);
+    }
+
+    /// The speakers and headphones, a tick at the one playing now (`ShowOutputMenu`).
+    pub(super) fn open_output_menu(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        session: &mut Option<&mut dyn HostSession>,
+    ) {
+        let items = output_menu(&self.home.outputs, self.home.current_output.as_deref());
+        self.open_menu_under(engine, state, session, self.home.output_btn_node, items);
+    }
+
+    /// A button's menu, just below it (`OpenButtonMenu`).
+    fn open_menu_under(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        session: &mut Option<&mut dyn HostSession>,
+        button: Option<NodeId>,
+        items: Vec<MenuItemSpec>,
+    ) {
+        if items.is_empty() {
+            return;
+        }
+        let root = self.shape.nodes.root;
+        let win_w = self.shape.window_width;
+        let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) else {
+            return;
+        };
+        let (x, y) = button
+            .and_then(|b| surf.scene.nodes.get(b))
+            .filter(|n| n.window_rect.width > 0.0)
+            .map(|n| {
+                (
+                    n.window_rect.x as f64,
+                    (n.window_rect.y + n.window_rect.height + 4.0) as f64,
+                )
+            })
+            .unwrap_or(((win_w - 170.0).max(16.0), 52.0));
+        self.context_menu
+            .open_custom_items(&mut surf.scene, session, root, &state.look, x, y, win_w, items);
+        state.menu_open = self.context_menu.is_open;
     }
 
     pub(super) fn read_outputs(&self, platform: &PlatformServices) {
@@ -1107,6 +1304,49 @@ mod tests {
             battery,
             is_connected,
         }
+    }
+
+    fn ids(items: &[MenuItemSpec]) -> Vec<String> {
+        items
+            .iter()
+            .map(|i| match i {
+                MenuItemSpec::Action { id, checked, .. } => format!("{id}={checked:?}"),
+                _ => "-".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_bluetooth_menu_lists_connected_devices_first() {
+        let _guard = crate::l10n::TEST_L10N_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dev = |id: &str, connected| PairedDevice {
+            id: id.into(),
+            name: id.into(),
+            glyph: String::new(),
+            connected,
+            battery: 80,
+            can_connect: true,
+        };
+        let items = bluetooth_menu(true, &[dev("a", false), dev("b", true)], true);
+        assert_eq!(
+            ids(&items),
+            ["bt_radio:off=Some(true)", "-", "bt_device:b=Some(true)", "bt_device:a=Some(false)", "-", "bt_settings=None"]
+        );
+        assert!(matches!(&items[2], MenuItemSpec::Action { label, .. } if label == "b  80%"));
+        let none = bluetooth_menu(true, &[], false);
+        assert!(matches!(&none[2], MenuItemSpec::Action { label, enabled: false, .. } if label == "No paired devices"));
+        assert_eq!(ids(&bluetooth_menu(false, &[], false)), ["bt_radio:on=Some(false)"]);
+    }
+
+    #[test]
+    fn the_output_menu_ticks_the_current_output() {
+        let out = |id: &str| AudioOutput {
+            id: id.into(),
+            name: id.into(),
+            glyph: AudioOutput::SPEAKERS.into(),
+        };
+        let items = output_menu(&[out("x"), out("y")], Some("y"));
+        assert_eq!(ids(&items), ["output:x=Some(false)", "output:y=Some(true)"]);
     }
 
     #[test]

@@ -51,6 +51,12 @@ pub enum MenuCommand {
     ToggleWeather,
     ChooseWeatherPlace,
     UseApproximateLocation,
+    /// The Bluetooth button's menu: the switch, a paired device, the settings (`Output.cs`).
+    BluetoothRadio(bool),
+    BluetoothDevice(String),
+    BluetoothSettings,
+    /// The output button's menu: the output to play on.
+    SelectOutput(String),
     Quit,
 }
 
@@ -491,6 +497,7 @@ impl NotchContextMenu {
             "weather_on" => Some(MenuCommand::ToggleWeather),
             "weather_place" => Some(MenuCommand::ChooseWeatherPlace),
             "weather_auto" => Some(MenuCommand::UseApproximateLocation),
+            "bt_settings" => Some(MenuCommand::BluetoothSettings),
             other => {
                 if let Some(pick) = super::timer::TimerMenuPick::parse(other) {
                     return Some(MenuCommand::Timer(pick));
@@ -509,6 +516,9 @@ impl NotchContextMenu {
                     "quiet_from" => Some(MenuCommand::SetQuietFrom(value)),
                     "quiet_until" => Some(MenuCommand::SetQuietUntil(value)),
                     "quiet_vip" => Some(MenuCommand::ToggleQuietVip(value)),
+                    "bt_radio" => Some(MenuCommand::BluetoothRadio(value == "on")),
+                    "bt_device" => Some(MenuCommand::BluetoothDevice(value)),
+                    "output" => Some(MenuCommand::SelectOutput(value)),
                     _ => None,
                 }
             }

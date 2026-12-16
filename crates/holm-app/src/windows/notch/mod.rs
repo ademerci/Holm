@@ -2694,10 +2694,10 @@ impl NotchWindow {
                     platform.audio.set_volume(v);
                     self.notify.volume_level = v;
                 }
-                HomeEvent::SelectOutput(id) => {
-                    let _ = platform.audio.set_default_output(&id);
-                    self.read_outputs(platform);
+                HomeEvent::OpenBluetoothMenu => {
+                    self.ask_bluetooth_menu(engine, state, platform, session);
                 }
+                HomeEvent::OpenOutputMenu => self.open_output_menu(engine, state, session),
                 HomeEvent::ToggleBluetooth(addr) => {
                     self.toggle_bluetooth(platform, &addr);
                 }

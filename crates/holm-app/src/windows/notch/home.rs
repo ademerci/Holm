@@ -36,6 +36,8 @@ const TIMER_ORANGE: Color32 = Color32(0xFFFF_9F0A);
 const NOTE_YELLOW: Color32 = Color32(0xFFFF_D60A);
 const GREEN: Color32 = Color32(0xFF30_D158);
 const SHELF_GRAY: Color32 = Color32(0xFF8E_8E93);
+/// `BluetoothGlyph` in `NotchWindow.Output.cs`.
+pub const BLUETOOTH_GLYPH: char = '\u{E702}';
 const CLOUD_SVG: &str = "M4.5,12.5 H11.8 A2.7,2.7 0 0 0 12,7.1 A4,4 0 0 0 4.6,7.8 A2.35,2.35 0 0 0 4.5,12.5 Z";
 const CLOCK_PREV_SVG: &str = "M17,2 L9,9 L17,16 Z M9,2 L1,9 L9,16 Z";
 const CLOCK_PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
@@ -54,8 +56,9 @@ pub enum HomeEvent {
     SubmitWeatherPlace(String),
     ToggleAudioMute,
     SetVolume(f32),
-    SelectOutput(String),
     ToggleBluetooth(String),
+    OpenBluetoothMenu,
+    OpenOutputMenu,
     ShelfOpenPath(String),
     ShelfRemovePath(String),
     BigClockMediaPrev,
@@ -349,6 +352,9 @@ pub struct HomeController {
     pub vol_slider: MiniSlider,
     pub vol_slider_node: NodeId,
     pub output_buttons_panel: NodeId,
+    /// The Bluetooth and output buttons, where their menus open.
+    pub bluetooth_btn_node: Option<NodeId>,
+    pub output_btn_node: Option<NodeId>,
     pub status_line_below: NodeId,
 
     // BigClock full view (`NotchWindow.ClockView.cs`)
@@ -380,6 +386,10 @@ pub struct HomeController {
     // Live device/weather state
     pub power: PowerState,
     pub bt_devices: Vec<BluetoothDeviceState>,
+    /// Whether Bluetooth is on; `None` without Bluetooth (the button hides).
+    pub radio_on: Option<bool>,
+    pub outputs: Vec<AudioOutput>,
+    pub current_output: Option<String>,
     pub vpn_name: Option<String>,
     pub weather: Option<WeatherNow>,
     pub weather_at: Option<Timestamp>,
@@ -411,6 +421,8 @@ struct DevicesSnapshotKey {
 struct OutputsSnapshotKey {
     outputs: Vec<(String, String)>,
     current_id: Option<String>,
+    current_name: Option<String>,
+    radio_on: Option<bool>,
     ink: u32,
 }
 
@@ -2487,6 +2499,8 @@ impl HomeController {
             vol_slider,
             vol_slider_node,
             output_buttons_panel,
+            bluetooth_btn_node: None,
+            output_btn_node: None,
             status_line_below,
             clock_full_view,
             clock_view_open: false,
@@ -2514,6 +2528,9 @@ impl HomeController {
             clock_media_artist,
             power: PowerState::default(),
             bt_devices: Vec::new(),
+            radio_on: None,
+            outputs: Vec::new(),
+            current_output: None,
             vpn_name: None,
             weather: None,
             weather_at: None,
@@ -3521,20 +3538,22 @@ impl HomeController {
         let _ = DeviceGlyphs::OTHER;
     }
 
-    pub fn refresh_output_buttons(
-        &self,
-        scene: &mut Scene,
-        look: &Look,
-        outputs: &[AudioOutput],
-        current_id: Option<&str>,
-    ) {
+    /// The Bluetooth button (while the radio is known) and the output button (with two or more
+    /// outputs), each opening its menu (`RefreshOutputButtons`, `ShowBluetoothState`, `RefreshOutput`).
+    pub fn refresh_output_buttons(&mut self, scene: &mut Scene, look: &Look) {
+        let current = self
+            .outputs
+            .iter()
+            .find(|o| self.current_output.as_deref() == Some(o.id.as_str()));
         let key = OutputsSnapshotKey {
-            outputs: outputs
+            outputs: self
+                .outputs
                 .iter()
-                .take(4)
                 .map(|o| (o.id.clone(), o.glyph.clone()))
                 .collect(),
-            current_id: current_id.map(str::to_string),
+            current_id: self.current_output.clone(),
+            current_name: current.map(|o| o.name.clone()),
+            radio_on: self.radio_on,
             ink: look.ink.0,
         };
         {
@@ -3545,44 +3564,75 @@ impl HomeController {
             *prev = Some(key);
         }
         clear_children(scene, self.output_buttons_panel);
-        if outputs.len() <= 1 {
-            scene.set_visible(self.output_buttons_panel, false);
-            return;
-        }
-        scene.set_visible(self.output_buttons_panel, true);
-        for out in outputs.iter().take(4) {
-            let active = current_id == Some(out.id.as_str());
-            let ch = out.glyph.chars().next().unwrap_or('\u{E7F5}');
-            let btn = NotchButton::default_round(look, NotchButtonContent::Icon(ch, 13.0));
-            if active {
-                btn.set_rest(Brush::Solid(look.ink_a(0x24)));
-            }
-            let pe = Arc::clone(&self.pending_events);
-            let oid = out.id.clone();
-            btn.set_on_click(Some(Arc::new(move || {
-                pe.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(HomeEvent::SelectOutput(oid.clone()));
-            })));
-            let nid = scene.add_node(
-                self.output_buttons_panel,
-                Style {
-                    size: Size {
-                        width: length(26.0),
-                        height: length(26.0),
-                    },
-                    margin: taffy::Rect {
-                        left: length(2.0),
-                        top: length(0.0),
-                        right: length(0.0),
-                        bottom: length(0.0),
-                    },
-                    ..Default::default()
-                },
-                NodeKind::Custom(Box::new(btn.clone())),
+        self.bluetooth_btn_node = None;
+        self.output_btn_node = None;
+        let show_output = self.outputs.len() > 1;
+        scene.set_visible(self.output_buttons_panel, show_output || self.radio_on.is_some());
+        if let Some(on) = self.radio_on {
+            let tip = if on {
+                "Bluetooth".to_string()
+            } else {
+                crate::l10n::L10n::t("Bluetooth is off")
+            };
+            let node = self.add_menu_button(
+                scene,
+                look,
+                BLUETOOTH_GLYPH,
+                (!on).then_some(look.faint_notch),
+                &tip,
+                HomeEvent::OpenBluetoothMenu,
             );
-            wire_notch_button(scene, nid, &btn);
+            self.bluetooth_btn_node = Some(node);
         }
+        if show_output {
+            let glyph = current
+                .and_then(|o| o.glyph.chars().next())
+                .unwrap_or('\u{E7F5}');
+            let tip = current.map(|o| o.name.clone()).unwrap_or_default();
+            let node = self.add_menu_button(scene, look, glyph, None, &tip, HomeEvent::OpenOutputMenu);
+            self.output_btn_node = Some(node);
+        }
+    }
+
+    fn add_menu_button(
+        &self,
+        scene: &mut Scene,
+        look: &Look,
+        glyph: char,
+        ink: Option<Color32>,
+        tip: &str,
+        event: HomeEvent,
+    ) -> NodeId {
+        let btn = NotchButton::default_round(look, NotchButtonContent::Icon(glyph, 13.0));
+        if let Some(ink) = ink {
+            btn.set_ink(ink);
+        }
+        let pe = Arc::clone(&self.pending_events);
+        btn.set_on_click(Some(Arc::new(move || {
+            pe.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event.clone());
+        })));
+        let nid = scene.add_node(
+            self.output_buttons_panel,
+            Style {
+                size: Size {
+                    width: length(26.0),
+                    height: length(26.0),
+                },
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(btn.clone())),
+        );
+        wire_notch_button(scene, nid, &btn);
+        scene.set_tooltip(nid, Some(tip));
+        nid
     }
 
     pub fn on_volume_changed(

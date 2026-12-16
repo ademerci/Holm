@@ -73,6 +73,25 @@ impl NotchWindow {
                 self.home.weather_at = None;
                 self.feeds_locate_again();
             }
+            MenuCommand::BluetoothRadio(on) => {
+                self.set_radio(platform, on);
+                return;
+            }
+            MenuCommand::BluetoothDevice(id) => {
+                self.toggle_bluetooth(platform, &id);
+                return;
+            }
+            MenuCommand::BluetoothSettings => {
+                if let Some(link) = platform.bluetooth.settings_link() {
+                    platform.shell.open(std::path::Path::new(link));
+                }
+                return;
+            }
+            MenuCommand::SelectOutput(id) => {
+                let _ = platform.audio.set_default_output(&id);
+                self.read_outputs(platform);
+                return;
+            }
             // The rest are handled where the menu's commands are read.
             _ => return,
         }
