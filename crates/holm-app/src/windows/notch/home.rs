@@ -23,7 +23,7 @@ use holm_ui::{
     NotchButton, NotchButtonContent, Scene, SkyFadeController, TextureFilter, TextureId,
     VectorNodeData, WinterVillage, svg_path_to_vector_path,
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use taffy::prelude::*;
 
 use crate::state::{ActiveTool, NotchState};
@@ -36,9 +36,12 @@ const TIMER_ORANGE: Color32 = Color32(0xFFFF_9F0A);
 const NOTE_YELLOW: Color32 = Color32(0xFFFF_D60A);
 const GREEN: Color32 = Color32(0xFF30_D158);
 const SHELF_GRAY: Color32 = Color32(0xFF8E_8E93);
+/// `BluetoothGlyph` in `NotchWindow.Output.cs`.
+pub const BLUETOOTH_GLYPH: char = '\u{E702}';
 const CLOUD_SVG: &str = "M4.5,12.5 H11.8 A2.7,2.7 0 0 0 12,7.1 A4,4 0 0 0 4.6,7.8 A2.35,2.35 0 0 0 4.5,12.5 Z";
 const CLOCK_PREV_SVG: &str = "M17,2 L9,9 L17,16 Z M9,2 L1,9 L9,16 Z";
 const CLOCK_PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
+const CLOCK_PAUSE_SVG: &str = "M3,1 H7 V17 H3 Z M11,1 H15 V17 H11 Z";
 const CLOCK_NEXT_SVG: &str = "M1,2 L9,9 L1,16 Z M9,2 L17,9 L9,16 Z";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -54,12 +57,15 @@ pub enum HomeEvent {
     SubmitWeatherPlace(String),
     ToggleAudioMute,
     SetVolume(f32),
-    SelectOutput(String),
     ToggleBluetooth(String),
+    OpenBluetoothMenu,
+    OpenOutputMenu,
     ShelfOpenPath(String),
     ShelfRemovePath(String),
     /// A press on a shelf chip (or the shelf title: all files) moved: drag them out.
     ShelfDragOut(Vec<String>),
+    ShelfClear,
+    OpenFocumon,
     BigClockMediaPrev,
     BigClockMediaPlayPause,
     BigClockMediaNext,
@@ -120,6 +126,49 @@ pub fn wire_shelf_drag(
             .unwrap_or_else(|e| e.into_inner())
             .push(HomeEvent::ShelfDragOut(paths.clone()));
     }));
+}
+
+/// `ShelfShown`: the open notch shows this many shelf items, then "+N".
+const SHELF_SHOWN: usize = 8;
+
+/// "Shelf · 1 item" / "Shelf · N items" (`ShowShelf`).
+pub fn shelf_title(count: usize) -> String {
+    if count == 1 {
+        crate::l10n::L10n::t("Shelf · 1 item")
+    } else {
+        crate::l10n::L10n::format_str("Shelf · {0} items", &[&count.to_string()])
+    }
+}
+
+/// The newest items first, at most [`SHELF_SHOWN`], and how many more there are.
+pub fn shelf_shown(shelf: &[String]) -> (impl Iterator<Item = &String>, usize) {
+    (shelf.iter().rev().take(SHELF_SHOWN), shelf.len().saturating_sub(SHELF_SHOWN))
+}
+
+/// What the weather lookup is doing while no weather shows (`ShowWeather`'s `_weatherAdd`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WeatherStatus {
+    pub locating: bool,
+    pub location_attempted: bool,
+    pub fetching: bool,
+}
+
+/// The line in place of the weather: locating, no place yet, loading, or a failed lookup.
+pub fn weather_status_label(status: WeatherStatus, has_place: bool) -> String {
+    if status.locating {
+        crate::l10n::L10n::t("Finding approximate location…")
+    } else if !has_place {
+        if status.location_attempted {
+            crate::l10n::L10n::t("Choose weather city")
+        } else {
+            format!("+ {}", crate::l10n::L10n::t("Weather"))
+        }
+    } else if status.fetching {
+        crate::l10n::L10n::t("Loading weather…")
+    } else {
+        // A place is saved: the lookup failed, not the city.
+        crate::l10n::L10n::t("Weather unavailable · will retry")
+    }
 }
 
 /// Port of `Holm.App/WeatherIcons.cs`: 9 `WeatherKind` vector symbols in a `16x16` box.
@@ -341,6 +390,16 @@ pub struct HomeController {
     pub focumon_fallback_text: NodeId,
     pub focumon_timer_text: NodeId,
     pub focumon: Option<FocumonStatus>,
+    focumon_closed_candle: NodeId,
+    focumon_chip: NodeId,
+    focumon_chip_img: NodeId,
+    focumon_chip_initial: NodeId,
+    focumon_chip_candle: NodeId,
+    focumon_chip_time: NodeId,
+    /// The monster's picture: its address and texture, once downloaded.
+    pub focumon_sprite: Option<(String, TextureId)>,
+    /// Focumon's switch and the Timer candle together (`RefreshFocumonCandle`).
+    pub focumon_candle: bool,
 
     // Expanded view & sections
     pub expanded_view: NodeId,
@@ -359,6 +418,9 @@ pub struct HomeController {
     pub tool_bar_host: NodeId,
     pub tool_row_right: NodeId,
     pub tool_row_instrument_slot: NodeId,
+    pub media_weather: NodeId,
+    media_weather_icon: NodeId,
+    media_weather_temp: NodeId,
 
     pub main_section: NodeId,
     pub tool_page_host: NodeId,
@@ -371,12 +433,17 @@ pub struct HomeController {
     pub date_text: NodeId,
     pub winter_countdown_node: NodeId,
     pub winter_village_node: NodeId,
+    big_winter_countdown: NodeId,
+    big_winter_village: NodeId,
     pub weather_box: NodeId,
     pub weather_icon_node: NodeId,
     pub weather_temp: NodeId,
     pub weather_desc: NodeId,
     pub weather_place: NodeId,
     pub weather_add_btn: NodeId,
+    weather_add_ctrl: NotchButton,
+    /// What the weather lookup is doing, for the line shown while there is no weather.
+    pub weather_status: WeatherStatus,
     pub weather_setup: NodeId,
     pub weather_input: NodeId,
     pub weather_hint: NodeId,
@@ -396,6 +463,8 @@ pub struct HomeController {
     pub live_section: NodeId,
     pub shelf_section: NodeId,
     pub shelf_row: NodeId,
+    pub shelf_header: NodeId,
+    shelf_title: NodeId,
 
     pub status_section: NodeId,
     pub status_line_above: NodeId,
@@ -408,6 +477,9 @@ pub struct HomeController {
     pub vol_slider: MiniSlider,
     pub vol_slider_node: NodeId,
     pub output_buttons_panel: NodeId,
+    /// The Bluetooth and output buttons, where their menus open.
+    pub bluetooth_btn_node: Option<NodeId>,
+    pub output_btn_node: Option<NodeId>,
     pub status_line_below: NodeId,
 
     // BigClock full view (`NotchWindow.ClockView.cs`)
@@ -435,10 +507,17 @@ pub struct HomeController {
     pub clock_media_art: NodeId,
     pub clock_media_title: NodeId,
     pub clock_media_artist: NodeId,
+    /// Previous, play/pause and next under the big clock.
+    clock_media_btns: Vec<NotchButton>,
+    clock_play_vec: NodeId,
 
     // Live device/weather state
     pub power: PowerState,
     pub bt_devices: Vec<BluetoothDeviceState>,
+    /// Whether Bluetooth is on; `None` without Bluetooth (the button hides).
+    pub radio_on: Option<bool>,
+    pub outputs: Vec<AudioOutput>,
+    pub current_output: Option<String>,
     pub vpn_name: Option<String>,
     pub weather: Option<WeatherNow>,
     pub weather_at: Option<Timestamp>,
@@ -470,6 +549,8 @@ struct DevicesSnapshotKey {
 struct OutputsSnapshotKey {
     outputs: Vec<(String, String)>,
     current_id: Option<String>,
+    current_name: Option<String>,
+    radio_on: Option<bool>,
     ink: u32,
 }
 
@@ -809,6 +890,12 @@ impl HomeController {
                 },
             ))),
         );
+        let focumon_closed_candle = add_candle(scene, focumon_view, look, 0.0);
+        if let Some(n) = scene.nodes.get(focumon_closed_candle) {
+            let mut st = n.style.clone();
+            st.margin.left = auto();
+            scene.set_style(focumon_closed_candle, st);
+        }
         let focumon_timer_text = scene.add_node(
             focumon_view,
             Style::default(),
@@ -1117,6 +1204,215 @@ impl HomeController {
                 shadow: None,
             },
         );
+        // The weather beside the moon while music plays (`BuildToolRowRight`, `RefreshMediaWeather`).
+        let media_weather = scene.add_node(
+            tool_row_right,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                min_size: Size {
+                    width: auto(),
+                    height: length(30.0),
+                },
+                margin: taffy::Rect {
+                    left: length(8.0),
+                    top: length(0.0),
+                    right: length(8.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        {
+            let pe = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(media_weather) {
+                n.cursor = holm_ui::CursorKind::Pointer;
+                n.handlers.on_click = Some(Arc::new(move |_, _| {
+                    pe.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::ChooseWeatherPlace);
+                }));
+            }
+        }
+        let media_weather_icon = scene.add_node(
+            media_weather,
+            Style {
+                size: Size {
+                    width: length(16.0),
+                    height: length(16.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(WeatherIconControl::new(
+                WeatherKind::Clear,
+                true,
+                16.0,
+                look.ink,
+            ))),
+        );
+        let media_weather_temp = scene.add_node(
+            media_weather,
+            Style {
+                margin: taffy::Rect {
+                    left: length(5.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 13.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        for child in [media_weather_icon, media_weather_temp] {
+            if let Some(n) = scene.nodes.get_mut(child) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
+        // The Focumon chip beside the moon: the monster, the time; a click opens Focumon
+        // (`BuildFocumon`).
+        let focumon_chip = scene.add_node(
+            tool_row_right,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                min_size: Size {
+                    width: auto(),
+                    height: length(30.0),
+                },
+                padding: taffy::Rect {
+                    left: length(5.0),
+                    top: length(0.0),
+                    right: length(10.0),
+                    bottom: length(0.0),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(2.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [15.0; 4],
+                shadow: None,
+            },
+        );
+        {
+            let pe = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(focumon_chip) {
+                n.cursor = holm_ui::CursorKind::Pointer;
+                n.handlers.on_click = Some(Arc::new(move |_, _| {
+                    pe.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::OpenFocumon);
+                }));
+            }
+        }
+        let focumon_chip_sprite = scene.add_node(
+            focumon_chip,
+            Style {
+                size: Size {
+                    width: length(22.0),
+                    height: length(22.0),
+                },
+                justify_content: JustifyContent::CENTER,
+                align_items: AlignItems::CENTER,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.art_fallback)),
+                border: None,
+                radii: [7.0; 4],
+                shadow: None,
+            },
+        );
+        let focumon_chip_img = scene.add_node(
+            focumon_chip_sprite,
+            Style {
+                size: Size {
+                    width: length(22.0),
+                    height: length(22.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Image(holm_ui::ImageNodeData {
+                texture: TextureId(0),
+                intrinsic_size: [22.0, 22.0],
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                tint: Color32::WHITE,
+                filter: TextureFilter::Nearest,
+                radii: [7.0; 4],
+            }),
+        );
+        let focumon_chip_initial = scene.add_node(
+            focumon_chip_sprite,
+            Style::default(),
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    weight: 600,
+                    color: look.dim_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let focumon_chip_candle = add_candle(scene, focumon_chip, look, 0.0);
+        if let Some(n) = scene.nodes.get(focumon_chip_candle) {
+            let mut st = n.style.clone();
+            st.margin.left = length(7.0);
+            scene.set_style(focumon_chip_candle, st);
+        }
+        let focumon_chip_time = scene.add_node(
+            focumon_chip,
+            Style {
+                margin: taffy::Rect {
+                    left: length(7.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 12.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        for child in [focumon_chip_sprite, focumon_chip_img, focumon_chip_initial, focumon_chip_time] {
+            if let Some(n) = scene.nodes.get_mut(child) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
         let tool_row_instrument_slot = scene.add_node(
             tool_row,
             Style {
@@ -1467,7 +1763,7 @@ impl HomeController {
             ))),
         );
 
-        let weather_add_ctrl = NotchButton::pill(look, "Add weather", None);
+        let weather_add_ctrl = NotchButton::pill(look, "+ Weather", None);
         {
             let pe = Arc::clone(&pending_events);
             weather_add_ctrl.set_on_click(Some(Arc::new(move || {
@@ -1822,6 +2118,68 @@ impl HomeController {
                 shadow: None,
             },
         );
+        // "Shelf · N items" and the button that clears it (`BuildShelf`).
+        let shelf_header = scene.add_node(
+            shelf_section,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                justify_content: JustifyContent::SPACE_BETWEEN,
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(12.0),
+                    right: length(2.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let shelf_title = scene.add_node(
+            shelf_header,
+            Style::default(),
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: look.dim_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let shelf_clear = NotchButton::default_round(look, NotchButtonContent::Icon('\u{E711}', 10.0));
+        {
+            let pe = Arc::clone(&pending_events);
+            shelf_clear.set_on_click(Some(Arc::new(move || {
+                pe.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(HomeEvent::ShelfClear);
+            })));
+        }
+        let shelf_clear_node = scene.add_node(
+            shelf_header,
+            Style {
+                size: Size {
+                    width: length(24.0),
+                    height: length(24.0),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(shelf_clear.clone())),
+        );
+        wire_notch_button(scene, shelf_clear_node, &shelf_clear);
+        scene.set_tooltip(
+            shelf_clear_node,
+            Some(&crate::l10n::L10n::t("Clear the shelf (the files stay where they are)")),
+        );
         let shelf_row = scene.add_node(
             shelf_section,
             Style {
@@ -1833,7 +2191,7 @@ impl HomeController {
                 },
                 margin: taffy::Rect {
                     left: length(0.0),
-                    top: length(12.0),
+                    top: length(6.0),
                     right: length(0.0),
                     bottom: length(0.0),
                 },
@@ -2241,6 +2599,55 @@ impl HomeController {
             ))),
         );
 
+        // Winter under the date, centred (`_largeWinterCountdown`, `_largeWinterVillage`).
+        let big_winter_countdown = scene.add_node(
+            clock_full_view,
+            Style {
+                align_self: Some(AlignSelf::CENTER),
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(4.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: "mono".to_string(),
+                    font_size: 11.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let big_winter_village = scene.add_node(
+            clock_full_view,
+            Style {
+                align_self: Some(AlignSelf::CENTER),
+                size: Size {
+                    width: length(WinterVillage::WIDTH),
+                    height: length(WinterVillage::HEIGHT),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(4.0),
+                },
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(WinterVillage::new(look))),
+        );
+        if let Some(n) = scene.nodes.get_mut(big_winter_village) {
+            n.hit_test_visible = false;
+        }
+
         let clock_cust_panel = scene.add_node(
             clock_full_view,
             Style {
@@ -2410,12 +2817,15 @@ impl HomeController {
                 },
             ))),
         );
+        let mut clock_media_btns = Vec::new();
+        let mut clock_play_vec = None;
         for (svg, ev) in [
             (CLOCK_PREV_SVG, HomeEvent::BigClockMediaPrev),
             (CLOCK_PLAY_SVG, HomeEvent::BigClockMediaPlayPause),
             (CLOCK_NEXT_SVG, HomeEvent::BigClockMediaNext),
         ] {
             let b = NotchButton::default_round(look, NotchButtonContent::None);
+            clock_media_btns.push(b.clone());
             let pe = Arc::clone(&pending_events);
             b.set_on_click(Some(Arc::new(move || {
                 pe.lock().unwrap_or_else(|e| e.into_inner()).push(ev.clone());
@@ -2460,7 +2870,11 @@ impl HomeController {
             if let Some(n) = scene.nodes.get_mut(vec_id) {
                 n.handlers.transparent_to_hit = true;
             }
+            if svg == CLOCK_PLAY_SVG {
+                clock_play_vec = Some(vec_id);
+            }
         }
+        let clock_play_vec = clock_play_vec.expect("the play button");
 
         Self {
             home_layout: HomeLayout::read(settings),
@@ -2486,6 +2900,14 @@ impl HomeController {
             focumon_fallback_text,
             focumon_timer_text,
             focumon: None,
+            focumon_closed_candle,
+            focumon_chip,
+            focumon_chip_img,
+            focumon_chip_initial,
+            focumon_chip_candle,
+            focumon_chip_time,
+            focumon_sprite: None,
+            focumon_candle: false,
             expanded_view,
             expanded_panel,
             expanded_volume_view,
@@ -2501,6 +2923,9 @@ impl HomeController {
             tool_bar_host,
             tool_row_right,
             tool_row_instrument_slot,
+            media_weather,
+            media_weather_icon,
+            media_weather_temp,
             main_section,
             tool_page_host,
             clock_panel,
@@ -2512,12 +2937,16 @@ impl HomeController {
             date_text,
             winter_countdown_node,
             winter_village_node,
+            big_winter_countdown,
+            big_winter_village,
             weather_box,
             weather_icon_node,
             weather_temp,
             weather_desc,
             weather_place,
             weather_add_btn,
+            weather_add_ctrl,
+            weather_status: WeatherStatus::default(),
             weather_setup,
             weather_input,
             weather_hint,
@@ -2535,6 +2964,8 @@ impl HomeController {
             live_section,
             shelf_section,
             shelf_row,
+            shelf_header,
+            shelf_title,
             status_section,
             status_line_above,
             status_row,
@@ -2546,6 +2977,8 @@ impl HomeController {
             vol_slider,
             vol_slider_node,
             output_buttons_panel,
+            bluetooth_btn_node: None,
+            output_btn_node: None,
             status_line_below,
             clock_full_view,
             clock_view_open: false,
@@ -2571,8 +3004,13 @@ impl HomeController {
             clock_media_art,
             clock_media_title,
             clock_media_artist,
+            clock_media_btns,
+            clock_play_vec,
             power: PowerState::default(),
             bt_devices: Vec::new(),
+            radio_on: None,
+            outputs: Vec::new(),
+            current_output: None,
             vpn_name: None,
             weather: None,
             weather_at: None,
@@ -3175,6 +3613,57 @@ impl HomeController {
         scene.set_visible(self.clock_cust_panel, self.clock_customizing);
         self.clock_style_btn
             .set_label(BigClock::style_label(Some(style_key)));
+        self.refresh_clock_controls(scene, settings, look);
+    }
+
+    /// Pin and customize light up while on, the pills fill while on, the chosen colour has a
+    /// ring (`RefreshClockControls`).
+    fn refresh_clock_controls(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
+        let lit = |btn: &NotchButton, on: bool| {
+            btn.set_rest(if on {
+                Brush::Solid(look.ink_a(0x29))
+            } else {
+                Brush::Solid(Color32::TRANSPARENT)
+            });
+            btn.set_ink(if on { look.ink } else { look.dim_notch });
+        };
+        lit(&self.clock_pin_btn, self.clock_pinned);
+        lit(&self.clock_cust_btn, self.clock_customizing);
+        scene.set_tooltip(
+            self.clock_pin_node,
+            Some(&crate::l10n::L10n::t(if self.clock_pinned {
+                "Unpin clock"
+            } else {
+                "Pin clock open"
+            })),
+        );
+        for (btn, on) in [
+            (&self.clock_toggle_secs_btn, settings.clock_show_seconds),
+            (&self.clock_toggle_date_btn, settings.clock_show_date),
+            (&self.clock_toggle_media_btn, settings.clock_show_media),
+        ] {
+            btn.set_rest(Brush::Solid(if on { look.accent } else { look.ink_a(0x2E) }));
+            btn.set_ink(if on { look.on_accent } else { look.ink });
+        }
+        let active = BigClock::normalize_color(Some(&settings.clock_color));
+        for (key, node) in &self.clock_color_nodes {
+            if let Some(n) = scene.nodes.get_mut(*node)
+                && let NodeKind::Container { ref mut border, .. } = n.kind
+            {
+                *border = (key == active).then_some(holm_ui::BorderStyle {
+                    brush: Brush::Solid(look.ink),
+                    width: 2.0,
+                });
+                scene.mark_dirty(*node, DirtyFlags::PAINT);
+            }
+        }
+        for node in [
+            self.clock_pin_node,
+            self.clock_cust_node,
+        ] {
+            scene.mark_dirty(node, DirtyFlags::PAINT);
+        }
+        scene.mark_dirty(self.clock_cust_panel, DirtyFlags::PAINT);
     }
 
     pub fn refresh_big_clock_media(
@@ -3184,27 +3673,58 @@ impl HomeController {
         media: Option<&MediaInfo>,
     ) {
         let show = self.clock_view_open && settings.clock_show_media && settings.media_controls;
-        let Some(info) = media.filter(|_| show) else {
-            scene.set_visible(self.clock_media_bar, false);
+        scene.set_visible(self.clock_media_bar, show);
+        if !show {
             return;
+        }
+        // Without music the bar stays, saying so, its buttons off (`RefreshBigClockMedia`).
+        let (title, artist, texture, playing, can) = match media {
+            Some(info) => {
+                let title = if !info.title.is_empty() {
+                    info.title.clone()
+                } else if !info.app.is_empty() {
+                    info.app.clone()
+                } else {
+                    crate::l10n::L10n::t("Playing")
+                };
+                let artist = if info.artist.is_empty() { info.app.clone() } else { info.artist.clone() };
+                let texture = info.art.as_ref().map_or(TextureId(0), |a| a.texture_id);
+                (
+                    title,
+                    artist,
+                    texture,
+                    info.is_playing,
+                    [info.can_previous, info.can_play_pause, info.can_next],
+                )
+            }
+            None => (
+                crate::l10n::L10n::t("Not playing"),
+                crate::l10n::L10n::t("No active media"),
+                TextureId(0),
+                false,
+                [false; 3],
+            ),
         };
-        scene.set_visible(self.clock_media_bar, true);
-        scene.set_text(
-            self.clock_media_title,
-            if info.title.is_empty() {
-                "Nothing playing".to_string()
-            } else {
-                info.title.clone()
-            },
-        );
-        scene.set_text(self.clock_media_artist, info.artist.clone());
-        if let Some(ref art) = info.art
-            && let Some(n) = scene.nodes.get_mut(self.clock_media_art)
+        scene.set_text(self.clock_media_title, title);
+        scene.set_visible(self.clock_media_artist, !artist.is_empty());
+        scene.set_text(self.clock_media_artist, artist);
+        if let Some(n) = scene.nodes.get_mut(self.clock_media_art)
             && let NodeKind::Image(ref mut img) = n.kind
+            && img.texture != texture
         {
-            img.texture = art.texture_id;
+            img.texture = texture;
             scene.mark_dirty(self.clock_media_art, DirtyFlags::PAINT);
         }
+        if let Some(n) = scene.nodes.get_mut(self.clock_play_vec)
+            && let NodeKind::Vector(ref mut v) = n.kind
+        {
+            v.path = svg_path_to_vector_path(if playing { CLOCK_PAUSE_SVG } else { CLOCK_PLAY_SVG });
+            scene.mark_dirty(self.clock_play_vec, DirtyFlags::PAINT);
+        }
+        for (btn, enabled) in self.clock_media_btns.iter().zip(can) {
+            btn.set_enabled(enabled);
+        }
+        scene.mark_dirty(self.clock_media_bar, DirtyFlags::PAINT);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3298,11 +3818,45 @@ impl HomeController {
     }
 
     pub fn apply_winter(&self, scene: &mut Scene, winter: &WinterController) {
-        scene.set_visible(self.winter_countdown_node, winter.countdown_visible);
-        if winter.countdown_visible {
-            scene.set_text(self.winter_countdown_node, winter.countdown_text.clone());
+        for (countdown, village) in [
+            (self.winter_countdown_node, self.winter_village_node),
+            (self.big_winter_countdown, self.big_winter_village),
+        ] {
+            scene.set_visible(countdown, winter.countdown_visible);
+            if winter.countdown_visible {
+                scene.set_text(countdown, winter.countdown_text.clone());
+            }
+            scene.set_visible(village, winter.village_visible);
         }
-        scene.set_visible(self.winter_village_node, winter.village_visible);
+    }
+
+    /// The temperature beside the moon while music plays: the clock's weather is hidden then
+    /// (`RefreshMediaWeather`). Click to change the place.
+    pub fn show_media_weather(
+        &self,
+        scene: &mut Scene,
+        settings: &AppSettings,
+        look: &Look,
+        media_shows: bool,
+    ) {
+        let weather = self.weather.as_ref().filter(|_| settings.weather);
+        let show = weather.is_some() && media_shows && !self.choosing_place;
+        scene.set_visible(self.media_weather, show);
+        let Some(w) = weather.filter(|_| show) else {
+            return;
+        };
+        if let Some(n) = scene.nodes.get_mut(self.media_weather_icon) {
+            n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(w.kind(), w.is_day, 16.0, look.ink)));
+            scene.mark_dirty(self.media_weather_icon, DirtyFlags::PAINT);
+        }
+        scene.set_text(self.media_weather_temp, w.degrees());
+        let mut tip = format!("{} · {}", w.summary(), settings.weather_place.as_deref().unwrap_or(""));
+        if let Some(rain) = w.rain_note() {
+            tip.push('\n');
+            tip.push_str(&rain);
+        }
+        tip.push_str("\nClick to change location");
+        scene.set_tooltip(self.media_weather, Some(&tip));
     }
 
     pub fn update_weather_ui(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
@@ -3367,10 +3921,12 @@ impl HomeController {
         scene.set_visible(self.weather_setup, false);
         let has_weather = self.weather.is_some();
         scene.set_visible(self.weather_box, has_weather);
-        scene.set_visible(
-            self.weather_add_btn,
-            !has_weather && settings.weather_place.is_none(),
-        );
+        scene.set_visible(self.weather_add_btn, !has_weather);
+        if !has_weather {
+            let label = weather_status_label(self.weather_status, settings.weather_latitude.is_some());
+            self.weather_add_ctrl.set_label(label);
+            scene.mark_dirty(self.weather_add_btn, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
     }
 
     pub fn refresh_devices(&self, scene: &mut Scene, look: &Look) {
@@ -3580,20 +4136,22 @@ impl HomeController {
         let _ = DeviceGlyphs::OTHER;
     }
 
-    pub fn refresh_output_buttons(
-        &self,
-        scene: &mut Scene,
-        look: &Look,
-        outputs: &[AudioOutput],
-        current_id: Option<&str>,
-    ) {
+    /// The Bluetooth button (while the radio is known) and the output button (with two or more
+    /// outputs), each opening its menu (`RefreshOutputButtons`, `ShowBluetoothState`, `RefreshOutput`).
+    pub fn refresh_output_buttons(&mut self, scene: &mut Scene, look: &Look) {
+        let current = self
+            .outputs
+            .iter()
+            .find(|o| self.current_output.as_deref() == Some(o.id.as_str()));
         let key = OutputsSnapshotKey {
-            outputs: outputs
+            outputs: self
+                .outputs
                 .iter()
-                .take(4)
                 .map(|o| (o.id.clone(), o.glyph.clone()))
                 .collect(),
-            current_id: current_id.map(str::to_string),
+            current_id: self.current_output.clone(),
+            current_name: current.map(|o| o.name.clone()),
+            radio_on: self.radio_on,
             ink: look.ink.0,
         };
         {
@@ -3604,44 +4162,75 @@ impl HomeController {
             *prev = Some(key);
         }
         clear_children(scene, self.output_buttons_panel);
-        if outputs.len() <= 1 {
-            scene.set_visible(self.output_buttons_panel, false);
-            return;
-        }
-        scene.set_visible(self.output_buttons_panel, true);
-        for out in outputs.iter().take(4) {
-            let active = current_id == Some(out.id.as_str());
-            let ch = out.glyph.chars().next().unwrap_or('\u{E7F5}');
-            let btn = NotchButton::default_round(look, NotchButtonContent::Icon(ch, 13.0));
-            if active {
-                btn.set_rest(Brush::Solid(look.ink_a(0x24)));
-            }
-            let pe = Arc::clone(&self.pending_events);
-            let oid = out.id.clone();
-            btn.set_on_click(Some(Arc::new(move || {
-                pe.lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .push(HomeEvent::SelectOutput(oid.clone()));
-            })));
-            let nid = scene.add_node(
-                self.output_buttons_panel,
-                Style {
-                    size: Size {
-                        width: length(26.0),
-                        height: length(26.0),
-                    },
-                    margin: taffy::Rect {
-                        left: length(2.0),
-                        top: length(0.0),
-                        right: length(0.0),
-                        bottom: length(0.0),
-                    },
-                    ..Default::default()
-                },
-                NodeKind::Custom(Box::new(btn.clone())),
+        self.bluetooth_btn_node = None;
+        self.output_btn_node = None;
+        let show_output = self.outputs.len() > 1;
+        scene.set_visible(self.output_buttons_panel, show_output || self.radio_on.is_some());
+        if let Some(on) = self.radio_on {
+            let tip = if on {
+                "Bluetooth".to_string()
+            } else {
+                crate::l10n::L10n::t("Bluetooth is off")
+            };
+            let node = self.add_menu_button(
+                scene,
+                look,
+                BLUETOOTH_GLYPH,
+                (!on).then_some(look.faint_notch),
+                &tip,
+                HomeEvent::OpenBluetoothMenu,
             );
-            wire_notch_button(scene, nid, &btn);
+            self.bluetooth_btn_node = Some(node);
         }
+        if show_output {
+            let glyph = current
+                .and_then(|o| o.glyph.chars().next())
+                .unwrap_or('\u{E7F5}');
+            let tip = current.map(|o| o.name.clone()).unwrap_or_default();
+            let node = self.add_menu_button(scene, look, glyph, None, &tip, HomeEvent::OpenOutputMenu);
+            self.output_btn_node = Some(node);
+        }
+    }
+
+    fn add_menu_button(
+        &self,
+        scene: &mut Scene,
+        look: &Look,
+        glyph: char,
+        ink: Option<Color32>,
+        tip: &str,
+        event: HomeEvent,
+    ) -> NodeId {
+        let btn = NotchButton::default_round(look, NotchButtonContent::Icon(glyph, 13.0));
+        if let Some(ink) = ink {
+            btn.set_ink(ink);
+        }
+        let pe = Arc::clone(&self.pending_events);
+        btn.set_on_click(Some(Arc::new(move || {
+            pe.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(event.clone());
+        })));
+        let nid = scene.add_node(
+            self.output_buttons_panel,
+            Style {
+                size: Size {
+                    width: length(26.0),
+                    height: length(26.0),
+                },
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(btn.clone())),
+        );
+        wire_notch_button(scene, nid, &btn);
+        scene.set_tooltip(nid, Some(tip));
+        nid
     }
 
     pub fn on_volume_changed(
@@ -3693,17 +4282,28 @@ impl HomeController {
             let mut prev = self.last_shelf_key.lock().unwrap_or_else(|e| e.into_inner());
             if prev.as_ref() == Some(&key) && (!expects_children || !row_empty) {
                 scene.set_visible(self.shelf_row, expects_children);
+                scene.set_visible(self.shelf_header, expects_children);
                 return;
             }
             *prev = Some(key);
         }
         clear_children(scene, self.shelf_row);
+        scene.set_visible(self.shelf_header, !settings.shelf.is_empty());
         if settings.shelf.is_empty() {
             scene.set_visible(self.shelf_row, false);
             return;
         }
         scene.set_visible(self.shelf_row, true);
-        for path in &settings.shelf {
+        scene.set_text(self.shelf_title, shelf_title(settings.shelf.len()));
+        // Dragging the title takes every file (`NotchWindow.Shelf.cs`); rewired with the list.
+        if let Some(n) = scene.nodes.get_mut(self.shelf_title) {
+            n.handlers.on_pointer_down = None;
+            n.handlers.on_pointer_up = None;
+            n.handlers.on_pointer_move = None;
+        }
+        wire_shelf_drag(scene, self.shelf_title, None, settings.shelf.clone(), &self.pending_events);
+        let (shown, more) = shelf_shown(&settings.shelf);
+        for path in shown {
             let name = Shelf::display_name(path);
             let is_dir = std::path::Path::new(path).is_dir();
             let chip = scene.add_node(
@@ -3796,8 +4396,33 @@ impl HomeController {
             );
             wire_notch_button(scene, rb, &rm_btn);
         }
+        if more > 0 {
+            scene.add_node(
+                self.shelf_row,
+                Style {
+                    align_self: Some(AlignSelf::CENTER),
+                    margin: taffy::Rect {
+                        left: length(2.0),
+                        top: length(0.0),
+                        right: length(0.0),
+                        bottom: length(0.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    format!("+{more}"),
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 12.0,
+                        color: look.dim_notch,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_focumon_ui(
         &self,
         scene: &mut Scene,
@@ -3805,44 +4430,78 @@ impl HomeController {
         compact_focumon_node: NodeId,
         compact_focumon_time_node: NodeId,
         compact_focumon_fallback_text: NodeId,
+        compact_focumon_img: NodeId,
+        compact_focumon_candle: NodeId,
         now_utc: Timestamp,
     ) {
-        let Some(ref f) = self.focumon else {
+        // The chip shows while Focumon reports, idle too; the time while there is one
+        // (`RefreshFocumon`).
+        let Some(f) = self.focumon.as_ref().filter(|f| !f.is_stale(now_utc)) else {
+            scene.set_visible(self.focumon_chip, false);
             scene.set_visible(compact_focumon_node, false);
             return;
         };
-        let active = f.phase != FocumonPhase::Idle && !f.is_stale(now_utc);
-        if !active {
-            scene.set_visible(compact_focumon_node, false);
-            return;
-        }
-        let clock_dur = f.clock(now_utc).unwrap_or(SignedDuration::ZERO);
-        let secs = clock_dur.as_secs().max(0);
-        let text = if secs >= 3600 {
-            format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
-        } else {
-            format!("{}:{:02}", secs / 60, secs % 60)
-        };
+        let time = f.clock(now_utc).map(holm_core::system::focumon::Focumon::format);
         let color = if f.phase == FocumonPhase::Break {
             TIMER_ORANGE
         } else {
             look.ink
         };
-        let initial = f
-            .monster
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "F".to_string());
+        let sprite = self
+            .focumon_sprite
+            .as_ref()
+            .filter(|(url, _)| f.image_url.as_deref() == Some(url.as_str()))
+            .map(|(_, id)| *id);
+        let initial = if sprite.is_some() {
+            String::new()
+        } else {
+            f.monster.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+        };
+        let name = if f.monster.is_empty() { "Focumon" } else { f.monster.as_str() };
+        let candle = self.focumon_candle && f.phase == FocumonPhase::Focus;
 
-        scene.set_text(self.focumon_timer_text, text.clone());
-        set_text_color(scene, self.focumon_timer_text, color);
-        scene.set_text(self.focumon_fallback_text, initial.clone());
+        let parts = [
+            (self.focumon_chip_time, self.focumon_chip_initial, self.focumon_chip_img, self.focumon_chip_candle),
+            (self.focumon_timer_text, self.focumon_fallback_text, self.focumon_sprite_img, self.focumon_closed_candle),
+            (compact_focumon_time_node, compact_focumon_fallback_text, compact_focumon_img, compact_focumon_candle),
+        ];
+        for (time_node, initial_node, img_node, candle_node) in parts {
+            scene.set_visible(time_node, time.is_some());
+            if let Some(ref t) = time {
+                scene.set_text(time_node, t.clone());
+            }
+            set_text_color(scene, time_node, color);
+            scene.set_text(initial_node, initial.clone());
+            scene.set_visible(img_node, sprite.is_some());
+            if let Some(id) = sprite
+                && let Some(n) = scene.nodes.get_mut(img_node)
+                && let NodeKind::Image(ref mut img) = n.kind
+                && img.texture != id
+            {
+                img.texture = id;
+                scene.mark_dirty(img_node, DirtyFlags::PAINT);
+            }
+            scene.set_visible(candle_node, candle);
+        }
 
-        scene.set_visible(compact_focumon_node, true);
-        scene.set_text(compact_focumon_time_node, text);
-        set_text_color(scene, compact_focumon_time_node, color);
-        scene.set_text(compact_focumon_fallback_text, initial);
+        scene.set_visible(self.focumon_chip, true);
+        let tip = match time {
+            None => crate::l10n::L10n::format_str("{0} – click to open Focumon", &[name]),
+            Some(_) => {
+                let doing = if f.phase == FocumonPhase::Break {
+                    "break"
+                } else if f.counts_down {
+                    "focusing"
+                } else {
+                    "focused for"
+                };
+                format!("{name}: {doing} – click to open Focumon")
+            }
+        };
+        scene.set_tooltip(self.focumon_chip, Some(&tip));
+
+        // Beside the music only during a live focus or break.
+        scene.set_visible(compact_focumon_node, f.phase != FocumonPhase::Idle);
     }
 }
 
@@ -3906,6 +4565,35 @@ pub fn volume_glyph(level: f32, muted: bool) -> char {
     } else {
         '\u{E995}'
     }
+}
+
+/// A hidden winter candle (`Candle()` in `NotchWindow.Timer.cs`): 14 × 16, shown on timers and
+/// a Focumon focus while the Timer candle is on.
+pub fn add_candle(scene: &mut Scene, parent: NodeId, look: &Look, margin_right: f32) -> NodeId {
+    let node = scene.add_node(
+        parent,
+        Style {
+            size: Size {
+                width: length(holm_ui::WinterCandle::WIDTH),
+                height: length(holm_ui::WinterCandle::HEIGHT),
+            },
+            margin: taffy::Rect {
+                left: length(0.0),
+                top: length(0.0),
+                right: length(margin_right),
+                bottom: length(0.0),
+            },
+            flex_shrink: 0.0,
+            display: Display::None,
+            ..Default::default()
+        },
+        NodeKind::Custom(Box::new(holm_ui::WinterCandle::new(look))),
+    );
+    if let Some(n) = scene.nodes.get_mut(node) {
+        n.hit_test_visible = false;
+        n.handlers.transparent_to_hit = true;
+    }
+    node
 }
 
 pub fn set_children_order(scene: &mut Scene, parent: NodeId, new_order: &[NodeId]) {
@@ -4008,4 +4696,35 @@ fn short_month_day(dt: jiff::civil::DateTime) -> String {
         _ => "Dec",
     };
     format!("{m} {}", dt.day())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_weather_line_says_what_the_lookup_is_doing() {
+        let _guard = crate::l10n::TEST_L10N_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = WeatherStatus::default();
+        assert_eq!(weather_status_label(idle, false), "+ Weather");
+        let tried = WeatherStatus { location_attempted: true, ..idle };
+        assert_eq!(weather_status_label(tried, false), "Choose weather city");
+        let locating = WeatherStatus { locating: true, ..tried };
+        assert_eq!(weather_status_label(locating, true), "Finding approximate location…");
+        let fetching = WeatherStatus { fetching: true, ..idle };
+        assert_eq!(weather_status_label(fetching, true), "Loading weather…");
+        assert_eq!(weather_status_label(idle, true), "Weather unavailable · will retry");
+    }
+
+    #[test]
+    fn the_shelf_shows_the_newest_eight_and_counts_the_rest() {
+        let _guard = crate::l10n::TEST_L10N_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shelf: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+        let (shown, more) = shelf_shown(&shelf);
+        let shown: Vec<&str> = shown.map(String::as_str).collect();
+        assert_eq!(shown, ["10", "9", "8", "7", "6", "5", "4", "3"]);
+        assert_eq!(more, 2);
+        assert_eq!(shelf_title(1), "Shelf · 1 item");
+        assert_eq!(shelf_title(10), "Shelf · 10 items");
+    }
 }

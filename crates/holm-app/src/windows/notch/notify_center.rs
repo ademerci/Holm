@@ -660,6 +660,8 @@ pub enum NotifyAction {
     TriggerOcr(PathBuf),
     TaskButton(usize),
     TaskExtraButton,
+    /// The picture on a task card (a screenshot): open it.
+    TaskPicture,
 }
 
 /// All retained `holm_ui::NodeId`s owned by `NotifyCenterController`.
@@ -702,6 +704,7 @@ pub struct NotifyNodes {
     pub task_thumb_circle: NodeId,
     pub task_thumb_glyph: NodeId,
     pub task_gif_node: NodeId,
+    pub task_picture_node: NodeId,
     pub task_title: NodeId,
     pub task_detail: NodeId,
     pub task_progress_track: NodeId,
@@ -711,6 +714,7 @@ pub struct NotifyNodes {
     pub task_primary_btn: NodeId,
 
     pub timer_view: NodeId,
+    pub timer_candle: NodeId,
     pub timer_label: NodeId,
     pub timer_sub: NodeId,
 
@@ -722,6 +726,7 @@ pub struct NotifyNodes {
     pub quiet_note: NodeId,
     pub clear_btn_node: NodeId,
     pub timer_row_label: NodeId,
+    pub timer_row_candle: NodeId,
     pub timer_row_toggle_node: NodeId,
     pub timer_row_reset_node: NodeId,
     pub timer_row_plus_node: NodeId,
@@ -880,6 +885,10 @@ pub struct NotifyCenterController {
     task_gif: Option<GifPlayer>,
     retired_task_gifs: Vec<GifPlayer>,
     task_gif_bound: bool,
+    /// A picture in place of the card's icon (a screenshot's thumbnail).
+    pub task_picture: Option<holm_ui::TextureId>,
+    /// Winter's Timer candle in place of nothing beside the time (`RefreshTimerCandle`).
+    pub timer_candle: bool,
     pub notch_hovered: bool,
     /// The call that the pill's logo shows.
     call_logo_key: Option<String>,
@@ -1022,6 +1031,8 @@ impl NotifyCenterController {
             task_gif: None,
             retired_task_gifs: Vec::new(),
             task_gif_bound: false,
+            task_picture: None,
+            timer_candle: false,
             notch_hovered: false,
             call_logo_key: None,
             status_rows: None,
@@ -1676,6 +1687,37 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        // `_taskThumb`: 54 × 36, the picture filling it; a click opens it.
+        let task_picture_node = scene.add_node(
+            task_view,
+            Style {
+                size: Size {
+                    width: length(54.0),
+                    height: length(36.0),
+                },
+                display: Display::None,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Image(holm_ui::ImageNodeData {
+                texture: holm_ui::TextureId(0),
+                intrinsic_size: [54.0, 36.0],
+                uv: holm_ui::display_list::Rect::new(0.0, 0.0, 1.0, 1.0),
+                tint: Color32::WHITE,
+                filter: holm_ui::TextureFilter::Linear,
+                radii: [6.0; 4],
+            }),
+        );
+        if let Some(n) = scene.nodes.get_mut(task_picture_node) {
+            let acts = Arc::clone(&self.pending_actions);
+            n.cursor = holm_ui::CursorKind::Pointer;
+            n.handlers.on_click = Some(Arc::new(move |_, _| {
+                acts.lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(NotifyAction::TaskPicture);
+            }));
+        }
+        scene.set_tooltip(task_picture_node, Some(&crate::l10n::L10n::t("Open")));
         let task_col = scene.add_node(
             task_view,
             Style {
@@ -1840,6 +1882,7 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let timer_candle = super::home::add_candle(scene, timer_view, look, 0.0);
         let timer_label = scene.add_node(
             timer_view,
             Style::default(),
@@ -1997,9 +2040,13 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let timer_row_candle = super::home::add_candle(scene, timer_row, look, 0.0);
         let timer_row_label = scene.add_node(
             timer_row,
-            Style::default(),
+            Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "Timer  05:00",
                 text_style(look, 11.5, 600, look.ink),
@@ -2156,6 +2203,7 @@ impl NotifyCenterController {
             task_thumb_circle,
             task_thumb_glyph,
             task_gif_node,
+            task_picture_node,
             task_title,
             task_detail,
             task_progress_track,
@@ -2164,6 +2212,7 @@ impl NotifyCenterController {
             task_secondary_btn,
             task_primary_btn,
             timer_view,
+            timer_candle,
             timer_label,
             timer_sub,
             privacy_host,
@@ -2173,6 +2222,7 @@ impl NotifyCenterController {
             quiet_note,
             clear_btn_node,
             timer_row_label,
+            timer_row_candle,
             timer_row_toggle_node,
             timer_row_reset_node,
             timer_row_plus_node,
@@ -2321,6 +2371,39 @@ impl NotifyCenterController {
         });
         self.on_task_extra = None;
         self.on_task_action = Some(on_action);
+        self.task_picture = None;
+        if let Some(ref extra) = self.task_extra_ctrl {
+            extra.set_enabled(true);
+        }
+    }
+
+    /// Changes the card that shows: its detail, its extra button, how long it stays
+    /// (`CopyScreenshotTextAsync` writing "Reading…", then what it found).
+    pub fn update_task_card(
+        &mut self,
+        detail: Option<&str>,
+        extra_label: &str,
+        extra_enabled: bool,
+        auto_hide_s: Option<f64>,
+        now_s: f64,
+        motion: &mut MotionScheduler,
+    ) {
+        let Some(task) = self.task.as_mut().filter(|t| t.active) else {
+            return;
+        };
+        if let Some(detail) = detail {
+            task.detail = detail.to_string();
+        }
+        task.extra_label = Some(extra_label.to_string());
+        task.auto_hide_s = auto_hide_s;
+        task.until_s = auto_hide_s.map(|d| now_s + d);
+        match auto_hide_s {
+            Some(d) => motion.set_timer(notify_timers::TASK_AUTO_HIDE, d, true, now_s),
+            None => motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s),
+        }
+        if let Some(ref extra) = self.task_extra_ctrl {
+            extra.set_enabled(extra_enabled);
+        }
     }
 
     fn retire_active_task_gif(&mut self, now_ms: u64) {
@@ -2366,6 +2449,7 @@ impl NotifyCenterController {
     pub fn hide_task(&mut self) {
         self.retire_active_task_gif(0);
         self.task = None;
+        self.task_picture = None;
         self.on_task_extra = None;
         self.on_task_action = None;
     }
@@ -2374,6 +2458,7 @@ impl NotifyCenterController {
         let now_ms = (now_s.max(0.0) * 1000.0).round() as u64;
         self.retire_active_task_gif(now_ms);
         self.task = None;
+        self.task_picture = None;
         self.on_task_extra = None;
         self.on_task_action = None;
         motion.set_timer_enabled(notify_timers::TASK_AUTO_HIDE, false, now_s);
@@ -3161,7 +3246,20 @@ impl NotifyCenterController {
             if show_detail {
                 scene.set_text(nodes.task_detail, &task.detail);
             }
-            if let Some(ref player) = self.task_gif {
+            scene.set_visible(
+                nodes.task_picture_node,
+                self.task_gif.is_none() && self.task_picture.is_some(),
+            );
+            if let Some(picture) = self.task_picture.filter(|_| self.task_gif.is_none()) {
+                scene.set_visible(nodes.task_gif_node, false);
+                scene.set_visible(nodes.task_thumb_circle, false);
+                if let Some(n) = scene.nodes.get_mut(nodes.task_picture_node)
+                    && let NodeKind::Image(ref mut img) = n.kind
+                {
+                    img.texture = picture;
+                    scene.mark_dirty(nodes.task_picture_node, DirtyFlags::PAINT);
+                }
+            } else if let Some(ref player) = self.task_gif {
                 scene.set_visible(nodes.task_thumb_circle, false);
                 scene.set_visible(nodes.task_gif_node, true);
                 if !self.task_gif_bound {
@@ -3247,6 +3345,7 @@ impl NotifyCenterController {
             }
         } else {
             scene.set_visible(nodes.task_gif_node, false);
+            scene.set_visible(nodes.task_picture_node, false);
             scene.set_visible(nodes.task_progress_track, false);
             scene.set_visible(nodes.task_extra_btn, false);
             scene.set_visible(nodes.task_secondary_btn, false);
@@ -3257,6 +3356,9 @@ impl NotifyCenterController {
         let now_utc = Timestamp::now();
         let t_str = self.compact_timer_text();
         scene.set_text(nodes.timer_label, &t_str);
+        let candle = self.timer_candle && self.countdown.is_some();
+        scene.set_visible(nodes.timer_candle, candle);
+        scene.set_visible(nodes.timer_row_candle, candle);
         let timer_state_lbl = match self.countdown.as_ref() {
             None => "Timer",
             Some(cd) if cd.is_done(now_utc) => "Done",

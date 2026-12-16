@@ -49,6 +49,8 @@ struct FeedPending {
     vpn: Option<Option<String>>,
     disk: Option<(i64, i64)>,
     focumon: Option<Option<FocumonStatus>>,
+    /// The monster's picture, downloaded: its address and the image.
+    sprite: Option<(String, crate::image_security::DecodedImage)>,
     network_changed: bool,
     woke: bool,
     task_buttons: Vec<(String, usize)>,
@@ -79,6 +81,8 @@ pub struct FeedsState {
     focumon: Option<FocumonLink>,
     focumon_on: bool,
     next_focumon_s: f64,
+    /// The monster picture asked for last (`_spriteUrl`).
+    sprite_url: Option<String>,
     was_open: bool,
     was_playing: bool,
 }
@@ -118,6 +122,7 @@ impl FeedsState {
             focumon: None,
             focumon_on: false,
             next_focumon_s: 0.0,
+            sprite_url: None,
             was_open: false,
             was_playing: false,
         }
@@ -148,6 +153,38 @@ pub fn weather_failed_at(now: Timestamp) -> Timestamp {
 }
 
 /// `HasFocumon`: a live focus or break, not a stale one.
+/// The monster's picture, from Focumon's own server only, at most 512 KB (`LoadSpriteAsync`);
+/// a failure leaves the first letter.
+async fn load_sprite(url: &str) -> Option<crate::image_security::DecodedImage> {
+    const MAX_SPRITE_BYTES: usize = 512 * 1024;
+    let safe = holm_core::system::focumon::Focumon::safe_image(Some(url))?;
+    holm_core::ensure_rustls_provider();
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(holm_core::security::SafeDnsResolver::new(false)))
+        .build()
+        .ok()?;
+    let mut response = client.get(&safe).send().await.ok()?;
+    if !response.status().is_success()
+        || response.content_length().is_some_and(|n| n > MAX_SPRITE_BYTES as u64)
+    {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > MAX_SPRITE_BYTES {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let img = crate::image_security::ImageSecurity::decode_scaled(&bytes, 1024, 1024 * 1024, Some(96));
+    if img.is_none() {
+        holm_core::diag::Diag::log("Focumon picture: unreadable");
+    }
+    img
+}
+
 pub fn focumon_live(status: Option<&FocumonStatus>, now: Timestamp) -> bool {
     status.is_some_and(|s| {
         !s.is_stale(now) && matches!(s.phase, FocumonPhase::Focus | FocumonPhase::Break)
@@ -231,6 +268,13 @@ impl NotchWindow {
             }
         }
         dirty |= self.step_focumon(engine, &state.settings, &state.look, p.focumon, now, now_s);
+        if let Some((url, img)) = p.sprite.filter(|(url, _)| self.feeds.sprite_url.as_deref() == Some(url.as_str())) {
+            let id = holm_ui::TextureId(0x464F_4355_0000_0001);
+            engine.textures.insert_rgba_premul(id, img.width, img.height, img.rgba_premul);
+            self.home.focumon_sprite = Some((url, id));
+            self.feeds.next_focumon_s = 0.0;
+            dirty = true;
+        }
         self.step_memory(engine, state, now_s);
         dirty
     }
@@ -300,6 +344,7 @@ impl NotchWindow {
             {
                 self.feeds.location_attempted = true;
                 self.feeds.locating = true;
+                dirty = true;
                 let location = Arc::clone(&platform.location);
                 let (q, w) = (Arc::clone(&self.feeds.q), Arc::clone(&self.dispatcher));
                 rt.spawn(async move {
@@ -325,6 +370,7 @@ impl NotchWindow {
             && let Some(rt) = self.runtime_handle.as_ref()
         {
             self.feeds.weather_fetching = true;
+            dirty = true;
             let (q, w) = (Arc::clone(&self.feeds.q), Arc::clone(&self.dispatcher));
             rt.spawn(async move {
                 let result = tokio::time::timeout(
@@ -338,6 +384,15 @@ impl NotchWindow {
             });
         }
         dirty
+    }
+
+    /// What the lookup is doing, for the line shown while there is no weather.
+    pub(super) fn weather_status(&self) -> super::home::WeatherStatus {
+        super::home::WeatherStatus {
+            locating: self.feeds.locating,
+            location_attempted: self.feeds.location_attempted,
+            fetching: self.feeds.weather_fetching,
+        }
     }
 
     /// "Use approximate location": ask where this computer is once more.
@@ -569,10 +624,24 @@ impl NotchWindow {
             }
         }
         if let Some(status) = status.filter(|_| settings.focumon) {
+            let url = status.as_ref().and_then(|s| s.image_url.clone());
+            if url != self.feeds.sprite_url {
+                self.feeds.sprite_url = url.clone();
+                self.home.focumon_sprite = None;
+                if let (Some(url), Some(rt)) = (url, self.runtime_handle.as_ref()) {
+                    let (q, w) = (Arc::clone(&self.feeds.q), Arc::clone(&self.dispatcher));
+                    rt.spawn(async move {
+                        if let Some(img) = load_sprite(&url).await {
+                            post(&q, &w, |p| p.sprite = Some((url, img)));
+                        }
+                    });
+                }
+            }
             self.home.focumon = status;
             dirty = true;
         }
-        if self.home.focumon.is_some() && !focumon_live(self.home.focumon.as_ref(), now) {
+        // An idle Focumon still shows its chip in the open notch; only a silent one goes.
+        if self.home.focumon.as_ref().is_some_and(|f| f.is_stale(now)) {
             self.home.focumon = None;
             dirty = true;
         }
@@ -587,6 +656,8 @@ impl NotchWindow {
                 self.media_eq.compact_focumon,
                 self.media_eq.compact_focumon_time,
                 self.media_eq.compact_focumon_fallback_text,
+                self.media_eq.compact_focumon_img,
+                self.media_eq.compact_focumon_candle,
                 now,
             );
         }

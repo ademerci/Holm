@@ -610,7 +610,7 @@ impl NotchWindow {
         inp.media_playing = self.media_eq.info.as_ref().is_some_and(|m| m.is_playing);
         inp.media_badge_logos = self.media_badge_logo_count(state);
         inp.timer_active = self.notify.countdown.is_some();
-        inp.has_focumon = self.home.focumon.is_some();
+        inp.has_focumon = feeds::focumon_live(self.home.focumon.as_ref(), jiff::Timestamp::now());
         inp.message_count = self.notify.inbox.unread_count() + sharing.unread_chat_count();
         inp.has_update_notification = self.notify.available_update.is_some();
         inp.sensors_in_use = self.notify.sensor_activities.len();
@@ -652,7 +652,11 @@ impl NotchWindow {
 
     fn desired_expanded_height(&self, state: &AppState) -> f64 {
         if self.home.clock_view_open {
-            return if self.home.clock_customizing { 392.0 } else { 320.0 };
+            let base = if self.home.clock_customizing { 392.0 } else { 320.0 };
+            // Winter's village and New Year countdown under the date (`_largeWinterVillage`).
+            let village = if self.winter.village_visible { 26.0 } else { 0.0 };
+            let countdown = if self.winter.countdown_visible { 19.0 } else { 0.0 };
+            return base + village + countdown;
         }
         if state.active_tool != ActiveTool::None {
             return match state.active_tool {
@@ -684,7 +688,7 @@ impl NotchWindow {
             h += 76.0;
         }
         if !state.settings.shelf.is_empty() {
-            h += 44.0;
+            h += 74.0; // the header, then the chips
         }
         if self.notify.inbox.unread_count() > 0 || !self.notify.usb_drives.is_empty() {
             h += 42.0;
@@ -775,8 +779,11 @@ impl NotchWindow {
                 now_local,
                 now_s,
             );
+            self.home.weather_status = self.weather_status();
             self.home
                 .update_weather_ui(scene, &state.settings, &state.look);
+            self.home
+                .show_media_weather(scene, &state.settings, &state.look, media_header_shown);
             if !self.pointer_pressed {
                 self.home.refresh_devices(scene, &state.look);
                 self.home.show_shelf(scene, &state.settings, &state.look);
@@ -809,6 +816,8 @@ impl NotchWindow {
                 self.home.weather.as_ref().map(|w| w.kind()),
             );
             self.home.apply_winter(scene, &self.winter);
+            self.notify.timer_candle = self.winter.timer_candle();
+            self.home.focumon_candle = self.winter.timer_candle();
             {
                 let ws = self.winter.notch_scene;
                 let next = holm_ui::WinterScene {
@@ -837,6 +846,8 @@ impl NotchWindow {
                 self.winter.verity_snowball(),
             );
             self.media_eq.refresh_media_ui(scene, &state.look);
+            self.home
+                .refresh_big_clock_media(scene, &state.settings, self.media_eq.info.as_deref());
             self.media_eq.show_sleep(scene, &state.settings, now_utc);
             self.media_eq.lyrics.refresh_for_track(
                 scene,
@@ -1492,7 +1503,22 @@ impl NotchWindow {
                 self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
             }
             screenshots::TIMER_SHOT_SETTLE => {
-                if self.check_screenshot(state, platform, sharing.has_active_share(), &mut engine.motion, now_s) {
+                let busy = sharing.has_active_share();
+                if self.check_screenshot(state, platform, busy, &mut engine.textures, &mut engine.motion, now_s) {
+                    self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+                }
+            }
+            screenshots::TIMER_CLIP_SHOT => {
+                let busy = sharing.has_active_share();
+                if self.save_clipboard_shot(
+                    state,
+                    platform,
+                    session,
+                    busy,
+                    &mut engine.textures,
+                    &mut engine.motion,
+                    now_s,
+                ) {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 }
             }
@@ -2464,8 +2490,8 @@ impl NotchWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some((_ocr_path, text_opt)) = pending_ocr {
-            self.apply_ocr_result(text_opt, session, now_s, &mut engine.motion);
+        if let Some((ocr_path, text_opt)) = pending_ocr {
+            self.apply_ocr_result(&ocr_path, text_opt, session, now_s, &mut engine.motion);
             dirty = true;
         }
 
@@ -2686,6 +2712,8 @@ impl NotchWindow {
                         &state.look,
                         media_ref,
                     );
+                    self.home
+                        .refresh_big_clock_media(&mut surf.scene, &state.settings, media_ref);
                 }
                 self.pending_commands.push(NotchCommand::SaveSettings);
             }
@@ -2762,10 +2790,10 @@ impl NotchWindow {
                     platform.audio.set_volume(v);
                     self.notify.volume_level = v;
                 }
-                HomeEvent::SelectOutput(id) => {
-                    let _ = platform.audio.set_default_output(&id);
-                    self.read_outputs(platform);
+                HomeEvent::OpenBluetoothMenu => {
+                    self.ask_bluetooth_menu(engine, state, platform, session);
                 }
+                HomeEvent::OpenOutputMenu => self.open_output_menu(engine, state, session),
                 HomeEvent::ToggleBluetooth(addr) => {
                     self.toggle_bluetooth(platform, &addr);
                 }
@@ -2775,7 +2803,11 @@ impl NotchWindow {
                     self.expanded_request = false;
                     let path = std::path::Path::new(&p);
                     // A received file that could run is shown in its folder, never started.
-                    if !path.is_dir()
+                    if !path.exists() {
+                        let name = holm_core::tools::shelf::Shelf::display_name(&p);
+                        let title = format!("{}{name}", crate::l10n::L10n::t("Can't open "));
+                        self.notify.show_peek(&title, "", 3.0, now_s, &mut engine.motion);
+                    } else if !path.is_dir()
                         && holm_core::security::SecurityGuards::is_dangerous_received_file(Some(&p))
                     {
                         platform.shell.reveal(path);
@@ -2798,6 +2830,17 @@ impl NotchWindow {
                         );
                         self.pending_commands.push(NotchCommand::SaveSettings);
                     }
+                }
+                HomeEvent::ShelfClear => {
+                    // Only the shelf forgets them: the files stay where they are.
+                    self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
+                    state.settings.shelf.clear();
+                    self.pending_commands.push(NotchCommand::SaveSettings);
+                }
+                HomeEvent::OpenFocumon => {
+                    self.motion.record_closed_at(self.last_pointer);
+                    self.expanded_request = false;
+                    platform.shell.open(std::path::Path::new(holm_core::system::focumon::Focumon::APP_URL));
                 }
                 HomeEvent::BigClockMediaPrev => self.media_eq.media.previous(),
                 HomeEvent::BigClockMediaPlayPause => self.media_eq.media.play_pause(),
@@ -3295,10 +3338,11 @@ impl NotchWindow {
                         self.notify.handle_task_button_click(idx, now_s);
                     }
                 }
+                NotifyAction::TaskPicture => self.open_screenshot(platform, &mut engine.motion, now_s),
                 NotifyAction::TaskExtraButton => {
                     if let Some(shot) = self.screenshot_for_text() {
                         // "Copy text" on a screenshot: read it on this computer (`CopyScreenshotTextAsync`).
-                        self.notify.hide_task_with_motion(now_s, &mut engine.motion);
+                        self.reading_screenshot_text(&mut engine.motion, now_s);
                         self.trigger_ocr(shot, platform, session, now_s, &mut engine.motion);
                     } else {
                         self.notify.handle_task_extra_click(now_s);
@@ -3483,7 +3527,7 @@ impl NotchWindow {
         let disp = Arc::clone(&self.dispatcher);
         let pair = Arc::new((Mutex::new((false, None::<Option<String>>)), Condvar::new()));
         let pair_bg = Arc::clone(&pair);
-        let p_clone = path;
+        let p_clone = path.clone();
         rt.spawn(async move {
             let res = screen.read_text_async(&p_clone).await;
             let mut g = pair_bg.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -3508,7 +3552,7 @@ impl NotchWindow {
             .unwrap_or_else(|e| e.into_inner());
         if let Some(res) = guard.1.take() {
             drop(guard);
-            self.apply_ocr_result(res, session, now_s, motion);
+            self.apply_ocr_result(&path, res, session, now_s, motion);
         } else {
             guard.0 = true;
         }
@@ -3516,11 +3560,21 @@ impl NotchWindow {
 
     fn apply_ocr_result(
         &mut self,
+        path: &std::path::Path,
         res: Option<String>,
         session: &mut Option<&mut dyn HostSession>,
         now_s: f64,
         motion: &mut holm_ui::MotionScheduler,
     ) {
+        // The screenshot's card, while it still shows, says what was found (`CopyScreenshotTextAsync`).
+        if self.screenshot_for_text().as_deref() == Some(path) {
+            let copied = res
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .is_some_and(|t| session.as_deref().is_some_and(|s| s.clipboard().set_text(t)));
+            self.screenshot_text_read(path, res.as_deref(), copied, motion, now_s);
+            return;
+        }
         match res {
             None => {
                 let hint = if cfg!(windows) {
@@ -3683,6 +3737,7 @@ impl NotchWindow {
         dev_top: i32,
         now_s: f64,
     ) {
+        self.on_clipboard_for_screenshot(state, platform, &mut engine.motion, now_s);
         let can_offer = !self.notify.is_task_active()
             && !state.inputs.hidden_for_fullscreen
             && !self.hot_key.hidden_by_choice(&state.settings);

@@ -58,6 +58,7 @@ impl NotchWindow {
             MenuCommand::SetQuietUntil(time) => settings.quiet_until = time,
             MenuCommand::ToggleQuietVip(vip) => toggle_in(&mut settings.quiet_vips, &vip),
             MenuCommand::ToggleWeather => settings.weather = !settings.weather,
+            MenuCommand::ToggleBeamTextReceive => settings.beam_text = !settings.beam_text,
             MenuCommand::ChooseWeatherPlace => {
                 self.expanded_request = true;
                 self.choose_place(engine, state, platform, sharing, session, dev_top, true, now_s);
@@ -71,6 +72,25 @@ impl NotchWindow {
                 self.home.weather = None;
                 self.home.weather_at = None;
                 self.feeds_locate_again();
+            }
+            MenuCommand::BluetoothRadio(on) => {
+                self.set_radio(platform, on);
+                return;
+            }
+            MenuCommand::BluetoothDevice(id) => {
+                self.toggle_bluetooth(platform, &id);
+                return;
+            }
+            MenuCommand::BluetoothSettings => {
+                if let Some(link) = platform.bluetooth.settings_link() {
+                    platform.shell.open(std::path::Path::new(link));
+                }
+                return;
+            }
+            MenuCommand::SelectOutput(id) => {
+                let _ = platform.audio.set_default_output(&id);
+                self.read_outputs(platform);
+                return;
             }
             // The rest are handled where the menu's commands are read.
             _ => return,

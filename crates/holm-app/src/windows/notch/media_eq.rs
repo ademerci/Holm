@@ -168,6 +168,7 @@ pub struct MediaEqController {
     pub compact_focumon_fallback: NodeId,
     pub compact_focumon_fallback_text: NodeId,
     pub compact_focumon_time: NodeId,
+    pub compact_focumon_candle: NodeId,
     pub compact_timer_text: NodeId,
     pub eq_panel: NodeId,
     pub eq_bars: [NodeId; 4],
@@ -485,6 +486,7 @@ impl MediaEqController {
                 },
             ))),
         );
+        let compact_focumon_candle = super::home::add_candle(scene, compact_focumon, look, 6.0);
         let compact_focumon_time = scene.add_node(
             compact_focumon,
             Style::default(),
@@ -1080,6 +1082,7 @@ impl MediaEqController {
             compact_focumon_fallback,
             compact_focumon_fallback_text,
             compact_focumon_time,
+            compact_focumon_candle,
             compact_timer_text,
             eq_panel,
             eq_bars,
@@ -1294,8 +1297,9 @@ impl MediaEqController {
         );
         scene.set_text(self.artist_text, info.artist.clone());
         scene.set_visible(self.artist_text, !info.artist.is_empty());
-        scene.set_text(self.app_text, info.app.clone());
-        scene.set_visible(self.app_text, !info.app.is_empty());
+        let source = album_and_app(&info.album, &info.app);
+        scene.set_visible(self.app_text, !source.is_empty());
+        scene.set_text(self.app_text, source);
 
         // Play/Pause vector path
         let path_svg = if info.is_playing { PAUSE_SVG } else { PLAY_SVG };
@@ -1651,5 +1655,27 @@ pub fn format_media_time(d: SignedDuration) -> String {
         format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
     } else {
         format!("{}:{:02}", secs / 60, secs % 60)
+    }
+}
+
+/// The line under the artist: "Album · App", or whichever of the two is known (`Views.cs`).
+pub fn album_and_app(album: &str, app: &str) -> String {
+    match (album.is_empty(), app.is_empty()) {
+        (false, false) => format!("{album} · {app}"),
+        (false, true) => album.to_string(),
+        _ => app.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::album_and_app;
+
+    #[test]
+    fn the_album_comes_before_the_app() {
+        assert_eq!(album_and_app("Blue", "Spotify"), "Blue · Spotify");
+        assert_eq!(album_and_app("Blue", ""), "Blue");
+        assert_eq!(album_and_app("", "Spotify"), "Spotify");
+        assert_eq!(album_and_app("", ""), "");
     }
 }

@@ -3059,6 +3059,7 @@ impl WindowRegistry {
                     {
                         let _ = notch.tools.record_clipboard_image(
                             &mut surf.scene,
+                            &mut self.engine.textures,
                             &self.state.look,
                             &img,
                             jiff::Timestamp::now(),

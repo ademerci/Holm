@@ -30,6 +30,7 @@ pub enum MenuCommand {
     VerityFeed,
     VerityPet,
     BeamClipboardText,
+    ToggleBeamTextReceive,
     BeamReceiveCopiedCode,
     BeamReceivePhone,
     ToggleMutePopups,
@@ -50,6 +51,12 @@ pub enum MenuCommand {
     ToggleWeather,
     ChooseWeatherPlace,
     UseApproximateLocation,
+    /// The Bluetooth button's menu: the switch, a paired device, the settings (`Output.cs`).
+    BluetoothRadio(bool),
+    BluetoothDevice(String),
+    BluetoothSettings,
+    /// The output button's menu: the output to play on.
+    SelectOutput(String),
     Quit,
 }
 
@@ -307,11 +314,19 @@ impl NotchContextMenu {
                 checked: None,
             },
             MenuItemSpec::Separator,
-            MenuItemSpec::Action {
-                id: "beam_text".into(),
-                label: "Beam clipboard text".into(),
-                enabled: true,
-                checked: None,
+            // Beam text › Beam copied text…, and whether beamed text goes to the clipboard (`FillBeamTextMenu`).
+            MenuItemSpec::Submenu {
+                label: "Beam text".into(),
+                enabled: settings.beam,
+                items: vec![
+                    action("beam_text".into(), "Beam copied text…", settings.beam_text, None),
+                    action(
+                        "beam_text_receive".into(),
+                        "Beamed text goes to the clipboard",
+                        true,
+                        Some(settings.beam_text),
+                    ),
+                ],
             },
             MenuItemSpec::Action {
                 id: "beam_receive_code".into(),
@@ -452,6 +467,7 @@ impl NotchContextMenu {
             "verity_feed" => Some(MenuCommand::VerityFeed),
             "verity_pet" => Some(MenuCommand::VerityPet),
             "beam_text" => Some(MenuCommand::BeamClipboardText),
+            "beam_text_receive" => Some(MenuCommand::ToggleBeamTextReceive),
             "beam_receive_code" => Some(MenuCommand::BeamReceiveCopiedCode),
             "beam_receive_phone" => Some(MenuCommand::BeamReceivePhone),
             "mute_popups" => Some(MenuCommand::ToggleMutePopups),
@@ -481,6 +497,7 @@ impl NotchContextMenu {
             "weather_on" => Some(MenuCommand::ToggleWeather),
             "weather_place" => Some(MenuCommand::ChooseWeatherPlace),
             "weather_auto" => Some(MenuCommand::UseApproximateLocation),
+            "bt_settings" => Some(MenuCommand::BluetoothSettings),
             other => {
                 if let Some(pick) = super::timer::TimerMenuPick::parse(other) {
                     return Some(MenuCommand::Timer(pick));
@@ -499,6 +516,9 @@ impl NotchContextMenu {
                     "quiet_from" => Some(MenuCommand::SetQuietFrom(value)),
                     "quiet_until" => Some(MenuCommand::SetQuietUntil(value)),
                     "quiet_vip" => Some(MenuCommand::ToggleQuietVip(value)),
+                    "bt_radio" => Some(MenuCommand::BluetoothRadio(value == "on")),
+                    "bt_device" => Some(MenuCommand::BluetoothDevice(value)),
+                    "output" => Some(MenuCommand::SelectOutput(value)),
                     _ => None,
                 }
             }
