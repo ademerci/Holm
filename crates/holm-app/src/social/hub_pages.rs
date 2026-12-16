@@ -2245,6 +2245,13 @@ impl ActivityPageController {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(
+                badge,
+                Some(&crate::l10n::L10n::format_str(
+                    "{0} has {1} achievements",
+                    &[&friend.name, &trophies.to_string()],
+                )),
+            );
             scene.add_node(
                 badge,
                 Style::default(),
@@ -2540,7 +2547,7 @@ impl ActivityPageController {
         if stream_available && act.kind != FriendActivity::STREAM {
             let ev_st = Arc::clone(&self.events);
             let key_st = friend.key.clone();
-            make_action_button(
+            let stream_btn = make_action_button(
                 scene,
                 actions,
                 theme,
@@ -2553,6 +2560,13 @@ impl ActivityPageController {
                         .unwrap_or_else(|e| e.into_inner())
                         .push(ActivityUiEvent::StreamTo(key_st.clone()));
                 }),
+            );
+            scene.set_tooltip(
+                stream_btn,
+                Some(&crate::l10n::L10n::format_str(
+                    "Invite {0} to watch your screen",
+                    &[&friend.name],
+                )),
             );
         }
         let ev_rm = Arc::clone(&self.events);
@@ -2754,6 +2768,10 @@ impl ActivityPageController {
             if let Some(n) = scene.nodes.get_mut(msg_icon) {
                 n.handlers.transparent_to_hit = true;
             }
+            scene.set_tooltip(
+                msg_btn,
+                Some(&format!("{}{}", crate::l10n::L10n::t("Message "), friend.name)),
+            );
             let ev_m = Arc::clone(&self.events);
             let key_m = friend.key.clone();
             if let Some(n) = scene.nodes.get_mut(msg_btn) {
@@ -3247,6 +3265,12 @@ impl AddFriendPageController {
                     .unwrap_or_else(|e| e.into_inner())
                     .push(AddFriendUiEvent::NewCode);
             }),
+        );
+        scene.set_tooltip(
+            new_code_btn,
+            Some(&crate::l10n::L10n::t(
+                "Makes a new code and revokes the old one here. A copy already fetched can still ask to be added.",
+            )),
         );
         let new_code_label = scene
             .nodes

@@ -522,7 +522,7 @@ impl DesignPageController {
             }),
         );
 
-        for &(_name, color) in ACCENT_CHOICES {
+        for &(name, color) in ACCENT_CHOICES {
             let val = format!("#{:06X}", color & 0x00FF_FFFF);
             let on = settings.accent_color.eq_ignore_ascii_case(&val);
             let dot = scene.add_node(
@@ -554,6 +554,7 @@ impl DesignPageController {
                     shadow: None,
                 },
             );
+            scene.set_tooltip(dot, Some(name));
             let ev_dot = Arc::clone(&self.events);
             if let Some(n) = scene.nodes.get_mut(dot) {
                 n.cursor = CursorKind::Pointer;
@@ -777,6 +778,7 @@ pub fn build_design_tile(
     if let Some(n) = scene.nodes.get_mut(tile) {
         n.clip_to_bounds = true;
     }
+    scene.set_tooltip(tile, Some(&crate::l10n::L10n::t(&design.description)));
 
     if let Some(detail) = DesignDetail::from_design(design, true) {
         let dnode = scene.add_node(

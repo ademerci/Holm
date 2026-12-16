@@ -3872,6 +3872,38 @@ impl ChatPageController {
         }
     }
 
+    /// Who reacted with what, one per line; ours says a click removes it (C# `Reactions`).
+    fn reaction_tooltip(
+        &self,
+        friend: Option<&Friend>,
+        group: Option<&ChatGroup>,
+        msg: &FriendMessage,
+        meta: Option<&ChatMessageMeta>,
+    ) -> String {
+        let mine = |e: &str| crate::l10n::L10n::format_str("You {0} · click to remove", &[e]);
+        let mut who = Vec::new();
+        if let (Some(grp), Some(gr)) = (group, meta.and_then(|m| m.group_reactions.as_ref()))
+            && !gr.is_empty()
+        {
+            let my_key = self.social.my_public_key();
+            for (k, e) in gr {
+                if my_key.as_deref() == Some(k.as_str()) {
+                    who.push(mine(e));
+                } else {
+                    who.push(format!("{} {e}", self.group_member_name(grp, Some(k), None)));
+                }
+            }
+        } else {
+            if let Some(e) = msg.my_reaction.as_deref() {
+                who.push(mine(e));
+            }
+            if let Some(e) = msg.their_reaction.as_deref() {
+                who.push(format!("{} {e}", friend.map_or("", |f| f.name.as_str())));
+            }
+        }
+        who.join("\n")
+    }
+
     fn group_member_name(&self, group: &ChatGroup, key: Option<&str>, fallback: Option<&str>) -> String {
         if let Some(k) = key {
             if self.social.my_public_key().as_deref() == Some(k) {
@@ -6268,6 +6300,8 @@ impl ChatPageController {
                     n.handlers.transparent_to_hit = true;
                 }
             }
+            let tip = self.reaction_tooltip(friend, group, msg, meta);
+            scene.set_tooltip(pill, Some(&tip));
             if msg.my_reaction.is_some()
                 && let Some(n) = scene.nodes.get_mut(pill)
             {
