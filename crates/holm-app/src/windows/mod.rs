@@ -399,7 +399,13 @@ impl WindowRegistry {
         let avail_update = self
             .notch
             .as_ref()
-            .and_then(|n| n.notify.available_update.clone());
+            .and_then(|n| {
+                n.updates
+                    .flow
+                    .available_update
+                    .clone()
+                    .or_else(|| n.notify.available_update.clone())
+            });
 
         if let Some(&existing) = self.open_surfaces.get(&SurfaceRole::HubWindow) {
             if let (Some(hub), Some(page)) = (&mut self.hub, normalized.as_deref()) {
@@ -1412,11 +1418,17 @@ impl WindowRegistry {
             let avail = self
                 .notch
                 .as_ref()
-                .and_then(|n| n.notify.available_update.clone());
+                .and_then(|n| {
+                n.updates
+                    .flow
+                    .available_update
+                    .clone()
+                    .or_else(|| n.notify.available_update.clone())
+            });
             let busy = self
                 .notch
                 .as_ref()
-                .is_some_and(|n| n.notify.is_task_active());
+                .is_some_and(|n| n.notify.is_task_active() || n.updates.flow.installing);
             let task_vis = self
                 .notch
                 .as_ref()
@@ -1758,6 +1770,10 @@ impl WindowRegistry {
                     }
                 }
                 HubAction::AutoUpdatesToggled(_) => {
+                    if let Some(ref notch) = self.notch {
+                        let motion = &mut self.engine.motion;
+                        notch.start_update_checks(motion, &self.state.settings, now_s);
+                    }
                     self.sharing.merge_owned_settings(&mut self.state.settings);
                     self.state.settings.save();
                     self.sharing.on_settings_saved(&self.state.settings);
@@ -1766,7 +1782,14 @@ impl WindowRegistry {
                 }
                 HubAction::AvailableUpdateChanged(rel) => {
                     if let Some(ref mut notch) = self.notch {
-                        notch.notify.available_update = rel;
+                        notch.set_available_update(rel);
+                    }
+                }
+                HubAction::QuitForUpdate => {
+                    self.shutdown_services();
+                    self.should_quit = true;
+                    if let Some(sess) = session.as_deref_mut() {
+                        sess.quit();
                     }
                 }
                 HubAction::AccountSignOut => self.account.sign_out(),

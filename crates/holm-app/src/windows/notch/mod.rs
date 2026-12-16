@@ -6,6 +6,7 @@ pub mod ai_launcher;
 pub mod ai_usage;
 pub mod ai_wings;
 pub mod calculator;
+pub mod call;
 mod clipboard_wipe;
 pub mod context_menu;
 pub mod dictation;
@@ -28,6 +29,7 @@ pub mod shape;
 pub mod timer;
 pub mod tools;
 pub mod totp;
+pub mod updates;
 pub mod verity;
 pub mod views;
 pub mod weather;
@@ -142,6 +144,7 @@ pub struct NotchWindow {
     _hotkey_sub: Subscription,
     pending_totp_offer: Option<Vec<TotpEntry>>,
     dictation: dictation::DictationState,
+    pub updates: updates::NotchUpdates,
     services: services::ServicesState,
     feeds: feeds::FeedsState,
     services_started: bool,
@@ -348,6 +351,7 @@ impl NotchWindow {
             _hotkey_sub: hotkey_sub,
             pending_totp_offer: None,
             dictation,
+            updates: updates::NotchUpdates::default(),
             services,
             feeds,
             services_started: false,
@@ -358,6 +362,7 @@ impl NotchWindow {
             call_pause_sync_seq: None,
         };
 
+        win.start_update_checks(&mut engine.motion, &state.settings, now_s);
         win.refresh_ai_launcher(engine, state);
         if !selftest_mode {
             // One missed while the PC was off shows now; the shelf forgets moved files.
@@ -1116,6 +1121,29 @@ impl NotchWindow {
                 popup_bottom,
             );
         }
+        // A peek that replaced a peek, or one more volume step: a small bounce (`PulseNotch`).
+        if let Some(pulse) = self.notify.pulse_due.take()
+            && animate
+            && !self.hovered
+            && prev_state == resolved.state
+            && ((resolved.state == NotchState::Peek && pulse == notify_center::PULSE_PEEK)
+                || (resolved.state == NotchState::Volume && pulse == notify_center::PULSE_VOLUME))
+        {
+            self.motion.pulse_notch(
+                engine,
+                &mut self.shape,
+                session,
+                &state.settings,
+                resolved.width,
+                resolved.height,
+                resolved.scale,
+                pulse.0,
+                pulse.1,
+                pulse.2,
+                &popup_rects,
+                popup_bottom,
+            );
+        }
 
         let backdrop_changed = self.media_eq.update_backdrop(
             &self.shape,
@@ -1141,6 +1169,18 @@ impl NotchWindow {
                 self.motion.motion_running || inputs.hidden_for_fullscreen,
                 now_s,
             );
+        }
+
+        // The dictation dot breathes while Handy listens, about once a second (`Breathe`).
+        let listening = self.notify.dictation_listening && state.settings.animations;
+        if listening != self.motion.breathe_active
+            && let Some(dot) = self.notify.nodes.map(|n| n.dictation_dot)
+        {
+            if listening {
+                self.motion.start_breathe(engine, dot, true, now_s);
+            } else {
+                self.motion.stop_breathe(engine);
+            }
         }
 
         // Scale/EQ/Verity dynamic timers
@@ -1393,7 +1433,8 @@ impl NotchWindow {
         );
         let services_dirty =
             self.step_services(engine, state, platform, sharing, session, dev_top, now_s)
-                | self.step_feeds(engine, state, platform, sharing, session, dev_top, now_s);
+                | self.step_feeds(engine, state, platform, sharing, session, dev_top, now_s)
+                | self.step_updates(state, sharing, now_s, &mut engine.motion);
         if dirty || conn_dirty || outage_dirty || hotkey_dirty || services_dirty {
             self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
         }
@@ -1421,6 +1462,9 @@ impl NotchWindow {
         }
 
         match timer_id {
+            timers::TIMER_UPDATE_2H => {
+                self.on_update_timer(&mut engine.motion, &state.settings, now_s);
+            }
             timers::TIMER_VERITY_CALM => {
                 // Petted a moment ago: she settles back to her mood (`_verityCalm`, one-shot).
                 engine.motion.set_timer_enabled(timers::TIMER_VERITY_CALM, false, now_s);
@@ -1599,6 +1643,9 @@ impl NotchWindow {
                 {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 } else {
+                    if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+                        self.notify.tick_call(&mut surf.scene);
+                    }
                     self.update_call_pause(&state.settings);
                 }
             }
@@ -3171,6 +3218,14 @@ impl NotchWindow {
                     self.add_timer_time(SignedDuration::from_mins(1), &mut engine.motion, now_s);
                 }
                 NotifyAction::OpenUpdater => self.pending_commands.push(NotchCommand::OpenUpdater),
+                NotifyAction::InstallUpdate => {
+                    self.expanded_request = false;
+                    self.install_update(platform, sharing, now_s, &mut engine.motion);
+                }
+                NotifyAction::DismissUpdate => {
+                    self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
+                    self.dismiss_update();
+                }
                 NotifyAction::TriggerOcr(path) => {
                     self.trigger_ocr(path, platform, session, now_s, &mut engine.motion);
                 }
@@ -3181,6 +3236,8 @@ impl NotchWindow {
                         // A reminder, the timer or a screenshot: answered.
                     } else if self.handy_task_button(idx, engine, platform, now_s) {
                         // One of the Handy cards: answered.
+                    } else if self.update_task_button(idx, platform, sharing, now_s, &mut engine.motion) {
+                        // The "is available" card: answered.
                     } else if self.notify.active_task_tag() == Some("totp-import") {
                         let offer = self.pending_totp_offer.take();
                         self.notify.hide_task_with_motion(now_s, &mut engine.motion);

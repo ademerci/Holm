@@ -104,6 +104,8 @@ pub enum HubAction {
     RestartApp,
     AutoUpdatesToggled(bool),
     AvailableUpdateChanged(Option<UpdateRelease>),
+    /// The update is with the installer: Holm closes so it can be replaced and started again.
+    QuitForUpdate,
     AccountSignOut,
     AccountDelete,
     ChooseIdentity { use_account: bool },
@@ -3610,7 +3612,7 @@ impl SettingsWindow {
         if let Some(ref mut up) = self.updates_page
             && let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow)
         {
-            let (auto_changed, avail_changed) = up.drain_and_step(
+            let (auto_changed, avail_changed, installed) = up.drain_and_step(
                 scene,
                 &self.theme,
                 settings,
@@ -3629,6 +3631,9 @@ impl SettingsWindow {
             if let Some(rel) = avail_changed {
                 self.pending_actions
                     .push(HubAction::AvailableUpdateChanged(rel));
+            }
+            if installed {
+                self.pending_actions.push(HubAction::QuitForUpdate);
             }
         }
 

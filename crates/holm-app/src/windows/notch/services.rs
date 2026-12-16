@@ -19,9 +19,10 @@ use holm_platform::{
     AudioOutput, BluetoothDeviceState, MediaKey, MediaKeysMath, NotificationSnapshot,
     PlatformServices, PowerState, RemovableDrive, SensorActivity, Subscription, UiDispatcher,
 };
-use holm_ui::{MotionScheduler, SurfaceRole, UiEngine};
+use holm_ui::{MotionScheduler, SurfaceRole, UiEngine, VerityCue};
 use jiff::Timestamp;
 
+use super::notify_center::PeekLook;
 use super::shape::NotchShape;
 use super::{NotchWindow, is_node_effectively_visible};
 use crate::host::HostSession;
@@ -208,14 +209,19 @@ impl ServicesState {
 }
 
 /// `Devices.cs` `ReadPower`: what to say when the battery changes.
-pub fn power_peek(before: PowerState, now: PowerState) -> Option<(&'static str, String)> {
+pub fn power_peek(before: PowerState, now: PowerState) -> Option<(&'static str, String, PeekLook)> {
     if !now.has_battery {
         return None;
     }
+    let look = |color, charging| PeekLook {
+        value_color: Some(color),
+        battery: Some((now.percent, charging)),
+        ..PeekLook::default()
+    };
     if now.on_ac && !before.on_ac {
-        Some(("Charging", format!("{}%", now.percent)))
+        Some(("Charging", format!("{}%", now.percent), look(PeekLook::GREEN, true)))
     } else if !now.on_ac && now.percent < before.percent && matches!(now.percent, 20 | 10 | 5) {
-        Some(("Low battery", format!("{}%", now.percent)))
+        Some(("Low battery", format!("{}%", now.percent), look(PeekLook::RED, false)))
     } else {
         None
     }
@@ -225,7 +231,7 @@ pub fn power_peek(before: PowerState, now: PowerState) -> Option<(&'static str, 
 pub fn bluetooth_peek(
     before: &[BluetoothDeviceState],
     found: &[BluetoothDeviceState],
-) -> Option<(String, String)> {
+) -> Option<(String, String, PeekLook)> {
     let previous = |d: &BluetoothDeviceState| {
         before
             .iter()
@@ -237,9 +243,18 @@ pub fn bluetooth_peek(
     let low = found
         .iter()
         .find(|d| d.is_connected && d.battery <= 15 && previous(d).is_some_and(|p| p.battery > 15));
-    arrived
-        .or(low)
-        .map(|d| (d.name.clone(), format!("{}%", d.battery)))
+    let look = |d: &BluetoothDeviceState, color| PeekLook {
+        glyph: d.glyph.chars().next(),
+        value_color: color,
+        battery: Some((d.battery, false)),
+        ..PeekLook::default()
+    };
+    let (device, color) = match (arrived, low) {
+        (Some(d), _) => (d, None),
+        (None, Some(d)) => (d, Some(PeekLook::RED)),
+        (None, None) => return None,
+    };
+    Some((device.name.clone(), format!("{}%", device.battery), look(device, color)))
 }
 
 /// `Privacy.cs` `OnSensorsChanged`: the apps that started now and should be announced.
@@ -379,6 +394,7 @@ impl NotchWindow {
 
         // Volume (`OnVolumeChanged`): the open notch's slider shows it; otherwise it pops out.
         if let Some((level, muted)) = p.volume {
+            self.verity_hears_volume(&state.settings, level, muted, now_s);
             self.notify.volume_level = level;
             self.notify.volume_muted = muted;
             let slider_shows = state.notch_state == NotchState::Expanded
@@ -448,6 +464,7 @@ impl NotchWindow {
         if let Some(snapshot) = p.snapshot {
             self.reading_done();
             if self.services.notifications_running {
+                let popped = self.notify.badge_pop_until_s;
                 self.notify.apply_notifications_snapshot(
                     &snapshot,
                     &state.settings,
@@ -455,6 +472,10 @@ impl NotchWindow {
                     now_s,
                     &mut engine.motion,
                 );
+                // A new message that pops out startles her (`VerityReact(Surprised)`).
+                if self.notify.badge_pop_until_s > popped {
+                    self.verity_react(&state.settings, VerityCue::Surprised, now_s);
+                }
                 dirty = true;
             }
             if std::mem::take(&mut self.services.read_notifications_again) {
@@ -680,8 +701,9 @@ impl NotchWindow {
         let now = platform.power.read();
         let before = std::mem::replace(&mut self.home.power, now);
         let known = std::mem::replace(&mut self.services.power_known, true);
-        if known && let Some((title, detail)) = power_peek(before, now) {
+        if known && let Some((title, detail, look)) = power_peek(before, now) {
             self.notify.show_peek(title, &detail, 3.0, now_s, motion);
+            self.notify.style_peek(look);
         }
         !known || before != now
     }
@@ -710,8 +732,9 @@ impl NotchWindow {
         if known && found == self.home.bt_devices {
             return false;
         }
-        if known && let Some((name, detail)) = bluetooth_peek(&self.home.bt_devices, &found) {
+        if known && let Some((name, detail, look)) = bluetooth_peek(&self.home.bt_devices, &found) {
             self.notify.show_peek(&name, &detail, 3.0, now_s, motion);
+            self.notify.style_peek(look);
         }
         self.home.bt_devices = found;
         true
@@ -780,7 +803,9 @@ impl NotchWindow {
         self.notify.cam_active = shown.iter().any(|a| a.camera);
         self.notify.mic_active = shown.iter().any(|a| !a.camera);
         self.notify.sensor_activities = shown;
-        if let Some(muted) = platform.sensors.try_get_microphone_mute() {
+        let mute = platform.sensors.try_get_microphone_mute();
+        self.notify.mic_mute_known = mute.is_some();
+        if let Some(muted) = mute {
             self.notify.mic_muted = muted;
         }
         if settings.dictation && !platform.dictation.reports_listening() {
@@ -798,6 +823,10 @@ impl NotchWindow {
             let elapsed = Duration::try_from(span).unwrap_or_default();
             self.notify
                 .show_peek("Call ended", &format_elapsed(elapsed), 3.0, now_s, motion);
+            self.notify.style_peek(PeekLook {
+                value_dim: true,
+                ..PeekLook::glyph('\u{E717}')
+            });
         }
         self.notify.active_call = call;
         if let Some(first) = started.first()
@@ -815,6 +844,11 @@ impl NotchWindow {
                 now_s,
                 motion,
             );
+            self.notify.style_peek(PeekLook::glyph(if first.sensor == Sensor::Camera {
+                '\u{E714}'
+            } else {
+                '\u{E720}'
+            }));
         }
         self.update_call_pause(settings);
         true
@@ -1117,14 +1151,14 @@ mod tests {
             on_ac,
             charging: on_ac,
         };
-        assert_eq!(
-            power_peek(battery(50, false), battery(50, true)),
-            Some(("Charging", "50%".to_string()))
-        );
-        assert_eq!(
-            power_peek(battery(21, false), battery(20, false)),
-            Some(("Low battery", "20%".to_string()))
-        );
+        let charging = power_peek(battery(50, false), battery(50, true)).unwrap();
+        assert_eq!((charging.0, charging.1.as_str()), ("Charging", "50%"));
+        assert_eq!(charging.2.value_color, Some(PeekLook::GREEN));
+        assert_eq!(charging.2.battery, Some((50, true)));
+        let low = power_peek(battery(21, false), battery(20, false)).unwrap();
+        assert_eq!((low.0, low.1.as_str()), ("Low battery", "20%"));
+        assert_eq!(low.2.value_color, Some(PeekLook::RED));
+        assert_eq!(low.2.battery, Some((20, false)));
         assert_eq!(power_peek(battery(22, false), battery(21, false)), None);
         assert_eq!(power_peek(battery(20, false), battery(20, false)), None);
         assert_eq!(
@@ -1143,15 +1177,13 @@ mod tests {
     fn bluetooth_names_a_new_device_before_a_low_one() {
         let before = [bt("a", 80, false), bt("b", 16, true)];
         let found = [bt("a", 80, true), bt("b", 15, true)];
-        assert_eq!(
-            bluetooth_peek(&before, &found),
-            Some(("Dev a".into(), "80%".into()))
-        );
+        let arrived = bluetooth_peek(&before, &found).unwrap();
+        assert_eq!((arrived.0.as_str(), arrived.1.as_str()), ("Dev a", "80%"));
+        assert_eq!((arrived.2.value_color, arrived.2.battery), (None, Some((80, false))));
         let found = [bt("a", 80, false), bt("b", 15, true)];
-        assert_eq!(
-            bluetooth_peek(&before, &found),
-            Some(("Dev b".into(), "15%".into()))
-        );
+        let low = bluetooth_peek(&before, &found).unwrap();
+        assert_eq!((low.0.as_str(), low.1.as_str()), ("Dev b", "15%"));
+        assert_eq!(low.2.value_color, Some(PeekLook::RED));
         assert_eq!(bluetooth_peek(&found, &found), None);
     }
 

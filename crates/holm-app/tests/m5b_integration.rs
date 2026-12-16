@@ -2800,8 +2800,22 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
         let island_rect = sc.nodes.get(island_node).unwrap().window_rect;
         let dyn_children = sc.nodes.get(dynamic_rows_node).unwrap().children.clone();
         assert_eq!(dyn_children.len(), 4, "expected Open, Eject, Show, Update rows");
-        let rows: Vec<_> = dyn_children
-            .into_iter()
+        // The update's row is the whole button (`AddUpdateNotification`): logo, two lines, close.
+        let update_row = &sc.nodes.get(dyn_children[3]).unwrap().children;
+        assert_eq!(update_row.len(), 3, "update row must have [logo, texts, close]");
+        let update_texts = &sc.nodes.get(update_row[1]).unwrap().children;
+        for line in update_texts {
+            match &sc.nodes.get(*line).unwrap().kind {
+                NodeKind::Text(t) => {
+                    assert_eq!(t.style.max_lines, Some(1));
+                    assert_eq!(t.style.trimming, TextTrimming::CharacterEllipsis);
+                }
+                _ => panic!("expected Text lines in the update row"),
+            }
+        }
+        let rows: Vec<_> = dyn_children[..3]
+            .iter()
+            .copied()
             .map(|row_id| {
                 let ch = &sc.nodes.get(row_id).unwrap().children;
                 assert_eq!(ch.len(), 2, "each dynamic action row must have [text, pill]");
@@ -2829,7 +2843,7 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
         ..TextStyle::default()
     };
 
-    let expected_pills = ["Open", "Eject", "Show", "Update"];
+    let expected_pills = ["Open", "Eject", "Show"];
     for ((text_rect, label_text, label_style, pill_rect), pill_label) in
         rows.into_iter().zip(expected_pills)
     {

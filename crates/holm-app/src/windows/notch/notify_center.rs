@@ -26,14 +26,21 @@ use holm_platform::{
 use holm_ui::display_list::Brush;
 use holm_ui::text::{TextStyle, TextTrimming};
 use holm_ui::{
-    Color32, DirtyFlags, GifPlayer, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
-    NotchButtonContent, Scene, TextureStore, UpdateBadge,
+    BatteryGlyph, Color32, DirtyFlags, GifPlayer, Look, MotionScheduler, NodeId, NodeKind, NotchButton,
+    Scene, TextureStore, UpdateBadge,
 };
 use jiff::{SignedDuration, Timestamp};
 use taffy::prelude::*;
 
 use crate::windows::notch::ai_wings::{FittedPill, set_text_color, wire_notch_button};
 use crate::windows::notch::home::clear_children;
+
+/// Handy's purple: the dictation pill's dot and microphone.
+const DICTATION_PURPLE: Color32 = Color32(0xFF9B_8CFF);
+
+/// `PulseNotch` defaults for a peek, and the softer one for a volume step.
+pub const PULSE_PEEK: (f64, f64, f64) = (28.0, 16.0, 0.08);
+pub const PULSE_VOLUME: (f64, f64, f64) = (16.0, 10.0, 0.04);
 
 /// Maximum remembered read toast IDs (`Inbox.ReadCap = 256` in C#).
 pub const INBOX_READ_CAP: usize = 256;
@@ -646,6 +653,10 @@ pub enum NotifyAction {
     TimerReset,
     TimerAddMinute,
     OpenUpdater,
+    /// The update row: download and restart (Windows) or open the release page.
+    InstallUpdate,
+    /// The update row's close button: hidden until a newer version comes.
+    DismissUpdate,
     TriggerOcr(PathBuf),
     TaskButton(usize),
     TaskExtraButton,
@@ -670,11 +681,11 @@ pub struct NotifyNodes {
     pub download_fill: NodeId,
 
     pub call_view: NodeId,
-    pub call_title: NodeId,
-    pub call_mute_btn: NodeId,
+    pub call_pill: crate::windows::notch::call::CallPill,
 
     pub dictation_view: NodeId,
     pub dictation_label: NodeId,
+    pub dictation_dot: NodeId,
 
     pub volume_view: NodeId,
     pub volume_icon: NodeId,
@@ -684,6 +695,8 @@ pub struct NotifyNodes {
     pub peek_view: NodeId,
     pub peek_title: NodeId,
     pub peek_subtitle: NodeId,
+    pub peek_icon: NodeId,
+    pub peek_battery: NodeId,
 
     pub task_view: NodeId,
     pub task_thumb_circle: NodeId,
@@ -727,8 +740,53 @@ pub struct DownloadSummary {
 #[derive(Debug, Clone)]
 pub struct PeekState {
     pub title: String,
+    /// The value on the right ("80%", "after 2 min").
     pub subtitle: String,
     pub until_s: f64,
+    pub look: PeekLook,
+}
+
+/// What a peek shows beside its words (`ShowPeek`'s glyph, brushes and battery).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct PeekLook {
+    pub glyph: Option<char>,
+    pub glyph_color: Option<Color32>,
+    pub value_color: Option<Color32>,
+    /// The value in the dim colour (`Dim`), when it only adds a detail.
+    pub value_dim: bool,
+    /// A battery glyph after the value: its level and whether it charges.
+    pub battery: Option<(i32, bool)>,
+}
+
+impl PeekLook {
+    pub const GREEN: Color32 = Color32(0xFF30_D158);
+    pub const RED: Color32 = Color32(0xFFFF_453A);
+
+    pub fn glyph(glyph: char) -> Self {
+        Self {
+            glyph: Some(glyph),
+            ..Self::default()
+        }
+    }
+}
+
+/// The line's room: a sentence alone may use the whole width (`_peekText.MaxWidth`).
+const PEEK_TEXT_WIDTH: f32 = 170.0;
+const PEEK_SENTENCE_WIDTH: f32 = 260.0;
+
+fn peek_title_style(max_width: f32) -> Style {
+    Style {
+        flex_shrink: 1.0,
+        min_size: Size {
+            width: length(0.0),
+            height: auto(),
+        },
+        max_size: Size {
+            width: length(max_width),
+            height: auto(),
+        },
+        ..Default::default()
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -797,6 +855,12 @@ pub struct NotifyCenterController {
     pub foreground_browser: bool,
     pub foreground_fullscreen: bool,
     pub available_update: Option<UpdateRelease>,
+    /// While the update downloads: its percent and what the row says.
+    pub update_install: Option<(i32, String)>,
+    /// A bounce for the notch if it shows the same pop-out kind as before: (width, height, scale)
+    /// velocities. The next layout takes it.
+    pub pulse_due: Option<(f64, f64, f64)>,
+    update_row_status: Option<NodeId>,
 
     download_watcher: Option<DownloadWatcher>,
     pending_dl_events: Arc<Mutex<Vec<DownloadEvent>>>,
@@ -805,7 +869,6 @@ pub struct NotifyCenterController {
 
     pub nodes: Option<NotifyNodes>,
     update_badge_ctrl: Option<UpdateBadge>,
-    call_mute_ctrl: Option<NotchButton>,
     task_primary_ctrl: Option<NotchButton>,
     task_secondary_ctrl: Option<NotchButton>,
     task_extra_ctrl: Option<NotchButton>,
@@ -818,7 +881,11 @@ pub struct NotifyCenterController {
     retired_task_gifs: Vec<GifPlayer>,
     task_gif_bound: bool,
     pub notch_hovered: bool,
-    last_call_mic_muted: Option<(bool, u32, u32, bool)>,
+    /// The call that the pill's logo shows.
+    call_logo_key: Option<String>,
+    status_rows: Option<crate::windows::notch::call::StatusRows>,
+    /// Whether the system lets Holm read and set the microphone's mute.
+    pub mic_mute_known: bool,
     last_dynamic_rows_key: Option<DynamicRowsSnapshotKey>,
 }
 
@@ -829,7 +896,7 @@ struct DynamicRowsSnapshotKey {
     sensors: Vec<(bool, String)>,
     active_dl: Option<String>,
     finished_dl: Option<(String, PathBuf)>,
-    update_tag: Option<String>,
+    update_tag: Option<(String, bool)>,
     ink: u32,
     dim_notch: u32,
     accent: u32,
@@ -935,13 +1002,15 @@ impl NotifyCenterController {
             foreground_browser: false,
             foreground_fullscreen: false,
             available_update: None,
+            update_install: None,
+            pulse_due: None,
+            update_row_status: None,
             download_watcher: None,
             pending_dl_events: Arc::new(Mutex::new(Vec::new())),
             pending_actions: Arc::new(Mutex::new(Vec::new())),
             last_chat_message: None,
             nodes: None,
             update_badge_ctrl: None,
-            call_mute_ctrl: None,
             task_primary_ctrl: None,
             task_secondary_ctrl: None,
             task_extra_ctrl: None,
@@ -954,7 +1023,9 @@ impl NotifyCenterController {
             retired_task_gifs: Vec::new(),
             task_gif_bound: false,
             notch_hovered: false,
-            last_call_mic_muted: None,
+            call_logo_key: None,
+            status_rows: None,
+            mic_mute_known: false,
             last_dynamic_rows_key: None,
         }
     }
@@ -1060,6 +1131,13 @@ impl NotifyCenterController {
                 self.finished_downloads
                     .insert(0, (dl.name.clone(), final_path.clone()));
                 self.finished_downloads.truncate(6);
+                // A card already showing keeps its place; a short note will do then.
+                if self.is_task_active() {
+                    let title = format!("{}{}", crate::l10n::L10n::t("Downloaded "), dl.name);
+                    self.show_peek(&title, "", 3.0, now_s, motion);
+                    self.style_peek(PeekLook::glyph('\u{E896}'));
+                    return;
+                }
                 self.download_popup = Some(DownloadSummary {
                     name: dl.name,
                     bytes: dl.bytes,
@@ -1141,13 +1219,13 @@ impl NotifyCenterController {
                 text_style(look, 11.0, 700, Color32::WHITE),
             ))),
         );
-        let update_badge_ctrl = UpdateBadge::new(10.0);
+        let update_badge_ctrl = UpdateBadge::new(crate::state::BADGE_LOGO_SIZE as f32);
         let update_badge = scene.add_node(
             badge_view,
             Style {
                 size: Size {
-                    width: length(10.0),
-                    height: length(10.0),
+                    width: length(crate::state::BADGE_LOGO_SIZE as f32),
+                    height: length(crate::state::BADGE_LOGO_SIZE as f32),
                 },
                 display: Display::None,
                 ..Default::default()
@@ -1319,44 +1397,13 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
-        let call_title = scene.add_node(
-            call_view,
-            Style::default(),
-            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                "Call",
-                text_style(look, 12.0, 600, look.ink),
-            ))),
-        );
-        let call_mute_ctrl =
-            NotchButton::default_round(look, NotchButtonContent::Icon('\u{E720}', 12.0));
-        let acts_c = Arc::clone(&self.pending_actions);
-        call_mute_ctrl.set_on_click(Some(Arc::new(move || {
-            acts_c
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .push(NotifyAction::ToggleMicMute);
-        })));
-        let call_mute_btn = scene.add_node(
-            call_view,
-            Style {
-                size: Size {
-                    width: length(24.0),
-                    height: length(24.0),
-                },
-                flex_shrink: 0.0,
-                ..Default::default()
-            },
-            NodeKind::Custom(Box::new(call_mute_ctrl.clone())),
-        );
-        wire_notch_button(scene, call_mute_btn, &call_mute_ctrl);
-        self.call_mute_ctrl = Some(call_mute_ctrl);
+        let call_pill = crate::windows::notch::call::build_call_pill(scene, call_view, look);
 
-        // 5. Dictation view
-        let mut dict_style = hidden_overlay_style();
-        dict_style.justify_content = JustifyContent::CENTER;
+        // 5. Dictation view: a breathing dot and the microphone left, "Listening" right
+        // (`NotchWindow.Dictation.cs`).
         let dictation_view = scene.add_node(
             island_content,
-            dict_style,
+            hidden_overlay_style(),
             NodeKind::Container {
                 bg: None,
                 border: None,
@@ -1364,12 +1411,56 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let dictation_left = scene.add_node(
+            dictation_view,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                gap: Size {
+                    width: length(8.0),
+                    height: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let dictation_dot = scene.add_node(
+            dictation_left,
+            Style {
+                size: Size {
+                    width: length(8.0),
+                    height: length(8.0),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(DICTATION_PURPLE)),
+                border: None,
+                radii: [4.0; 4],
+                shadow: None,
+            },
+        );
+        scene.add_node(
+            dictation_left,
+            Style::default(),
+            NodeKind::Icon {
+                codepoint: '\u{E720}',
+                size: 13.0,
+                color: DICTATION_PURPLE,
+            },
+        );
         let dictation_label = scene.add_node(
             dictation_view,
             Style::default(),
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                "\u{E720} Listening…",
-                text_style(look, 12.0, 600, Color32(look.current.accent)),
+                "Listening",
+                text_style(look, 13.0, 600, Color32(0xFFC9_C1FF)),
             ))),
         );
 
@@ -1435,15 +1526,11 @@ impl NotifyCenterController {
             ))),
         );
 
-        // 7. Peek view
+        // 7. Peek view: its icon and line on the left, the value and a battery on the right
+        // (`NotchWindow.Popups.cs`).
         let mut peek_style = hidden_overlay_style();
-        peek_style.flex_direction = FlexDirection::Column;
-        peek_style.align_items = AlignItems::FLEX_START;
-        peek_style.justify_content = JustifyContent::CENTER;
-        peek_style.gap = Size {
-            width: length(0.0),
-            height: length(2.0),
-        };
+        peek_style.padding.left = length(16.0);
+        peek_style.padding.right = length(16.0);
         let peek_view = scene.add_node(
             island_content,
             peek_style,
@@ -1454,21 +1541,82 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let peek_row = |scene: &mut Scene, shrink: f32| {
+            scene.add_node(
+                peek_view,
+                Style {
+                    flex_direction: FlexDirection::Row,
+                    align_items: AlignItems::CENTER,
+                    flex_shrink: shrink,
+                    min_size: Size {
+                        width: length(0.0),
+                        height: auto(),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            )
+        };
+        let peek_left = peek_row(scene, 1.0);
+        let peek_right = peek_row(scene, 0.0);
+        let peek_icon = scene.add_node(
+            peek_left,
+            Style {
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    right: length(10.0),
+                    top: length(0.0),
+                    bottom: length(0.0),
+                },
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Icon {
+                codepoint: ' ',
+                size: 16.0,
+                color: look.ink,
+            },
+        );
         let peek_title = scene.add_node(
-            peek_view,
-            Style::default(),
+            peek_left,
+            peek_title_style(PEEK_TEXT_WIDTH),
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 12.0, 600, look.ink),
+                single_line_text_style(look, 13.0, 600, look.ink),
             ))),
         );
         let peek_subtitle = scene.add_node(
-            peek_view,
+            peek_right,
             Style::default(),
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "",
-                text_style(look, 11.0, 400, look.dim_notch),
+                single_line_text_style(look, 13.0, 600, look.ink),
             ))),
+        );
+        let peek_battery = scene.add_node(
+            peek_right,
+            Style {
+                size: Size {
+                    width: length(BatteryGlyph::WIDTH),
+                    height: length(BatteryGlyph::HEIGHT),
+                },
+                margin: taffy::Rect {
+                    left: length(8.0),
+                    right: length(0.0),
+                    top: length(0.0),
+                    bottom: length(0.0),
+                },
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(BatteryGlyph::from_look(0.0, false, look))),
         );
 
         // 8. Task view
@@ -1951,6 +2099,10 @@ impl NotifyCenterController {
                 text_style(look, 11.0, 400, look.dim_notch),
             ))),
         );
+        self.status_rows = Some(crate::windows::notch::call::StatusRows::build(
+            scene,
+            live_section,
+        ));
         let dynamic_rows = scene.add_node(
             live_section,
             Style {
@@ -1987,10 +2139,10 @@ impl NotifyCenterController {
             download_detail,
             download_fill,
             call_view,
-            call_title,
-            call_mute_btn,
+            call_pill,
             dictation_view,
             dictation_label,
+            dictation_dot,
             volume_view,
             volume_icon,
             volume_label,
@@ -1998,6 +2150,8 @@ impl NotifyCenterController {
             peek_view,
             peek_title,
             peek_subtitle,
+            peek_icon,
+            peek_battery,
             task_view,
             task_thumb_circle,
             task_thumb_glyph,
@@ -2042,8 +2196,18 @@ impl NotifyCenterController {
             title: title.to_string(),
             subtitle: subtitle.to_string(),
             until_s: now_s + dur,
+            look: PeekLook::default(),
         });
         motion.set_timer(notify_timers::POPUP_AUTO, dur, true, now_s);
+        // One that replaces a peek bounces the notch (`PulseNotch` after `ShowPeek`).
+        self.pulse_due = Some(PULSE_PEEK);
+    }
+
+    /// The peek just shown gets its icon, colours or battery.
+    pub fn style_peek(&mut self, look: PeekLook) {
+        if let Some(peek) = self.peek.as_mut() {
+            peek.look = look;
+        }
     }
 
     pub fn show_task(&mut self, title: &str, detail: &str) {
@@ -2290,6 +2454,8 @@ impl NotifyCenterController {
         self.volume_level = level.clamp(0.0, 1.0);
         self.volume_muted = muted;
         self.volume_until_s = now_s + VOLUME_TIMEOUT_SECONDS;
+        // Each step bounces a notch that shows the volume already (`OnVolumeChanged`).
+        self.pulse_due = Some(PULSE_VOLUME);
         motion.set_timer(
             crate::state::timers::TIMER_VOLUME_1600MS,
             VOLUME_TIMEOUT_SECONDS,
@@ -2545,6 +2711,10 @@ impl NotifyCenterController {
                 now_s,
                 motion,
             );
+            self.style_peek(PeekLook {
+                glyph_color: Some(PeekLook::GREEN),
+                ..PeekLook::glyph('\u{E774}')
+            });
         }
     }
 
@@ -2561,6 +2731,10 @@ impl NotifyCenterController {
         };
         if still_offline && self.outage.still_lost(now_utc) {
             self.show_peek("No internet", "", 5.0, now_s, motion);
+            self.style_peek(PeekLook {
+                glyph_color: Some(PeekLook::RED),
+                ..PeekLook::glyph('\u{EB63}')
+            });
             return true;
         }
         false
@@ -2669,6 +2843,18 @@ impl NotifyCenterController {
 
     pub fn active_call(&self) -> Option<SensorUse> {
         self.active_call.clone()
+    }
+
+    /// The call's time in the pill and its row, each second (`UpdateCallTime`).
+    pub fn tick_call(&self, scene: &mut Scene) {
+        let (Some(nodes), Some(call)) = (self.nodes, self.active_call.as_ref()) else {
+            return;
+        };
+        let now = Timestamp::now();
+        scene.set_text(nodes.call_pill.time, crate::windows::notch::call::call_time(call, now));
+        if let Some(rows) = self.status_rows.as_ref() {
+            rows.tick(scene, Some(call), now);
+        }
     }
 
     pub fn compact_timer_text(&self) -> String {
@@ -2812,9 +2998,21 @@ impl NotifyCenterController {
                 count.max(1).to_string()
             },
         );
+        // The update's logo; the instrument look shows it only while it downloads, with its ring.
         let has_update = self.available_update.is_some();
-        scene.set_visible(nodes.update_badge, has_update);
-        if self.update_badge_ctrl.is_some() {
+        let installing = self.update_install.as_ref().map(|(pct, _)| *pct);
+        scene.set_visible(
+            nodes.update_badge,
+            has_update && (!look.instrument || installing.is_some()),
+        );
+        if let Some(ctrl) = self.update_badge_ctrl.as_mut() {
+            match installing {
+                Some(pct) => ctrl.set_progress(f64::from(pct)),
+                None => ctrl.show_ring = false,
+            }
+            if let Some(n) = scene.nodes.get_mut(nodes.update_badge) {
+                n.kind = NodeKind::Custom(Box::new(*ctrl));
+            }
             scene.mark_dirty(nodes.update_badge, DirtyFlags::PAINT);
         }
 
@@ -2862,34 +3060,27 @@ impl NotifyCenterController {
             );
         }
 
-        // Call popup
-        if let Some(call) = self.active_call.as_ref() {
-            scene.set_text(nodes.call_title, format!("{} · In call", call.name));
-            let call_key = (
-                self.mic_muted,
-                look.ink.0,
-                look.faint_notch.0,
-                look.instrument,
+        // Call pill and the call and privacy rows (`ShowCall`, `RefreshPrivacyRows`)
+        if let Some(call) = self.active_call.as_ref()
+            && self.call_logo_key.as_deref() != Some(call.key.as_str())
+        {
+            crate::windows::notch::call::set_call_logo(scene, nodes.call_pill.logo, call, 20.0);
+            self.call_logo_key = Some(call.key.clone());
+        } else if self.active_call.is_none() {
+            self.call_logo_key = None;
+        }
+        self.tick_call(scene);
+        scene.set_visible(nodes.call_pill.muted, self.mic_muted);
+        if !pointer_pressed && let Some(rows) = self.status_rows.as_mut() {
+            rows.sync(
+                scene,
+                look,
+                self.active_call.as_ref(),
+                &self.sensor_activities,
+                self.mic_mute_known.then_some(self.mic_muted),
+                &self.pending_actions,
+                Timestamp::now(),
             );
-            if !pointer_pressed && self.last_call_mic_muted != Some(call_key) {
-                self.last_call_mic_muted = Some(call_key);
-                let icon = if self.mic_muted { '\u{EC54}' } else { '\u{E720}' };
-                let next_btn =
-                    NotchButton::default_round(look, NotchButtonContent::Icon(icon, 12.0));
-                let acts_c = Arc::clone(&self.pending_actions);
-                next_btn.set_on_click(Some(Arc::new(move || {
-                    acts_c
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner())
-                        .push(NotifyAction::ToggleMicMute);
-                })));
-                if let Some(n) = scene.nodes.get_mut(nodes.call_mute_btn) {
-                    n.kind = NodeKind::Custom(Box::new(next_btn.clone()));
-                }
-                wire_notch_button(scene, nodes.call_mute_btn, &next_btn);
-                self.call_mute_ctrl = Some(next_btn);
-                scene.mark_dirty(nodes.call_mute_btn, DirtyFlags::PAINT);
-            }
         }
 
         // Volume OSD
@@ -2927,8 +3118,39 @@ impl NotifyCenterController {
 
         // Peek
         if let Some(peek) = &self.peek {
+            let pl = peek.look;
             scene.set_text(nodes.peek_title, &peek.title);
             scene.set_text(nodes.peek_subtitle, &peek.subtitle);
+            scene.set_visible(nodes.peek_icon, pl.glyph.is_some());
+            if let Some(n) = scene.nodes.get_mut(nodes.peek_icon)
+                && let NodeKind::Icon {
+                    ref mut codepoint,
+                    ref mut color,
+                    ..
+                } = n.kind
+            {
+                *codepoint = pl.glyph.unwrap_or(' ');
+                *color = pl.glyph_color.unwrap_or(look.ink);
+                scene.mark_dirty(nodes.peek_icon, DirtyFlags::PAINT);
+            }
+            let alone = peek.subtitle.is_empty() && pl.battery.is_none();
+            scene.set_style(
+                nodes.peek_title,
+                peek_title_style(if alone { PEEK_SENTENCE_WIDTH } else { PEEK_TEXT_WIDTH }),
+            );
+            let value_ink = if pl.value_dim { look.dim_notch } else { look.ink };
+            set_text_color(scene, nodes.peek_subtitle, pl.value_color.unwrap_or(value_ink));
+            scene.set_visible(nodes.peek_battery, pl.battery.is_some());
+            if let Some((level, charging)) = pl.battery
+                && let Some(n) = scene.nodes.get_mut(nodes.peek_battery)
+            {
+                n.kind = NodeKind::Custom(Box::new(BatteryGlyph::from_look(
+                    f64::from(level),
+                    charging,
+                    look,
+                )));
+                scene.mark_dirty(nodes.peek_battery, DirtyFlags::PAINT);
+            }
         }
 
         // Task
@@ -3107,6 +3329,10 @@ impl NotifyCenterController {
             },
         );
 
+        if let (Some(node), Some((_, status))) = (self.update_row_status, &self.update_install) {
+            scene.set_text(node, status);
+        }
+
         if pointer_pressed {
             return;
         }
@@ -3138,7 +3364,10 @@ impl NotifyCenterController {
                 .collect(),
             active_dl: self.active_downloads.first().map(|d| d.name.clone()),
             finished_dl: self.finished_downloads.first().cloned(),
-            update_tag: self.available_update.as_ref().map(|r| r.tag.clone()),
+            update_tag: self
+                .available_update
+                .as_ref()
+                .map(|r| (r.tag.clone(), self.update_install.is_some())),
             ink: look.ink.0,
             dim_notch: look.dim_notch.0,
             accent: look.current.accent,
@@ -3291,25 +3520,6 @@ impl NotifyCenterController {
             wire_notch_button(scene, btn_id, &eject_btn);
         }
 
-        // Privacy rows
-        for act in &self.sensor_activities {
-            let icon = if act.camera { "\u{E714}" } else { "\u{E720}" };
-            let _ = scene.add_node(
-                nodes.dynamic_rows,
-                Style {
-                    min_size: Size {
-                        width: length(0.0),
-                        height: auto(),
-                    },
-                    ..Default::default()
-                },
-                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                    format!("{icon} {}", act.name),
-                    single_line_text_style(look, 11.0, 400, look.dim_notch),
-                ))),
-            );
-        }
-
         // Active / recent download row
         if let Some(dl) = self.active_downloads.first() {
             let _ = scene.add_node(
@@ -3388,68 +3598,17 @@ impl NotifyCenterController {
             wire_notch_button(scene, btn_id, &show_btn);
         }
 
-        // Update available row
-        if let Some(rel) = &self.available_update {
-            let row = scene.add_node(
+        // Update available row (`AddUpdateNotification`)
+        self.update_row_status = self.available_update.as_ref().map(|rel| {
+            crate::windows::notch::updates::add_update_row(
+                scene,
                 nodes.dynamic_rows,
-                Style {
-                    flex_direction: FlexDirection::Row,
-                    align_items: AlignItems::CENTER,
-                    justify_content: JustifyContent::SPACE_BETWEEN,
-                    size: Size {
-                        width: percent(1.0),
-                        height: auto(),
-                    },
-                    gap: Size {
-                        width: length(6.0),
-                        height: length(0.0),
-                    },
-                    ..Default::default()
-                },
-                NodeKind::Container {
-                    bg: None,
-                    border: None,
-                    radii: [0.0; 4],
-                    shadow: None,
-                },
-            );
-            let _ = scene.add_node(
-                row,
-                Style {
-                    flex_grow: 1.0,
-                    flex_shrink: 1.0,
-                    min_size: Size {
-                        width: length(0.0),
-                        height: auto(),
-                    },
-                    ..Default::default()
-                },
-                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
-                    format!("Holm {} available", rel.tag),
-                    single_line_text_style(look, 11.0, 600, Color32(look.current.accent)),
-                ))),
-            );
-            let upd_btn = NotchButton::pill(look, "Update", None);
-            let acts = Arc::clone(&self.pending_actions);
-            upd_btn.set_on_click(Some(Arc::new(move || {
-                acts.lock()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .push(NotifyAction::OpenUpdater);
-            })));
-            let btn_id = scene.add_node(
-                row,
-                Style {
-                    size: Size {
-                        width: auto(),
-                        height: length(20.0),
-                    },
-                    flex_shrink: 0.0,
-                    ..Default::default()
-                },
-                NodeKind::Custom(Box::new(FittedPill(upd_btn.clone()))),
-            );
-            wire_notch_button(scene, btn_id, &upd_btn);
-        }
+                look,
+                rel,
+                self.update_install.as_ref().map(|(_, status)| status.as_str()),
+                &self.pending_actions,
+            )
+        });
     }
 
     pub fn invoke_task_extra(&self) {
