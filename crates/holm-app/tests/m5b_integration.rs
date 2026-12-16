@@ -1510,6 +1510,8 @@ fn held_achievement_flushes_on_hover_without_expanding() {
         assert!(!unlocked.is_empty());
     }
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.13);
+    // Any state update inside the 140 ms hover delay (on Linux one came here) must not open it.
+    reg.apply_notch_state(Some(ev_loop.session_mut()), false, 0.13);
 
     assert_ne!(reg.state.notch_state, NotchState::Expanded);
     assert!(!reg.notch.as_ref().unwrap().notify.is_task_active());

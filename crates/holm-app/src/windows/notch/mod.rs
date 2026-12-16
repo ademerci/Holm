@@ -538,6 +538,7 @@ impl NotchWindow {
         &self,
         state: &AppState,
         sharing: &dyn SharingHooks,
+        expand_pending: bool,
         now_s: f64,
     ) -> StateInputs {
         let mut inp = StateInputs {
@@ -549,7 +550,12 @@ impl NotchWindow {
         let is_open = self.expanded_request || state.notch_state == NotchState::Expanded;
         // Over a card (task, share, phone) the pointer doesn't open the notch: its buttons are
         // there to be clicked (`Motion.cs:124`).
-        inp.hovered = (self.hovered && !self.motion.stay_closed && !self.card_up(sharing))
+        // The pointer opens the notch only once the 140 ms delay has run (C# `_hovered` is set by
+        // `SetExpanded`), not at the first state update while it waits.
+        inp.hovered = (self.hovered
+            && !expand_pending
+            && !self.motion.stay_closed
+            && !self.card_up(sharing))
             || self.expanded_request
             || self.context_menu.is_open
             || ToolsController::keep_open_for_typing(state)
@@ -685,7 +691,12 @@ impl NotchWindow {
         self.notify.notch_hovered = self.hovered || self.expanded_request;
 
         // Gather preliminary inputs to see if Expanded/Share layout measurement is needed
-        let mut inputs = self.gather_inputs(state, sharing, now_s);
+        let expand_pending = engine
+            .motion
+            .timers
+            .get(&timers::TIMER_EXPAND_140MS)
+            .is_some_and(|t| t.enabled);
+        let mut inputs = self.gather_inputs(state, sharing, expand_pending, now_s);
         let prelim = resolve_notch_state(&inputs);
         let prev_state = state.notch_state;
 
