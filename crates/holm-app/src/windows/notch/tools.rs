@@ -2030,6 +2030,7 @@ impl ToolsController {
     pub fn record_clipboard_image(
         &mut self,
         scene: &mut Scene,
+        textures: &mut TextureStore,
         look: &Look,
         img: &holm_platform::ScreenImage,
         now_utc: Timestamp,
@@ -2048,7 +2049,16 @@ impl ToolsController {
             let Some(path) = write_clip_png(img) else {
                 return false;
             };
+            // The row's picture, 72 px at most (`KeepImageAsync`); for pictures copied this session.
+            if let Some(id) = upload_clip_thumb(textures, &key, img) {
+                self.clip_thumbs.insert(key.clone(), id);
+            }
             let gone = self.clips.add(ClipEntry::image(key, path, w, h, now_utc));
+            for entry in &gone {
+                if let Some(id) = self.clip_thumbs.remove(&entry.key) {
+                    textures.remove(id);
+                }
+            }
             self.forget_clips(gone);
         }
         if self.active_tool == ActiveTool::Clipboard {
@@ -2160,8 +2170,52 @@ impl ToolsController {
                 },
             );
 
+            let thumb = self.clip_thumbs.get(&entry.key).copied();
+            if let Some(id) = thumb.filter(|_| entry.text.is_none()) {
+                // 28 px high, at most 64 wide (`ShowClipRows`).
+                let aspect = entry.width.max(1) as f32 / entry.height.max(1) as f32;
+                let pic = scene.add_node(
+                    row,
+                    Style {
+                        size: Size {
+                            width: length((28.0 * aspect).clamp(8.0, 64.0)),
+                            height: length(28.0),
+                        },
+                        flex_shrink: 0.0,
+                        margin: taffy::Rect {
+                            left: length(0.0),
+                            top: length(0.0),
+                            right: length(6.0),
+                            bottom: length(0.0),
+                        },
+                        ..Default::default()
+                    },
+                    NodeKind::Image(holm_ui::ImageNodeData {
+                        texture: id,
+                        intrinsic_size: [28.0 * aspect, 28.0],
+                        uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                        tint: Color32::WHITE,
+                        filter: holm_ui::TextureFilter::Linear,
+                        radii: [4.0; 4],
+                    }),
+                );
+                if let Some(n) = scene.nodes.get_mut(pic) {
+                    let pa = Arc::clone(&self.pending_actions);
+                    let k = entry.key.clone();
+                    n.cursor = holm_ui::CursorKind::Pointer;
+                    n.handlers.on_click = Some(Arc::new(move |_, _| {
+                        pa.lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .push(ToolAction::ClipRestore(k.clone()));
+                    }));
+                }
+                scene.set_tooltip(pic, Some("Copy again"));
+            }
             let label = match &entry.text {
                 Some(t) => ClipboardHistory::preview_default(t),
+                None if thumb.is_some() => {
+                    L10n::format_str("Picture · {0} × {1}", &[&entry.width.to_string(), &entry.height.to_string()])
+                }
                 None => format!("Image {}×{}", entry.width, entry.height),
             };
             let restore_btn = NotchButton::row(look, NotchButtonContent::Label(label));
@@ -2554,6 +2608,34 @@ fn upload_app_icon(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     key.hash(&mut hasher);
     let id = TextureId(0x5300_0000_0000_0000 | (hasher.finish() & 0x00FF_FFFF_FFFF_FFFF));
+    textures.insert_rgba_premul(id, w, h, premul);
+    Some(id)
+}
+
+/// A copied picture's row thumbnail, at most 72 px on its longer side.
+fn upload_clip_thumb(
+    textures: &mut TextureStore,
+    key: &str,
+    img: &holm_platform::ScreenImage,
+) -> Option<TextureId> {
+    let mut rgba = img.bgra.clone();
+    for px in rgba.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    let full = image::RgbaImage::from_raw(img.width.max(0) as u32, img.height.max(0) as u32, rgba)?;
+    let small = image::DynamicImage::ImageRgba8(full).thumbnail(72, 72).into_rgba8();
+    let (w, h) = small.dimensions();
+    let mut premul = small.into_raw();
+    for px in premul.as_chunks_mut::<4>().0 {
+        let a = u16::from(px[3]);
+        for c in &mut px[..3] {
+            *c = ((u16::from(*c) * a + 127) / 255) as u8;
+        }
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    key.hash(&mut hasher);
+    let id = TextureId(0x4350_0000_0000_0000 | (hasher.finish() & 0x00FF_FFFF_FFFF_FFFF));
     textures.insert_rgba_premul(id, w, h, premul);
     Some(id)
 }
