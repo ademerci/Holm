@@ -58,6 +58,7 @@ impl NotchWindow {
             MenuCommand::SetQuietUntil(time) => settings.quiet_until = time,
             MenuCommand::ToggleQuietVip(vip) => toggle_in(&mut settings.quiet_vips, &vip),
             MenuCommand::ToggleWeather => settings.weather = !settings.weather,
+            MenuCommand::ToggleBeamTextReceive => settings.beam_text = !settings.beam_text,
             MenuCommand::ChooseWeatherPlace => {
                 self.expanded_request = true;
                 self.choose_place(engine, state, platform, sharing, session, dev_top, true, now_s);

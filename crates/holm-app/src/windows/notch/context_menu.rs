@@ -30,6 +30,7 @@ pub enum MenuCommand {
     VerityFeed,
     VerityPet,
     BeamClipboardText,
+    ToggleBeamTextReceive,
     BeamReceiveCopiedCode,
     BeamReceivePhone,
     ToggleMutePopups,
@@ -307,11 +308,19 @@ impl NotchContextMenu {
                 checked: None,
             },
             MenuItemSpec::Separator,
-            MenuItemSpec::Action {
-                id: "beam_text".into(),
-                label: "Beam clipboard text".into(),
-                enabled: true,
-                checked: None,
+            // Beam text › Beam copied text…, and whether beamed text goes to the clipboard (`FillBeamTextMenu`).
+            MenuItemSpec::Submenu {
+                label: "Beam text".into(),
+                enabled: settings.beam,
+                items: vec![
+                    action("beam_text".into(), "Beam copied text…", settings.beam_text, None),
+                    action(
+                        "beam_text_receive".into(),
+                        "Beamed text goes to the clipboard",
+                        true,
+                        Some(settings.beam_text),
+                    ),
+                ],
             },
             MenuItemSpec::Action {
                 id: "beam_receive_code".into(),
@@ -452,6 +461,7 @@ impl NotchContextMenu {
             "verity_feed" => Some(MenuCommand::VerityFeed),
             "verity_pet" => Some(MenuCommand::VerityPet),
             "beam_text" => Some(MenuCommand::BeamClipboardText),
+            "beam_text_receive" => Some(MenuCommand::ToggleBeamTextReceive),
             "beam_receive_code" => Some(MenuCommand::BeamReceiveCopiedCode),
             "beam_receive_phone" => Some(MenuCommand::BeamReceivePhone),
             "mute_popups" => Some(MenuCommand::ToggleMutePopups),
