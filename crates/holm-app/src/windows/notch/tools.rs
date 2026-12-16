@@ -2564,10 +2564,20 @@ const PASTE_KEYS: &str = "Ctrl+V";
 
 /// Writes a copied picture as a PNG only this user can read, in Holm's private temp folder.
 fn write_clip_png(img: &holm_platform::ScreenImage) -> Option<PathBuf> {
-    use image::ImageEncoder;
     let folder = holm_core::security::SecurityGuards::get_private_temp_directory("Clipboard").ok()?;
+    write_private_png(img, &folder, "")
+}
+
+/// Writes `img` as a PNG only this user can read, named `<prefix><random>.png` in `folder`.
+pub(super) fn write_private_png(
+    img: &holm_platform::ScreenImage,
+    folder: &std::path::Path,
+    prefix: &str,
+) -> Option<PathBuf> {
+    use image::ImageEncoder;
     let (path, file) =
-        holm_core::security::SecurityGuards::create_private_temp_file(&folder, ".png", None).ok()?;
+        holm_core::security::SecurityGuards::create_private_temp_file(folder, ".png", Some(prefix))
+            .ok()?;
     let mut rgba = img.bgra.clone();
     for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);

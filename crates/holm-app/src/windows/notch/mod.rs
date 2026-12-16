@@ -1436,7 +1436,22 @@ impl NotchWindow {
                 self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
             }
             screenshots::TIMER_SHOT_SETTLE => {
-                if self.check_screenshot(state, platform, sharing.has_active_share(), &mut engine.motion, now_s) {
+                let busy = sharing.has_active_share();
+                if self.check_screenshot(state, platform, busy, &mut engine.textures, &mut engine.motion, now_s) {
+                    self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+                }
+            }
+            screenshots::TIMER_CLIP_SHOT => {
+                let busy = sharing.has_active_share();
+                if self.save_clipboard_shot(
+                    state,
+                    platform,
+                    session,
+                    busy,
+                    &mut engine.textures,
+                    &mut engine.motion,
+                    now_s,
+                ) {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 }
             }
@@ -2405,8 +2420,8 @@ impl NotchWindow {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .take();
-        if let Some((_ocr_path, text_opt)) = pending_ocr {
-            self.apply_ocr_result(text_opt, session, now_s, &mut engine.motion);
+        if let Some((ocr_path, text_opt)) = pending_ocr {
+            self.apply_ocr_result(&ocr_path, text_opt, session, now_s, &mut engine.motion);
             dirty = true;
         }
 
@@ -3227,10 +3242,11 @@ impl NotchWindow {
                         self.notify.handle_task_button_click(idx, now_s);
                     }
                 }
+                NotifyAction::TaskPicture => self.open_screenshot(platform, &mut engine.motion, now_s),
                 NotifyAction::TaskExtraButton => {
                     if let Some(shot) = self.screenshot_for_text() {
                         // "Copy text" on a screenshot: read it on this computer (`CopyScreenshotTextAsync`).
-                        self.notify.hide_task_with_motion(now_s, &mut engine.motion);
+                        self.reading_screenshot_text(&mut engine.motion, now_s);
                         self.trigger_ocr(shot, platform, session, now_s, &mut engine.motion);
                     } else {
                         self.notify.handle_task_extra_click(now_s);
@@ -3415,7 +3431,7 @@ impl NotchWindow {
         let disp = Arc::clone(&self.dispatcher);
         let pair = Arc::new((Mutex::new((false, None::<Option<String>>)), Condvar::new()));
         let pair_bg = Arc::clone(&pair);
-        let p_clone = path;
+        let p_clone = path.clone();
         rt.spawn(async move {
             let res = screen.read_text_async(&p_clone).await;
             let mut g = pair_bg.0.lock().unwrap_or_else(|e| e.into_inner());
@@ -3440,7 +3456,7 @@ impl NotchWindow {
             .unwrap_or_else(|e| e.into_inner());
         if let Some(res) = guard.1.take() {
             drop(guard);
-            self.apply_ocr_result(res, session, now_s, motion);
+            self.apply_ocr_result(&path, res, session, now_s, motion);
         } else {
             guard.0 = true;
         }
@@ -3448,11 +3464,21 @@ impl NotchWindow {
 
     fn apply_ocr_result(
         &mut self,
+        path: &std::path::Path,
         res: Option<String>,
         session: &mut Option<&mut dyn HostSession>,
         now_s: f64,
         motion: &mut holm_ui::MotionScheduler,
     ) {
+        // The screenshot's card, while it still shows, says what was found (`CopyScreenshotTextAsync`).
+        if self.screenshot_for_text().as_deref() == Some(path) {
+            let copied = res
+                .as_deref()
+                .filter(|t| !t.trim().is_empty())
+                .is_some_and(|t| session.as_deref().is_some_and(|s| s.clipboard().set_text(t)));
+            self.screenshot_text_read(path, res.as_deref(), copied, motion, now_s);
+            return;
+        }
         match res {
             None => {
                 let hint = if cfg!(windows) {
@@ -3615,6 +3641,7 @@ impl NotchWindow {
         dev_top: i32,
         now_s: f64,
     ) {
+        self.on_clipboard_for_screenshot(state, platform, &mut engine.motion, now_s);
         let can_offer = !self.notify.is_task_active()
             && !state.inputs.hidden_for_fullscreen
             && !self.hot_key.hidden_by_choice(&state.settings);
