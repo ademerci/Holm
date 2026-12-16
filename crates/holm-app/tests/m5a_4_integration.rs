@@ -166,7 +166,6 @@ struct TrackedSessionWrap {
     waker: HostWaker,
     monitors: Vec<ScreenMonitorInfo>,
     windows: HashMap<SurfaceRole, TrackedWindow>,
-    picked_files: Arc<Mutex<Vec<PathBuf>>>,
     clip: Arc<HeadlessClipWrap>,
     log: Arc<Mutex<SpyHostLog>>,
     quit: bool,
@@ -255,8 +254,8 @@ impl HostSession for TrackedSessionWrap {
             w.close();
         }
     }
-    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions) -> Vec<PathBuf> {
-        self.picked_files.lock().unwrap().clone()
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions, _: u64) {
+        // No picker here: a test that picks files sends `HostEvent::FilesPicked` itself.
     }
     fn quit(&mut self) {
         self.quit = true;
@@ -314,7 +313,6 @@ fn make_tracked_env_with_scale(
             waker,
             monitors,
             windows: HashMap::new(),
-            picked_files: Arc::clone(&picked),
             clip: Arc::new(HeadlessClipWrap::default()),
             log: Arc::clone(&log),
             quit: false,

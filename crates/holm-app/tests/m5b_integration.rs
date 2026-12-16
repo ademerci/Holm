@@ -159,7 +159,6 @@ impl HostClipboard for CustomClipboard {
 struct CustomHostSession {
     inner: HeadlessSession,
     clip: Arc<CustomClipboard>,
-    picked_paths: Arc<Mutex<Vec<PathBuf>>>,
 }
 
 impl HostSession for CustomHostSession {
@@ -193,8 +192,8 @@ impl HostSession for CustomHostSession {
     ) -> bool {
         self.inner.show_context_menu(role, x, y, items)
     }
-    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions) -> Vec<PathBuf> {
-        self.picked_paths.lock().unwrap().clone()
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions, _: u64) {
+        // The test answers with `HostEvent::FilesPicked`.
     }
     fn quit(&mut self) {
         self.inner.quit();
@@ -214,7 +213,6 @@ impl CustomDriver {
         let sess = CustomHostSession {
             inner: HeadlessSession::new(base.waker()),
             clip: Arc::clone(&clip),
-            picked_paths: Arc::clone(&picked),
         };
         (
             Self {
@@ -1191,6 +1189,14 @@ fn settings_saves_profile_picture_and_account_dialogs_sync_end_to_end() {
         SurfaceRole::HubWindow,
         choose_btn,
         0.30,
+    );
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.33);
+    let request = reg.state.file_picks.last_request();
+    let paths = picked_paths.lock().unwrap().clone();
+    reg.handle_event(
+        ev_loop.session_mut(),
+        HostEvent::FilesPicked { request, paths },
+        0.34,
     );
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.35);
     assert!(

@@ -1592,6 +1592,27 @@ impl HostSession for Win32Session {
         &mut self,
         parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
+        request: u64,
+    ) {
+        let paths = self.pick_files_modal(parent, options);
+        self.pending_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(HostEvent::FilesPicked { request, paths });
+    }
+
+    fn quit(&mut self) {
+        self.quit = true;
+        self.waker.wake();
+    }
+}
+
+impl Win32Session {
+    /// `GetOpenFileNameW`: modal, it runs its own message loop until the user answers.
+    fn pick_files_modal(
+        &mut self,
+        parent: Option<SurfaceRole>,
+        options: &FilePickerOptions,
     ) -> Vec<PathBuf> {
         let owner = parent
             .and_then(|r| self.windows.get(&r))
@@ -1639,11 +1660,6 @@ impl HostSession for Win32Session {
             let dir = PathBuf::from(&parts[0]);
             parts[1..].iter().map(|f| dir.join(f)).collect()
         }
-    }
-
-    fn quit(&mut self) {
-        self.quit = true;
-        self.waker.wake();
     }
 }
 

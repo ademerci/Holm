@@ -218,12 +218,8 @@ impl HostSession for SpySession {
             .session_mut()
             .show_context_menu(role, x, y, items)
     }
-    fn open_files(
-        &mut self,
-        parent: Option<SurfaceRole>,
-        options: &FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        self.inner.session_mut().open_files(parent, options)
+    fn open_files(&mut self, parent: Option<SurfaceRole>, options: &FilePickerOptions, request: u64) {
+        self.inner.session_mut().open_files(parent, options, request)
     }
     fn quit(&mut self) {
         self.inner.session_mut().quit();

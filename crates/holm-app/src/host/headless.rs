@@ -304,12 +304,15 @@ impl HostSession for HeadlessSession {
         &mut self,
         _parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        if options.allow_multiple {
+        request: u64,
+    ) {
+        let paths = if options.allow_multiple {
             self.picked_files.clone()
         } else {
             self.picked_files.first().cloned().into_iter().collect()
-        }
+        };
+        self.pending_events
+            .push_back(HostEvent::FilesPicked { request, paths });
     }
 
     fn quit(&mut self) {

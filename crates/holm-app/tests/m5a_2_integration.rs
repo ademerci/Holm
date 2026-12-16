@@ -171,15 +171,23 @@ fn integration_window_registry_input_clipboard_and_selftest_bootstrap() {
             checked: None,
         }],
     ));
-    let picked = ev_loop.session_mut().open_files(
+    ev_loop.session_mut().open_files(
         Some(SurfaceRole::HubWindow),
         &FilePickerOptions {
             title: "Select".into(),
             allow_multiple: false,
             filters: Vec::new(),
         },
+        7,
     );
-    assert_eq!(picked, vec![PathBuf::from("/tmp/a.txt")]);
+    let mut answers = Vec::new();
+    ev_loop.step_with(Some(Duration::ZERO), |_, ev, _| {
+        if let HostEvent::FilesPicked { request, paths } = ev {
+            answers.push((request, paths));
+        }
+        LoopControl::Continue
+    });
+    assert_eq!(answers, vec![(7, vec![PathBuf::from("/tmp/a.txt")])]);
 
     // HostClipboardBridge round-trip
     {

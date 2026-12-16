@@ -25,6 +25,7 @@ pub mod connectivity;
 pub mod dictation;
 pub mod drives;
 pub mod file_checks;
+pub mod file_chooser;
 pub mod foreground;
 pub mod hot_key;
 pub mod media;

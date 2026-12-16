@@ -153,7 +153,6 @@ impl SoundPlatform for RecordingSound {
 
 struct PickingSession {
     inner: HeadlessSession,
-    picked_paths: Vec<PathBuf>,
 }
 
 impl HostSession for PickingSession {
@@ -187,12 +186,8 @@ impl HostSession for PickingSession {
     ) -> bool {
         self.inner.show_context_menu(role, x, y, items)
     }
-    fn open_files(
-        &mut self,
-        _parent: Option<SurfaceRole>,
-        _options: &FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        self.picked_paths.clone()
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions, _: u64) {
+        // The test answers with `HostEvent::FilesPicked`.
     }
     fn quit(&mut self) {
         self.inner.quit();
@@ -760,7 +755,6 @@ fn window_registry_choose_identity_settings_sync_and_social_commands() {
         let pick_loop = HostEventLoop::new(Box::new(HeadlessHostDriver::new()));
         let mut picker = PickingSession {
             inner: HeadlessSession::new(pick_loop.waker()),
-            picked_paths: vec![PathBuf::from("/home/user/doc.pdf")],
         };
         let mut p_reg = WindowRegistry::new(
             RenderBackend::ForceCpu,
@@ -788,6 +782,15 @@ fn window_registry_choose_identity_settings_sync_and_social_commands() {
             false,
         );
         p_reg.step_frame_with_session(Some(&mut picker), 0.1);
+        let request = p_reg.state.file_picks.last_request();
+        p_reg.handle_event(
+            &mut picker,
+            HostEvent::FilesPicked {
+                request,
+                paths: vec![PathBuf::from("/home/user/doc.pdf")],
+            },
+            0.12,
+        );
         assert_eq!(
             *pf.lock().unwrap(),
             vec![(

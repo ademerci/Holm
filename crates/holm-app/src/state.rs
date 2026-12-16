@@ -756,6 +756,8 @@ pub struct AppState {
     pub typing_untouched: bool,
     pub menu_open: bool,
     pub mini: bool,
+    /// File pickers that are open; their answers come as `HostEvent::FilesPicked`.
+    pub file_picks: crate::host::FilePicks,
 }
 
 impl AppState {
@@ -785,6 +787,7 @@ impl AppState {
             typing_untouched: false,
             menu_open: false,
             mini: false,
+            file_picks: crate::host::FilePicks::default(),
         }
     }
 

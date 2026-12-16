@@ -8,8 +8,8 @@ use holm_core::settings::AppSettings;
 use holm_platform::PlatformServices;
 use holm_ui::{SurfaceRole, UiEngine};
 
-use super::NotchWindow;
-use crate::host::{FileFilterSpec, FilePickerOptions, HostSession, MenuItemSpec};
+use super::{NotchCommand, NotchWindow};
+use crate::host::{FileFilterSpec, FilePickPurpose, FilePickerOptions, HostSession, MenuItemSpec};
 use crate::l10n::L10n;
 use crate::state::AppState;
 
@@ -130,24 +130,32 @@ impl NotchWindow {
                 } else {
                     Vec::new()
                 };
-                let picked = sess.open_files(
+                // The choice comes back in `choose_ai_app`.
+                state.file_picks.open(
+                    sess,
                     Some(SurfaceRole::OverlayNotch),
                     &FilePickerOptions {
                         title: L10n::t("Choose the app the AI button opens"),
                         allow_multiple: false,
                         filters,
                     },
+                    FilePickPurpose::AiApp,
                 );
-                let Some(path) = picked.into_iter().next() else {
-                    return false;
-                };
-                (Some(AI_CUSTOM.to_string()), Some(path.to_string_lossy().into_owned()))
+                return false;
             }
         };
         state.settings.ai = key;
         state.settings.ai_path = path;
         self.refresh_ai_launcher(engine, state);
         true
+    }
+
+    /// The app picked for the AI button ("Choose app…" answered).
+    pub(crate) fn choose_ai_app(&mut self, engine: &mut UiEngine, state: &mut AppState, path: &Path) {
+        state.settings.ai = Some(AI_CUSTOM.to_string());
+        state.settings.ai_path = Some(path.to_string_lossy().into_owned());
+        self.refresh_ai_launcher(engine, state);
+        self.pending_commands.push(NotchCommand::SaveSettings);
     }
 
     /// The launcher was clicked: closes the notch and opens the site or app (`OpenAi`).
