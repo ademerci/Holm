@@ -658,7 +658,7 @@ impl NotchWindow {
             h += 76.0;
         }
         if !state.settings.shelf.is_empty() {
-            h += 44.0;
+            h += 74.0; // the header, then the chips
         }
         if self.notify.inbox.unread_count() > 0 || !self.notify.usb_drives.is_empty() {
             h += 42.0;
@@ -2707,7 +2707,11 @@ impl NotchWindow {
                     self.expanded_request = false;
                     let path = std::path::Path::new(&p);
                     // A received file that could run is shown in its folder, never started.
-                    if !path.is_dir()
+                    if !path.exists() {
+                        let name = holm_core::tools::shelf::Shelf::display_name(&p);
+                        let title = format!("{}{name}", crate::l10n::L10n::t("Can't open "));
+                        self.notify.show_peek(&title, "", 3.0, now_s, &mut engine.motion);
+                    } else if !path.is_dir()
                         && holm_core::security::SecurityGuards::is_dangerous_received_file(Some(&p))
                     {
                         platform.shell.reveal(path);
@@ -2718,6 +2722,12 @@ impl NotchWindow {
                 HomeEvent::ShelfRemovePath(p) => {
                     self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
                     state.settings.shelf.retain(|x| x != &p);
+                    self.pending_commands.push(NotchCommand::SaveSettings);
+                }
+                HomeEvent::ShelfClear => {
+                    // Only the shelf forgets them: the files stay where they are.
+                    self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
+                    state.settings.shelf.clear();
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
                 HomeEvent::BigClockMediaPrev => self.media_eq.media.previous(),

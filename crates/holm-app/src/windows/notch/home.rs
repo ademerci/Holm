@@ -61,9 +61,27 @@ pub enum HomeEvent {
     OpenOutputMenu,
     ShelfOpenPath(String),
     ShelfRemovePath(String),
+    ShelfClear,
     BigClockMediaPrev,
     BigClockMediaPlayPause,
     BigClockMediaNext,
+}
+
+/// `ShelfShown`: the open notch shows this many shelf items, then "+N".
+const SHELF_SHOWN: usize = 8;
+
+/// "Shelf · 1 item" / "Shelf · N items" (`ShowShelf`).
+pub fn shelf_title(count: usize) -> String {
+    if count == 1 {
+        crate::l10n::L10n::t("Shelf · 1 item")
+    } else {
+        crate::l10n::L10n::format_str("Shelf · {0} items", &[&count.to_string()])
+    }
+}
+
+/// The newest items first, at most [`SHELF_SHOWN`], and how many more there are.
+pub fn shelf_shown(shelf: &[String]) -> (impl Iterator<Item = &String>, usize) {
+    (shelf.iter().rev().take(SHELF_SHOWN), shelf.len().saturating_sub(SHELF_SHOWN))
 }
 
 /// Port of `Holm.App/WeatherIcons.cs`: 9 `WeatherKind` vector symbols in a `16x16` box.
@@ -340,6 +358,8 @@ pub struct HomeController {
     pub live_section: NodeId,
     pub shelf_section: NodeId,
     pub shelf_row: NodeId,
+    pub shelf_header: NodeId,
+    shelf_title: NodeId,
 
     pub status_section: NodeId,
     pub status_line_above: NodeId,
@@ -1775,6 +1795,68 @@ impl HomeController {
                 shadow: None,
             },
         );
+        // "Shelf · N items" and the button that clears it (`BuildShelf`).
+        let shelf_header = scene.add_node(
+            shelf_section,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                justify_content: JustifyContent::SPACE_BETWEEN,
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(12.0),
+                    right: length(2.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        let shelf_title = scene.add_node(
+            shelf_header,
+            Style::default(),
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    color: look.dim_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let shelf_clear = NotchButton::default_round(look, NotchButtonContent::Icon('\u{E711}', 10.0));
+        {
+            let pe = Arc::clone(&pending_events);
+            shelf_clear.set_on_click(Some(Arc::new(move || {
+                pe.lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(HomeEvent::ShelfClear);
+            })));
+        }
+        let shelf_clear_node = scene.add_node(
+            shelf_header,
+            Style {
+                size: Size {
+                    width: length(24.0),
+                    height: length(24.0),
+                },
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(shelf_clear.clone())),
+        );
+        wire_notch_button(scene, shelf_clear_node, &shelf_clear);
+        scene.set_tooltip(
+            shelf_clear_node,
+            Some(&crate::l10n::L10n::t("Clear the shelf (the files stay where they are)")),
+        );
         let shelf_row = scene.add_node(
             shelf_section,
             Style {
@@ -1786,7 +1868,7 @@ impl HomeController {
                 },
                 margin: taffy::Rect {
                     left: length(0.0),
-                    top: length(12.0),
+                    top: length(6.0),
                     right: length(0.0),
                     bottom: length(0.0),
                 },
@@ -2488,6 +2570,8 @@ impl HomeController {
             live_section,
             shelf_section,
             shelf_row,
+            shelf_header,
+            shelf_title,
             status_section,
             status_line_above,
             status_row,
@@ -3684,17 +3768,21 @@ impl HomeController {
             let mut prev = self.last_shelf_key.lock().unwrap_or_else(|e| e.into_inner());
             if prev.as_ref() == Some(&key) && (!expects_children || !row_empty) {
                 scene.set_visible(self.shelf_row, expects_children);
+                scene.set_visible(self.shelf_header, expects_children);
                 return;
             }
             *prev = Some(key);
         }
         clear_children(scene, self.shelf_row);
+        scene.set_visible(self.shelf_header, !settings.shelf.is_empty());
         if settings.shelf.is_empty() {
             scene.set_visible(self.shelf_row, false);
             return;
         }
         scene.set_visible(self.shelf_row, true);
-        for path in &settings.shelf {
+        scene.set_text(self.shelf_title, shelf_title(settings.shelf.len()));
+        let (shown, more) = shelf_shown(&settings.shelf);
+        for path in shown {
             let name = Shelf::display_name(path);
             let is_dir = std::path::Path::new(path).is_dir();
             let chip = scene.add_node(
@@ -3786,8 +3874,33 @@ impl HomeController {
             );
             wire_notch_button(scene, rb, &rm_btn);
         }
+        if more > 0 {
+            scene.add_node(
+                self.shelf_row,
+                Style {
+                    align_self: Some(AlignSelf::CENTER),
+                    margin: taffy::Rect {
+                        left: length(2.0),
+                        top: length(0.0),
+                        right: length(0.0),
+                        bottom: length(0.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                    format!("+{more}"),
+                    TextStyle {
+                        font_family: look.font_key().to_string(),
+                        font_size: 12.0,
+                        color: look.dim_notch,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+        }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn update_focumon_ui(
         &self,
         scene: &mut Scene,
@@ -3998,4 +4111,21 @@ fn short_month_day(dt: jiff::civil::DateTime) -> String {
         _ => "Dec",
     };
     format!("{m} {}", dt.day())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_shelf_shows_the_newest_eight_and_counts_the_rest() {
+        let _guard = crate::l10n::TEST_L10N_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shelf: Vec<String> = (1..=10).map(|i| i.to_string()).collect();
+        let (shown, more) = shelf_shown(&shelf);
+        let shown: Vec<&str> = shown.map(String::as_str).collect();
+        assert_eq!(shown, ["10", "9", "8", "7", "6", "5", "4", "3"]);
+        assert_eq!(more, 2);
+        assert_eq!(shelf_title(1), "Shelf · 1 item");
+        assert_eq!(shelf_title(10), "Shelf · 10 items");
+    }
 }
