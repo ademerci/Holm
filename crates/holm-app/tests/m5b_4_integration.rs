@@ -687,7 +687,10 @@ fn share_code_secure_channel_transfer_roundtrip_and_dangerous_extension_guard() 
     let open_tag = done_cmds
         .iter()
         .find_map(|c| match c {
-            SocialCommand::ShowTask { tag, extra_label: Some(lbl), .. } if lbl == "Open" => Some(tag.clone()),
+            SocialCommand::ShowTask { tag, extra_label: Some(lbl), secondary_label, .. } if lbl == "Open" => {
+                assert_eq!(secondary_label.as_deref(), Some("Show"), "safe files also offer Show");
+                Some(tag.clone())
+            }
             _ => None,
         })
         .expect("safe .txt should offer Open button");
@@ -735,7 +738,10 @@ fn share_code_secure_channel_transfer_roundtrip_and_dangerous_extension_guard() 
     let show_tag = danger_cmds
         .iter()
         .find_map(|c| match c {
-            SocialCommand::ShowTask { tag, extra_label: Some(lbl), .. } if lbl == "Show" => Some(tag.clone()),
+            SocialCommand::ShowTask { tag, extra_label: Some(lbl), secondary_label, .. } if lbl == "Show" => {
+                assert_eq!(*secondary_label, None, "risky files offer Show only");
+                Some(tag.clone())
+            }
             _ => None,
         })
         .expect("dangerous .sh extension must offer Show instead of Open");
@@ -1500,7 +1506,7 @@ fn beam_text_receive_success_never_writes_downloads_and_3x_failure_falls_back() 
     assert!(fb_cmds.iter().any(|c| matches!(
         c,
         SocialCommand::ShowTask { title, primary_label: Some(lbl), .. }
-        if title.contains("Received Beamed text.txt") && lbl == "Open"
+        if title.contains("Saved Beamed text.txt") && lbl == "Open"
     )));
 
     // Case 3: Async host ack mode (`clipboard_writer = None`) -> default success across ticks, fallback only after 3x report_clipboard_result(false)
@@ -2395,7 +2401,7 @@ fn phone_share_stop_emits_finish_received_and_expiry_peek() {
     assert!(fin_cmds.iter().any(|c| matches!(
         c,
         SocialCommand::ShowTask { title, primary_label: Some(lbl), auto_hide_s: Some(8.0), .. }
-        if title.contains("Received app.exe") && lbl == "Show"
+        if title.contains("Saved app.exe") && lbl == "Show"
     )));
 }
 

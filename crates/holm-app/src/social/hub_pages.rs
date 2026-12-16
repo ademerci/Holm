@@ -16,7 +16,7 @@ use holm_core::diag::Diag;
 use holm_core::settings::{Friend, OwnInvite, PendingFriendRequest};
 use holm_core::sharing::{
     CancelToken, DevRank, DevRanks, FriendActivity, FriendIdentity, FriendInvite, FriendProfile,
-    FriendRequestResult, InviteResult, OwnDevice, SharingError,
+    FriendRequestResult, FriendsService, InviteResult, OwnDevice, SharingError,
 };
 use holm_core::tools::achievements::{Achievement, AchievementBook};
 use holm_ui::display_list::{Brush, Color32, VectorPathBuilder};
@@ -3791,6 +3791,51 @@ impl AddFriendPageController {
         set_button_enabled(scene, self.add_btn, enabled);
     }
 
+    /// Uses a friend invite code (C# `AddFriendByCodeAsync`, invite branch); also used by the copied-invite card.
+    pub async fn add_friend_by_invite_async(
+        friends: &FriendsService,
+        code: &str,
+        cancel: &CancelToken,
+    ) -> (bool, String) {
+        match friends
+            .use_invite_async(code, Duration::from_secs(25), cancel)
+            .await
+        {
+            Ok((InviteResult::Added, Some(card))) => {
+                (true, crate::l10n::L10n::format_str("You and {0} are now friends.", &[&card.name]))
+            }
+            Ok((InviteResult::Added, None)) => (true, "You are now friends.".to_string()),
+            Ok((InviteResult::Sent, Some(card))) => (
+                true,
+                crate::l10n::L10n::format_str(
+                    "Sent to {0}. You'll be friends as soon as their Holm is on.",
+                    &[&card.name],
+                ),
+            ),
+            Ok((InviteResult::Sent, None)) => (
+                true,
+                "Sent. You'll be friends as soon as their Holm is on.".to_string(),
+            ),
+            // Already friends counts as done, as in C#.
+            Ok((InviteResult::AlreadyFriends, Some(card))) => {
+                (true, crate::l10n::L10n::format_str("{0} is already your friend.", &[&card.name]))
+            }
+            Ok((InviteResult::AlreadyFriends, None)) => {
+                (true, "Already friends.".to_string())
+            }
+            Ok((InviteResult::OwnCode, _)) => (
+                false,
+                "That's your own code: send it to a friend.".to_string(),
+            ),
+            Ok((InviteResult::NotFound, _)) => (
+                false,
+                "That code doesn't work. It may have run out: ask your friend for a new one."
+                    .to_string(),
+            ),
+            Err(err) => (false, add_friend_error(&err)),
+        }
+    }
+
     pub async fn add_friend_by_code_async(ctx: &SocialContext, raw: &str) -> (bool, String) {
         let beam_on = ctx
             .settings
@@ -3801,45 +3846,7 @@ impl AddFriendPageController {
             return (false, "Turn on Beam in Settings to add friends.".to_string());
         }
         if let Some(code) = FriendInvite::find(Some(raw)) {
-            let cancel = CancelToken::new();
-            return match ctx
-                .friends
-                .use_invite_async(&code, Duration::from_secs(25), &cancel)
-                .await
-            {
-                Ok((InviteResult::Added, Some(card))) => {
-                    (true, crate::l10n::L10n::format_str("You and {0} are now friends.", &[&card.name]))
-                }
-                Ok((InviteResult::Added, None)) => (true, "You are now friends.".to_string()),
-                Ok((InviteResult::Sent, Some(card))) => (
-                    true,
-                    crate::l10n::L10n::format_str(
-                        "Sent to {0}. You'll be friends as soon as their Holm is on.",
-                        &[&card.name],
-                    ),
-                ),
-                Ok((InviteResult::Sent, None)) => (
-                    true,
-                    "Sent. You'll be friends as soon as their Holm is on.".to_string(),
-                ),
-                // Already friends counts as done, as in C#.
-                Ok((InviteResult::AlreadyFriends, Some(card))) => {
-                    (true, crate::l10n::L10n::format_str("{0} is already your friend.", &[&card.name]))
-                }
-                Ok((InviteResult::AlreadyFriends, None)) => {
-                    (true, "Already friends.".to_string())
-                }
-                Ok((InviteResult::OwnCode, _)) => (
-                    false,
-                    "That's your own code: send it to a friend.".to_string(),
-                ),
-                Ok((InviteResult::NotFound, _)) => (
-                    false,
-                    "That code doesn't work. It may have run out: ask your friend for a new one."
-                        .to_string(),
-                ),
-                Err(err) => (false, add_friend_error(&err)),
-            };
+            return Self::add_friend_by_invite_async(&ctx.friends, &code, &CancelToken::new()).await;
         }
         if let Some(card) = FriendIdentity::parse_friend_code(Some(raw)) {
             if ctx.friends.is_me(&card) {
