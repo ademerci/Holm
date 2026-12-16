@@ -1572,8 +1572,8 @@ fn notch_notifications_and_hub_design_saves_preserve_friends_on_disk() {
                 },
                 SystemNotification {
                     id: 102,
-                    app_id: Some("com.tinyspeck.slackmacgap".to_string()),
-                    app_name: Some("Slack".to_string()),
+                    app_id: Some("com.squirrel.Discord.Discord".to_string()),
+                    app_name: Some("Discord".to_string()),
                     time: now_utc,
                     lines: vec!["Bob".to_string(), "Ping 2".to_string()],
                 },
@@ -1581,17 +1581,18 @@ fn notch_notifications_and_hub_design_saves_preserve_friends_on_disk() {
             badges: None,
             revisions: None,
         };
-        assert!(notch.notify.inbox.apply(&snap, true, &[], false));
+        assert!(notch.notify.inbox.apply(&snap, true, &[]));
     }
 
     expand_notch_via_pointer(&mut reg, ev_loop.session_mut(), 1.0);
 
-    // Stale UI settings before clicking "Open" (NotifyAction::MarkItemRead)
+    // Stale UI settings before dismissing a message row (NotifyAction::MarkAppRead)
     reg.state.settings.friends_key = None;
     reg.state.settings.friends_topic = None;
     reg.state.settings.friends.clear();
 
-    let open_btn = {
+    // The close button shows in the count's place while the pointer is over the row.
+    let (row, close_btn) = {
         let sc = reg.engine.scene(SurfaceRole::OverlayNotch).unwrap();
         let dyn_rows = reg.notch.as_ref().unwrap().notify.nodes.unwrap().dynamic_rows;
         let row = *sc
@@ -1601,18 +1602,31 @@ fn notch_notifications_and_hub_design_saves_preserve_friends_on_disk() {
             .children
             .first()
             .expect("notification row rendered");
-        *sc.nodes
+        let close = *sc
+            .nodes
             .get(row)
             .unwrap()
             .children
             .last()
-            .expect("Open button is last child of notification row")
+            .expect("close button is the last child of a notification row");
+        (row, close)
     };
+    let row_rect = reg.engine.scene(SurfaceRole::OverlayNotch).unwrap().nodes.get(row).unwrap().window_rect;
+    reg.handle_event(
+        ev_loop.session_mut(),
+        HostEvent::PointerMove {
+            role: SurfaceRole::OverlayNotch,
+            x: f64::from(row_rect.x + row_rect.width * 0.5),
+            y: f64::from(row_rect.y + row_rect.height * 0.5),
+        },
+        1.95,
+    );
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), 1.97);
     click_node(
         &mut reg,
         ev_loop.session_mut(),
         SurfaceRole::OverlayNotch,
-        open_btn,
+        close_btn,
         2.0,
     );
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 2.05);

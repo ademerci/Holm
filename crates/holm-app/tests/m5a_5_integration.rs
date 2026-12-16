@@ -296,7 +296,7 @@ fn inbox_id_reuse_clears_read_receipt_and_never_persists_message_text() {
         lines: vec!["SecretSender".into(), "SecretBody".into()],
         time: now + SignedDuration::from_secs(1),
     };
-    let (arrived, popped) = inbox.apply_with_saved_read(
+    let update = inbox.apply_snapshot(
         &NotificationSnapshot {
             toasts: Some(vec![first.clone()]),
             badges: None,
@@ -304,13 +304,13 @@ fn inbox_id_reuse_clears_read_receipt_and_never_persists_message_text() {
         },
         true,
         &[],
-        true,
         &settings.read_toasts,
     );
+    let (arrived, popped) = (update.arrived.is_some(), update.arrived);
     assert!(arrived);
-    assert_eq!(popped.unwrap().body, "SecretBody");
+    assert_eq!(popped.unwrap().text, "SecretBody");
 
-    inbox.mark_app_read("discord", true, &[], Some(&mut settings.read_toasts));
+    inbox.mark_read(Some("discord"), &[], Some(&mut settings.read_toasts));
     assert_eq!(inbox.unread_count(), 0);
     let json = serde_json::to_string(&settings.read_toasts).unwrap();
     assert!(!json.contains("SecretSender"));
@@ -322,7 +322,7 @@ fn inbox_id_reuse_clears_read_receipt_and_never_persists_message_text() {
         lines: vec!["SecretSender".into(), "FreshBody".into()],
         ..first
     };
-    let (arrived2, popped2) = inbox.apply_with_saved_read(
+    let update = inbox.apply_snapshot(
         &NotificationSnapshot {
             toasts: Some(vec![reused]),
             badges: None,
@@ -330,11 +330,11 @@ fn inbox_id_reuse_clears_read_receipt_and_never_persists_message_text() {
         },
         true,
         &[],
-        true,
         &settings.read_toasts,
     );
+    let (arrived2, popped2) = (update.arrived.is_some(), update.arrived);
     assert!(arrived2);
-    assert_eq!(popped2.unwrap().body, "FreshBody");
+    assert_eq!(popped2.unwrap().text, "FreshBody");
     assert_eq!(inbox.unread_count(), 1);
 }
 

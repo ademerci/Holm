@@ -875,20 +875,22 @@ fn group8_verity_inbox_privacy_downloads_countdown_and_system_alerts() {
         ..Default::default()
     };
 
-    // Inbox baseline retention + muted filtering + 256-entry FIFO read cap
+    // Inbox: no pop-out for what was there before, muted messengers, other apps never counted
     let mut inbox = Inbox::new();
     inbox.reset();
+    let start = Timestamp::now();
+    inbox.start_watching(start);
     let baseline = NotificationSnapshot {
         toasts: Some(vec![SystemNotification {
             id: 100,
             app_id: Some("slack".to_string()),
             app_name: Some("Slack".to_string()),
             lines: vec!["Old".to_string(), "Baseline".to_string()],
-            time: Timestamp::now(),
+            time: start - jiff::SignedDuration::from_secs(60),
         }]),
         ..Default::default()
     };
-    let arrived_baseline = inbox.apply(&baseline, true, &settings.muted_apps, true);
+    let arrived_baseline = inbox.apply(&baseline, true, &settings.muted_apps);
     assert!(!arrived_baseline);
 
     let incoming = NotificationSnapshot {
@@ -910,10 +912,11 @@ fn group8_verity_inbox_privacy_downloads_countdown_and_system_alerts() {
         ]),
         ..Default::default()
     };
-    let arrived_next = inbox.apply(&incoming, true, &settings.muted_apps, true);
+    let arrived_next = inbox.apply(&incoming, true, &settings.muted_apps);
     assert!(arrived_next);
-    assert_eq!(inbox.items().len(), 1);
-    assert_eq!(inbox.items()[0].app_name, "Slack");
+    // What was there before counts as unread, without popping out; muted Discord doesn't.
+    assert_eq!(inbox.items().len(), 2);
+    assert!(inbox.items().iter().all(|i| i.app_name == "Slack"));
 
     for i in 0..300u32 {
         let snap = NotificationSnapshot {
@@ -926,10 +929,12 @@ fn group8_verity_inbox_privacy_downloads_countdown_and_system_alerts() {
             }]),
             ..Default::default()
         };
-        let _ = inbox.apply(&snap, true, &[], false);
-        inbox.mark_read(&format!("toast:{}", 1000 + i), true, &[]);
+        assert!(inbox.apply(&snap, true, &settings.muted_apps));
     }
-    assert!(inbox.unread_count() == 0);
+    // Other apps only pop out: the count is still Slack's two, until they are read.
+    assert_eq!(inbox.unread_count(), 2);
+    inbox.mark_read(None, &settings.muted_apps, None);
+    assert_eq!(inbox.unread_count(), 0);
 
     // Real NotchWindow notify + Verity + countdown + downloads + USB/Outage/Disk
     let (mut ev_loop, mut registry, _) = make_headless_registry(settings);
@@ -2815,8 +2820,8 @@ mod m5a3_remediation_regressions {
             let snap = NotificationSnapshot {
                 toasts: Some(vec![SystemNotification {
                     id: 77,
-                    app_id: Some("org.example.Chat".into()),
-                    app_name: Some("Chat".into()),
+                    app_id: Some("com.squirrel.slack.slack".into()),
+                    app_name: Some("Slack".into()),
                     lines: vec!["Alice".into(), "Ping".into()],
                     time: Timestamp::now(),
                 }]),
@@ -2928,13 +2933,13 @@ mod m5a3_remediation_regressions {
             "clicking Shelf remove button must remove the shelf item"
         );
 
-        // 3. Real PointerDown + PointerUp click on Notify dynamic row ("Open" button)
+        // 3. Real PointerDown + PointerUp click on a Notify message row
         let (open_btn_id, open_rect) = {
             let notch = registry.notch.as_ref().unwrap();
             let scene = registry.engine.scene(SurfaceRole::OverlayNotch).unwrap();
             let dyn_rows = notch.notify.nodes.unwrap().dynamic_rows;
-            let row_id = scene.nodes.get(dyn_rows).unwrap().children[0];
-            let btn_id = *scene.nodes.get(row_id).unwrap().children.last().unwrap();
+            // The whole row is the button: it opens the app.
+            let btn_id = scene.nodes.get(dyn_rows).unwrap().children[0];
             let r = scene.nodes.get(btn_id).unwrap().window_rect;
             assert!(r.width > 0.0 && r.height > 0.0, "notify open rect: {r:?}");
             (btn_id, r)
@@ -2973,7 +2978,7 @@ mod m5a3_remediation_regressions {
         assert_eq!(
             registry.notch.as_ref().unwrap().notify.inbox.unread_count(),
             0,
-            "clicking Notify dynamic row Open button must mark the item read"
+            "clicking a Notify message row must mark its app read"
         );
     }
 

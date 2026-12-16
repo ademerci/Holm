@@ -79,41 +79,42 @@ pub fn check_notification_restart() -> Result<(), String> {
         ..yesterday.clone()
     };
 
+    // One look at the notifications: whether anything arrived, and the message that pops out.
+    let look_at = |inbox: &mut Inbox, snap: &NotificationSnapshot, reads: &[ReadToast]| {
+        let update = inbox.apply_snapshot(snap, true, &[], reads);
+        (update.arrived.is_some() || update.other.is_some(), update.arrived)
+    };
     let mut settings = AppSettings::default();
     let mut inbox = Inbox::new();
     inbox.start_watching(now);
 
-    let (arrived_empty, popped_empty) = inbox.apply_with_saved_read(
+    let (arrived_empty, popped_empty) = look_at(
+        &mut inbox,
         &NotificationSnapshot {
             toasts: None,
             badges: Some(Default::default()),
             revisions: None,
         },
-        true,
-        &[],
-        true,
         &settings.read_toasts,
     );
     if arrived_empty || popped_empty.is_some() {
         return Err("An empty baseline badge snapshot should not pop.".to_string());
     }
 
-    let (arrived_late, popped_late) = inbox.apply_with_saved_read(
+    let (arrived_late, popped_late) = look_at(
+        &mut inbox,
         &NotificationSnapshot {
             toasts: Some(vec![yesterday.clone()]),
             badges: None,
             revisions: None,
         },
-        true,
-        &[],
-        true,
         &settings.read_toasts,
     );
     if arrived_late || popped_late.is_some() || inbox.unread_count() != 1 {
         return Err("A late startup toast should count silently.".to_string());
     }
 
-    inbox.mark_app_read("discord", true, &[], Some(&mut settings.read_toasts));
+    inbox.mark_read(Some("discord"), &[], Some(&mut settings.read_toasts));
     let saved = serde_json::to_string(&settings.read_toasts)
         .map_err(|e| format!("Failed to serialize read receipts: {e}"))?;
     if saved.is_empty()
@@ -128,15 +129,13 @@ pub fn check_notification_restart() -> Result<(), String> {
     let mut restarted = Inbox::new();
     restarted.start_watching(now + SignedDuration::from_secs(1));
 
-    let (_, popped_restarted) = restarted.apply_with_saved_read(
+    let (_, popped_restarted) = look_at(
+        &mut restarted,
         &NotificationSnapshot {
             toasts: Some(vec![yesterday.clone(), another.clone()]),
             badges: None,
             revisions: None,
         },
-        true,
-        &[],
-        true,
         &restored_reads,
     );
     if popped_restarted.is_some()
@@ -151,18 +150,16 @@ pub fn check_notification_restart() -> Result<(), String> {
         lines: vec!["Example sender".to_string(), "New message".to_string()],
         ..yesterday
     };
-    let (arrived_new, popped_new) = restarted.apply_with_saved_read(
+    let (arrived_new, popped_new) = look_at(
+        &mut restarted,
         &NotificationSnapshot {
             toasts: Some(vec![incoming, another]),
             badges: None,
             revisions: None,
         },
-        true,
-        &[],
-        true,
         &restored_reads,
     );
-    let body_ok = popped_new.as_ref().is_some_and(|p| p.body == "New message");
+    let body_ok = popped_new.as_ref().is_some_and(|p| p.text == "New message");
     if !arrived_new || !body_ok || restarted.unread_count() != 2 {
         return Err(
             "A new Discord notification should pop out when its ID is reused.".to_string(),

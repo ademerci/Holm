@@ -9,22 +9,26 @@
 //! runs on the Tokio runtime and posts its answer back the same way.
 
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use holm_core::notify::Messengers;
+use holm_core::security::SecurityGuards;
 use holm_core::settings::AppSettings;
 use holm_core::system::{Browsers, Calls, Sensor, SensorUse, UsbDrives};
 use holm_platform::{
-    AudioOutput, BluetoothDeviceState, MediaKey, MediaKeysMath, NotificationSnapshot, PairedDevice,
+    AudioOutput, BluetoothDeviceState, MediaKey, MediaKeysMath, NotificationAccess, NotificationSnapshot,
+    PairedDevice,
     PlatformServices, PowerState, RemovableDrive, SensorActivity, Subscription, UiDispatcher,
 };
 use holm_ui::{MotionScheduler, NodeId, SurfaceRole, UiEngine, VerityCue};
 use jiff::Timestamp;
 
-use super::notify_center::PeekLook;
+use super::notify_center::{InboxItem, POPUP_TIMEOUT_SECONDS, PeekLook};
 use super::shape::NotchShape;
-use super::{NotchWindow, is_node_effectively_visible};
+use super::{NotchCommand, NotchWindow, is_node_effectively_visible};
 use crate::host::{HostSession, MenuItemSpec};
 use crate::l10n::L10n;
 use crate::social::call_window::format_elapsed;
@@ -333,6 +337,13 @@ pub fn sensors_to_announce(
         .collect()
 }
 
+/// The messenger whose process is in front (`Messengers.ForProcess ?? ForApp`).
+fn front_messenger(process: &str) -> Option<&'static str> {
+    Messengers::for_process(Some(process))
+        .or_else(|| Messengers::for_app(Some(process), None))
+        .map(|m| m.key)
+}
+
 /// One logo per app (case ignored) while the closed notch shows messages, plus the update's.
 pub fn badge_logo_count<'a>(
     apps: impl Iterator<Item = &'a str>,
@@ -388,15 +399,13 @@ impl NotchWindow {
     /// The logos beside the music in the closed notch (`RefreshMessages`): one per app that wrote,
     /// and the update's. The instrument look shows only the count.
     pub(super) fn media_badge_logo_count(&self, state: &AppState) -> usize {
-        let apps = self.notify.inbox.items().iter().map(|m| {
-            if m.app_id.is_empty() {
-                m.app_name.as_str()
-            } else {
-                m.app_id.as_str()
-            }
-        });
+        let groups = if state.settings.messages {
+            self.notify.message_groups()
+        } else {
+            Vec::new()
+        };
         badge_logo_count(
-            apps,
+            groups.iter().map(|g| g.app.as_str()),
             state.look.instrument,
             state.settings.closed_notch_messages,
             self.notify.available_update.is_some(),
@@ -546,6 +555,7 @@ impl NotchWindow {
             self.reading_done();
             if self.services.notifications_running {
                 let popped = self.notify.badge_pop_until_s;
+                self.notify.front_app = self.app_in_front(state, platform, session);
                 self.notify.apply_notifications_snapshot(
                     &snapshot,
                     &state.settings,
@@ -557,6 +567,7 @@ impl NotchWindow {
                 if self.notify.badge_pop_until_s > popped {
                     self.verity_react(&state.settings, VerityCue::Surprised, now_s);
                 }
+                self.mark_front_read(state);
                 dirty = true;
             }
             if std::mem::take(&mut self.services.read_notifications_again) {
@@ -635,7 +646,7 @@ impl NotchWindow {
 
         if changed(|s| s.notifications) {
             if want.notifications {
-                self.start_notifications(platform);
+                self.start_notifications(platform, true);
             } else if before.is_some() {
                 self.services.notifications_running = false;
                 platform.notifications.stop();
@@ -700,7 +711,7 @@ impl NotchWindow {
         true
     }
 
-    fn start_notifications(&mut self, platform: &PlatformServices) {
+    fn start_notifications(&mut self, platform: &PlatformServices, ask: bool) {
         if !self.services.notifications_running {
             self.notify.inbox.start_watching(Timestamp::now());
         }
@@ -711,7 +722,7 @@ impl NotchWindow {
         let notifications = Arc::clone(&platform.notifications);
         let (q, w) = (Arc::clone(&self.services.q), Arc::clone(&self.dispatcher));
         rt.spawn(async move {
-            notifications.start_async(true).await;
+            notifications.start_async(ask).await;
             post(&q, &w, |p| p.notifications_changed = true);
         });
     }
@@ -737,6 +748,82 @@ impl NotchWindow {
         });
     }
 
+    /// The messenger you're looking at, if any: its messages aren't unread (`AppInFront`).
+    fn app_in_front(
+        &self,
+        state: &AppState,
+        platform: &PlatformServices,
+        session: &Option<&mut dyn HostSession>,
+    ) -> Option<&'static str> {
+        let screen = session
+            .as_deref()
+            .and_then(|s| NotchShape::chosen_screen(s, &state.settings))?;
+        let b = screen.bounds_px;
+        let name = platform.foreground.read(b.x, b.y, b.width, b.height).process_name;
+        front_messenger(&name)
+    }
+
+    /// A messenger in front reads its messages (`MarkFrontRead`).
+    pub(super) fn mark_front_read(&mut self, state: &mut AppState) -> bool {
+        match self.notify.front_app {
+            Some(front) if state.settings.messages && self.notify.inbox.has_messages_of(front) => {
+                self.mark_messages_read(Some(front), state)
+            }
+            _ => false,
+        }
+    }
+
+    /// You've seen them: that app's messages, or all with `None`, are read; their receipts are
+    /// saved so a restart doesn't bring them back (`Inbox.MarkRead`).
+    pub(super) fn mark_messages_read(&mut self, app: Option<&str>, state: &mut AppState) -> bool {
+        let (changed, saved) = self.notify.inbox.mark_read(
+            app,
+            &state.settings.muted_apps,
+            Some(&mut state.settings.read_toasts),
+        );
+        if saved {
+            state.settings.save();
+            self.pending_commands.push(NotchCommand::SaveSettings);
+        }
+        changed
+    }
+
+    /// A message row was clicked (`OpenMessage`): from a browser back to the site, otherwise the
+    /// app by the id its notifications came with, or its link.
+    pub(super) fn open_message(
+        &mut self,
+        item: &InboxItem,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        now_s: f64,
+        motion: &mut MotionScheduler,
+    ) {
+        let Some(app) = Messengers::get(&item.app) else {
+            return;
+        };
+        self.mark_messages_read(Some(app.key), state);
+        self.motion.record_closed_at(self.last_pointer);
+        self.expanded_request = false;
+        let opened = if let Some(site) = item.site.as_deref() {
+            platform.shell.open(Path::new(&format!("https://{site}")));
+            true
+        } else if let Some(id) = self.notify.inbox.app_id_of(app.key)
+            && SecurityGuards::is_safe_app_id(Some(id))
+            && platform.shell.open_app(id)
+        {
+            true
+        } else if let Some(uri) = app.open_uri {
+            platform.shell.open(Path::new(uri));
+            true
+        } else {
+            false
+        };
+        if !opened {
+            let text = format!("{}{}", L10n::t("Can't open "), app.name);
+            self.notify.show_peek(&text, "", POPUP_TIMEOUT_SECONDS, now_s, motion);
+        }
+    }
+
     fn reading_done(&mut self) {
         self.services.reading_notifications = false;
     }
@@ -751,12 +838,23 @@ impl NotchWindow {
     /// The open notch shows fresh devices (`ApplyState` on opening): battery, outputs, Bluetooth.
     pub(super) fn on_notch_opened(
         &mut self,
+        settings: &AppSettings,
         platform: &PlatformServices,
         now_s: f64,
         motion: &mut MotionScheduler,
     ) {
         if !self.services_started {
             return;
+        }
+        // Access may have been granted in the system's settings since we last asked.
+        if settings.messages
+            && self.services.notifications_running
+            && !matches!(
+                platform.notifications.access(),
+                NotificationAccess::Allowed | NotificationAccess::Unavailable
+            )
+        {
+            self.start_notifications(platform, false);
         }
         let _ = self.read_power(platform, now_s, motion);
         self.read_outputs(platform);
@@ -1275,6 +1373,7 @@ impl NotchWindow {
         };
         let b = screen.bounds_px;
         let front = platform.foreground.read(b.x, b.y, b.width, b.height);
+        self.notify.front_app = front_messenger(&front.process_name);
         let was_fullscreen = self.notify.foreground_fullscreen;
         let was_browser = self.notify.foreground_browser;
         // As C#: only a maximized browser makes the notch small.
@@ -1321,7 +1420,8 @@ impl NotchWindow {
         {
             platform.notch_window.keep_on_top(w.native_window());
         }
-        self.notify.foreground_browser != was_browser
+        let read = self.mark_front_read(state);
+        read || self.notify.foreground_browser != was_browser
             || (was_fullscreen && !front.fullscreen && !hidden_by_choice)
     }
 }

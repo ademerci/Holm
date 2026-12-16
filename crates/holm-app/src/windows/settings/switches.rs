@@ -174,7 +174,13 @@ impl SettingKey {
             Self::Screenshots => settings.screenshots = value,
             Self::ScreenshotText => settings.screenshot_text = value,
             Self::CapsLock => settings.caps_lock = value,
-            Self::AllNotifications => settings.all_notifications = value,
+            Self::AllNotifications => {
+                settings.all_notifications = value;
+                // Once refused, the system doesn't ask again: its switch is in its settings.
+                if value && platform.notifications.access() == holm_platform::NotificationAccess::Denied {
+                    platform.notifications.open_access_settings();
+                }
+            }
             Self::TeamsPopups => settings.teams_popups = value,
             Self::SpotifyPopups => settings.spotify_popups = value,
             Self::ClosedNotchMessages => settings.closed_notch_messages = value,

@@ -1031,7 +1031,8 @@ fn t3_08_quiet_hours_vip_popout_and_inbox_restart_persistence() {
     nc.apply_notifications_snapshot(&snap_non_vip, &settings, &platform, 1.0, &mut motion);
     assert!(nc.is_message_silenced("Discord", "Discord", "Bob", Some(&settings)));
     assert!(nc.popup_message.is_none());
-    assert_eq!(nc.inbox.unread_count(), 2);
+    // The badge's one message is the notification's: counted once.
+    assert_eq!(nc.inbox.unread_count(), 1);
 
     let snap_vip = NotificationSnapshot {
         toasts: Some(vec![
@@ -1052,7 +1053,7 @@ fn t3_08_quiet_hours_vip_popout_and_inbox_restart_persistence() {
     assert!(nc.is_badge_pop_active(2.0));
 
     nc.inbox
-        .mark_app_read("discord", true, &[], Some(&mut settings.read_toasts));
+        .mark_read(Some("discord"), &[], Some(&mut settings.read_toasts));
     settings.save_in(&env.data_dir);
     let raw_json = fs::read_to_string(env.settings_path()).unwrap();
     assert!(!raw_json.contains("Urgent") && !raw_json.contains("Late ping"));
