@@ -51,6 +51,10 @@ impl NotchWindow {
                 self.notify.inbox.refilter(&settings.muted_apps);
                 self.read_notifications(platform);
             }
+            MenuCommand::OpenNotificationAccess => {
+                platform.notifications.open_access_settings();
+                return;
+            }
             MenuCommand::ToggleQuietHours => settings.quiet_hours = !settings.quiet_hours,
             MenuCommand::SetQuietFrom(time) => settings.quiet_from = time,
             MenuCommand::SetQuietUntil(time) => settings.quiet_until = time,

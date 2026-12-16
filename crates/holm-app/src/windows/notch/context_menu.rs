@@ -43,6 +43,7 @@ pub enum MenuCommand {
     SetBounceLevel(String),
     ToggleMessages,
     ToggleMessengerApp(String),
+    OpenNotificationAccess,
     ToggleQuietHours,
     SetQuietFrom(String),
     SetQuietUntil(String),
@@ -98,8 +99,9 @@ fn size_items(prefix: &str, selected: f64) -> Vec<MenuItemSpec> {
         .collect()
 }
 
-/// Messages › Show messages, then one switch per app (`FillMessagesMenu`).
-fn messages_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
+/// Messages › Show messages, then one switch per app, and what's missing for full messages
+/// (`FillMessagesMenu`): the access hint opens the system's settings once access was refused.
+fn messages_items(settings: &AppSettings, access_hint: Option<&(String, bool)>) -> Vec<MenuItemSpec> {
     let mut items = vec![
         action("msg_all".into(), "Show messages", true, Some(settings.messages)),
         MenuItemSpec::Separator,
@@ -108,12 +110,19 @@ fn messages_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
         let shown = !settings.muted_apps.iter().any(|k| k == app.key);
         action(format!("msg_app:{}", app.key), app.name, settings.messages, Some(shown))
     }));
+    if settings.messages
+        && let Some((hint, denied)) = access_hint
+    {
+        items.push(MenuItemSpec::Separator);
+        items.push(action("msg_access".into(), hint.clone(), *denied, None));
+    }
     items
 }
 
-/// Quiet hours: the switch, from and until, and the apps that still pop out (`FillQuietMenu`).
-/// The times are listed here, not one level deeper: the in-notch menu shows three levels.
-fn quiet_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
+/// Quiet hours: the switch, from and until, and the apps and people that still pop out
+/// (`FillQuietMenu`). The times are listed here, not one level deeper: the in-notch menu shows
+/// three levels.
+fn quiet_items(settings: &AppSettings, people: &[String]) -> Vec<MenuItemSpec> {
     use holm_core::system::QuietHours;
     let mut items = vec![action(
         "quiet_on".into(),
@@ -135,12 +144,42 @@ fn quiet_items(settings: &AppSettings) -> Vec<MenuItemSpec> {
     }
     items.push(MenuItemSpec::Separator);
     items.push(action(String::new(), "Still pop out:", false, None));
-    items.extend(holm_core::notify::Messengers::all().iter().map(|app| {
-        let vip = format!("{}{}", QuietHours::APP_PREFIX, app.key);
+    let vip_item = |label: &str, vip: String| {
         let on = settings.quiet_vips.iter().any(|v| v.eq_ignore_ascii_case(&vip));
-        action(format!("quiet_vip:{vip}"), app.name, true, Some(on))
-    }));
+        action(format!("quiet_vip:{vip}"), label, true, Some(on))
+    };
+    items.extend(
+        holm_core::notify::Messengers::all()
+            .iter()
+            .map(|app| vip_item(app.name, format!("{}{}", QuietHours::APP_PREFIX, app.key))),
+    );
+    if !people.is_empty() {
+        items.push(MenuItemSpec::Separator);
+        items.extend(
+            people
+                .iter()
+                .map(|name| vip_item(name, format!("{}{name}", QuietHours::PERSON_PREFIX))),
+        );
+    }
     items
+}
+
+/// Who wrote lately, and whoever was let through before, so they can be taken off again
+/// (`FillQuietMenu`).
+pub fn quiet_people(messages: &[holm_core::notify::ChatMessage], vips: &[String]) -> Vec<String> {
+    use holm_core::system::QuietHours;
+    let recent: Vec<(String, jiff::Timestamp)> = messages
+        .iter()
+        .filter(|m| !m.count_only)
+        .map(|m| (m.title.clone(), m.time))
+        .collect();
+    let mut people = QuietHours::recent_people(&recent, 8);
+    for name in vips.iter().filter_map(|v| v.strip_prefix(QuietHours::PERSON_PREFIX)) {
+        if !people.iter().any(|p| p.eq_ignore_ascii_case(name)) {
+            people.push(name.to_string());
+        }
+    }
+    people
 }
 
 /// Weather: the switch, the place, approximate location (`FillWeatherMenu`).
@@ -221,11 +260,22 @@ enum PendingPopupPick {
     Sub2Action(usize, usize, usize),
 }
 
+/// What the menu shows from the notch's state rather than the settings.
+#[derive(Debug, Clone, Default)]
+pub struct MenuExtras {
+    /// The people offered as quiet-hours VIPs.
+    pub quiet_people: Vec<String>,
+    /// What notification access lacks, and whether it was refused (then it opens the settings).
+    pub access_hint: Option<(String, bool)>,
+}
+
 /// Manages the notch context menu (native + in-scene fallback overlay).
 pub struct NotchContextMenu {
     pub is_open: bool,
     /// Whether Weather offers "Use approximate location".
     pub location_supported: bool,
+    /// Filled before `open`: what the menu shows from the notch's state.
+    pub extras: MenuExtras,
     pub anchor_x: f64,
     pub anchor_y: f64,
     items: Vec<MenuItemSpec>,
@@ -255,6 +305,7 @@ impl NotchContextMenu {
         Self {
             is_open: false,
             location_supported: false,
+            extras: MenuExtras::default(),
             anchor_x: 0.0,
             anchor_y: 0.0,
             items: Vec::new(),
@@ -288,6 +339,25 @@ impl NotchContextMenu {
         popups_muted: bool,
         timer_running: bool,
         location_supported: bool,
+    ) -> Vec<MenuItemSpec> {
+        Self::build_items_with(
+            settings,
+            monitors,
+            popups_muted,
+            timer_running,
+            location_supported,
+            &MenuExtras::default(),
+        )
+    }
+
+    /// [`Self::build_items`] with what the notch knows: VIP people and the access hint.
+    pub fn build_items_with(
+        settings: &AppSettings,
+        monitors: &[ScreenMonitorInfo],
+        popups_muted: bool,
+        timer_running: bool,
+        location_supported: bool,
+        extras: &MenuExtras,
     ) -> Vec<MenuItemSpec> {
         let mut items = vec![
             MenuItemSpec::Action {
@@ -365,12 +435,12 @@ impl NotchContextMenu {
                     MenuItemSpec::Submenu {
                         label: "Messages".into(),
                         enabled: true,
-                        items: messages_items(settings),
+                        items: messages_items(settings, extras.access_hint.as_ref()),
                     },
                     MenuItemSpec::Submenu {
                         label: "Quiet hours".into(),
                         enabled: true,
-                        items: quiet_items(settings),
+                        items: quiet_items(settings, &extras.quiet_people),
                     },
                     MenuItemSpec::Submenu {
                         label: "Weather".into(),
@@ -477,6 +547,7 @@ impl NotchContextMenu {
             "custom_bounce" => Some(MenuCommand::ToggleBounce),
             "quit" => Some(MenuCommand::Quit),
             "msg_all" => Some(MenuCommand::ToggleMessages),
+            "msg_access" => Some(MenuCommand::OpenNotificationAccess),
             "quiet_on" => Some(MenuCommand::ToggleQuietHours),
             "weather_on" => Some(MenuCommand::ToggleWeather),
             "weather_place" => Some(MenuCommand::ChooseWeatherPlace),
@@ -521,12 +592,13 @@ impl NotchContextMenu {
         popups_muted: bool,
         timer_running: bool,
     ) {
-        let mut items = Self::build_items(
+        let mut items = Self::build_items_with(
             settings,
             monitors,
             popups_muted,
             timer_running,
             self.location_supported,
+            &std::mem::take(&mut self.extras),
         );
         for (id, with) in std::mem::take(&mut self.replacements) {
             replace_action(&mut items, id, with);
@@ -1273,6 +1345,44 @@ mod tests {
     use crate::host::headless::HeadlessHostDriver;
     use crate::host::HostEventLoopDriver;
     use holm_platform::HitRect;
+
+    #[test]
+    fn quiet_menu_offers_recent_people_and_messages_menu_the_access_hint() {
+        let now = jiff::Timestamp::now();
+        let msg = |title: &str, secs: i64, count_only: bool| holm_core::notify::ChatMessage {
+            id: 1,
+            app: "slack".into(),
+            title: title.into(),
+            text: String::new(),
+            time: now - jiff::SignedDuration::from_secs(secs),
+            count_only,
+            count: 1,
+            site: None,
+        };
+        let messages = [msg("Bob", 5, false), msg("Slack", 1, true), msg("Alice", 1, false)];
+        let vips = vec!["who:Carol".to_string(), "app:slack".to_string()];
+        let people = quiet_people(&messages, &vips);
+        assert_eq!(people, ["Alice", "Bob", "Carol"]);
+
+        let settings = AppSettings { quiet_vips: vips, ..Default::default() };
+        let items = quiet_items(&settings, &people);
+        let checked = |id: &str| {
+            items.iter().find_map(|i| match i {
+                MenuItemSpec::Action { id: got, checked, .. } if got == id => *checked,
+                _ => None,
+            })
+        };
+        assert_eq!(checked("quiet_vip:who:Carol"), Some(true));
+        assert_eq!(checked("quiet_vip:who:Alice"), Some(false));
+        assert_eq!(checked("quiet_vip:app:slack"), Some(true));
+
+        let hint = ("Turn on notification access".to_string(), true);
+        let items = messages_items(&AppSettings::default(), Some(&hint));
+        assert!(matches!(items.last(), Some(MenuItemSpec::Action { id, enabled: true, .. }) if id == "msg_access"));
+        assert_eq!(NotchContextMenu::parse_command("msg_access"), Some(MenuCommand::OpenNotificationAccess));
+        let off = AppSettings { messages: false, ..Default::default() };
+        assert!(!messages_items(&off, Some(&hint)).iter().any(|i| matches!(i, MenuItemSpec::Action { id, .. } if id == "msg_access")));
+    }
 
     #[test]
     fn context_menu_builds_customize_and_display_submenu_and_handles_linux_fallback() {

@@ -47,7 +47,7 @@ use holm_core::tools::SleepTimer;
 use holm_core::tools::achievements::AchievementBook;
 use holm_core::tools::countdown::Countdown;
 use holm_core::totp::{TotpEntry, TotpStore};
-use holm_platform::{ClipPrivacy, PlatformServices, Subscription, UiDispatcher};
+use holm_platform::{ClipPrivacy, NotificationAccess, PlatformServices, Subscription, UiDispatcher};
 use holm_ui::{
     Color32, KeyCode, MotionStepResult, NotchShapeTarget, PointerButton, SurfaceRole, UiEngine,
 };
@@ -2033,6 +2033,15 @@ impl NotchWindow {
                     return;
                 }
                 if *button == PointerButton::Right {
+                    self.context_menu.extras = context_menu::MenuExtras {
+                        quiet_people: context_menu::quiet_people(
+                            self.notify.inbox.messages(),
+                            &state.settings.quiet_vips,
+                        ),
+                        access_hint: platform.notifications.access_hint().map(|hint| {
+                            (hint, platform.notifications.access() == NotificationAccess::Denied)
+                        }),
+                    };
                     self.context_menu.replacements.push((
                         "timer",
                         timer::timer_menu(self.notify.countdown.as_ref(), Timestamp::now()),
