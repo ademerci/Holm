@@ -13,13 +13,7 @@ namespace Holm.Platform.Linux;
 public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
 {
     const string X11 = "libX11.so.6";
-    const uint LockMask = 1 << 1, Mod2Mask = 1 << 4; // Mod2 is Num Lock on every current keymap
-    const int KeyPress = 2, GrabModeAsync = 1;
-
-    static readonly uint[] LockStates = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
-    static readonly object ErrorGate = new();
-    static volatile IntPtr _grabbingDisplay;
-    static volatile bool _grabFailed;
+    const int KeyPress = 2;
 
     readonly object _gate = new();
     IntPtr _display;
@@ -43,7 +37,7 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
                     if (XInitThreads() == 0) return false;
                     _display = XOpenDisplay(IntPtr.Zero);
                     if (_display == IntPtr.Zero) return false;
-                    XSetErrorHandler(HandleErrors); // a grab another app holds is reported asynchronously as an error
+                    X11Grab.InstallErrorHandler();
                     new Thread(Listen) { IsBackground = true, Name = "Holm hot key" }.Start();
                 }
                 if (_grabbed)
@@ -54,30 +48,7 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
                 int keycode = XKeysymToKeycode(_display, combo.X11Keysym);
                 if (keycode == 0) return false;
                 uint modifiers = combo.X11Modifiers;
-                IntPtr root = XDefaultRootWindow(_display);
-                bool failed;
-                lock (ErrorGate)
-                {
-                    _grabFailed = false;
-                    _grabbingDisplay = _display;
-                    try
-                    {
-                        foreach (uint locks in LockStates)
-                            XGrabKey(_display, keycode, modifiers | locks, root, false, GrabModeAsync, GrabModeAsync);
-                        XSync(_display, false);
-                        failed = _grabFailed;
-                    }
-                    finally
-                    {
-                        _grabbingDisplay = IntPtr.Zero;
-                    }
-                }
-                if (failed)
-                {
-                    foreach (uint locks in LockStates) XUngrabKey(_display, keycode, modifiers | locks, root);
-                    XSync(_display, false);
-                    return false;
-                }
+                if (!X11Grab.TryGrab(_display, keycode, modifiers)) return false;
                 _keycode = keycode;
                 _modifiers = modifiers;
                 _combo = combo;
@@ -97,8 +68,7 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
     void UngrabLocked()
     {
         if (!_grabbed || _display == IntPtr.Zero) return;
-        IntPtr root = XDefaultRootWindow(_display);
-        foreach (uint locks in LockStates) XUngrabKey(_display, _keycode, _modifiers | locks, root);
+        X11Grab.Ungrab(_display, _keycode, _modifiers);
         XFlush(_display);
         _grabbed = false;
         _combo = null;
@@ -114,6 +84,74 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
         }
     }
 
+    [DllImport(X11)] static extern int XInitThreads();
+    [DllImport(X11)] static extern IntPtr XOpenDisplay(IntPtr name);
+    [DllImport(X11)] static extern int XKeysymToKeycode(IntPtr display, int keysym);
+    [DllImport(X11)] static extern int XFlush(IntPtr display);
+    [DllImport(X11)] static extern int XNextEvent(IntPtr display, long[] e);
+}
+
+/// <summary>
+/// Key grabs on the X root window, shared by the hot key and the media keys: X has one error handler per process, and
+/// a grab another app already holds comes back only as an asynchronous error. A grab is made once per lock state
+/// (Caps Lock, Num Lock), since X counts them as modifiers.
+/// </summary>
+static class X11Grab
+{
+    const string X11 = "libX11.so.6";
+    const uint LockMask = 1 << 1, Mod2Mask = 1 << 4; // Mod2 is Num Lock on every current keymap
+    const int GrabModeAsync = 1;
+
+    static readonly uint[] LockStates = { 0, LockMask, Mod2Mask, LockMask | Mod2Mask };
+    static readonly object Gate = new();
+    static volatile IntPtr _grabbingDisplay;
+    static volatile bool _grabFailed, _installed;
+
+    public static void InstallErrorHandler()
+    {
+        lock (Gate)
+        {
+            if (_installed) return;
+            XSetErrorHandler(HandleErrors);
+            _installed = true;
+        }
+    }
+
+    /// <summary>Grabs the key in every lock state, or nothing when any of them is taken.</summary>
+    public static bool TryGrab(IntPtr display, int keycode, uint modifiers)
+    {
+        IntPtr root = XDefaultRootWindow(display);
+        bool failed;
+        lock (Gate)
+        {
+            _grabFailed = false;
+            _grabbingDisplay = display;
+            try
+            {
+                foreach (uint locks in LockStates)
+                    XGrabKey(display, keycode, modifiers | locks, root, false, GrabModeAsync, GrabModeAsync);
+                XSync(display, false);
+                failed = _grabFailed;
+            }
+            finally
+            {
+                _grabbingDisplay = IntPtr.Zero;
+            }
+        }
+        if (failed)
+        {
+            Ungrab(display, keycode, modifiers);
+            XSync(display, false);
+        }
+        return !failed;
+    }
+
+    public static void Ungrab(IntPtr display, int keycode, uint modifiers)
+    {
+        IntPtr root = XDefaultRootWindow(display);
+        foreach (uint locks in LockStates) XUngrabKey(display, keycode, modifiers | locks, root);
+    }
+
     static readonly ErrorHandler HandleErrors = (display, _) =>
     {
         if (display == _grabbingDisplay) _grabFailed = true;
@@ -122,14 +160,9 @@ public sealed class LinuxHotKeyPlatform : IHotKeyPlatform
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)] delegate int ErrorHandler(IntPtr display, IntPtr error);
 
-    [DllImport(X11)] static extern int XInitThreads();
-    [DllImport(X11)] static extern IntPtr XOpenDisplay(IntPtr name);
     [DllImport(X11)] static extern IntPtr XDefaultRootWindow(IntPtr display);
-    [DllImport(X11)] static extern int XKeysymToKeycode(IntPtr display, int keysym);
     [DllImport(X11)] static extern int XGrabKey(IntPtr display, int keycode, uint modifiers, IntPtr window, bool ownerEvents, int pointerMode, int keyboardMode);
     [DllImport(X11)] static extern int XUngrabKey(IntPtr display, int keycode, uint modifiers, IntPtr window);
     [DllImport(X11)] static extern int XSync(IntPtr display, bool discard);
-    [DllImport(X11)] static extern int XFlush(IntPtr display);
-    [DllImport(X11)] static extern int XNextEvent(IntPtr display, long[] e);
     [DllImport(X11)] static extern IntPtr XSetErrorHandler(ErrorHandler handler);
 }
