@@ -21,7 +21,7 @@ use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
 use wayland_client::protocol::{
     wl_compositor::WlCompositor,
     wl_data_device::{self, WlDataDevice},
-    wl_data_device_manager::WlDataDeviceManager,
+    wl_data_device_manager::{DndAction, WlDataDeviceManager},
     wl_data_offer::{self, WlDataOffer},
     wl_data_source::{self, WlDataSource},
     wl_keyboard::{self, KeyState, KeymapFormat, WlKeyboard},
@@ -68,12 +68,13 @@ use wayland_protocols_wlr::layer_shell::v1::client::{
 };
 
 use super::linux_x11::{
-    ClickCounter, Compose, Composed, decode_uri_list, open_files_linux, x11_keysym_to_key,
+    ClickCounter, Compose, Composed, decode_uri_list, encode_uri_list, open_files_linux,
+    x11_keysym_to_key,
 };
 use super::{
     DragOutcome, FilePickerOptions, HostBackendKind, HostClipboard, HostError, HostEvent,
     HostEventLoopDriver, HostSession, HostWaker, HostWindow, HostWindowSpec, MenuItemSpec,
-    ScreenMonitorInfo, WakerImpl,
+    ResizeEdge, ScreenMonitorInfo, WakerImpl, bgra_to_png, png_to_bgra,
 };
 
 struct EventFdWaker(Arc<OwnedFd>);
@@ -114,12 +115,18 @@ struct ClipboardShared {
     conn: WlConnection,
     /// Holm's own clipboard text, kept while our data source owns the selection.
     owned_text: Mutex<Option<String>>,
+    /// Holm's own clipboard picture (PNG), served like `owned_text`.
+    owned_png: Mutex<Option<Arc<Vec<u8>>>>,
     active_source: Mutex<Option<WlDataSource>>,
     current_offer: Mutex<Option<WlDataOffer>>,
     offer_mimes: Mutex<Vec<String>>,
 }
 
 impl ClipboardShared {
+    fn owned_png(&self) -> Option<Arc<Vec<u8>>> {
+        self.owned_png.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Reads a foreign offer. Bounded, because the UI thread waits for another client here.
     fn read_offer_mime(&self, mime: &str) -> Option<Vec<u8>> {
         let offer = self
@@ -190,6 +197,10 @@ impl HostClipboard for WaylandClipboard {
         {
             return Some(owned);
         }
+        // Holm's own picture: its offer is answered by this thread, which would wait on itself.
+        if self.shared.owned_png().is_some() {
+            return None;
+        }
         let mimes = self
             .shared
             .offer_mimes
@@ -215,18 +226,8 @@ impl HostClipboard for WaylandClipboard {
             .owned_text
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
-        if let (Some(mgr), Some(dev)) = (&self.data_device_mgr, &self.data_device) {
-            let src = mgr.create_data_source(&self.qh, ());
-            src.offer("text/plain;charset=utf-8".to_string());
-            src.offer("UTF8_STRING".to_string());
-            src.offer("text/plain".to_string());
-            let serial = *self.last_serial.lock().unwrap_or_else(|e| e.into_inner());
-            dev.set_selection(Some(&src), serial);
-            *self.shared.active_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(src);
-            let _ = self.shared.conn.flush();
-            return true;
-        }
-        false
+        *self.shared.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.offer_selection(&["text/plain;charset=utf-8", "UTF8_STRING", "text/plain"])
     }
 
     fn clear(&self) -> bool {
@@ -235,6 +236,7 @@ impl HostClipboard for WaylandClipboard {
             .owned_text
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.shared.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(dev) = &self.data_device {
             let serial = *self.last_serial.lock().unwrap_or_else(|e| e.into_inner());
             dev.set_selection(None, serial);
@@ -248,6 +250,9 @@ impl HostClipboard for WaylandClipboard {
         if self.shared.owned_text.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
             return None;
         }
+        if let Some(png) = self.shared.owned_png() {
+            return png_to_bgra(&png);
+        }
         let mimes = self
             .shared
             .offer_mimes
@@ -257,23 +262,34 @@ impl HostClipboard for WaylandClipboard {
         if !mimes.iter().any(|m| m == "image/png") {
             return None;
         }
-        let bytes = self.shared.read_offer_mime("image/png")?;
-        let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).ok()?;
-        let rgba = img.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let mut bgra = rgba.into_raw();
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
-        }
-        Some(ScreenImage {
-            width: w as i32,
-            height: h as i32,
-            bgra,
-        })
+        png_to_bgra(&self.shared.read_offer_mime("image/png")?)
     }
 
-    fn set_image_bgra(&self, _img: &ScreenImage) -> bool {
-        false
+    fn set_image_bgra(&self, img: &ScreenImage) -> bool {
+        let Some(png) = bgra_to_png(img) else {
+            return false;
+        };
+        *self.shared.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(png));
+        *self.shared.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.offer_selection(&["image/png"])
+    }
+}
+
+impl WaylandClipboard {
+    /// Makes a new data source with `mimes` the selection; `Send` answers from the owned data.
+    fn offer_selection(&self, mimes: &[&str]) -> bool {
+        let (Some(mgr), Some(dev)) = (&self.data_device_mgr, &self.data_device) else {
+            return false;
+        };
+        let src = mgr.create_data_source(&self.qh, ());
+        for mime in mimes {
+            src.offer((*mime).to_string());
+        }
+        let serial = *self.last_serial.lock().unwrap_or_else(|e| e.into_inner());
+        dev.set_selection(Some(&src), serial);
+        *self.shared.active_source.lock().unwrap_or_else(|e| e.into_inner()) = Some(src);
+        let _ = self.shared.conn.flush();
+        true
     }
 }
 
@@ -985,6 +1001,8 @@ impl Dispatch<WlPointer, ()> for WaylandDispatchState {
                         0x110 => Some(PointerButton::Left),
                         0x111 => Some(PointerButton::Right),
                         0x112 => Some(PointerButton::Middle),
+                        // BTN_SIDE, or BTN_BACK on mice that name it so.
+                        0x113 | 0x116 => Some(PointerButton::Back),
                         _ => None,
                     };
                     if let (Some(button), WEnum::Value(st)) = (btn, btn_state) {
@@ -1183,7 +1201,8 @@ impl Dispatch<WlDataSource, ()> for WaylandDispatchState {
             return;
         };
         match event {
-            wl_data_source::Event::Send { fd, .. } => {
+            wl_data_source::Event::Send { mime_type, fd } => {
+                let png = shared.owned_png().filter(|_| mime_type == "image/png");
                 let text = shared
                     .owned_text
                     .lock()
@@ -1192,7 +1211,8 @@ impl Dispatch<WlDataSource, ()> for WaylandDispatchState {
                     .unwrap_or_default();
                 // Off the UI thread: a reader that never drains the pipe must not freeze Holm.
                 std::thread::spawn(move || {
-                    let _ = std::fs::File::from(fd).write_all(text.as_bytes());
+                    let bytes = png.as_deref().map_or(text.as_bytes(), Vec::as_slice);
+                    let _ = std::fs::File::from(fd).write_all(bytes);
                 });
             }
             wl_data_source::Event::Cancelled => {
@@ -1200,6 +1220,7 @@ impl Dispatch<WlDataSource, ()> for WaylandDispatchState {
                 if active.as_ref() == Some(source) {
                     *active = None;
                     *shared.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                    *shared.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
                 }
                 source.destroy();
             }
@@ -1333,6 +1354,50 @@ impl Dispatch<WlDataDevice, ()> for WaylandDispatchState {
     }
 }
 
+/// A file drag out of Holm: what the compositor tells its data source.
+#[derive(Default)]
+struct DragSource {
+    uris: Arc<Vec<u8>>,
+    action: Option<DndAction>,
+    dropped: bool,
+    done: Option<DragOutcome>,
+}
+
+impl DragSource {
+    fn outcome(&self) -> DragOutcome {
+        match self.action {
+            Some(a) if a.contains(DndAction::Move) => DragOutcome::Move,
+            _ => DragOutcome::Copy,
+        }
+    }
+}
+
+impl Dispatch<WlDataSource, ()> for DragSource {
+    fn event(
+        state: &mut Self,
+        _: &WlDataSource,
+        event: wl_data_source::Event,
+        _: &(),
+        _: &WlConnection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_data_source::Event::Send { fd, .. } => {
+                let uris = Arc::clone(&state.uris);
+                // Off this thread: a reader that never drains the pipe must not freeze Holm.
+                std::thread::spawn(move || {
+                    let _ = std::fs::File::from(fd).write_all(&uris);
+                });
+            }
+            wl_data_source::Event::Action { dnd_action: WEnum::Value(a) } => state.action = Some(a),
+            wl_data_source::Event::DndDropPerformed => state.dropped = true,
+            wl_data_source::Event::DndFinished => state.done = Some(state.outcome()),
+            wl_data_source::Event::Cancelled => state.done = Some(DragOutcome::None),
+            _ => {}
+        }
+    }
+}
+
 pub struct WaylandWindow {
     conn: WlConnection,
     surface: WlSurface,
@@ -1344,6 +1409,8 @@ pub struct WaylandWindow {
     fractional_scale: Option<WpFractionalScaleV1>,
     seat: Option<WlSeat>,
     cursor_shape_dev: Option<WpCursorShapeDeviceV1>,
+    data_device_mgr: Option<WlDataDeviceManager>,
+    data_device: Option<WlDataDevice>,
     last_serial: Arc<Mutex<u32>>,
     pointer_enter_serial: Arc<AtomicU32>,
     activation: Option<XdgActivationV1>,
@@ -1446,6 +1513,25 @@ impl HostWindow for WaylandWindow {
         }
     }
 
+    fn begin_resize_drag(&mut self, edge: ResizeEdge) {
+        if let (Some(top), Some(seat)) = (&self.xdg_toplevel, &self.seat) {
+            use xdg_toplevel::ResizeEdge as E;
+            let serial = *self.last_serial.lock().unwrap_or_else(|e| e.into_inner());
+            let edge = match edge {
+                ResizeEdge::Top => E::Top,
+                ResizeEdge::Bottom => E::Bottom,
+                ResizeEdge::Left => E::Left,
+                ResizeEdge::Right => E::Right,
+                ResizeEdge::TopLeft => E::TopLeft,
+                ResizeEdge::TopRight => E::TopRight,
+                ResizeEdge::BottomLeft => E::BottomLeft,
+                ResizeEdge::BottomRight => E::BottomRight,
+            };
+            top.resize(seat, serial, edge);
+            let _ = self.conn.flush();
+        }
+    }
+
     fn set_cursor(&mut self, cursor: CursorKind) {
         if let Some(ref dev) = self.cursor_shape_dev {
             // set_shape must carry the serial of the pointer's enter event.
@@ -1457,6 +1543,8 @@ impl HostWindow for WaylandWindow {
                 CursorKind::Move => CursorShape::Move,
                 CursorKind::EwResize => CursorShape::EwResize,
                 CursorKind::NsResize => CursorShape::NsResize,
+                CursorKind::NwseResize => CursorShape::NwseResize,
+                CursorKind::NeswResize => CursorShape::NeswResize,
                 CursorKind::Grab => CursorShape::Grab,
                 CursorKind::Grabbing => CursorShape::Grabbing,
                 CursorKind::Crosshair => CursorShape::Crosshair,
@@ -1477,8 +1565,70 @@ impl HostWindow for WaylandWindow {
             .push_back(HostEvent::RedrawRequested(self.spec.role));
     }
 
-    fn start_file_drag(&mut self, _paths: &[PathBuf]) -> DragOutcome {
-        DragOutcome::None
+    fn start_file_drag(&mut self, paths: &[PathBuf]) -> DragOutcome {
+        let uris = encode_uri_list(paths);
+        // Drop actions and the finish event need version 3.
+        let (Some(mgr), Some(dev)) = (&self.data_device_mgr, &self.data_device) else {
+            return DragOutcome::None;
+        };
+        if uris.is_empty() || mgr.version() < 3 {
+            return DragOutcome::None;
+        }
+        // The drag's own queue, waited on here like the modal Win32 drag; the main queue keeps
+        // its events until the loop runs again.
+        let mut queue = self.conn.new_event_queue::<DragSource>();
+        let source = mgr.create_data_source(&queue.handle(), ());
+        source.offer("text/uri-list".to_string());
+        source.set_actions(DndAction::Copy | DndAction::Move);
+        let serial = *self.last_serial.lock().unwrap_or_else(|e| e.into_inner());
+        dev.start_drag(Some(&source), &self.surface, None, serial);
+        let mut drag = DragSource {
+            uris: Arc::new(uris.into_bytes()),
+            ..DragSource::default()
+        };
+        let mut dropped_at: Option<Instant> = None;
+        let outcome = loop {
+            if queue.dispatch_pending(&mut drag).is_err() {
+                break DragOutcome::None;
+            }
+            if let Some(done) = drag.done {
+                break done;
+            }
+            if drag.dropped {
+                let at = *dropped_at.get_or_insert_with(Instant::now);
+                // A target that never says it is done doesn't hold Holm for long.
+                if at.elapsed() > Duration::from_secs(5) {
+                    break drag.outcome();
+                }
+            }
+            let _ = self.conn.flush();
+            let Some(guard) = queue.prepare_read() else {
+                continue;
+            };
+            let ready = {
+                let fd = guard.connection_fd();
+                let mut fds = [PollFd::new(&fd, PollFlags::IN)];
+                let ts = Timespec { tv_sec: 0, tv_nsec: 100_000_000 };
+                matches!(poll(&mut fds, Some(&ts)), Ok(n) if n > 0)
+            };
+            if ready {
+                if let Err(err) = guard.read() {
+                    let would_block = matches!(
+                        err,
+                        wayland_client::backend::WaylandError::Io(ref e)
+                            if e.kind() == std::io::ErrorKind::WouldBlock
+                    );
+                    if !would_block {
+                        break DragOutcome::None;
+                    }
+                }
+            } else {
+                drop(guard);
+            }
+        };
+        source.destroy();
+        let _ = self.conn.flush();
+        outcome
     }
 
     fn close(&mut self) {
@@ -1684,6 +1834,8 @@ impl HostSession for WaylandSession {
                 fractional_scale,
                 seat: self.state.seat.clone(),
                 cursor_shape_dev: self.state.cursor_shape_dev.clone(),
+                data_device_mgr: self.state.data_device_mgr.clone(),
+                data_device: self.state.data_device.clone(),
                 last_serial: Arc::clone(&self.state.last_serial),
                 pointer_enter_serial: Arc::clone(&self.state.pointer_enter_serial),
                 activation: self.state.activation.clone(),
@@ -1774,6 +1926,7 @@ impl WaylandHostDriver {
         let clip_shared = Arc::new(ClipboardShared {
             conn: conn.clone(),
             owned_text: Mutex::new(None),
+            owned_png: Mutex::new(None),
             active_source: Mutex::new(None),
             current_offer: Mutex::new(None),
             offer_mimes: Mutex::new(Vec::new()),

@@ -21,8 +21,8 @@ use x11rb::protocol::xkb;
 use x11rb::protocol::xfixes::{self, SelectionEventMask};
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ColormapAlloc, ConfigureWindowAux,
-    ConnectionExt as _, CreateWindowAux, EventMask, KeyButMask, PropMode, VisualClass,
-    Window as XWindow, WindowClass,
+    ConnectionExt as _, CreateWindowAux, EventMask, GrabMode, GrabStatus, KeyButMask, PropMode,
+    SelectionRequestEvent, VisualClass, Window as XWindow, WindowClass,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -30,7 +30,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use super::{
     DragOutcome, FilePickerOptions, HostBackendKind, HostClipboard, HostError, HostEvent,
     HostEventLoopDriver, HostSession, HostWaker, HostWindow, HostWindowSpec, MenuItemSpec,
-    ScreenMonitorInfo, WakerImpl,
+    ResizeEdge, ScreenMonitorInfo, WakerImpl, bgra_to_png, png_to_bgra,
 };
 
 struct EventFdWaker(Arc<OwnedFd>);
@@ -88,6 +88,8 @@ struct X11Atoms {
     xdnd_drop: u32,
     xdnd_finished: u32,
     xdnd_action_copy: u32,
+    xdnd_action_move: u32,
+    xdnd_action_link: u32,
     xdnd_selection: u32,
     holm_clip_prop: u32,
 }
@@ -122,6 +124,8 @@ impl X11Atoms {
             xdnd_drop: intern_atom(conn, "XdndDrop")?,
             xdnd_finished: intern_atom(conn, "XdndFinished")?,
             xdnd_action_copy: intern_atom(conn, "XdndActionCopy")?,
+            xdnd_action_move: intern_atom(conn, "XdndActionMove")?,
+            xdnd_action_link: intern_atom(conn, "XdndActionLink")?,
             xdnd_selection: intern_atom(conn, "XdndSelection")?,
             holm_clip_prop: intern_atom(conn, "HOLM_CLIP_DATA")?,
         })
@@ -133,6 +137,8 @@ struct X11Clipboard {
     owner_win: XWindow,
     atoms: X11Atoms,
     owned_text: Arc<Mutex<Option<String>>>,
+    /// Holm's own clipboard picture (PNG), served like `owned_text`.
+    owned_png: Arc<Mutex<Option<Vec<u8>>>>,
     /// Events read while waiting for a selection reply; the event loop handles them next.
     stash: Arc<Mutex<VecDeque<Event>>>,
 }
@@ -140,6 +146,20 @@ struct X11Clipboard {
 impl X11Clipboard {
     fn owns_text(&self) -> bool {
         self.owned_text.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
+    fn owned_png(&self) -> Option<Vec<u8>> {
+        self.owned_png.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Makes Holm the clipboard owner; the event loop answers the requests.
+    fn take_selection(&self) -> bool {
+        let ok = self
+            .conn
+            .set_selection_owner(self.owner_win, self.atoms.clipboard, x11rb::CURRENT_TIME)
+            .is_ok();
+        let _ = self.conn.flush();
+        ok
     }
 
     fn request_selection(&self, target: u32) -> Option<Vec<u8>> {
@@ -197,6 +217,9 @@ impl HostClipboard for X11Clipboard {
         if self.owns_text() {
             return ClipboardFormats::judge(["UTF8_STRING", "STRING"], None);
         }
+        if self.owned_png().is_some() {
+            return ClipboardFormats::judge(["image/png"], None);
+        }
         let Some(raw) = self.request_selection(self.atoms.targets) else {
             return ClipPrivacy::Keep;
         };
@@ -216,6 +239,9 @@ impl HostClipboard for X11Clipboard {
         if let Some(owned) = self.owned_text.lock().unwrap_or_else(|e| e.into_inner()).clone() {
             return Some(owned);
         }
+        if self.owned_png().is_some() {
+            return None;
+        }
         let bytes = self
             .request_selection(self.atoms.utf8_string)
             .or_else(|| self.request_selection(u32::from(AtomEnum::STRING)))?;
@@ -224,16 +250,13 @@ impl HostClipboard for X11Clipboard {
 
     fn set_text(&self, text: &str) -> bool {
         *self.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = Some(text.to_string());
-        let ok = self
-            .conn
-            .set_selection_owner(self.owner_win, self.atoms.clipboard, x11rb::CURRENT_TIME)
-            .is_ok();
-        let _ = self.conn.flush();
-        ok
+        *self.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.take_selection()
     }
 
     fn clear(&self) -> bool {
         *self.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
         let ok = self
             .conn
             .set_selection_owner(x11rb::NONE, self.atoms.clipboard, x11rb::CURRENT_TIME)
@@ -246,23 +269,20 @@ impl HostClipboard for X11Clipboard {
         if self.owns_text() {
             return None;
         }
-        let png_bytes = self.request_selection(self.atoms.image_png)?;
-        let img = image::load_from_memory_with_format(&png_bytes, image::ImageFormat::Png).ok()?;
-        let rgba = img.to_rgba8();
-        let (w, h) = rgba.dimensions();
-        let mut bgra = rgba.into_raw();
-        for px in bgra.as_chunks_mut::<4>().0 {
-            px.swap(0, 2);
+        if let Some(png) = self.owned_png() {
+            return png_to_bgra(&png);
         }
-        Some(ScreenImage {
-            width: w as i32,
-            height: h as i32,
-            bgra,
-        })
+        png_to_bgra(&self.request_selection(self.atoms.image_png)?)
     }
 
-    fn set_image_bgra(&self, _img: &ScreenImage) -> bool {
-        false
+    fn set_image_bgra(&self, img: &ScreenImage) -> bool {
+        let Some(png) = bgra_to_png(img) else {
+            return false;
+        };
+        // shortcut: no INCR transfer, so a picture must fit one request (BIG-REQUESTS: 16 MB+).
+        *self.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = Some(png);
+        *self.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.take_selection()
     }
 }
 
@@ -282,9 +302,112 @@ pub struct X11Window {
     cursor_font: Option<u32>,
     current_cursor: Option<u32>,
     last_cursor_kind: Option<CursorKind>,
+    /// Events the drag-out loop read for the session's loop.
+    stash: Arc<Mutex<VecDeque<Event>>>,
 }
 
 impl X11Window {
+    /// `_NET_WM_MOVERESIZE` from the pointer's place: the window manager moves (8) or resizes
+    /// (0-7, clockwise from the top-left corner) while the left button is held.
+    fn wm_move_resize(&self, direction: u32) {
+        if let Ok(cookie) = self.conn.query_pointer(self.root)
+            && let Ok(ptr) = cookie.reply()
+        {
+            let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
+            let ev = ClientMessageEvent::new(
+                32,
+                self.window,
+                self.atoms.net_wm_moveresize,
+                [ptr.root_x as u32, ptr.root_y as u32, direction, 1, 1],
+            );
+            let _ = self.conn.send_event(
+                false,
+                self.root,
+                EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
+                ev,
+            );
+            let _ = self.conn.flush();
+        }
+    }
+
+    fn send_xdnd(&self, target: XWindow, kind: u32, data: [u32; 5]) {
+        let ev = ClientMessageEvent::new(32, target, kind, data);
+        let _ = self.conn.send_event(false, target, EventMask::NO_EVENT, ev);
+        let _ = self.conn.flush();
+    }
+
+    /// The XDND-aware window under the root point (descending through frames) and its
+    /// protocol version; none over Holm's own window.
+    fn xdnd_target_at(&self, x: i16, y: i16) -> Option<(XWindow, u32)> {
+        let mut parent = self.root;
+        loop {
+            let child = self
+                .conn
+                .translate_coordinates(self.root, parent, x, y)
+                .ok()?
+                .reply()
+                .ok()?
+                .child;
+            if child == x11rb::NONE || child == self.window {
+                return None;
+            }
+            let aware = self
+                .conn
+                .get_property(false, child, self.atoms.xdnd_aware, AtomEnum::ATOM, 0, 1)
+                .ok()
+                .and_then(|c| c.reply().ok())
+                .and_then(|r| r.value32().and_then(|mut v| v.next()));
+            if let Some(version) = aware {
+                return Some((child, version.min(5)));
+            }
+            parent = child;
+        }
+    }
+
+    /// Answers a request for the dragged files (`text/uri-list`, or which types there are).
+    fn answer_xdnd_request(&self, req: &SelectionRequestEvent, uris: &[u8]) {
+        let prop = if req.property == x11rb::NONE { req.target } else { req.property };
+        let mut notify_prop = x11rb::NONE;
+        if req.target == self.atoms.targets {
+            let _ = self.conn.change_property32(
+                PropMode::REPLACE,
+                req.requestor,
+                prop,
+                AtomEnum::ATOM,
+                &[self.atoms.targets, self.atoms.text_uri_list],
+            );
+            notify_prop = prop;
+        } else if req.target == self.atoms.text_uri_list {
+            let _ = self.conn.change_property8(
+                PropMode::REPLACE,
+                req.requestor,
+                prop,
+                self.atoms.text_uri_list,
+                uris,
+            );
+            notify_prop = prop;
+        }
+        let notify = x11rb::protocol::xproto::SelectionNotifyEvent {
+            response_type: x11rb::protocol::xproto::SELECTION_NOTIFY_EVENT,
+            sequence: 0,
+            time: req.time,
+            requestor: req.requestor,
+            selection: req.selection,
+            target: req.target,
+            property: notify_prop,
+        };
+        let _ = self.conn.send_event(false, req.requestor, EventMask::NO_EVENT, notify);
+        let _ = self.conn.flush();
+    }
+
+    fn xdnd_outcome(&self, action: u32) -> DragOutcome {
+        match action {
+            a if a == self.atoms.xdnd_action_move => DragOutcome::Move,
+            a if a == self.atoms.xdnd_action_link => DragOutcome::Link,
+            _ => DragOutcome::Copy,
+        }
+    }
+
     fn send_wm_state(&self, add: bool, prop1: u32, prop2: u32) {
         let ev = ClientMessageEvent::new(
             32,
@@ -402,31 +525,21 @@ impl HostWindow for X11Window {
     }
 
     fn begin_move_drag(&mut self) {
-        if let Ok(cookie) = self.conn.query_pointer(self.root)
-            && let Ok(ptr) = cookie.reply()
-        {
-            const NET_WM_MOVERESIZE_MOVE: u32 = 8;
-            let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
-            let ev = ClientMessageEvent::new(
-                32,
-                self.window,
-                self.atoms.net_wm_moveresize,
-                [
-                    ptr.root_x as u32,
-                    ptr.root_y as u32,
-                    NET_WM_MOVERESIZE_MOVE,
-                    1,
-                    1,
-                ],
-            );
-            let _ = self.conn.send_event(
-                false,
-                self.root,
-                EventMask::SUBSTRUCTURE_NOTIFY | EventMask::SUBSTRUCTURE_REDIRECT,
-                ev,
-            );
-            let _ = self.conn.flush();
-        }
+        const NET_WM_MOVERESIZE_MOVE: u32 = 8;
+        self.wm_move_resize(NET_WM_MOVERESIZE_MOVE);
+    }
+
+    fn begin_resize_drag(&mut self, edge: ResizeEdge) {
+        self.wm_move_resize(match edge {
+            ResizeEdge::TopLeft => 0,
+            ResizeEdge::Top => 1,
+            ResizeEdge::TopRight => 2,
+            ResizeEdge::Right => 3,
+            ResizeEdge::BottomRight => 4,
+            ResizeEdge::Bottom => 5,
+            ResizeEdge::BottomLeft => 6,
+            ResizeEdge::Left => 7,
+        });
     }
 
     fn set_cursor(&mut self, cursor: CursorKind) {
@@ -440,6 +553,8 @@ impl HostWindow for X11Window {
             CursorKind::Move => 52,      // XC_fleur
             CursorKind::EwResize => 108, // XC_sb_h_double_arrow
             CursorKind::NsResize => 116, // XC_sb_v_double_arrow
+            CursorKind::NwseResize => 14, // XC_bottom_right_corner
+            CursorKind::NeswResize => 12, // XC_bottom_left_corner
             CursorKind::Grab => 58,      // XC_hand1
             CursorKind::Grabbing => 52,  // XC_fleur
             CursorKind::Crosshair => 34, // XC_crosshair
@@ -513,8 +628,124 @@ impl HostWindow for X11Window {
             .push_back(HostEvent::RedrawRequested(self.spec.role));
     }
 
-    fn start_file_drag(&mut self, _paths: &[PathBuf]) -> DragOutcome {
-        DragOutcome::None
+    fn start_file_drag(&mut self, paths: &[PathBuf]) -> DragOutcome {
+        let uris = encode_uri_list(paths);
+        if uris.is_empty()
+            || self
+                .conn
+                .set_selection_owner(self.window, self.atoms.xdnd_selection, x11rb::CURRENT_TIME)
+                .is_err()
+        {
+            return DragOutcome::None;
+        }
+        // The press that started the drag holds an implicit grab; this one keeps the pointer
+        // with Holm wherever it goes until the button is up.
+        let grabbed = self
+            .conn
+            .grab_pointer(
+                false,
+                self.window,
+                EventMask::POINTER_MOTION | EventMask::BUTTON_RELEASE,
+                GrabMode::ASYNC,
+                GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .is_some_and(|r| r.status == GrabStatus::SUCCESS);
+        if !grabbed {
+            return DragOutcome::None;
+        }
+        let types = [self.atoms.text_uri_list, 0, 0];
+        let mut target: Option<(XWindow, u32)> = None;
+        let mut accepted = false;
+        let mut action = self.atoms.xdnd_action_copy;
+        let mut dropped_at: Option<Instant> = None;
+        let outcome = loop {
+            let ev = match self.conn.poll_for_event() {
+                Ok(Some(ev)) => ev,
+                Ok(None) => {
+                    // A target that never says it is done doesn't hold Holm for long.
+                    if dropped_at.is_some_and(|t| t.elapsed() > Duration::from_secs(5)) {
+                        break self.xdnd_outcome(action);
+                    }
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(_) => break DragOutcome::None,
+            };
+            match ev {
+                Event::MotionNotify(m) if dropped_at.is_none() => {
+                    let under = self.xdnd_target_at(m.root_x, m.root_y);
+                    if under.map(|t| t.0) != target.map(|t| t.0) {
+                        if let Some((old, _)) = target {
+                            self.send_xdnd(old, self.atoms.xdnd_leave, [self.window, 0, 0, 0, 0]);
+                        }
+                        if let Some((new, version)) = under {
+                            self.send_xdnd(
+                                new,
+                                self.atoms.xdnd_enter,
+                                [self.window, version << 24, types[0], types[1], types[2]],
+                            );
+                        }
+                        target = under;
+                        accepted = false;
+                    }
+                    if let Some((t, _)) = target {
+                        // Shift asks for a move, as in file managers; the target decides.
+                        let wanted = if m.state.contains(KeyButMask::SHIFT) {
+                            self.atoms.xdnd_action_move
+                        } else {
+                            self.atoms.xdnd_action_copy
+                        };
+                        let at = (u32::from(m.root_x as u16) << 16) | u32::from(m.root_y as u16);
+                        self.send_xdnd(t, self.atoms.xdnd_position, [self.window, 0, at, m.time, wanted]);
+                    }
+                }
+                Event::ButtonRelease(b) if dropped_at.is_none() && b.detail == 1 => match target {
+                    Some((t, _)) if accepted => {
+                        self.send_xdnd(t, self.atoms.xdnd_drop, [self.window, 0, b.time, 0, 0]);
+                        dropped_at = Some(Instant::now());
+                    }
+                    _ => {
+                        if let Some((t, _)) = target {
+                            self.send_xdnd(t, self.atoms.xdnd_leave, [self.window, 0, 0, 0, 0]);
+                        }
+                        break DragOutcome::None;
+                    }
+                },
+                Event::ClientMessage(cm) if cm.type_ == self.atoms.xdnd_status => {
+                    let d = cm.data.as_data32();
+                    if target.is_some_and(|t| t.0 == d[0]) {
+                        accepted = d[1] & 1 != 0;
+                        if d[4] != 0 {
+                            action = d[4];
+                        }
+                    }
+                }
+                Event::ClientMessage(cm) if cm.type_ == self.atoms.xdnd_finished => {
+                    let d = cm.data.as_data32();
+                    // Version 5 says whether the drop worked and what it did.
+                    let v5 = target.is_some_and(|t| t.1 >= 5);
+                    break if !v5 {
+                        self.xdnd_outcome(action)
+                    } else if d[1] & 1 != 0 {
+                        self.xdnd_outcome(if d[2] != 0 { d[2] } else { action })
+                    } else {
+                        DragOutcome::None
+                    };
+                }
+                Event::SelectionRequest(req) if req.selection == self.atoms.xdnd_selection => {
+                    self.answer_xdnd_request(&req, uris.as_bytes());
+                }
+                other => self.stash.lock().unwrap_or_else(|e| e.into_inner()).push_back(other),
+            }
+        };
+        let _ = self.conn.ungrab_pointer(x11rb::CURRENT_TIME);
+        let _ = self.conn.flush();
+        outcome
     }
 
     fn close(&mut self) {
@@ -538,6 +769,7 @@ pub struct X11Session {
     waker: HostWaker,
     clipboard: X11Clipboard,
     owned_text: Arc<Mutex<Option<String>>>,
+    owned_png: Arc<Mutex<Option<Vec<u8>>>>,
     windows: HashMap<SurfaceRole, X11Window>,
     by_xid: HashMap<XWindow, SurfaceRole>,
     monitors: Vec<ScreenMonitorInfo>,
@@ -767,6 +999,7 @@ impl X11Session {
                         1 => Some(PointerButton::Left),
                         2 => Some(PointerButton::Middle),
                         3 => Some(PointerButton::Right),
+                        8 => Some(PointerButton::Back),
                         _ => None,
                     };
                     if let Some(button) = button {
@@ -821,6 +1054,7 @@ impl X11Session {
                         1 => Some(PointerButton::Left),
                         2 => Some(PointerButton::Middle),
                         3 => Some(PointerButton::Right),
+                        8 => Some(PointerButton::Back),
                         _ => None,
                     };
                     if let Some(button) = btn {
@@ -961,14 +1195,30 @@ impl X11Session {
                     prop = req.target;
                 }
                 let mut notify_prop = x11rb::NONE;
+                let png = self.owned_png.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 if req.target == self.atoms.targets {
-                    let targets = [self.atoms.targets, self.atoms.utf8_string, u32::from(AtomEnum::STRING)];
+                    let targets = if png.is_some() {
+                        vec![self.atoms.targets, self.atoms.image_png]
+                    } else {
+                        vec![self.atoms.targets, self.atoms.utf8_string, u32::from(AtomEnum::STRING)]
+                    };
                     let _ = self.conn.change_property32(
                         PropMode::REPLACE,
                         req.requestor,
                         prop,
                         AtomEnum::ATOM,
                         &targets,
+                    );
+                    notify_prop = prop;
+                } else if req.target == self.atoms.image_png
+                    && let Some(png) = png
+                {
+                    let _ = self.conn.change_property8(
+                        PropMode::REPLACE,
+                        req.requestor,
+                        prop,
+                        req.target,
+                        &png,
                     );
                     notify_prop = prop;
                 } else if (req.target == self.atoms.utf8_string
@@ -1005,6 +1255,7 @@ impl X11Session {
             Event::SelectionClear(e) if e.selection == self.atoms.clipboard => {
                 // Another client took the clipboard: stop answering reads with our old text.
                 *self.owned_text.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                *self.owned_png.lock().unwrap_or_else(|e| e.into_inner()) = None;
             }
             Event::MappingNotify(_) => {
                 self.keymap = CoreKeymap::load(&self.conn);
@@ -1187,6 +1438,7 @@ impl HostSession for X11Session {
             cursor_font: None,
             current_cursor: None,
             last_cursor_kind: None,
+            stash: Arc::clone(&self.stash),
         };
         win.set_title(&title);
         let _ = self.conn.map_window(xid);
@@ -1338,12 +1590,14 @@ impl X11HostDriver {
         );
         let waker = HostWaker::new(Arc::new(EventFdWaker(Arc::clone(&wake_fd))));
         let owned_text = Arc::new(Mutex::new(None));
+        let owned_png = Arc::new(Mutex::new(None));
         let stash = Arc::new(Mutex::new(VecDeque::new()));
         let clipboard = X11Clipboard {
             conn: Arc::clone(&conn),
             owner_win: clip_win,
             atoms,
             owned_text: Arc::clone(&owned_text),
+            owned_png: Arc::clone(&owned_png),
             stash: Arc::clone(&stash),
         };
 
@@ -1359,6 +1613,7 @@ impl X11HostDriver {
                 waker,
                 clipboard,
                 owned_text,
+                owned_png,
                 windows: HashMap::new(),
                 by_xid: HashMap::new(),
                 monitors,
@@ -1470,6 +1725,15 @@ impl X11HostDriver {
             }
         }
     }
+}
+
+/// `text/uri-list` for files: one `file://` URL per line, CRLF-terminated.
+pub(crate) fn encode_uri_list(paths: &[PathBuf]) -> String {
+    paths
+        .iter()
+        .filter_map(|p| url::Url::from_file_path(p).ok())
+        .map(|u| format!("{u}\r\n"))
+        .collect()
 }
 
 pub(crate) fn decode_uri_list(raw: &[u8]) -> Vec<PathBuf> {
@@ -1881,6 +2145,13 @@ mod tests {
         assert_eq!(x11_keysym_to_key(0x20AC), (KeyCode::Char('€'), Some("€".to_string())));
         assert_eq!(x11_keysym_to_key(0x01B1), (KeyCode::Char('ą'), Some("ą".to_string())));
         assert_eq!(x11_keysym_to_key(0xFFE1), (KeyCode::Other(0xFFE1), None));
+
+        let files = vec![PathBuf::from("/tmp/hello world.txt"), PathBuf::from("/var/log/a.log")];
+        assert_eq!(
+            encode_uri_list(&files),
+            "file:///tmp/hello%20world.txt\r\nfile:///var/log/a.log\r\n"
+        );
+        assert_eq!(decode_uri_list(encode_uri_list(&files).as_bytes()), files);
 
         let raw = b"# comment\r\nfile:///tmp/hello%20world.txt\r\nhttps://example.com/skip\nfile:///var/log/a.log\n";
         let paths = decode_uri_list(raw);

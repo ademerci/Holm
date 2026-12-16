@@ -311,7 +311,7 @@ impl QrSnipWindow {
                 self.current_dip = pt;
                 self.redraw_selection(engine);
             }
-            PointerButton::Middle => {}
+            PointerButton::Middle | PointerButton::Back => {}
         }
     }
 

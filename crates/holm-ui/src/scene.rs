@@ -92,6 +92,10 @@ pub enum CursorKind {
     Move,
     EwResize,
     NsResize,
+    /// Top-left / bottom-right corner resize.
+    NwseResize,
+    /// Top-right / bottom-left corner resize.
+    NeswResize,
     Grab,
     Grabbing,
     Crosshair,
@@ -185,6 +189,8 @@ pub enum PointerButton {
     Left,
     Middle,
     Right,
+    /// The mouse's back side button (XButton1, X11 button 8, `BTN_SIDE`).
+    Back,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -596,6 +602,9 @@ pub struct Scene {
     /// The colours of this window's tooltips; the window sets them from its design.
     pub tooltip_look: TooltipLook,
     tip: Option<Tip>,
+    /// The focused text field's caret as last painted (window coordinates, before layer
+    /// transforms), for the host's IME window.
+    pub ime_caret: Option<Rect>,
 }
 
 /// How a tooltip is drawn.
@@ -676,6 +685,7 @@ impl Scene {
             last_available: [0.0, 0.0],
             tooltip_look: TooltipLook::default(),
             tip: None,
+            ime_caret: None,
         }
     }
 
@@ -1151,6 +1161,7 @@ impl Scene {
     /// Emits a fresh shared `DisplayList` for the retained tree without re-running `taffy`.
     pub fn paint(&mut self, text_engine: &mut TextEngine) -> DisplayList {
         let mut list = DisplayList::new();
+        self.ime_caret = None;
         self.paint_node(self.root, [0.0, 0.0], &mut list, text_engine);
         self.paint_tooltip(&mut list, text_engine);
         list
@@ -1215,6 +1226,7 @@ impl Scene {
         }
 
         let mut child_origin = [rect.x, rect.y];
+        let mut caret_at = None;
         {
             let node = &mut self.nodes[id];
             match &mut node.kind {
@@ -1378,8 +1390,10 @@ impl Scene {
                         }
                         if input.focused {
                             let caret_h = (input.style.font_size * 1.2).min(rect.height.max(1.0));
+                            let caret = Rect::new(rect.x, rect.y, 1.5, caret_h);
+                            caret_at = Some(caret);
                             list.push(DisplayCommand::FillRoundedRect {
-                                rect: Rect::new(rect.x, rect.y, 1.5, caret_h),
+                                rect: caret,
                                 radii: [0.0; 4],
                                 brush: Brush::Solid(
                                     input.caret_color.unwrap_or(input.style.color),
@@ -1488,13 +1502,15 @@ impl Scene {
                             }
 
                             if input.focused {
+                                let caret = Rect::new(
+                                    rect.x + caret_x - input.scroll_offset_x,
+                                    rect.y,
+                                    caret_w,
+                                    caret_h,
+                                );
+                                caret_at = Some(caret);
                                 list.push(DisplayCommand::FillRoundedRect {
-                                    rect: Rect::new(
-                                        rect.x + caret_x - input.scroll_offset_x,
-                                        rect.y,
-                                        caret_w,
-                                        caret_h,
-                                    ),
+                                    rect: caret,
                                     radii: [0.0; 4],
                                     brush: Brush::Solid(
                                         input.caret_color.unwrap_or(input.style.color),
@@ -1560,13 +1576,15 @@ impl Scene {
                                 });
                             }
                             if input.focused {
+                                let caret = Rect::new(
+                                    rect.x + caret.x,
+                                    rect.y + caret.y - sy,
+                                    caret_w,
+                                    caret.height.max(1.0),
+                                );
+                                caret_at = Some(caret);
                                 cmds.push(DisplayCommand::FillRoundedRect {
-                                    rect: Rect::new(
-                                        rect.x + caret.x,
-                                        rect.y + caret.y - sy,
-                                        caret_w,
-                                        caret.height.max(1.0),
-                                    ),
+                                    rect: caret,
                                     radii: [0.0; 4],
                                     brush: Brush::Solid(
                                         input.caret_color.unwrap_or(input.style.color),
@@ -1588,6 +1606,9 @@ impl Scene {
             }
         }
 
+        if caret_at.is_some() {
+            self.ime_caret = caret_at;
+        }
         for child in children {
             self.paint_node(child, child_origin, list, text_engine);
         }
