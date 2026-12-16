@@ -626,7 +626,11 @@ impl NotchWindow {
 
     fn desired_expanded_height(&self, state: &AppState) -> f64 {
         if self.home.clock_view_open {
-            return if self.home.clock_customizing { 392.0 } else { 320.0 };
+            let base = if self.home.clock_customizing { 392.0 } else { 320.0 };
+            // Winter's village and New Year countdown under the date (`_largeWinterVillage`).
+            let village = if self.winter.village_visible { 26.0 } else { 0.0 };
+            let countdown = if self.winter.countdown_visible { 19.0 } else { 0.0 };
+            return base + village + countdown;
         }
         if state.active_tool != ActiveTool::None {
             return match state.active_tool {
@@ -811,6 +815,8 @@ impl NotchWindow {
                 self.winter.verity_snowball(),
             );
             self.media_eq.refresh_media_ui(scene, &state.look);
+            self.home
+                .refresh_big_clock_media(scene, &state.settings, self.media_eq.info.as_deref());
             self.media_eq.show_sleep(scene, &state.settings, now_utc);
             self.media_eq.lyrics.refresh_for_track(
                 scene,
@@ -2618,6 +2624,8 @@ impl NotchWindow {
                         &state.look,
                         media_ref,
                     );
+                    self.home
+                        .refresh_big_clock_media(&mut surf.scene, &state.settings, media_ref);
                 }
                 self.pending_commands.push(NotchCommand::SaveSettings);
             }

@@ -41,6 +41,7 @@ pub const BLUETOOTH_GLYPH: char = '\u{E702}';
 const CLOUD_SVG: &str = "M4.5,12.5 H11.8 A2.7,2.7 0 0 0 12,7.1 A4,4 0 0 0 4.6,7.8 A2.35,2.35 0 0 0 4.5,12.5 Z";
 const CLOCK_PREV_SVG: &str = "M17,2 L9,9 L17,16 Z M9,2 L1,9 L9,16 Z";
 const CLOCK_PLAY_SVG: &str = "M3,1 L16,9 L3,17 Z";
+const CLOCK_PAUSE_SVG: &str = "M3,1 H7 V17 H3 Z M11,1 H15 V17 H11 Z";
 const CLOCK_NEXT_SVG: &str = "M1,2 L9,9 L1,16 Z M9,2 L17,9 L9,16 Z";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -333,6 +334,8 @@ pub struct HomeController {
     pub date_text: NodeId,
     pub winter_countdown_node: NodeId,
     pub winter_village_node: NodeId,
+    big_winter_countdown: NodeId,
+    big_winter_village: NodeId,
     pub weather_box: NodeId,
     pub weather_icon_node: NodeId,
     pub weather_temp: NodeId,
@@ -402,6 +405,9 @@ pub struct HomeController {
     pub clock_media_art: NodeId,
     pub clock_media_title: NodeId,
     pub clock_media_artist: NodeId,
+    /// Previous, play/pause and next under the big clock.
+    clock_media_btns: Vec<NotchButton>,
+    clock_play_vec: NodeId,
 
     // Live device/weather state
     pub power: PowerState,
@@ -2276,6 +2282,55 @@ impl HomeController {
             ))),
         );
 
+        // Winter under the date, centred (`_largeWinterCountdown`, `_largeWinterVillage`).
+        let big_winter_countdown = scene.add_node(
+            clock_full_view,
+            Style {
+                align_self: Some(AlignSelf::CENTER),
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(4.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: "mono".to_string(),
+                    font_size: 11.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let big_winter_village = scene.add_node(
+            clock_full_view,
+            Style {
+                align_self: Some(AlignSelf::CENTER),
+                size: Size {
+                    width: length(WinterVillage::WIDTH),
+                    height: length(WinterVillage::HEIGHT),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(4.0),
+                },
+                flex_shrink: 0.0,
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(WinterVillage::new(look))),
+        );
+        if let Some(n) = scene.nodes.get_mut(big_winter_village) {
+            n.hit_test_visible = false;
+        }
+
         let clock_cust_panel = scene.add_node(
             clock_full_view,
             Style {
@@ -2445,12 +2500,15 @@ impl HomeController {
                 },
             ))),
         );
+        let mut clock_media_btns = Vec::new();
+        let mut clock_play_vec = None;
         for (svg, ev) in [
             (CLOCK_PREV_SVG, HomeEvent::BigClockMediaPrev),
             (CLOCK_PLAY_SVG, HomeEvent::BigClockMediaPlayPause),
             (CLOCK_NEXT_SVG, HomeEvent::BigClockMediaNext),
         ] {
             let b = NotchButton::default_round(look, NotchButtonContent::None);
+            clock_media_btns.push(b.clone());
             let pe = Arc::clone(&pending_events);
             b.set_on_click(Some(Arc::new(move || {
                 pe.lock().unwrap_or_else(|e| e.into_inner()).push(ev.clone());
@@ -2495,7 +2553,11 @@ impl HomeController {
             if let Some(n) = scene.nodes.get_mut(vec_id) {
                 n.handlers.transparent_to_hit = true;
             }
+            if svg == CLOCK_PLAY_SVG {
+                clock_play_vec = Some(vec_id);
+            }
         }
+        let clock_play_vec = clock_play_vec.expect("the play button");
 
         Self {
             home_layout: HomeLayout::read(settings),
@@ -2547,6 +2609,8 @@ impl HomeController {
             date_text,
             winter_countdown_node,
             winter_village_node,
+            big_winter_countdown,
+            big_winter_village,
             weather_box,
             weather_icon_node,
             weather_temp,
@@ -2610,6 +2674,8 @@ impl HomeController {
             clock_media_art,
             clock_media_title,
             clock_media_artist,
+            clock_media_btns,
+            clock_play_vec,
             power: PowerState::default(),
             bt_devices: Vec::new(),
             radio_on: None,
@@ -3217,6 +3283,57 @@ impl HomeController {
         scene.set_visible(self.clock_cust_panel, self.clock_customizing);
         self.clock_style_btn
             .set_label(BigClock::style_label(Some(style_key)));
+        self.refresh_clock_controls(scene, settings, look);
+    }
+
+    /// Pin and customize light up while on, the pills fill while on, the chosen colour has a
+    /// ring (`RefreshClockControls`).
+    fn refresh_clock_controls(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
+        let lit = |btn: &NotchButton, on: bool| {
+            btn.set_rest(if on {
+                Brush::Solid(look.ink_a(0x29))
+            } else {
+                Brush::Solid(Color32::TRANSPARENT)
+            });
+            btn.set_ink(if on { look.ink } else { look.dim_notch });
+        };
+        lit(&self.clock_pin_btn, self.clock_pinned);
+        lit(&self.clock_cust_btn, self.clock_customizing);
+        scene.set_tooltip(
+            self.clock_pin_node,
+            Some(&crate::l10n::L10n::t(if self.clock_pinned {
+                "Unpin clock"
+            } else {
+                "Pin clock open"
+            })),
+        );
+        for (btn, on) in [
+            (&self.clock_toggle_secs_btn, settings.clock_show_seconds),
+            (&self.clock_toggle_date_btn, settings.clock_show_date),
+            (&self.clock_toggle_media_btn, settings.clock_show_media),
+        ] {
+            btn.set_rest(Brush::Solid(if on { look.accent } else { look.ink_a(0x2E) }));
+            btn.set_ink(if on { look.on_accent } else { look.ink });
+        }
+        let active = BigClock::normalize_color(Some(&settings.clock_color));
+        for (key, node) in &self.clock_color_nodes {
+            if let Some(n) = scene.nodes.get_mut(*node)
+                && let NodeKind::Container { ref mut border, .. } = n.kind
+            {
+                *border = (key == active).then_some(holm_ui::BorderStyle {
+                    brush: Brush::Solid(look.ink),
+                    width: 2.0,
+                });
+                scene.mark_dirty(*node, DirtyFlags::PAINT);
+            }
+        }
+        for node in [
+            self.clock_pin_node,
+            self.clock_cust_node,
+        ] {
+            scene.mark_dirty(node, DirtyFlags::PAINT);
+        }
+        scene.mark_dirty(self.clock_cust_panel, DirtyFlags::PAINT);
     }
 
     pub fn refresh_big_clock_media(
@@ -3226,27 +3343,58 @@ impl HomeController {
         media: Option<&MediaInfo>,
     ) {
         let show = self.clock_view_open && settings.clock_show_media && settings.media_controls;
-        let Some(info) = media.filter(|_| show) else {
-            scene.set_visible(self.clock_media_bar, false);
+        scene.set_visible(self.clock_media_bar, show);
+        if !show {
             return;
+        }
+        // Without music the bar stays, saying so, its buttons off (`RefreshBigClockMedia`).
+        let (title, artist, texture, playing, can) = match media {
+            Some(info) => {
+                let title = if !info.title.is_empty() {
+                    info.title.clone()
+                } else if !info.app.is_empty() {
+                    info.app.clone()
+                } else {
+                    crate::l10n::L10n::t("Playing")
+                };
+                let artist = if info.artist.is_empty() { info.app.clone() } else { info.artist.clone() };
+                let texture = info.art.as_ref().map_or(TextureId(0), |a| a.texture_id);
+                (
+                    title,
+                    artist,
+                    texture,
+                    info.is_playing,
+                    [info.can_previous, info.can_play_pause, info.can_next],
+                )
+            }
+            None => (
+                crate::l10n::L10n::t("Not playing"),
+                crate::l10n::L10n::t("No active media"),
+                TextureId(0),
+                false,
+                [false; 3],
+            ),
         };
-        scene.set_visible(self.clock_media_bar, true);
-        scene.set_text(
-            self.clock_media_title,
-            if info.title.is_empty() {
-                "Nothing playing".to_string()
-            } else {
-                info.title.clone()
-            },
-        );
-        scene.set_text(self.clock_media_artist, info.artist.clone());
-        if let Some(ref art) = info.art
-            && let Some(n) = scene.nodes.get_mut(self.clock_media_art)
+        scene.set_text(self.clock_media_title, title);
+        scene.set_visible(self.clock_media_artist, !artist.is_empty());
+        scene.set_text(self.clock_media_artist, artist);
+        if let Some(n) = scene.nodes.get_mut(self.clock_media_art)
             && let NodeKind::Image(ref mut img) = n.kind
+            && img.texture != texture
         {
-            img.texture = art.texture_id;
+            img.texture = texture;
             scene.mark_dirty(self.clock_media_art, DirtyFlags::PAINT);
         }
+        if let Some(n) = scene.nodes.get_mut(self.clock_play_vec)
+            && let NodeKind::Vector(ref mut v) = n.kind
+        {
+            v.path = svg_path_to_vector_path(if playing { CLOCK_PAUSE_SVG } else { CLOCK_PLAY_SVG });
+            scene.mark_dirty(self.clock_play_vec, DirtyFlags::PAINT);
+        }
+        for (btn, enabled) in self.clock_media_btns.iter().zip(can) {
+            btn.set_enabled(enabled);
+        }
+        scene.mark_dirty(self.clock_media_bar, DirtyFlags::PAINT);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3340,11 +3488,16 @@ impl HomeController {
     }
 
     pub fn apply_winter(&self, scene: &mut Scene, winter: &WinterController) {
-        scene.set_visible(self.winter_countdown_node, winter.countdown_visible);
-        if winter.countdown_visible {
-            scene.set_text(self.winter_countdown_node, winter.countdown_text.clone());
+        for (countdown, village) in [
+            (self.winter_countdown_node, self.winter_village_node),
+            (self.big_winter_countdown, self.big_winter_village),
+        ] {
+            scene.set_visible(countdown, winter.countdown_visible);
+            if winter.countdown_visible {
+                scene.set_text(countdown, winter.countdown_text.clone());
+            }
+            scene.set_visible(village, winter.village_visible);
         }
-        scene.set_visible(self.winter_village_node, winter.village_visible);
     }
 
     pub fn update_weather_ui(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
