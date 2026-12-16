@@ -85,6 +85,32 @@ pub fn shelf_shown(shelf: &[String]) -> (impl Iterator<Item = &String>, usize) {
     (shelf.iter().rev().take(SHELF_SHOWN), shelf.len().saturating_sub(SHELF_SHOWN))
 }
 
+/// What the weather lookup is doing while no weather shows (`ShowWeather`'s `_weatherAdd`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WeatherStatus {
+    pub locating: bool,
+    pub location_attempted: bool,
+    pub fetching: bool,
+}
+
+/// The line in place of the weather: locating, no place yet, loading, or a failed lookup.
+pub fn weather_status_label(status: WeatherStatus, has_place: bool) -> String {
+    if status.locating {
+        crate::l10n::L10n::t("Finding approximate location…")
+    } else if !has_place {
+        if status.location_attempted {
+            crate::l10n::L10n::t("Choose weather city")
+        } else {
+            format!("+ {}", crate::l10n::L10n::t("Weather"))
+        }
+    } else if status.fetching {
+        crate::l10n::L10n::t("Loading weather…")
+    } else {
+        // A place is saved: the lookup failed, not the city.
+        crate::l10n::L10n::t("Weather unavailable · will retry")
+    }
+}
+
 /// Port of `Holm.App/WeatherIcons.cs`: 9 `WeatherKind` vector symbols in a `16x16` box.
 #[derive(Clone, Debug)]
 pub struct WeatherIconControl {
@@ -322,6 +348,9 @@ pub struct HomeController {
     pub tool_bar_host: NodeId,
     pub tool_row_right: NodeId,
     pub tool_row_instrument_slot: NodeId,
+    pub media_weather: NodeId,
+    media_weather_icon: NodeId,
+    media_weather_temp: NodeId,
 
     pub main_section: NodeId,
     pub tool_page_host: NodeId,
@@ -342,6 +371,9 @@ pub struct HomeController {
     pub weather_desc: NodeId,
     pub weather_place: NodeId,
     pub weather_add_btn: NodeId,
+    weather_add_ctrl: NotchButton,
+    /// What the weather lookup is doing, for the line shown while there is no weather.
+    pub weather_status: WeatherStatus,
     pub weather_setup: NodeId,
     pub weather_input: NodeId,
     pub weather_hint: NodeId,
@@ -1096,6 +1128,86 @@ impl HomeController {
                 shadow: None,
             },
         );
+        // The weather beside the moon while music plays (`BuildToolRowRight`, `RefreshMediaWeather`).
+        let media_weather = scene.add_node(
+            tool_row_right,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                min_size: Size {
+                    width: auto(),
+                    height: length(30.0),
+                },
+                margin: taffy::Rect {
+                    left: length(8.0),
+                    top: length(0.0),
+                    right: length(8.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        {
+            let pe = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(media_weather) {
+                n.cursor = holm_ui::CursorKind::Pointer;
+                n.handlers.on_click = Some(Arc::new(move |_, _| {
+                    pe.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::ChooseWeatherPlace);
+                }));
+            }
+        }
+        let media_weather_icon = scene.add_node(
+            media_weather,
+            Style {
+                size: Size {
+                    width: length(16.0),
+                    height: length(16.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Custom(Box::new(WeatherIconControl::new(
+                WeatherKind::Clear,
+                true,
+                16.0,
+                look.ink,
+            ))),
+        );
+        let media_weather_temp = scene.add_node(
+            media_weather,
+            Style {
+                margin: taffy::Rect {
+                    left: length(5.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 13.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        for child in [media_weather_icon, media_weather_temp] {
+            if let Some(n) = scene.nodes.get_mut(child) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
         let tool_row_instrument_slot = scene.add_node(
             tool_row,
             Style {
@@ -1446,7 +1558,7 @@ impl HomeController {
             ))),
         );
 
-        let weather_add_ctrl = NotchButton::pill(look, "Add weather", None);
+        let weather_add_ctrl = NotchButton::pill(look, "+ Weather", None);
         {
             let pe = Arc::clone(&pending_events);
             weather_add_ctrl.set_on_click(Some(Arc::new(move || {
@@ -2598,6 +2710,9 @@ impl HomeController {
             tool_bar_host,
             tool_row_right,
             tool_row_instrument_slot,
+            media_weather,
+            media_weather_icon,
+            media_weather_temp,
             main_section,
             tool_page_host,
             clock_panel,
@@ -2617,6 +2732,8 @@ impl HomeController {
             weather_desc,
             weather_place,
             weather_add_btn,
+            weather_add_ctrl,
+            weather_status: WeatherStatus::default(),
             weather_setup,
             weather_input,
             weather_hint,
@@ -3500,6 +3617,35 @@ impl HomeController {
         }
     }
 
+    /// The temperature beside the moon while music plays: the clock's weather is hidden then
+    /// (`RefreshMediaWeather`). Click to change the place.
+    pub fn show_media_weather(
+        &self,
+        scene: &mut Scene,
+        settings: &AppSettings,
+        look: &Look,
+        media_shows: bool,
+    ) {
+        let weather = self.weather.as_ref().filter(|_| settings.weather);
+        let show = weather.is_some() && media_shows && !self.choosing_place;
+        scene.set_visible(self.media_weather, show);
+        let Some(w) = weather.filter(|_| show) else {
+            return;
+        };
+        if let Some(n) = scene.nodes.get_mut(self.media_weather_icon) {
+            n.kind = NodeKind::Custom(Box::new(WeatherIconControl::new(w.kind(), w.is_day, 16.0, look.ink)));
+            scene.mark_dirty(self.media_weather_icon, DirtyFlags::PAINT);
+        }
+        scene.set_text(self.media_weather_temp, w.degrees());
+        let mut tip = format!("{} · {}", w.summary(), settings.weather_place.as_deref().unwrap_or(""));
+        if let Some(rain) = w.rain_note() {
+            tip.push('\n');
+            tip.push_str(&rain);
+        }
+        tip.push_str("\nClick to change location");
+        scene.set_tooltip(self.media_weather, Some(&tip));
+    }
+
     pub fn update_weather_ui(&self, scene: &mut Scene, settings: &AppSettings, look: &Look) {
         if !settings.weather {
             scene.set_visible(self.idle_weather, false);
@@ -3562,10 +3708,12 @@ impl HomeController {
         scene.set_visible(self.weather_setup, false);
         let has_weather = self.weather.is_some();
         scene.set_visible(self.weather_box, has_weather);
-        scene.set_visible(
-            self.weather_add_btn,
-            !has_weather && settings.weather_place.is_none(),
-        );
+        scene.set_visible(self.weather_add_btn, !has_weather);
+        if !has_weather {
+            let label = weather_status_label(self.weather_status, settings.weather_latitude.is_some());
+            self.weather_add_ctrl.set_label(label);
+            scene.mark_dirty(self.weather_add_btn, DirtyFlags::LAYOUT | DirtyFlags::PAINT);
+        }
     }
 
     pub fn refresh_devices(&self, scene: &mut Scene, look: &Look) {
@@ -4269,6 +4417,20 @@ fn short_month_day(dt: jiff::civil::DateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_weather_line_says_what_the_lookup_is_doing() {
+        let _guard = crate::l10n::TEST_L10N_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let idle = WeatherStatus::default();
+        assert_eq!(weather_status_label(idle, false), "+ Weather");
+        let tried = WeatherStatus { location_attempted: true, ..idle };
+        assert_eq!(weather_status_label(tried, false), "Choose weather city");
+        let locating = WeatherStatus { locating: true, ..tried };
+        assert_eq!(weather_status_label(locating, true), "Finding approximate location…");
+        let fetching = WeatherStatus { fetching: true, ..idle };
+        assert_eq!(weather_status_label(fetching, true), "Loading weather…");
+        assert_eq!(weather_status_label(idle, true), "Weather unavailable · will retry");
+    }
 
     #[test]
     fn the_shelf_shows_the_newest_eight_and_counts_the_rest() {

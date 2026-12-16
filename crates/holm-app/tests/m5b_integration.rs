@@ -2679,7 +2679,7 @@ fn open_notch_weather_and_timer_pills_fit_single_line_without_clipping() {
         rect
     };
 
-    let _add_rect = assert_pill_fits(&mut reg, weather_add_btn, "Add weather");
+    let _add_rect = assert_pill_fits(&mut reg, weather_add_btn, "+ Weather");
     let toggle_rect = assert_pill_fits(&mut reg, toggle_node, "Start");
     let reset_rect = assert_pill_fits(&mut reg, reset_node, "Reset");
     let plus_rect = assert_pill_fits(&mut reg, plus_node, "+1m");
@@ -2717,11 +2717,11 @@ fn open_notch_weather_and_timer_pills_fit_single_line_without_clipping() {
         "timer pills must not overlap after Pause transition: pause={pause_rect:?} reset={reset_rect_2:?} plus={plus_rect_2:?}"
     );
 
-    // Swap HomeLayout::MAIN and verify "Add weather" still fits cleanly on one line
+    // Swap HomeLayout::MAIN and verify "+ Weather" still fits cleanly on one line
     reg.state.settings.home_swapped = vec![HomeLayout::MAIN.to_string()];
     reg.apply_notch_state(Some(ev_loop.session_mut()), false, 0.35);
     let _ = reg.engine.render_surface(SurfaceRole::OverlayNotch);
-    let _swapped_add_rect = assert_pill_fits(&mut reg, weather_add_btn, "Add weather");
+    let _swapped_add_rect = assert_pill_fits(&mut reg, weather_add_btn, "+ Weather");
 }
 
 #[test]

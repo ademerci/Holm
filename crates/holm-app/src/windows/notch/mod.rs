@@ -753,8 +753,11 @@ impl NotchWindow {
                 now_local,
                 now_s,
             );
+            self.home.weather_status = self.weather_status();
             self.home
                 .update_weather_ui(scene, &state.settings, &state.look);
+            self.home
+                .show_media_weather(scene, &state.settings, &state.look, media_header_shown);
             if !self.pointer_pressed {
                 self.home.refresh_devices(scene, &state.look);
                 self.home.show_shelf(scene, &state.settings, &state.look);

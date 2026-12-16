@@ -300,6 +300,7 @@ impl NotchWindow {
             {
                 self.feeds.location_attempted = true;
                 self.feeds.locating = true;
+                dirty = true;
                 let location = Arc::clone(&platform.location);
                 let (q, w) = (Arc::clone(&self.feeds.q), Arc::clone(&self.dispatcher));
                 rt.spawn(async move {
@@ -325,6 +326,7 @@ impl NotchWindow {
             && let Some(rt) = self.runtime_handle.as_ref()
         {
             self.feeds.weather_fetching = true;
+            dirty = true;
             let (q, w) = (Arc::clone(&self.feeds.q), Arc::clone(&self.dispatcher));
             rt.spawn(async move {
                 let result = tokio::time::timeout(
@@ -338,6 +340,15 @@ impl NotchWindow {
             });
         }
         dirty
+    }
+
+    /// What the lookup is doing, for the line shown while there is no weather.
+    pub(super) fn weather_status(&self) -> super::home::WeatherStatus {
+        super::home::WeatherStatus {
+            locating: self.feeds.locating,
+            location_attempted: self.feeds.location_attempted,
+            fetching: self.feeds.weather_fetching,
+        }
     }
 
     /// "Use approximate location": ask where this computer is once more.
