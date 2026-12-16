@@ -441,6 +441,12 @@ impl WindowRegistry {
         let initial_hub_pos = spec.position;
         let native = session.create_window(spec)?;
         self.last_hub_pos = initial_hub_pos;
+        // Glass designs blur what's behind where the system can (C# SettingsWindow.cs:128).
+        if (self.state.look.prism || self.state.look.current.glass)
+            && let Some(win) = session.window_mut(SurfaceRole::HubWindow)
+        {
+            win.set_blur_behind(true);
+        }
         let scale = session
             .window(SurfaceRole::HubWindow)
             .map(|win| win.scale())

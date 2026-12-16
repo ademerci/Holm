@@ -369,6 +369,11 @@ pub trait HostWindow {
     fn request_redraw(&mut self);
     fn start_file_drag(&mut self, paths: &[PathBuf]) -> DragOutcome;
     fn close(&mut self);
+    /// Frosted glass behind the window's see-through pixels (C# `TransparencyLevelHint` blur).
+    /// Returns whether the system blurs; a system that can't keeps the plain see-through window.
+    fn set_blur_behind(&mut self, _blur: bool) -> bool {
+        false
+    }
 }
 
 pub trait HostSession {
