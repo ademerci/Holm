@@ -200,7 +200,7 @@ public sealed partial class NotchWindow
                 s => s.ClosedNotchMessages, on => { _settings.ClosedNotchMessages = on; Save(); RefreshMessages(); ApplyState(animate: true); }),
         };
         if (_mediaKeys.IsSupported)
-            list.Add(Switch(L10n.T("Volume and media only in the notch"), "\uE995", L10n.T("Replaces Windows volume and media pop-ups."),
+            list.Add(Switch(L10n.T("Volume and media only in the notch"), "\uE995", L10n.T("Replaces the system volume and media pop-ups."),
                 s => s.NotchOnlyPopups, SetNotchOnlyPopups));
         list.AddRange(new[]
         {

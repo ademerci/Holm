@@ -24,7 +24,7 @@ public sealed class LinuxPlatformServices : IPlatformServices
     public INotificationsPlatform Notifications { get; } = new LinuxNotificationsPlatform();
     public IIdentityPlatform Identity { get; } = new UnixIdentityPlatform(WinNotch.Diag.Folder);
     public IDictationPlatform Dictation { get; } = new LinuxDictationPlatform();
-    public IMediaKeysPlatform MediaKeys { get; } = new NoMediaKeysPlatform();
+    public IMediaKeysPlatform MediaKeys { get; } = new LinuxMediaKeysPlatform();
     public ILocationPlatform Location { get; } = new NoLocationPlatform();
     public ISoundPlatform Sound { get; } = new LinuxSoundPlatform();
     public ICallMediaPlatform CallMedia { get; } = new LinuxCallMediaPlatform();
