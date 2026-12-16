@@ -41,6 +41,8 @@ struct TotpRowNodes {
     last_code: String,
     last_urgent: bool,
     code_node: NodeId,
+    next_node: NodeId,
+    last_next: String,
     remaining_node: NodeId,
     copy_label: NodeId,
 }
@@ -313,6 +315,56 @@ impl TotpSettingsController {
             ))),
         );
 
+        // "Your codes" with the green sealed note on the right (C# TotpSettingsPage.cs:100-110).
+        let list_header = scene.add_node(
+            root,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                justify_content: JustifyContent::SPACE_BETWEEN,
+                margin: taffy::Rect {
+                    left: length(2.0),
+                    top: length(4.0),
+                    right: length(2.0),
+                    bottom: length(8.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [0.0; 4],
+                shadow: None,
+            },
+        );
+        scene.add_node(
+            list_header,
+            Style::default(),
+            NodeKind::Text(Box::new(TextNodeData::new(
+                tr("Your codes"),
+                TextStyle {
+                    font_family: font.clone(),
+                    font_size: 14.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        scene.add_node(
+            list_header,
+            Style::default(),
+            NodeKind::Text(Box::new(TextNodeData::new(
+                tr("Encrypted on this computer"),
+                TextStyle {
+                    font_family: font.clone(),
+                    font_size: 11.5,
+                    color: theme.green,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+
         let list_node = scene.add_node(
             root,
             Style {
@@ -492,9 +544,12 @@ impl TotpSettingsController {
             let gen_res = TotpCode::generate(entry, Some(unix_s));
             let formatted = TotpCode::format(&gen_res.code);
             let urgent = gen_res.remaining <= 5;
-            let code_node = scene.add_node(
+            let next = next_label(&gen_res.next_code);
+            let code_col = scene.add_node(
                 row,
                 Style {
+                    flex_direction: FlexDirection::Column,
+                    align_items: AlignItems::FLEX_END,
                     margin: taffy::Rect {
                         left: length(12.0),
                         top: length(0.0),
@@ -504,6 +559,29 @@ impl TotpSettingsController {
                     flex_shrink: 0.0,
                     ..Default::default()
                 },
+                NodeKind::Container {
+                    bg: None,
+                    border: None,
+                    radii: [0.0; 4],
+                    shadow: None,
+                },
+            );
+            let next_node = scene.add_node(
+                code_col,
+                Style::default(),
+                NodeKind::Text(Box::new(TextNodeData::new(
+                    next.clone(),
+                    TextStyle {
+                        font_family: "mono".to_string(),
+                        font_size: 10.5,
+                        color: theme.faint,
+                        ..TextStyle::default()
+                    },
+                ))),
+            );
+            let code_node = scene.add_node(
+                code_col,
+                Style::default(),
                 NodeKind::Text(Box::new(TextNodeData::new(
                     formatted.clone(),
                     TextStyle {
@@ -602,6 +680,8 @@ impl TotpSettingsController {
                 last_code: formatted,
                 last_urgent: urgent,
                 code_node,
+                next_node,
+                last_next: next,
                 remaining_node,
                 copy_label,
             });
@@ -622,6 +702,11 @@ impl TotpSettingsController {
             if formatted != row.last_code {
                 scene.set_text(row.code_node, formatted.clone());
                 row.last_code = formatted;
+            }
+            let next = next_label(&gen_res.next_code);
+            if next != row.last_next {
+                scene.set_text(row.next_node, next.clone());
+                row.last_next = next;
             }
             if urgent != row.last_urgent {
                 if let Some(n) = scene.nodes.get_mut(row.code_node)
@@ -858,6 +943,11 @@ impl TotpSettingsController {
         }
         (store_changed, actions)
     }
+}
+
+/// "Next 123 456": the code after this one (C# `UpdateCodes`).
+fn next_label(next_code: &str) -> String {
+    crate::l10n::L10n::format_str("Next {0}", &[&TotpCode::format(next_code)])
 }
 
 fn read_input_text(scene: &Scene, id: NodeId) -> String {
