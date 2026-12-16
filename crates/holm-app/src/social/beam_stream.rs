@@ -15,7 +15,7 @@ use holm_core::diag::Diag;
 use holm_core::error_codes::ErrorCodes;
 use holm_core::settings::{AppSettings, Friend, QueuedSend};
 use holm_core::sharing::{
-    CancelToken, ChannelError, FileTransfer, FriendIdentity, FriendsCallbacks, FriendsService,
+    CancelToken, ChannelError, FileTransfer, FriendIdentity, FriendInvite, FriendsCallbacks, FriendsService,
     LanAddress, NearbyPeer, NearbyService, OwnDevice, PhoneRequest, PhoneShare,
     PhoneShareCallbacks, RelayError, RelayLink, SecureChannel, SendLater, ShareCode, ShareOffer,
     SharingError, SharingGuards, SharingSystem, StreamError, StreamHost, StreamProtocol, TransferError,
@@ -150,6 +150,14 @@ fn ask_texts(offer: &ShareOffer, unverified_lan: bool, copy_text: bool) -> (Stri
     (L10n::format_str("{0} wants to send you", &[&who]), detail)
 }
 
+/// C# splits "You and Ana are now friends. More…" into a title and a detail line.
+fn split_add_friend_message(message: &str) -> (String, String) {
+    match message.split_once(". ") {
+        Some((head, rest)) => (head.trim_end_matches('.').to_string(), rest.to_string()),
+        None => (message.trim_end_matches('.').to_string(), String::new()),
+    }
+}
+
 fn next_tag(prefix: &str) -> String {
     let id = NEXT_TASK_ID.fetch_add(1, Ordering::Relaxed);
     format!("{prefix}-{id}")
@@ -280,6 +288,10 @@ enum TaskActionEntry {
         shown_at: Instant,
         code: String,
     },
+    ClipboardInvite {
+        shown_at: Instant,
+        code: String,
+    },
 }
 
 struct PendingPhoneAsk {
@@ -325,6 +337,8 @@ struct BeamInner {
     phone_temp_zips: Vec<PathBuf>,
     last_outgoing_code: Option<String>,
     last_clipboard_code: Option<String>,
+    /// The copied friend invite code offered last (C# `_lastOfferedInvite`): asked once only.
+    last_offered_invite: Option<String>,
     /// What the clipboard holds now, for "Receive copied code"; `None` for private or non-text.
     clipboard_text: Option<String>,
     last_clipboard_check: Option<Instant>,
@@ -361,6 +375,7 @@ impl BeamController {
                 unavailable: false,
                 last_outgoing_code: None,
                 last_clipboard_code: None,
+                last_offered_invite: None,
                 clipboard_text: None,
                 last_clipboard_check: None,
                 next_send_later_check_ms: 0,
@@ -2356,7 +2371,9 @@ impl BeamController {
         let dangerous = saved
             .first()
             .is_none_or(|first| SharingGuards::is_dangerous_received_file(first.to_str()));
-        let btn_label = if dangerous { "Show" } else { "Open" };
+        // Safe files offer Open and Show, risky ones only Show (C# `FinishReceivedAsync`).
+        let primary = if dangerous { "Show" } else { "Open" };
+        let secondary = (!dangerous).then_some("Show");
 
         let tag = next_tag("done-recv");
         {
@@ -2367,22 +2384,23 @@ impl BeamController {
                     paths: saved.to_vec(),
                 },
             );
+            Self::set_active_task_locked(&mut g, tag.clone(), Some(8.0));
         }
+        let name = first_name.unwrap_or("file");
         let title = if saved.len() == 1 {
-            format!(
-                "\u{E73E} Received {}",
-                first_name.unwrap_or("file")
-            )
+            L10n::format_str("Saved {0}", &[name])
         } else {
-            format!("\u{E73E} Received {} files", saved.len())
+            L10n::format_str("Saved {0} +{1} more", &[name, &(saved.len() - 1).to_string()])
         };
-        self.show_finished_task(
-            &tag,
-            title,
-            format!("From {sender}"),
-            Some(btn_label),
-            8.0,
-        );
+        self.ctx().push_cmd(SocialCommand::ShowTask {
+            tag,
+            title: format!("\u{E73E} {title}"),
+            detail: L10n::format_str("From {0} · in Downloads", &[sender]),
+            extra_label: Some(primary.to_string()),
+            primary_label: Some(primary.to_string()),
+            secondary_label: secondary.map(str::to_string),
+            auto_hide_s: Some(8.0),
+        });
     }
 
     fn show_finished_task(
@@ -2416,9 +2434,11 @@ impl BeamController {
         enum ActionWork {
             None,
             OpenOrReveal(Vec<PathBuf>),
+            Reveal(Vec<PathBuf>),
             CancelSendLater(String),
             AddClipboardFriend(Friend),
             ReceiveClipboardCode(String),
+            AddClipboardInvite(String),
         }
 
         let work = {
@@ -2462,7 +2482,11 @@ impl BeamController {
                         g.active_task_tag = None;
                         g.task_auto_hide_ms = None;
                     }
-                    ActionWork::OpenOrReveal(paths)
+                    if action_index == 1 {
+                        ActionWork::Reveal(paths)
+                    } else {
+                        ActionWork::OpenOrReveal(paths)
+                    }
                 }
                 TaskActionEntry::CancelSendLater { id } => {
                     if g.active_task_tag.as_deref() == Some(tag) {
@@ -2519,6 +2543,25 @@ impl BeamController {
                         ActionWork::ReceiveClipboardCode(code)
                     }
                 }
+                TaskActionEntry::ClipboardInvite { shown_at, code } => {
+                    if action_index == 1 && shown_at.elapsed() < ASK_CANCEL_GUARD {
+                        g.tasks.insert(
+                            tag.to_string(),
+                            TaskActionEntry::ClipboardInvite { shown_at, code },
+                        );
+                        return;
+                    }
+                    if g.active_task_tag.as_deref() == Some(tag) {
+                        g.active_task_tag = None;
+                        g.task_auto_hide_ms = None;
+                    }
+                    g.ctx.push_cmd(SocialCommand::HideTask);
+                    if action_index == 1 {
+                        ActionWork::None
+                    } else {
+                        ActionWork::AddClipboardInvite(code)
+                    }
+                }
             }
         };
 
@@ -2535,6 +2578,12 @@ impl BeamController {
                     }
                 }
             }
+            ActionWork::Reveal(paths) => {
+                ctx.push_cmd(SocialCommand::HideTask);
+                if let Some(first) = paths.first() {
+                    ctx.platform.shell.reveal(first);
+                }
+            }
             ActionWork::CancelSendLater(id) => {
                 ctx.push_cmd(SocialCommand::HideTask);
                 self.cancel_send_later(&id);
@@ -2548,7 +2597,54 @@ impl BeamController {
             ActionWork::ReceiveClipboardCode(code) => {
                 self.receive_with_code(&code);
             }
+            ActionWork::AddClipboardInvite(code) => self.add_copied_invite(code),
         }
+    }
+
+    /// C# `AddCopiedInviteAsync`: "Adding your friend…" with Cancel, then the outcome.
+    fn add_copied_invite(&self, code: String) {
+        let ctx = self.ctx();
+        let tag = next_tag("clip-invite");
+        let cancel = CancelToken::new();
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.tasks.insert(
+                tag.clone(),
+                TaskActionEntry::CancelTransfer {
+                    shown_at: Instant::now(),
+                    cancel: cancel.clone(),
+                },
+            );
+            Self::set_active_task_locked(&mut g, tag.clone(), None);
+        }
+        ctx.push_cmd(SocialCommand::ShowTask {
+            tag: tag.clone(),
+            title: "Adding your friend…".to_string(),
+            detail: "Looking up the invite".to_string(),
+            extra_label: Some("Cancel".to_string()),
+            primary_label: None,
+            secondary_label: Some("Cancel".to_string()),
+            auto_hide_s: None,
+        });
+        let ctrl = self.clone();
+        ctx.clone().spawn_async(async move {
+            let (ok, message) = crate::social::hub_pages::AddFriendPageController::add_friend_by_invite_async(
+                &ctx.friends,
+                &code,
+                &cancel,
+            )
+            .await;
+            ctx.push_cmd(SocialCommand::RefreshHubView);
+            if cancel.is_cancelled() {
+                return;
+            }
+            let (title, detail) = if ok {
+                split_add_friend_message(&message)
+            } else {
+                ("Couldn't add the friend".to_string(), message)
+            };
+            ctrl.show_finished_task(&tag, title, detail, None, 6.0);
+        });
     }
 
     // ─── BeamText ────────────────────────────────────────────────────────────
@@ -3296,6 +3392,36 @@ impl BeamController {
             (g.ctx.clone(), true)
         };
         if !should_check {
+            return;
+        }
+
+        // 0. A friend invite code, say copied from a chat (C# `OfferCopiedInvite`)
+        if let Some(code) = FriendInvite::find_in_message(Some(trimmed)) {
+            let ours = ctx.friends.invites().iter().any(|i| i.code == code);
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if ours || g.last_offered_invite.as_deref() == Some(code.as_str()) {
+                return; // ours, or asked already
+            }
+            g.last_offered_invite = Some(code.clone());
+            let tag = next_tag("clip-invite");
+            g.tasks.insert(
+                tag.clone(),
+                TaskActionEntry::ClipboardInvite {
+                    shown_at: Instant::now(),
+                    code,
+                },
+            );
+            Self::set_active_task_locked(&mut g, tag.clone(), Some(20.0));
+            drop(g);
+            ctx.push_cmd(SocialCommand::ShowTask {
+                tag,
+                title: "Holm invite code copied".to_string(),
+                detail: "Add the friend who sent it?".to_string(),
+                extra_label: Some("Add".to_string()),
+                primary_label: Some("Add".to_string()),
+                secondary_label: Some("Not now".to_string()),
+                auto_hide_s: Some(20.0),
+            });
             return;
         }
 
@@ -5362,6 +5488,18 @@ mod tests {
             ui_commands: Arc::new(Mutex::new(VecDeque::new())),
         };
         (ctx, disp)
+    }
+
+    #[test]
+    fn add_friend_message_splits_into_title_and_detail_as_in_csharp() {
+        assert_eq!(
+            split_add_friend_message("Sent to Ana. You'll be friends as soon as their Holm is on."),
+            ("Sent to Ana".to_string(), "You'll be friends as soon as their Holm is on.".to_string())
+        );
+        assert_eq!(
+            split_add_friend_message("You and Ana are now friends."),
+            ("You and Ana are now friends".to_string(), String::new())
+        );
     }
 
     #[test]

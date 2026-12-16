@@ -3964,9 +3964,7 @@ impl HostSession for MockHostSession {
     ) -> bool {
         self.inner.show_context_menu(role, x, y, items)
     }
-    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions) -> Vec<PathBuf> {
-        Vec::new()
-    }
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions, _: u64) {}
     fn quit(&mut self) {
         self.inner.quit();
     }

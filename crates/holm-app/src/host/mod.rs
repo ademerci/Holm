@@ -243,6 +243,50 @@ pub struct FilePickerOptions {
     pub filters: Vec<FileFilterSpec>,
 }
 
+/// What a file picker was opened for; its files come back as [`HostEvent::FilesPicked`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilePickPurpose {
+    TotpBackup,
+    Design,
+    ProfilePicture,
+    /// A social page asked (chat attachment, Beam page); the tag goes back to it.
+    Social(String),
+    AiApp,
+    BeamFiles,
+}
+
+/// The pickers that are open, by request number.
+#[derive(Debug, Default)]
+pub struct FilePicks {
+    next: u64,
+    open: std::collections::HashMap<u64, FilePickPurpose>,
+}
+
+impl FilePicks {
+    /// Opens the system picker; the answer arrives later as `HostEvent::FilesPicked`.
+    pub fn open(
+        &mut self,
+        session: &mut dyn HostSession,
+        parent: Option<SurfaceRole>,
+        options: &FilePickerOptions,
+        purpose: FilePickPurpose,
+    ) {
+        self.next += 1;
+        self.open.insert(self.next, purpose);
+        session.open_files(parent, options, self.next);
+    }
+
+    /// The request number of the picker opened last.
+    pub fn last_request(&self) -> u64 {
+        self.next
+    }
+
+    /// The purpose of an answered picker; `None` for an unknown or repeated answer.
+    pub fn take(&mut self, request: u64) -> Option<FilePickPurpose> {
+        self.open.remove(&request)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoopControl {
     Continue,
@@ -335,6 +379,11 @@ pub enum HostEvent {
         id: String,
     },
     MenuClosed(SurfaceRole),
+    /// A file picker's answer (empty when cancelled), for `HostSession::open_files`' request.
+    FilesPicked {
+        request: u64,
+        paths: Vec<PathBuf>,
+    },
     ClipboardReady,
     Wakeup,
     TimerDue,
@@ -457,6 +506,11 @@ pub trait HostWindow {
     /// dropped (what the drop did with them) or the drag is given up (`None`).
     fn start_file_drag(&mut self, paths: &[PathBuf]) -> DragOutcome;
     fn close(&mut self);
+    /// Frosted glass behind the window's see-through pixels (C# `TransparencyLevelHint` blur).
+    /// Returns whether the system blurs; a system that can't keeps the plain see-through window.
+    fn set_blur_behind(&mut self, _blur: bool) -> bool {
+        false
+    }
 }
 
 pub trait HostSession {
@@ -481,11 +535,14 @@ pub trait HostSession {
         y: f64,
         items: &[MenuItemSpec],
     ) -> bool;
+    /// Opens the system file picker. The answer comes as `HostEvent::FilesPicked { request, .. }`:
+    /// at once after Windows' modal dialog, later on Linux, whose picker runs off the UI thread.
     fn open_files(
         &mut self,
         parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
-    ) -> Vec<PathBuf>;
+        request: u64,
+    );
     fn quit(&mut self);
 }
 

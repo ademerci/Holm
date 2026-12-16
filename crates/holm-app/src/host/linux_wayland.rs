@@ -1892,8 +1892,14 @@ impl HostSession for WaylandSession {
         &mut self,
         _parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        open_files_linux(options)
+        request: u64,
+    ) {
+        open_files_linux(
+            options,
+            request,
+            Arc::clone(&self.pending_extra),
+            self.waker.clone(),
+        );
     }
 
     fn quit(&mut self) {

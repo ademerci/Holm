@@ -3084,17 +3084,16 @@ impl NotchWindow {
                 }
                 ToolAction::BeamPickFiles => {
                     if let Some(sess) = session.as_deref_mut() {
-                        let picked = sess.open_files(
+                        state.file_picks.open(
+                            sess,
                             Some(SurfaceRole::OverlayNotch),
                             &crate::host::FilePickerOptions {
                                 title: "Choose files to Beam".into(),
                                 allow_multiple: true,
                                 filters: Vec::new(),
                             },
+                            crate::host::FilePickPurpose::BeamFiles,
                         );
-                        if !picked.is_empty() {
-                            sharing.handle_dropped_paths(&picked);
-                        }
                     }
                 }
                 ToolAction::BeamReceivePhone => sharing.start_phone_receive(),

@@ -1234,6 +1234,7 @@ impl CallWindowController {
                 color: ON_STAGE_INK,
             },
         );
+        scene.set_tooltip(fullscreen_button, Some("Full screen (F11)"));
         let ctrl_fs = Arc::clone(self);
         if let Some(n) = scene.nodes.get_mut(fullscreen_button) {
             n.cursor = CursorKind::Pointer;
@@ -1307,6 +1308,10 @@ impl CallWindowController {
                 color: if snap.my_mic { ON_STAGE_INK } else { OFF_INK },
             },
         );
+        scene.set_tooltip(
+            mic_button,
+            Some(if snap.my_mic { "Mute (M)" } else { "Unmute (M)" }),
+        );
         let ctrl_mic = Arc::clone(self);
         if let Some(n) = scene.nodes.get_mut(mic_button) {
             n.cursor = CursorKind::Pointer;
@@ -1375,6 +1380,10 @@ impl CallWindowController {
                 },
             );
         }
+        scene.set_tooltip(
+            cam_button,
+            Some(if snap.my_camera { "Turn camera off (V)" } else { "Turn camera on (V)" }),
+        );
         let ctrl_cam = Arc::clone(self);
         if let Some(n) = scene.nodes.get_mut(cam_button) {
             n.cursor = CursorKind::Pointer;
@@ -1423,6 +1432,7 @@ impl CallWindowController {
                 ..NodeTransform::default()
             },
         );
+        scene.set_tooltip(hangup_button, Some("Hang up"));
         let ctrl_hang = Arc::clone(self);
         if let Some(n) = scene.nodes.get_mut(hangup_button) {
             n.cursor = CursorKind::Pointer;

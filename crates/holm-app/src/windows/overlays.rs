@@ -935,7 +935,7 @@ impl StreamViewerWindow {
                     shadow: None,
                 },
             );
-            let add_bar_btn = |sc: &mut Scene, glyph: char, ev_val: StreamViewerInternal| {
+            let add_bar_btn = |sc: &mut Scene, glyph: char, tip: &str, ev_val: StreamViewerInternal| {
                 let over = Arc::new(AtomicBool::new(false));
                 let bg = HoverPillBg {
                     rest: None,
@@ -975,6 +975,7 @@ impl StreamViewerWindow {
                 if let Some(n) = sc.nodes.get_mut(ic) {
                     n.handlers.transparent_to_hit = true;
                 }
+                sc.set_tooltip(btn, Some(tip));
                 let q = Arc::clone(&internal_events);
                 let o_enter = Arc::clone(&over);
                 let o_exit = Arc::clone(&over);
@@ -997,8 +998,8 @@ impl StreamViewerWindow {
                     }));
                 }
             };
-            add_bar_btn(scene, '\u{E740}', StreamViewerInternal::FullscreenClick);
-            add_bar_btn(scene, '\u{E711}', StreamViewerInternal::CloseClick);
+            add_bar_btn(scene, '\u{E740}', "Full screen (double-click)", StreamViewerInternal::FullscreenClick);
+            add_bar_btn(scene, '\u{E711}', "Stop watching (Esc)", StreamViewerInternal::CloseClick);
 
             let stage = scene.add_node(
                 root,
@@ -1614,6 +1615,8 @@ impl StreamBadgeWindow {
                         .push(StreamBadgeAction::StopStream);
                 }));
             }
+            // The whole badge names who watches (C# `ShowViewers`).
+            scene.set_tooltip(root, Some(&tooltip_text));
 
             (reconnect_dot_node, who_node)
         };
@@ -1652,6 +1655,8 @@ impl StreamBadgeWindow {
         if let Some(scene) = engine.scene_mut(SurfaceRole::StreamBadge) {
             scene.set_text(self.who_node, text);
             scene.set_visible(self.reconnect_dot_node, reconnecting);
+            let root = scene.root;
+            scene.set_tooltip(root, Some(&self.tooltip_text));
         }
     }
 

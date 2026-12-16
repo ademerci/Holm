@@ -23,7 +23,7 @@ use windows_sys::Win32::Foundation::{
     E_NOINTERFACE, HWND, LPARAM, LRESULT, POINT, POINTL, RECT, S_OK, WPARAM,
 };
 use windows_sys::core::{GUID, HRESULT};
-use windows_sys::Win32::Graphics::Dwm::DwmExtendFrameIntoClientArea;
+use windows_sys::Win32::Graphics::Dwm::{DwmExtendFrameIntoClientArea, DwmSetWindowAttribute};
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow,
     ScreenToClient,
@@ -34,8 +34,8 @@ use windows_sys::Win32::System::DataExchange::{
     GetClipboardData, GetClipboardFormatNameW, OpenClipboard, RegisterClipboardFormatW,
     RemoveClipboardFormatListener, SetClipboardData,
 };
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -564,6 +564,10 @@ impl HostWindow for Win32Window {
         unsafe {
             windows_sys::Win32::UI::WindowsAndMessaging::SetCursor(cursor);
         }
+    }
+
+    fn set_blur_behind(&mut self, blur: bool) -> bool {
+        set_blur_behind(self.hwnd, blur)
     }
 
     fn set_allow_drop(&mut self, allow: bool) {
@@ -1189,6 +1193,66 @@ fn ofn_filter(filters: &[FileFilterSpec]) -> Vec<u16> {
     }
     out.push_str("All files\0*.*\0\0");
     out.encode_utf16().collect()
+}
+
+/// Windows 11: the system's acrylic backdrop (`DWMWA_SYSTEMBACKDROP_TYPE`); Windows 10: the
+/// accent blur of `SetWindowCompositionAttribute`, which user32 exports without a header.
+fn set_blur_behind(hwnd: HWND, blur: bool) -> bool {
+    const DWMWA_SYSTEMBACKDROP_TYPE: u32 = 38;
+    const DWMSBT_NONE: i32 = 1;
+    const DWMSBT_TRANSIENTWINDOW: i32 = 3;
+    let kind = if blur { DWMSBT_TRANSIENTWINDOW } else { DWMSBT_NONE };
+    let hr = unsafe {
+        DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_SYSTEMBACKDROP_TYPE,
+            (&kind as *const i32).cast(),
+            size_of::<i32>() as u32,
+        )
+    };
+    if hr >= 0 {
+        return true;
+    }
+
+    #[repr(C)]
+    struct AccentPolicy {
+        accent_state: u32,
+        accent_flags: u32,
+        gradient_color: u32,
+        animation_id: u32,
+    }
+    #[repr(C)]
+    struct CompositionAttribData {
+        attribute: u32,
+        data: *mut core::ffi::c_void,
+        size: usize,
+    }
+    const WCA_ACCENT_POLICY: u32 = 19;
+    const ACCENT_DISABLED: u32 = 0;
+    const ACCENT_ENABLE_BLURBEHIND: u32 = 3;
+    type SetWca = unsafe extern "system" fn(HWND, *mut CompositionAttribData) -> i32;
+    let user32 = to_wide("user32.dll");
+    let module = unsafe { GetModuleHandleW(user32.as_ptr()) };
+    if module.is_null() {
+        return false;
+    }
+    let Some(proc) = (unsafe { GetProcAddress(module, c"SetWindowCompositionAttribute".as_ptr().cast()) }) else {
+        return false;
+    };
+    // SAFETY: the documented-by-use signature of user32's SetWindowCompositionAttribute.
+    let set_wca: SetWca = unsafe { std::mem::transmute(proc) };
+    let mut policy = AccentPolicy {
+        accent_state: if blur { ACCENT_ENABLE_BLURBEHIND } else { ACCENT_DISABLED },
+        accent_flags: 0,
+        gradient_color: 0,
+        animation_id: 0,
+    };
+    let mut data = CompositionAttribData {
+        attribute: WCA_ACCENT_POLICY,
+        data: (&mut policy as *mut AccentPolicy).cast(),
+        size: size_of::<AccentPolicy>(),
+    };
+    unsafe { set_wca(hwnd, &mut data) != 0 }
 }
 
 /// The files in a `CF_HDROP` handle. Does not release it.
@@ -1827,6 +1891,27 @@ impl HostSession for Win32Session {
         &mut self,
         parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
+        request: u64,
+    ) {
+        let paths = self.pick_files_modal(parent, options);
+        self.pending_events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(HostEvent::FilesPicked { request, paths });
+    }
+
+    fn quit(&mut self) {
+        self.quit = true;
+        self.waker.wake();
+    }
+}
+
+impl Win32Session {
+    /// `GetOpenFileNameW`: modal, it runs its own message loop until the user answers.
+    fn pick_files_modal(
+        &mut self,
+        parent: Option<SurfaceRole>,
+        options: &FilePickerOptions,
     ) -> Vec<PathBuf> {
         let owner = parent
             .and_then(|r| self.windows.get(&r))
@@ -1874,11 +1959,6 @@ impl HostSession for Win32Session {
             let dir = PathBuf::from(&parts[0]);
             parts[1..].iter().map(|f| dir.join(f)).collect()
         }
-    }
-
-    fn quit(&mut self) {
-        self.quit = true;
-        self.waker.wake();
     }
 }
 

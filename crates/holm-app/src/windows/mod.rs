@@ -8,6 +8,7 @@ pub mod settings;
 pub mod shortcut_window;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
@@ -26,8 +27,8 @@ use holm_ui::{
 };
 
 use crate::host::{
-    FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboardBridge, HostError, HostEvent,
-    HostSession, HostWaker, HostWindowSpec, LoopControl, ResizeEdge, WakeQueue,
+    FileFilterSpec, FilePickPurpose, FilePickerOptions, HostBackendKind, HostClipboardBridge, HostError,
+    HostEvent, HostSession, HostWaker, HostWindowSpec, LoopControl, ResizeEdge, WakeQueue,
     compute_wait_timeout,
 };
 use crate::social::call_window::{
@@ -138,6 +139,14 @@ impl UiDispatcher for AppUiDispatcher {
 
 /// Coordinates the 6 `SurfaceRole` windows (`OverlayNotch`, `HubWindow`, `ColorPickerOverlay`,
 /// `StreamViewer`, `StreamBadge`, `CallWindow`) over `UiEngine` and `HostSession`.
+/// The picture types a profile picture may be.
+fn image_filter() -> FileFilterSpec {
+    FileFilterSpec {
+        name: "Images".to_string(),
+        extensions: ["jpg", "jpeg", "png", "bmp", "gif", "webp"].map(String::from).to_vec(),
+    }
+}
+
 pub struct WindowRegistry {
     pub engine: UiEngine,
     pub platform: PlatformServices,
@@ -448,6 +457,12 @@ impl WindowRegistry {
         let initial_hub_pos = spec.position;
         let native = session.create_window(spec)?;
         self.last_hub_pos = initial_hub_pos;
+        // Glass designs blur what's behind where the system can (C# SettingsWindow.cs:128).
+        if (self.state.look.prism || self.state.look.current.glass)
+            && let Some(win) = session.window_mut(SurfaceRole::HubWindow)
+        {
+            win.set_blur_behind(true);
+        }
         let scale = session
             .window(SurfaceRole::HubWindow)
             .map(|win| win.scale())
@@ -1480,6 +1495,19 @@ impl WindowRegistry {
         } else {
             Vec::new()
         };
+        if let (Some(hub), Some(notch)) = (self.hub.as_mut(), self.notch.as_ref()) {
+            let w = notch.winter.shared_scene;
+            let show_hat = notch.winter.show_winter_hat(&self.state.settings, notch.selftest_mode);
+            let scene = holm_ui::WinterScene {
+                flakes: w.flakes,
+                animate: w.animate,
+                snow_trim: w.snow_trim,
+                lights: w.lights,
+                sleigh: false,
+                sparkle: false,
+            };
+            hub.set_winter_appearance(&mut self.engine, scene, show_hat, now_s);
+        }
         for act in hub_actions {
             match act {
                 HubAction::Close => {
@@ -1600,27 +1628,19 @@ impl WindowRegistry {
                 }
                 HubAction::PickTotpBackupFile => {
                     if let Some(sess) = session.as_deref_mut() {
-                        let files = sess.open_files(
+                        self.state.file_picks.open(
+                            sess,
                             Some(SurfaceRole::HubWindow),
                             &FilePickerOptions {
-                                title: "Import 2FA backup".to_string(),
+                                title: crate::l10n::L10n::t("Import authenticator backup (JSON or otpauth:// text)"),
                                 allow_multiple: false,
                                 filters: vec![FileFilterSpec {
-                                    name: "Authenticator backups".to_string(),
-                                    extensions: vec!["json".to_string(), "txt".to_string()],
+                                    name: crate::l10n::L10n::t("Authenticator exports"),
+                                    extensions: ["json", "txt", "uri", "2fas"].map(String::from).to_vec(),
                                 }],
                             },
+                            FilePickPurpose::TotpBackup,
                         );
-                        if let Some(path) = files.first()
-                            && let Some(ref mut hub) = self.hub
-                            && let Some(ref mut tp) = hub.totp_page
-                            && let Some(scene) = self.engine.scene_mut(SurfaceRole::HubWindow)
-                        {
-                            let unix_s = jiff::Timestamp::now().as_second();
-                            let now_ms_i64 = (now_s.max(0.0) * 1000.0).round() as i64;
-                            let _ =
-                                tp.import_from_path(scene, &hub.theme, path, unix_s, now_ms_i64);
-                        }
                     }
                 }
                 HubAction::TotpStoreChanged => {
@@ -1735,7 +1755,8 @@ impl WindowRegistry {
                 }
                 HubAction::PickDesignFile => {
                     if let Some(sess) = session.as_deref_mut() {
-                        let files = sess.open_files(
+                        self.state.file_picks.open(
+                            sess,
                             Some(SurfaceRole::HubWindow),
                             &FilePickerOptions {
                                 title: "Import a Holm design".to_string(),
@@ -1745,48 +1766,22 @@ impl WindowRegistry {
                                     extensions: vec!["json".to_string()],
                                 }],
                             },
+                            FilePickPurpose::Design,
                         );
-                        if let Some(path) = files.first()
-                            && let Some(ref mut hub) = self.hub
-                        {
-                            self.sharing.merge_owned_settings(&mut self.state.settings);
-                            hub.import_design_path(&mut self.engine, &mut self.state.settings, path);
-                            self.sharing.on_settings_saved(&self.state.settings);
-                            self.account.on_local_settings_change();
-                            self.account.on_settings_saved(&self.state.settings);
-                        }
                     }
                 }
                 HubAction::PickProfilePicture => {
                     if let Some(sess) = session.as_deref_mut() {
-                        let files = sess.open_files(
+                        self.state.file_picks.open(
+                            sess,
                             Some(SurfaceRole::HubWindow),
                             &FilePickerOptions {
                                 title: "Choose a profile picture".to_string(),
                                 allow_multiple: false,
-                                filters: vec![FileFilterSpec {
-                                    name: "Images".to_string(),
-                                    extensions: vec![
-                                        "jpg".to_string(),
-                                        "jpeg".to_string(),
-                                        "png".to_string(),
-                                        "bmp".to_string(),
-                                        "gif".to_string(),
-                                        "webp".to_string(),
-                                    ],
-                                }],
+                                filters: vec![image_filter()],
                             },
+                            FilePickPurpose::ProfilePicture,
                         );
-                        if let Some(path) = files.first()
-                            && let Some(ref mut hub) = self.hub
-                        {
-                            hub.set_profile_picture_path(
-                                &mut self.engine,
-                                &self.state.settings,
-                                &self.platform,
-                                path,
-                            );
-                        }
                     }
                 }
                 HubAction::RestartApp => {
@@ -2591,42 +2586,21 @@ impl WindowRegistry {
                         } else {
                             None
                         };
-                        let filters = if tag == "profile-picture" {
-                            vec![FileFilterSpec {
-                                name: "Images".to_string(),
-                                extensions: vec![
-                                    "jpg".to_string(),
-                                    "jpeg".to_string(),
-                                    "png".to_string(),
-                                    "bmp".to_string(),
-                                    "gif".to_string(),
-                                    "webp".to_string(),
-                                ],
-                            }]
+                        let (filters, purpose) = if tag == "profile-picture" {
+                            (vec![image_filter()], FilePickPurpose::ProfilePicture)
                         } else {
-                            Vec::new()
+                            (Vec::new(), FilePickPurpose::Social(tag))
                         };
-                        let paths = sess.open_files(
+                        self.state.file_picks.open(
+                            &mut **sess,
                             parent,
                             &FilePickerOptions {
                                 title,
                                 allow_multiple: multiple,
                                 filters,
                             },
+                            purpose,
                         );
-                        if tag == "profile-picture"
-                            && let Some(path) = paths.first()
-                            && let Some(ref mut hub) = self.hub
-                        {
-                            hub.set_profile_picture_path(
-                                &mut self.engine,
-                                &self.state.settings,
-                                &self.platform,
-                                path,
-                            );
-                        } else {
-                            self.sharing.on_files_picked(&tag, paths);
-                        }
                     }
                 }
                 SocialCommand::OpenStreamViewer {
@@ -2816,6 +2790,62 @@ impl WindowRegistry {
                     if let Some(sess) = session.as_deref_mut() {
                         sess.quit();
                     }
+                }
+            }
+        }
+    }
+
+    /// A file picker answered: hand the files to whoever opened it (an empty list: cancelled).
+    fn finish_file_pick(&mut self, request: u64, paths: Vec<PathBuf>, now_s: f64) {
+        let Some(purpose) = self.state.file_picks.take(request) else {
+            return;
+        };
+        match purpose {
+            FilePickPurpose::Social(tag) => self.sharing.on_files_picked(&tag, paths),
+            FilePickPurpose::BeamFiles => {
+                if !paths.is_empty() {
+                    self.sharing.handle_dropped_paths(&paths);
+                }
+            }
+            FilePickPurpose::AiApp => {
+                if let Some(path) = paths.first()
+                    && let Some(ref mut notch) = self.notch
+                {
+                    notch.choose_ai_app(&mut self.engine, &mut self.state, path);
+                }
+            }
+            FilePickPurpose::TotpBackup => {
+                if let Some(path) = paths.first()
+                    && let Some(ref mut hub) = self.hub
+                    && let Some(ref mut tp) = hub.totp_page
+                    && let Some(scene) = self.engine.scene_mut(SurfaceRole::HubWindow)
+                {
+                    let unix_s = jiff::Timestamp::now().as_second();
+                    let now_ms_i64 = (now_s.max(0.0) * 1000.0).round() as i64;
+                    let _ = tp.import_from_path(scene, &hub.theme, path, unix_s, now_ms_i64);
+                }
+            }
+            FilePickPurpose::Design => {
+                if let Some(path) = paths.first()
+                    && let Some(ref mut hub) = self.hub
+                {
+                    self.sharing.merge_owned_settings(&mut self.state.settings);
+                    hub.import_design_path(&mut self.engine, &mut self.state.settings, path);
+                    self.sharing.on_settings_saved(&self.state.settings);
+                    self.account.on_local_settings_change();
+                    self.account.on_settings_saved(&self.state.settings);
+                }
+            }
+            FilePickPurpose::ProfilePicture => {
+                if let Some(path) = paths.first()
+                    && let Some(ref mut hub) = self.hub
+                {
+                    hub.set_profile_picture_path(
+                        &mut self.engine,
+                        &self.state.settings,
+                        &self.platform,
+                        path,
+                    );
                 }
             }
         }
@@ -3269,6 +3299,7 @@ impl WindowRegistry {
                     self.close_surface(session, role);
                 }
             }
+            HostEvent::FilesPicked { request, paths } => self.finish_file_pick(request, paths, now_s),
             HostEvent::TimerDue | HostEvent::Wakeup => {}
             HostEvent::Quit => {
                 self.shutdown_services();

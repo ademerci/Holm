@@ -166,7 +166,6 @@ struct TrackedSessionWrap {
     waker: HostWaker,
     monitors: Vec<ScreenMonitorInfo>,
     windows: HashMap<SurfaceRole, TrackedWindow>,
-    picked_files: Arc<Mutex<Vec<PathBuf>>>,
     clip: Arc<HeadlessClipWrap>,
     log: Arc<Mutex<SpyHostLog>>,
     quit: bool,
@@ -255,8 +254,8 @@ impl HostSession for TrackedSessionWrap {
             w.close();
         }
     }
-    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions) -> Vec<PathBuf> {
-        self.picked_files.lock().unwrap().clone()
+    fn open_files(&mut self, _: Option<SurfaceRole>, _: &FilePickerOptions, _: u64) {
+        // No picker here: a test that picks files sends `HostEvent::FilesPicked` itself.
     }
     fn quit(&mut self) {
         self.quit = true;
@@ -314,7 +313,6 @@ fn make_tracked_env_with_scale(
             waker,
             monitors,
             windows: HashMap::new(),
-            picked_files: Arc::clone(&picked),
             clip: Arc::new(HeadlessClipWrap::default()),
             log: Arc::clone(&log),
             quit: false,
@@ -2433,6 +2431,12 @@ fn minor_cleanups_me_card_start_sync_badge_cache_updates_guard_and_isolated_rend
     );
 
     // Challenger Low 1: active OverlayNotch springs do NOT trigger redundant HubWindow renders
+    // (outside December: then snow falls in the Holm window too and redraws it, as in C#).
+    {
+        let winter = &mut reg.notch.as_mut().unwrap().winter;
+        winter.self_test_winter_now = Some(jiff::civil::date(2026, 6, 15).at(12, 0, 0, 0));
+        winter.shared_scene = Default::default();
+    }
     reg.open_settings(ev_loop.session_mut(), Some("general"))
         .unwrap();
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 3.0);

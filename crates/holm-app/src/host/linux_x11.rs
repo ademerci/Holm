@@ -1491,8 +1491,14 @@ impl HostSession for X11Session {
         &mut self,
         _parent: Option<SurfaceRole>,
         options: &FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        open_files_linux(options)
+        request: u64,
+    ) {
+        open_files_linux(
+            options,
+            request,
+            Arc::clone(&self.pending_events),
+            self.waker.clone(),
+        );
     }
 
     fn quit(&mut self) {
@@ -1754,7 +1760,49 @@ pub(crate) fn decode_uri_list(raw: &[u8]) -> Vec<PathBuf> {
     out
 }
 
-pub(crate) fn open_files_linux(options: &FilePickerOptions) -> Vec<PathBuf> {
+/// Runs the picker on its own thread, so the notch keeps drawing while it is open, and queues
+/// its answer as `HostEvent::FilesPicked`. The desktop portal first, then zenity or kdialog.
+pub(crate) fn open_files_linux(
+    options: &FilePickerOptions,
+    request: u64,
+    queue: Arc<Mutex<VecDeque<HostEvent>>>,
+    waker: HostWaker,
+) {
+    let options = options.clone();
+    let answers = Arc::clone(&queue);
+    let spawned = std::thread::Builder::new()
+        .name("holm-file-picker".into())
+        .spawn(move || {
+            let paths = pick_files_blocking(&options);
+            answers
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(HostEvent::FilesPicked { request, paths });
+            waker.wake();
+        });
+    if spawned.is_err() {
+        queue
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push_back(HostEvent::FilesPicked {
+                request,
+                paths: Vec::new(),
+            });
+    }
+}
+
+fn pick_files_blocking(options: &FilePickerOptions) -> Vec<PathBuf> {
+    let portal_filters: Vec<(String, Vec<String>)> = picker_filters(options)
+        .into_iter()
+        .map(|(name, patterns)| (name, patterns.split(' ').map(str::to_string).collect()))
+        .collect();
+    if let Some(paths) = holm_platform_linux::file_chooser::open_files(
+        &options.title,
+        options.allow_multiple,
+        &portal_filters,
+    ) {
+        return paths;
+    }
     if let Some(zenity) = holm_platform_linux::x11::find_exe("zenity") {
         let mut cmd = Command::new(zenity);
         cmd.arg("--file-selection");
@@ -1839,6 +1887,8 @@ fn picker_filters(options: &FilePickerOptions) -> Vec<(String, String)> {
                 .collect();
             (f.name.clone(), patterns.join(" "))
         })
+        // Like the Windows dialog: the named filters first, then every file.
+        .chain((!options.filters.is_empty()).then(|| ("All files".to_string(), "*".to_string())))
         .collect()
 }
 

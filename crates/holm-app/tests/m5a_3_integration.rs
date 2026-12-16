@@ -150,8 +150,9 @@ impl HostSession for NoMenuHeadlessSession {
         &mut self,
         parent: Option<SurfaceRole>,
         options: &holm_app::host::FilePickerOptions,
-    ) -> Vec<PathBuf> {
-        self.inner.open_files(parent, options)
+        request: u64,
+    ) {
+        self.inner.open_files(parent, options, request)
     }
     fn quit(&mut self) {
         self.inner.quit()
