@@ -28,8 +28,9 @@ use holm_ui::display_list::{BoxShadow, Brush, Color32};
 use holm_ui::text::{TextAlign, TextStyle, TextTrimming};
 use holm_ui::{
     AeroScenery, BorderStyle, CursorKind, DesignDetail, DirtyFlags, DotMatrix, DotTextBlock,
-    HubTheme, KeyCode, Look, Modifiers, NodeId, NodeKind, PointerButton, PrismGlass, Scene,
-    ScrollData, SurfaceRole, TextInputState, TextNodeData, UiEngine,
+    HubTheme, KeyCode, Look, Modifiers, NodeId, NodeKind, NodeTransform, PointerButton, PrismGlass,
+    SantaHat, Scene, ScrollData, Snowfall, SurfaceRole, TextInputState, TextNodeData, UiEngine,
+    WinterScene,
 };
 use taffy::prelude::*;
 
@@ -273,6 +274,9 @@ pub struct SettingsWindow {
     totp_store: Option<std::sync::Arc<holm_core::totp::TotpStore>>,
     events: Arc<Mutex<Vec<HubInternalEvent>>>,
     pending_actions: Vec<HubAction>,
+    brand_hat: NodeId,
+    winter_fx: Snowfall,
+    winter_fx_node: NodeId,
 }
 
 impl SettingsWindow {
@@ -322,6 +326,9 @@ impl SettingsWindow {
         let events = Arc::new(Mutex::new(Vec::new()));
         let jelly = JellyController::new();
         JellyController::init_springs(&mut engine.motion);
+        let winter_fx = Snowfall::new(&look)
+            .with_corner_radius(geom.corners)
+            .with_light_inset(70.0);
 
         let initial = initial_page
             .map(normalize_hub_page)
@@ -353,6 +360,8 @@ impl SettingsWindow {
             me_face_image_node,
             me_name_node,
             me_status_node,
+            brand_hat,
+            winter_fx_node,
         ) = {
             let surf = engine
                 .surfaces
@@ -615,6 +624,36 @@ impl SettingsWindow {
             if let Some(n) = scene.nodes.get_mut(pill) {
                 n.handlers.transparent_to_hit = true;
             }
+            // December Santa hat on the brand icon, mirrored (C# `_brandHat`, SettingsWindow.cs).
+            let brand_hat = scene.add_node(
+                notch_icon,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(-8.0),
+                        top: length(-15.0),
+                        right: auto(),
+                        bottom: auto(),
+                    },
+                    size: Size {
+                        width: length(38.0),
+                        height: length(25.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Custom(Box::new(SantaHat)),
+            );
+            scene.set_transform(
+                brand_hat,
+                NodeTransform {
+                    scale: [-1.0, 1.0],
+                    ..NodeTransform::default()
+                },
+            );
+            if let Some(n) = scene.nodes.get_mut(brand_hat) {
+                n.handlers.transparent_to_hit = true;
+            }
+            scene.set_visible(brand_hat, false);
             let brand_txt = scene.add_node(
                 brand,
                 Style {
@@ -1596,6 +1635,26 @@ impl SettingsWindow {
                 }),
             );
 
+            // Window-wide winter snow, trim and lights (C# `_winterEffects`), off until December.
+            let winter_fx_node = scene.add_node(
+                surface_node,
+                Style {
+                    position: Position::Absolute,
+                    inset: taffy::Rect {
+                        left: length(0.0),
+                        top: length(0.0),
+                        right: length(0.0),
+                        bottom: length(0.0),
+                    },
+                    ..Default::default()
+                },
+                NodeKind::Custom(Box::new(winter_fx.clone())),
+            );
+            if let Some(n) = scene.nodes.get_mut(winter_fx_node) {
+                n.handlers.transparent_to_hit = true;
+            }
+            scene.set_visible(winter_fx_node, false);
+
             // Modal dialog scrim + card
             let dialog_scrim = scene.add_node(
                 root,
@@ -1998,6 +2057,8 @@ impl SettingsWindow {
                 me_face_img,
                 me_name_node,
                 me_status_node,
+                brand_hat,
+                winter_fx_node,
             )
         };
 
@@ -2063,6 +2124,9 @@ impl SettingsWindow {
             totp_store,
             events,
             pending_actions: Vec::new(),
+            brand_hat,
+            winter_fx,
+            winter_fx_node,
         };
 
         if win.theme.look.prism {
@@ -3384,6 +3448,36 @@ impl SettingsWindow {
             return;
         };
         let _ = dp.import_design_from_path(scene, &self.theme, settings, path, None);
+    }
+
+    /// The December hat and the window-wide snow scene (C# `SetWinterAppearance`); called every step.
+    pub fn set_winter_appearance(
+        &mut self,
+        engine: &mut UiEngine,
+        winter: WinterScene,
+        show_hat: bool,
+        now_s: f64,
+    ) {
+        let Some(scene) = engine.scene_mut(SurfaceRole::HubWindow) else {
+            return;
+        };
+        let winter = if self.visible { winter } else { WinterScene::default() };
+        if scene.nodes.get(self.brand_hat).is_some_and(|n| n.visible != show_hat) {
+            scene.set_visible(self.brand_hat, show_hat);
+        }
+        if self.winter_fx.scene() != winter {
+            self.winter_fx.set_scene(winter);
+            scene.set_visible(self.winter_fx_node, winter.is_visible());
+            scene.mark_dirty(self.winter_fx_node, DirtyFlags::PAINT);
+        }
+        let h = scene
+            .nodes
+            .get(self.winter_fx_node)
+            .map(|n| n.window_rect.height)
+            .unwrap_or(0.0);
+        if self.winter_fx.step(now_s, h) {
+            scene.mark_dirty(self.winter_fx_node, DirtyFlags::PAINT);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

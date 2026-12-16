@@ -1438,6 +1438,19 @@ impl WindowRegistry {
         } else {
             Vec::new()
         };
+        if let (Some(hub), Some(notch)) = (self.hub.as_mut(), self.notch.as_ref()) {
+            let w = notch.winter.shared_scene;
+            let show_hat = notch.winter.show_winter_hat(&self.state.settings, notch.selftest_mode);
+            let scene = holm_ui::WinterScene {
+                flakes: w.flakes,
+                animate: w.animate,
+                snow_trim: w.snow_trim,
+                lights: w.lights,
+                sleigh: false,
+                sparkle: false,
+            };
+            hub.set_winter_appearance(&mut self.engine, scene, show_hat, now_s);
+        }
         for act in hub_actions {
             match act {
                 HubAction::Close => {

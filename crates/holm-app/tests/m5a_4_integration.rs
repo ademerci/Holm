@@ -2433,6 +2433,12 @@ fn minor_cleanups_me_card_start_sync_badge_cache_updates_guard_and_isolated_rend
     );
 
     // Challenger Low 1: active OverlayNotch springs do NOT trigger redundant HubWindow renders
+    // (outside December: then snow falls in the Holm window too and redraws it, as in C#).
+    {
+        let winter = &mut reg.notch.as_mut().unwrap().winter;
+        winter.self_test_winter_now = Some(jiff::civil::date(2026, 6, 15).at(12, 0, 0, 0));
+        winter.shared_scene = Default::default();
+    }
     reg.open_settings(ev_loop.session_mut(), Some("general"))
         .unwrap();
     reg.step_frame_with_session(Some(ev_loop.session_mut()), 3.0);
