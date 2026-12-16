@@ -701,6 +701,7 @@ pub struct NotifyNodes {
     pub task_primary_btn: NodeId,
 
     pub timer_view: NodeId,
+    pub timer_candle: NodeId,
     pub timer_label: NodeId,
     pub timer_sub: NodeId,
 
@@ -712,6 +713,7 @@ pub struct NotifyNodes {
     pub quiet_note: NodeId,
     pub clear_btn_node: NodeId,
     pub timer_row_label: NodeId,
+    pub timer_row_candle: NodeId,
     pub timer_row_toggle_node: NodeId,
     pub timer_row_reset_node: NodeId,
     pub timer_row_plus_node: NodeId,
@@ -822,6 +824,8 @@ pub struct NotifyCenterController {
     task_gif_bound: bool,
     /// A picture in place of the card's icon (a screenshot's thumbnail).
     pub task_picture: Option<holm_ui::TextureId>,
+    /// Winter's Timer candle in place of nothing beside the time (`RefreshTimerCandle`).
+    pub timer_candle: bool,
     pub notch_hovered: bool,
     last_call_mic_muted: Option<(bool, u32, u32, bool)>,
     last_dynamic_rows_key: Option<DynamicRowsSnapshotKey>,
@@ -959,6 +963,7 @@ impl NotifyCenterController {
             retired_task_gifs: Vec::new(),
             task_gif_bound: false,
             task_picture: None,
+            timer_candle: false,
             notch_hovered: false,
             last_call_mic_muted: None,
             last_dynamic_rows_key: None,
@@ -1729,6 +1734,7 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let timer_candle = super::home::add_candle(scene, timer_view, look, 0.0);
         let timer_label = scene.add_node(
             timer_view,
             Style::default(),
@@ -1886,9 +1892,13 @@ impl NotifyCenterController {
                 shadow: None,
             },
         );
+        let timer_row_candle = super::home::add_candle(scene, timer_row, look, 0.0);
         let timer_row_label = scene.add_node(
             timer_row,
-            Style::default(),
+            Style {
+                flex_grow: 1.0,
+                ..Default::default()
+            },
             NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
                 "Timer  05:00",
                 text_style(look, 11.5, 600, look.ink),
@@ -2048,6 +2058,7 @@ impl NotifyCenterController {
             task_secondary_btn,
             task_primary_btn,
             timer_view,
+            timer_candle,
             timer_label,
             timer_sub,
             privacy_host,
@@ -2057,6 +2068,7 @@ impl NotifyCenterController {
             quiet_note,
             clear_btn_node,
             timer_row_label,
+            timer_row_candle,
             timer_row_toggle_node,
             timer_row_reset_node,
             timer_row_plus_node,
@@ -3122,6 +3134,9 @@ impl NotifyCenterController {
         let now_utc = Timestamp::now();
         let t_str = self.compact_timer_text();
         scene.set_text(nodes.timer_label, &t_str);
+        let candle = self.timer_candle && self.countdown.is_some();
+        scene.set_visible(nodes.timer_candle, candle);
+        scene.set_visible(nodes.timer_row_candle, candle);
         let timer_state_lbl = match self.countdown.as_ref() {
             None => "Timer",
             Some(cd) if cd.is_done(now_utc) => "Done",

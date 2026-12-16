@@ -168,6 +168,7 @@ pub struct MediaEqController {
     pub compact_focumon_fallback: NodeId,
     pub compact_focumon_fallback_text: NodeId,
     pub compact_focumon_time: NodeId,
+    pub compact_focumon_candle: NodeId,
     pub compact_timer_text: NodeId,
     pub eq_panel: NodeId,
     pub eq_bars: [NodeId; 4],
@@ -485,6 +486,7 @@ impl MediaEqController {
                 },
             ))),
         );
+        let compact_focumon_candle = super::home::add_candle(scene, compact_focumon, look, 6.0);
         let compact_focumon_time = scene.add_node(
             compact_focumon,
             Style::default(),
@@ -1080,6 +1082,7 @@ impl MediaEqController {
             compact_focumon_fallback,
             compact_focumon_fallback_text,
             compact_focumon_time,
+            compact_focumon_candle,
             compact_timer_text,
             eq_panel,
             eq_bars,

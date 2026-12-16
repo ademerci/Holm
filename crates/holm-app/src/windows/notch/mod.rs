@@ -584,7 +584,7 @@ impl NotchWindow {
         inp.media_playing = self.media_eq.info.as_ref().is_some_and(|m| m.is_playing);
         inp.media_badge_logos = self.media_badge_logo_count(state);
         inp.timer_active = self.notify.countdown.is_some();
-        inp.has_focumon = self.home.focumon.is_some();
+        inp.has_focumon = feeds::focumon_live(self.home.focumon.as_ref(), jiff::Timestamp::now());
         inp.message_count = self.notify.inbox.unread_count() + sharing.unread_chat_count();
         inp.has_update_notification = self.notify.available_update.is_some();
         inp.sensors_in_use = self.notify.sensor_activities.len();
@@ -790,6 +790,8 @@ impl NotchWindow {
                 self.home.weather.as_ref().map(|w| w.kind()),
             );
             self.home.apply_winter(scene, &self.winter);
+            self.notify.timer_candle = self.winter.timer_candle();
+            self.home.focumon_candle = self.winter.timer_candle();
             {
                 let ws = self.winter.notch_scene;
                 let next = holm_ui::WinterScene {
@@ -2755,6 +2757,11 @@ impl NotchWindow {
                     self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
                     state.settings.shelf.clear();
                     self.pending_commands.push(NotchCommand::SaveSettings);
+                }
+                HomeEvent::OpenFocumon => {
+                    self.motion.record_closed_at(self.last_pointer);
+                    self.expanded_request = false;
+                    platform.shell.open(std::path::Path::new(holm_core::system::focumon::Focumon::APP_URL));
                 }
                 HomeEvent::BigClockMediaPrev => self.media_eq.media.previous(),
                 HomeEvent::BigClockMediaPlayPause => self.media_eq.media.play_pause(),

@@ -23,7 +23,7 @@ use holm_ui::{
     NotchButton, NotchButtonContent, Scene, SkyFadeController, TextureFilter, TextureId,
     VectorNodeData, WinterVillage, svg_path_to_vector_path,
 };
-use jiff::{SignedDuration, Timestamp};
+use jiff::Timestamp;
 use taffy::prelude::*;
 
 use crate::state::{ActiveTool, NotchState};
@@ -63,6 +63,7 @@ pub enum HomeEvent {
     ShelfOpenPath(String),
     ShelfRemovePath(String),
     ShelfClear,
+    OpenFocumon,
     BigClockMediaPrev,
     BigClockMediaPlayPause,
     BigClockMediaNext,
@@ -330,6 +331,16 @@ pub struct HomeController {
     pub focumon_fallback_text: NodeId,
     pub focumon_timer_text: NodeId,
     pub focumon: Option<FocumonStatus>,
+    focumon_closed_candle: NodeId,
+    focumon_chip: NodeId,
+    focumon_chip_img: NodeId,
+    focumon_chip_initial: NodeId,
+    focumon_chip_candle: NodeId,
+    focumon_chip_time: NodeId,
+    /// The monster's picture: its address and texture, once downloaded.
+    pub focumon_sprite: Option<(String, TextureId)>,
+    /// Focumon's switch and the Timer candle together (`RefreshFocumonCandle`).
+    pub focumon_candle: bool,
 
     // Expanded view & sections
     pub expanded_view: NodeId,
@@ -820,6 +831,12 @@ impl HomeController {
                 },
             ))),
         );
+        let focumon_closed_candle = add_candle(scene, focumon_view, look, 0.0);
+        if let Some(n) = scene.nodes.get(focumon_closed_candle) {
+            let mut st = n.style.clone();
+            st.margin.left = auto();
+            scene.set_style(focumon_closed_candle, st);
+        }
         let focumon_timer_text = scene.add_node(
             focumon_view,
             Style::default(),
@@ -1204,6 +1221,135 @@ impl HomeController {
             ))),
         );
         for child in [media_weather_icon, media_weather_temp] {
+            if let Some(n) = scene.nodes.get_mut(child) {
+                n.handlers.transparent_to_hit = true;
+            }
+        }
+        // The Focumon chip beside the moon: the monster, the time; a click opens Focumon
+        // (`BuildFocumon`).
+        let focumon_chip = scene.add_node(
+            tool_row_right,
+            Style {
+                flex_direction: FlexDirection::Row,
+                align_items: AlignItems::CENTER,
+                min_size: Size {
+                    width: auto(),
+                    height: length(30.0),
+                },
+                padding: taffy::Rect {
+                    left: length(5.0),
+                    top: length(0.0),
+                    right: length(10.0),
+                    bottom: length(0.0),
+                },
+                margin: taffy::Rect {
+                    left: length(0.0),
+                    top: length(0.0),
+                    right: length(2.0),
+                    bottom: length(0.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: None,
+                border: None,
+                radii: [15.0; 4],
+                shadow: None,
+            },
+        );
+        {
+            let pe = Arc::clone(&pending_events);
+            if let Some(n) = scene.nodes.get_mut(focumon_chip) {
+                n.cursor = holm_ui::CursorKind::Pointer;
+                n.handlers.on_click = Some(Arc::new(move |_, _| {
+                    pe.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .push(HomeEvent::OpenFocumon);
+                }));
+            }
+        }
+        let focumon_chip_sprite = scene.add_node(
+            focumon_chip,
+            Style {
+                size: Size {
+                    width: length(22.0),
+                    height: length(22.0),
+                },
+                justify_content: JustifyContent::CENTER,
+                align_items: AlignItems::CENTER,
+                flex_shrink: 0.0,
+                ..Default::default()
+            },
+            NodeKind::Container {
+                bg: Some(Brush::Solid(look.art_fallback)),
+                border: None,
+                radii: [7.0; 4],
+                shadow: None,
+            },
+        );
+        let focumon_chip_img = scene.add_node(
+            focumon_chip_sprite,
+            Style {
+                size: Size {
+                    width: length(22.0),
+                    height: length(22.0),
+                },
+                display: Display::None,
+                ..Default::default()
+            },
+            NodeKind::Image(holm_ui::ImageNodeData {
+                texture: TextureId(0),
+                intrinsic_size: [22.0, 22.0],
+                uv: Rect::new(0.0, 0.0, 1.0, 1.0),
+                tint: Color32::WHITE,
+                filter: TextureFilter::Nearest,
+                radii: [7.0; 4],
+            }),
+        );
+        let focumon_chip_initial = scene.add_node(
+            focumon_chip_sprite,
+            Style::default(),
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 11.0,
+                    weight: 600,
+                    color: look.dim_notch,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        let focumon_chip_candle = add_candle(scene, focumon_chip, look, 0.0);
+        if let Some(n) = scene.nodes.get(focumon_chip_candle) {
+            let mut st = n.style.clone();
+            st.margin.left = length(7.0);
+            scene.set_style(focumon_chip_candle, st);
+        }
+        let focumon_chip_time = scene.add_node(
+            focumon_chip,
+            Style {
+                margin: taffy::Rect {
+                    left: length(7.0),
+                    top: length(0.0),
+                    right: length(0.0),
+                    bottom: length(0.0),
+                },
+                ..Default::default()
+            },
+            NodeKind::Text(Box::new(holm_ui::TextNodeData::new(
+                "",
+                TextStyle {
+                    font_family: look.font_key().to_string(),
+                    font_size: 12.0,
+                    weight: 600,
+                    color: look.ink,
+                    ..TextStyle::default()
+                },
+            ))),
+        );
+        for child in [focumon_chip_sprite, focumon_chip_img, focumon_chip_initial, focumon_chip_time] {
             if let Some(n) = scene.nodes.get_mut(child) {
                 n.handlers.transparent_to_hit = true;
             }
@@ -2695,6 +2841,14 @@ impl HomeController {
             focumon_fallback_text,
             focumon_timer_text,
             focumon: None,
+            focumon_closed_candle,
+            focumon_chip,
+            focumon_chip_img,
+            focumon_chip_initial,
+            focumon_chip_candle,
+            focumon_chip_time,
+            focumon_sprite: None,
+            focumon_candle: false,
             expanded_view,
             expanded_panel,
             expanded_volume_view,
@@ -4209,44 +4363,78 @@ impl HomeController {
         compact_focumon_node: NodeId,
         compact_focumon_time_node: NodeId,
         compact_focumon_fallback_text: NodeId,
+        compact_focumon_img: NodeId,
+        compact_focumon_candle: NodeId,
         now_utc: Timestamp,
     ) {
-        let Some(ref f) = self.focumon else {
+        // The chip shows while Focumon reports, idle too; the time while there is one
+        // (`RefreshFocumon`).
+        let Some(f) = self.focumon.as_ref().filter(|f| !f.is_stale(now_utc)) else {
+            scene.set_visible(self.focumon_chip, false);
             scene.set_visible(compact_focumon_node, false);
             return;
         };
-        let active = f.phase != FocumonPhase::Idle && !f.is_stale(now_utc);
-        if !active {
-            scene.set_visible(compact_focumon_node, false);
-            return;
-        }
-        let clock_dur = f.clock(now_utc).unwrap_or(SignedDuration::ZERO);
-        let secs = clock_dur.as_secs().max(0);
-        let text = if secs >= 3600 {
-            format!("{}:{:02}:{:02}", secs / 3600, (secs / 60) % 60, secs % 60)
-        } else {
-            format!("{}:{:02}", secs / 60, secs % 60)
-        };
+        let time = f.clock(now_utc).map(holm_core::system::focumon::Focumon::format);
         let color = if f.phase == FocumonPhase::Break {
             TIMER_ORANGE
         } else {
             look.ink
         };
-        let initial = f
-            .monster
-            .chars()
-            .next()
-            .map(|c| c.to_uppercase().to_string())
-            .unwrap_or_else(|| "F".to_string());
+        let sprite = self
+            .focumon_sprite
+            .as_ref()
+            .filter(|(url, _)| f.image_url.as_deref() == Some(url.as_str()))
+            .map(|(_, id)| *id);
+        let initial = if sprite.is_some() {
+            String::new()
+        } else {
+            f.monster.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default()
+        };
+        let name = if f.monster.is_empty() { "Focumon" } else { f.monster.as_str() };
+        let candle = self.focumon_candle && f.phase == FocumonPhase::Focus;
 
-        scene.set_text(self.focumon_timer_text, text.clone());
-        set_text_color(scene, self.focumon_timer_text, color);
-        scene.set_text(self.focumon_fallback_text, initial.clone());
+        let parts = [
+            (self.focumon_chip_time, self.focumon_chip_initial, self.focumon_chip_img, self.focumon_chip_candle),
+            (self.focumon_timer_text, self.focumon_fallback_text, self.focumon_sprite_img, self.focumon_closed_candle),
+            (compact_focumon_time_node, compact_focumon_fallback_text, compact_focumon_img, compact_focumon_candle),
+        ];
+        for (time_node, initial_node, img_node, candle_node) in parts {
+            scene.set_visible(time_node, time.is_some());
+            if let Some(ref t) = time {
+                scene.set_text(time_node, t.clone());
+            }
+            set_text_color(scene, time_node, color);
+            scene.set_text(initial_node, initial.clone());
+            scene.set_visible(img_node, sprite.is_some());
+            if let Some(id) = sprite
+                && let Some(n) = scene.nodes.get_mut(img_node)
+                && let NodeKind::Image(ref mut img) = n.kind
+                && img.texture != id
+            {
+                img.texture = id;
+                scene.mark_dirty(img_node, DirtyFlags::PAINT);
+            }
+            scene.set_visible(candle_node, candle);
+        }
 
-        scene.set_visible(compact_focumon_node, true);
-        scene.set_text(compact_focumon_time_node, text);
-        set_text_color(scene, compact_focumon_time_node, color);
-        scene.set_text(compact_focumon_fallback_text, initial);
+        scene.set_visible(self.focumon_chip, true);
+        let tip = match time {
+            None => crate::l10n::L10n::format_str("{0} – click to open Focumon", &[name]),
+            Some(_) => {
+                let doing = if f.phase == FocumonPhase::Break {
+                    "break"
+                } else if f.counts_down {
+                    "focusing"
+                } else {
+                    "focused for"
+                };
+                format!("{name}: {doing} – click to open Focumon")
+            }
+        };
+        scene.set_tooltip(self.focumon_chip, Some(&tip));
+
+        // Beside the music only during a live focus or break.
+        scene.set_visible(compact_focumon_node, f.phase != FocumonPhase::Idle);
     }
 }
 
@@ -4310,6 +4498,35 @@ pub fn volume_glyph(level: f32, muted: bool) -> char {
     } else {
         '\u{E995}'
     }
+}
+
+/// A hidden winter candle (`Candle()` in `NotchWindow.Timer.cs`): 14 × 16, shown on timers and
+/// a Focumon focus while the Timer candle is on.
+pub fn add_candle(scene: &mut Scene, parent: NodeId, look: &Look, margin_right: f32) -> NodeId {
+    let node = scene.add_node(
+        parent,
+        Style {
+            size: Size {
+                width: length(holm_ui::WinterCandle::WIDTH),
+                height: length(holm_ui::WinterCandle::HEIGHT),
+            },
+            margin: taffy::Rect {
+                left: length(0.0),
+                top: length(0.0),
+                right: length(margin_right),
+                bottom: length(0.0),
+            },
+            flex_shrink: 0.0,
+            display: Display::None,
+            ..Default::default()
+        },
+        NodeKind::Custom(Box::new(holm_ui::WinterCandle::new(look))),
+    );
+    if let Some(n) = scene.nodes.get_mut(node) {
+        n.hit_test_visible = false;
+        n.handlers.transparent_to_hit = true;
+    }
+    node
 }
 
 pub fn set_children_order(scene: &mut Scene, parent: NodeId, new_order: &[NodeId]) {
