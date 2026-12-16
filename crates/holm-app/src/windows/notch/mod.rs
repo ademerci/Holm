@@ -19,6 +19,7 @@ pub mod pointer;
 pub mod feeds;
 pub mod disk;
 pub mod menu_choices;
+pub mod messenger_logos;
 pub mod notify_center;
 pub mod reminders;
 mod screenshots;
@@ -585,7 +586,7 @@ impl NotchWindow {
         inp.media_badge_logos = self.media_badge_logo_count(state);
         inp.timer_active = self.notify.countdown.is_some();
         inp.has_focumon = self.home.focumon.is_some();
-        inp.message_count = self.notify.inbox.unread_count() + sharing.unread_chat_count();
+        inp.message_count = self.notify.unread_count(&state.settings) + sharing.unread_chat_count();
         inp.has_update_notification = self.notify.available_update.is_some();
         inp.sensors_in_use = self.notify.sensor_activities.len();
         // As C# (`_settings.HideOverBrowsers && front.Maximized && IsBrowser`); the self-test
@@ -660,7 +661,7 @@ impl NotchWindow {
         if !state.settings.shelf.is_empty() {
             h += 44.0;
         }
-        if self.notify.inbox.unread_count() > 0 || !self.notify.usb_drives.is_empty() {
+        if self.notify.unread_count(&state.settings) > 0 || !self.notify.usb_drives.is_empty() {
             h += 42.0;
         }
         h.clamp(220.0, 520.0)
@@ -864,6 +865,15 @@ impl NotchWindow {
                 now_s,
                 self.pointer_pressed,
             );
+            self.notify.sync_message_logos(
+                scene,
+                &mut engine.textures,
+                &state.settings,
+                &state.look,
+                self.media_eq.compact_badge_logos,
+                self.media_eq.compact_badge_pill,
+                self.media_eq.compact_badge_text,
+            );
             self.views
                 .sync_from_sharing(scene, &mut engine.textures, &state.look, sharing);
 
@@ -925,7 +935,7 @@ impl NotchWindow {
             && (resolved.height - self.last_resolved.height).abs() > 1.0;
 
         if prev_state != NotchState::Expanded && resolved.state == NotchState::Expanded {
-            self.on_notch_opened(platform, now_s, &mut engine.motion);
+            self.on_notch_opened(&state.settings, platform, now_s, &mut engine.motion);
             self.notify.volume_until_s = 0.0;
             engine
                 .motion
@@ -1445,6 +1455,12 @@ impl NotchWindow {
                 if self.on_timer_tick(platform, sharing.has_active_share(), &mut engine.motion, now_s) {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 }
+            }
+            notify_center::notify_timers::BADGE_COUNT_POP => {
+                self.notify
+                    .pop_badge_count(&state.settings, now_s, &mut engine.motion);
+                self.mark_front_read(state);
+                self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
             }
             notify_center::notify_timers::CLIP_WIPE => {
                 if self.wipe_copied_password(&state.settings, session, &mut engine.motion, now_s) {
@@ -1975,6 +1991,9 @@ impl NotchWindow {
                     self.verity.on_pointer_move_expanded(scene, *x);
                 }
                 engine.dispatch_pointer_move(SurfaceRole::OverlayNotch, *x as f32, *y as f32);
+                if let Some(scene) = engine.scene_mut(SurfaceRole::OverlayNotch) {
+                    self.notify.sync_row_hover(scene);
+                }
                 let cursor = engine.resolve_cursor(SurfaceRole::OverlayNotch, *x as f32, *y as f32);
                 if let Some(sess) = session.as_deref_mut()
                     && let Some(win) = sess.window_mut(SurfaceRole::OverlayNotch)
@@ -3127,6 +3146,9 @@ impl NotchWindow {
                 NotifyAction::OpenApp(id) => {
                     let _ = platform.shell.open_app(&id);
                 }
+                NotifyAction::OpenMessage(item) => {
+                    self.open_message(&item, state, platform, now_s, &mut engine.motion);
+                }
                 NotifyAction::RevealPath(p) => platform.shell.reveal(&p),
                 NotifyAction::OpenStorage => platform.shell.open_storage(),
                 NotifyAction::DismissPopup => {
@@ -3134,28 +3156,13 @@ impl NotchWindow {
                     self.notify.popup_message = None;
                     self.notify.peek = None;
                 }
-                NotifyAction::MarkItemRead(id) => {
+                NotifyAction::MarkAppRead(app) => {
                     self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
-                    if self.notify.inbox.mark_read_and_save(
-                        &id,
-                        state.settings.all_notifications,
-                        &state.settings.muted_apps,
-                        Some(&mut state.settings.read_toasts),
-                    ) {
-                        state.settings.save();
-                        self.pending_commands.push(NotchCommand::SaveSettings);
-                    }
+                    self.mark_messages_read(Some(&app), state);
                 }
                 NotifyAction::ClearAllNotifications => {
                     self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
-                    if self.notify.inbox.clear_all_and_save(
-                        state.settings.all_notifications,
-                        &state.settings.muted_apps,
-                        Some(&mut state.settings.read_toasts),
-                    ) {
-                        state.settings.save();
-                        self.pending_commands.push(NotchCommand::SaveSettings);
-                    }
+                    self.mark_messages_read(None, state);
                 }
                 NotifyAction::EjectDrive(id) => {
                     self.eject_drive(&id, platform, now_s, &mut engine.motion);

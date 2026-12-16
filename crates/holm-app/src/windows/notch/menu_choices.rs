@@ -48,9 +48,7 @@ impl NotchWindow {
             }
             MenuCommand::ToggleMessengerApp(key) => {
                 toggle_in(&mut settings.muted_apps, &key);
-                self.notify
-                    .inbox
-                    .refilter(settings.all_notifications, &settings.muted_apps);
+                self.notify.inbox.refilter(&settings.muted_apps);
                 self.read_notifications(platform);
             }
             MenuCommand::ToggleQuietHours => settings.quiet_hours = !settings.quiet_hours,

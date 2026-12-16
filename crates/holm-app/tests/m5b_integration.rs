@@ -2743,8 +2743,8 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
         let snap = NotificationSnapshot {
             toasts: Some(vec![SystemNotification {
                 id: 42,
-                app_id: Some("com.example.alerts".into()),
-                app_name: Some("Alerts".into()),
+                app_id: Some("com.squirrel.slack.slack".into()),
+                app_name: Some("Slack".into()),
                 lines: vec![
                     "Engineering Alerts".into(),
                     "Deployment #142 to production cluster eu-central-1 completed with 0 warnings across all nodes".into(),
@@ -2754,7 +2754,7 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
             badges: None,
             revisions: None,
         };
-        assert!(notch.notify.inbox.apply(&snap, true, &[], false));
+        assert!(notch.notify.inbox.apply(&snap, true, &[]));
         notch.notify.usb_drives = vec![RemovableDrive {
             id: "usb1".into(),
             name: "SANDISK_EXTREME_PRO_SSD_BACKUP_VOL_2026_ARCHIVE".into(),
@@ -2799,9 +2799,26 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
         let sc = reg.engine.scene(SurfaceRole::OverlayNotch).unwrap();
         let island_rect = sc.nodes.get(island_node).unwrap().window_rect;
         let dyn_children = sc.nodes.get(dynamic_rows_node).unwrap().children.clone();
-        assert_eq!(dyn_children.len(), 4, "expected Open, Eject, Show, Update rows");
-        let rows: Vec<_> = dyn_children
-            .into_iter()
+        assert_eq!(dyn_children.len(), 4, "expected message, Eject, Show, Update rows");
+        // The message row: logo, who wrote what (one line each), the count, the close button.
+        let message_row = &sc.nodes.get(dyn_children[0]).unwrap().children;
+        assert_eq!(message_row.len(), 4, "message row must have [logo, texts, count, close]");
+        let texts = &sc.nodes.get(message_row[1]).unwrap().children;
+        let body = sc.nodes.get(texts[1]).unwrap();
+        let count_rect = sc.nodes.get(message_row[2]).unwrap().window_rect;
+        let NodeKind::Text(body_text) = &body.kind else {
+            panic!("expected the message text");
+        };
+        assert_eq!(body_text.style.max_lines, Some(1));
+        assert_eq!(body_text.style.trimming, TextTrimming::CharacterEllipsis);
+        assert!(
+            body.window_rect.x >= island_rect.x && body.window_rect.right() <= count_rect.x,
+            "message text overlapped its count: text={:?} count={count_rect:?}",
+            body.window_rect
+        );
+        let rows: Vec<_> = dyn_children[1..]
+            .iter()
+            .copied()
             .map(|row_id| {
                 let ch = &sc.nodes.get(row_id).unwrap().children;
                 assert_eq!(ch.len(), 2, "each dynamic action row must have [text, pill]");
@@ -2829,7 +2846,7 @@ fn open_notch_dynamic_rows_truncate_long_labels_and_keep_pills_inside_island() {
         ..TextStyle::default()
     };
 
-    let expected_pills = ["Open", "Eject", "Show", "Update"];
+    let expected_pills = ["Eject", "Show", "Update"];
     for ((text_rect, label_text, label_style, pill_rect), pill_label) in
         rows.into_iter().zip(expected_pills)
     {
