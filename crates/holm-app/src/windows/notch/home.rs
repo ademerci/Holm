@@ -58,9 +58,68 @@ pub enum HomeEvent {
     ToggleBluetooth(String),
     ShelfOpenPath(String),
     ShelfRemovePath(String),
+    /// A press on a shelf chip (or the shelf title: all files) moved: drag them out.
+    ShelfDragOut(Vec<String>),
     BigClockMediaPrev,
     BigClockMediaPlayPause,
     BigClockMediaNext,
+}
+
+/// Lets a press on `node` that moves 4 px become a drag of `paths` out of the notch
+/// (`NotchWindow.Shelf.cs`); a press that doesn't move stays a click of `button`.
+pub fn wire_shelf_drag(
+    scene: &mut Scene,
+    node: NodeId,
+    button: Option<NotchButton>,
+    paths: Vec<String>,
+    events: &Arc<Mutex<Vec<HomeEvent>>>,
+) {
+    let Some(n) = scene.nodes.get_mut(node) else {
+        return;
+    };
+    let press: Arc<Mutex<Option<(f32, f32)>>> = Arc::new(Mutex::new(None));
+    let inner_down = n.handlers.on_pointer_down.take();
+    let down_press = Arc::clone(&press);
+    n.handlers.on_pointer_down = Some(Arc::new(move |id, ev| {
+        if ev.button == Some(holm_ui::PointerButton::Left) {
+            *down_press.lock().unwrap_or_else(|e| e.into_inner()) = Some((ev.x, ev.y));
+            // Keeps the moves coming here while the button is down.
+            ev.capture = Some(true);
+            ev.handled = true;
+        }
+        if let Some(ref f) = inner_down {
+            f(id, ev);
+        }
+    }));
+    let inner_up = n.handlers.on_pointer_up.take();
+    let up_press = Arc::clone(&press);
+    n.handlers.on_pointer_up = Some(Arc::new(move |id, ev| {
+        up_press.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(ref f) = inner_up {
+            f(id, ev);
+        }
+    }));
+    let events = Arc::clone(events);
+    n.handlers.on_pointer_move = Some(Arc::new(move |_, ev| {
+        let mut held = press.lock().unwrap_or_else(|e| e.into_inner());
+        let Some((x0, y0)) = *held else {
+            return;
+        };
+        if (ev.x - x0).abs() < 4.0 && (ev.y - y0).abs() < 4.0 {
+            return;
+        }
+        *held = None;
+        // The drag takes the button-up: no click, and the press lets go of the pointer.
+        if let Some(ref b) = button {
+            b.pointer_capture_lost();
+        }
+        ev.capture = Some(false);
+        ev.handled = true;
+        events
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(HomeEvent::ShelfDragOut(paths.clone()));
+    }));
 }
 
 /// Port of `Holm.App/WeatherIcons.cs`: 9 `WeatherKind` vector symbols in a `16x16` box.
@@ -3706,6 +3765,7 @@ impl HomeController {
                 NodeKind::Custom(Box::new(open_btn.clone())),
             );
             wire_notch_button(scene, ob, &open_btn);
+            wire_shelf_drag(scene, ob, Some(open_btn.clone()), vec![path.clone()], &self.pending_events);
 
             let rm_btn = NotchButton::default_round(look, NotchButtonContent::Icon('\u{E711}', 10.0));
             {

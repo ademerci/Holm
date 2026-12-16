@@ -52,7 +52,7 @@ use holm_ui::{
 };
 use jiff::{SignedDuration, Timestamp};
 
-use crate::host::{HostBackendKind, HostEvent, HostSession, ScreenMonitorInfo};
+use crate::host::{DragOutcome, HostBackendKind, HostEvent, HostSession, ScreenMonitorInfo};
 use crate::state::{
     ActiveTool, AppState, NotchState, ResolvedNotchShape, SharingHooks, SocialCommand,
     StateInputs, resolve_notch_state, timers,
@@ -436,6 +436,27 @@ impl NotchWindow {
 
     pub fn take_commands(&mut self) -> Vec<NotchCommand> {
         std::mem::take(&mut self.pending_commands)
+    }
+
+    /// Drags shelf files out of the notch (`DragOffShelfAsync`); returns those that leave the
+    /// shelf.
+    fn drag_off_shelf(
+        &mut self,
+        paths: &[String],
+        session: &mut Option<&mut dyn HostSession>,
+    ) -> Vec<String> {
+        use holm_core::tools::shelf::Shelf;
+        let present: Vec<PathBuf> =
+            paths.iter().filter(|p| Shelf::exists(p)).map(PathBuf::from).collect();
+        let window = session
+            .as_deref_mut()
+            .and_then(|s| s.window_mut(SurfaceRole::OverlayNotch));
+        let outcome = match window {
+            Some(win) if !present.is_empty() => win.start_file_drag(&present),
+            _ => DragOutcome::None,
+        };
+        Diag::log(&format!("Dragged {} item(s) off the shelf: {outcome:?}", present.len()));
+        left_shelf(paths, outcome, Shelf::exists)
     }
 
     pub fn set_runtime_handle(&mut self, handle: Option<tokio::runtime::Handle>) {
@@ -2720,6 +2741,17 @@ impl NotchWindow {
                     state.settings.shelf.retain(|x| x != &p);
                     self.pending_commands.push(NotchCommand::SaveSettings);
                 }
+                HomeEvent::ShelfDragOut(paths) => {
+                    let gone = self.drag_off_shelf(&paths, session);
+                    if !gone.is_empty() {
+                        self.motion.hold_open_after_ui_rebuild(now_s, 250.0);
+                        holm_core::tools::shelf::Shelf::remove(
+                            &mut state.settings.shelf,
+                            gone.iter().map(String::as_str),
+                        );
+                        self.pending_commands.push(NotchCommand::SaveSettings);
+                    }
+                }
                 HomeEvent::BigClockMediaPrev => self.media_eq.media.previous(),
                 HomeEvent::BigClockMediaPlayPause => self.media_eq.media.play_pause(),
                 HomeEvent::BigClockMediaNext => self.media_eq.media.next(),
@@ -3679,6 +3711,16 @@ impl NotchWindow {
     }
 }
 
+/// The dragged files that leave the shelf: every one the drop took (the app it went to moved
+/// or copied it, as in C#), and any no longer on disk.
+fn left_shelf(paths: &[String], outcome: DragOutcome, exists: impl Fn(&str) -> bool) -> Vec<String> {
+    paths
+        .iter()
+        .filter(|p| outcome != DragOutcome::None || !exists(p))
+        .cloned()
+        .collect()
+}
+
 pub fn is_node_effectively_visible(scene: &holm_ui::Scene, mut cur: holm_ui::NodeId) -> bool {
     loop {
         let Some(n) = scene.nodes.get(cur) else {
@@ -3705,4 +3747,18 @@ fn ocr_fallback_runtime() -> &'static tokio::runtime::Handle {
             .expect("ocr tokio runtime")
     })
     .handle()
+}
+
+#[cfg(test)]
+mod shelf_drag_tests {
+    use super::*;
+
+    #[test]
+    fn dragged_files_leave_the_shelf_once_dropped_or_gone() {
+        let paths = vec!["a".to_string(), "b".to_string()];
+        let exists = |p: &str| p == "a";
+        assert_eq!(left_shelf(&paths, DragOutcome::Copy, exists), paths);
+        assert_eq!(left_shelf(&paths, DragOutcome::Move, exists), paths);
+        assert_eq!(left_shelf(&paths, DragOutcome::None, exists), vec!["b".to_string()]);
+    }
 }

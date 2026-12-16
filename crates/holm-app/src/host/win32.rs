@@ -35,10 +35,17 @@ use windows_sys::Win32::System::DataExchange::{
     RemoveClipboardFormatListener, SetClipboardData,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows_sys::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows_sys::Win32::Foundation::GlobalFree;
+use windows_sys::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows_sys::Win32::System::Ole::{
-    CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_NONE, OleInitialize, RegisterDragDrop,
-    ReleaseStgMedium, RevokeDragDrop,
+    CF_DIB, CF_DIBV5, CF_HDROP, DROPEFFECT_COPY, DROPEFFECT_LINK, DROPEFFECT_MOVE,
+    DROPEFFECT_NONE, OleInitialize, RegisterDragDrop, ReleaseStgMedium, RevokeDragDrop,
+};
+use windows_sys::Win32::UI::Input::Ime::{
+    CANDIDATEFORM, CFS_EXCLUDE, CFS_FORCE_POSITION, COMPOSITIONFORM, ImmGetContext,
+    ImmReleaseContext, ImmSetCandidateWindow, ImmSetCompositionWindow,
 };
 use windows_sys::Win32::System::Threading::INFINITE;
 use windows_sys::Win32::UI::Controls::Dialogs::{
@@ -56,11 +63,14 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     VK_LWIN, VK_RWIN,
 };
 use windows_sys::Win32::UI::Shell::{
-    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP,
+    DragAcceptFiles, DragFinish, DragQueryFileW, DragQueryPoint, HDROP, ILCreateFromPathW, ILFree,
+    SHCreateDataObject, SHDoDragDrop, Common::ITEMIDLIST,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetCursorPos, GetClientRect, GetSystemMetrics, GetWindowRect, HCURSOR, HTBOTTOM,
-    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IMAGE_ICON,
+    HTBOTTOMLEFT, HTBOTTOMRIGHT, HTLEFT, HTRIGHT, HTTOP, HTTOPLEFT, HTTOPRIGHT, IDC_SIZENESW,
+    IDC_SIZENWSE, IMAGE_ICON, WM_IME_COMPOSITION, WM_IME_STARTCOMPOSITION, WM_XBUTTONDBLCLK,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON1,
     IsZoomed, LR_DEFAULTCOLOR, LR_SHARED, LoadImageW, SIZE_MINIMIZED, SM_CXICON, SM_CXSMICON,
     SM_CYICON, SM_CYSMICON, WM_LBUTTONDBLCLK, WM_MBUTTONDBLCLK, WM_MOUSEHWHEEL,
     WM_RBUTTONDBLCLK, WM_SETCURSOR, WindowFromPoint,
@@ -87,7 +97,7 @@ use super::{
     DragOutcome, FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboard, HostError,
     HostEvent,
     HostEventLoopDriver, HostSession, HostWaker, HostWindow, HostWindowSpec, MenuItemSpec,
-    ScreenMonitorInfo, WakerImpl,
+    ResizeEdge, ScreenMonitorInfo, WakerImpl,
 };
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
@@ -233,12 +243,140 @@ impl HostClipboard for Win32Clipboard {
     }
 
     fn read_image_bgra(&self) -> Option<ScreenImage> {
-        None
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return None;
+            }
+            // Windows converts between the two, so one of them is there for any picture.
+            let mut h = GetClipboardData(u32::from(CF_DIBV5));
+            if h.is_null() {
+                h = GetClipboardData(u32::from(CF_DIB));
+            }
+            let mut img = None;
+            if !h.is_null() {
+                let p = GlobalLock(h) as *const u8;
+                if !p.is_null() {
+                    img = dib_to_bgra(std::slice::from_raw_parts(p, GlobalSize(h)));
+                    GlobalUnlock(h);
+                }
+            }
+            CloseClipboard();
+            img
+        }
     }
 
-    fn set_image_bgra(&self, _img: &ScreenImage) -> bool {
-        false
+    fn set_image_bgra(&self, img: &ScreenImage) -> bool {
+        let Some(dib) = bgra_to_dibv5(img) else {
+            return false;
+        };
+        unsafe {
+            if OpenClipboard(ptr::null_mut()) == 0 {
+                return false;
+            }
+            EmptyClipboard();
+            let hmem = GlobalAlloc(GMEM_MOVEABLE, dib.len());
+            let dst = if hmem.is_null() { ptr::null_mut() } else { GlobalLock(hmem) as *mut u8 };
+            let ok = !dst.is_null() && {
+                ptr::copy_nonoverlapping(dib.as_ptr(), dst, dib.len());
+                GlobalUnlock(hmem);
+                !SetClipboardData(u32::from(CF_DIBV5), hmem).is_null()
+            };
+            if !ok && !hmem.is_null() {
+                GlobalFree(hmem);
+            }
+            CloseClipboard();
+            ok
+        }
     }
+}
+
+const BI_RGB: u32 = 0;
+const BI_BITFIELDS: u32 = 3;
+/// Largest clipboard picture read or written (as in `MaxClipPixels`): 64 megapixels.
+const MAX_DIB_PIXELS: usize = 64 * 1024 * 1024;
+
+/// A packed DIB (`CF_DIB`, `CF_DIBV5`) as top-down BGRA. 24 and 32 bit, uncompressed or bit
+/// fields; anything else (palettes, JPEG/PNG inside a DIB) is `None`.
+fn dib_to_bgra(dib: &[u8]) -> Option<ScreenImage> {
+    let u32_at = |o: usize| Some(u32::from_le_bytes(dib.get(o..o + 4)?.try_into().ok()?));
+    let header = u32_at(0)? as usize;
+    let width = u32_at(4)? as i32;
+    let height = u32_at(8)? as i32;
+    let bits = u32_at(12)? >> 16;
+    let compression = u32_at(16)?;
+    let colors = u32_at(32)? as usize;
+    if header < 40 || width <= 0 || height == 0 || !matches!(bits, 24 | 32) {
+        return None;
+    }
+    // shortcut: bit fields are assumed to be the usual 8-bit BGRA masks, as every app writes them.
+    if compression != BI_RGB && compression != BI_BITFIELDS {
+        return None;
+    }
+    let (w, h) = (width as usize, height.unsigned_abs() as usize);
+    if w.checked_mul(h)? > MAX_DIB_PIXELS {
+        return None;
+    }
+    // A plain info header has the three masks after it; the V4/V5 headers hold them inside.
+    let masks = if compression == BI_BITFIELDS && header == 40 { 12 } else { 0 };
+    let start = header + masks + colors.min(256) * 4;
+    let bpp = bits as usize / 8;
+    let stride = (w * bpp + 3) & !3;
+    let data = dib.get(start..start + stride * h)?;
+    let mut bgra = vec![0u8; w * h * 4];
+    for (row, out) in bgra.chunks_exact_mut(w * 4).enumerate() {
+        // Positive height: the last row comes first.
+        let src_row = if height > 0 { h - 1 - row } else { row };
+        let src = &data[src_row * stride..][..w * bpp];
+        for (o, i) in out.as_chunks_mut::<4>().0.iter_mut().zip(src.chunks_exact(bpp)) {
+            o[..3].copy_from_slice(&i[..3]);
+            o[3] = if bpp == 4 { i[3] } else { 0xFF };
+        }
+    }
+    // Most 32-bit DIBs leave alpha at zero: then the picture is opaque, not invisible.
+    if bpp == 4 && bgra.as_chunks::<4>().0.iter().all(|px| px[3] == 0) {
+        bgra.as_chunks_mut::<4>().0.iter_mut().for_each(|px| px[3] = 0xFF);
+    }
+    Some(ScreenImage {
+        width,
+        height: h as i32,
+        bgra,
+    })
+}
+
+/// A `CF_DIBV5` (bottom-up, 32-bit BGRA with alpha) for a picture.
+fn bgra_to_dibv5(img: &ScreenImage) -> Option<Vec<u8>> {
+    let (w, h) = (usize::try_from(img.width).ok()?, usize::try_from(img.height).ok()?);
+    if w == 0 || h == 0 || w.checked_mul(h)? > MAX_DIB_PIXELS || img.bgra.len() < w * h * 4 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(124 + w * h * 4);
+    let mut put = |v: u32| out.extend_from_slice(&v.to_le_bytes());
+    put(124); // bV5Size
+    put(img.width as u32);
+    put(img.height as u32); // positive: bottom-up, which every reader understands
+    put(1 | (32 << 16)); // planes, bit count
+    put(BI_BITFIELDS);
+    put((w * h * 4) as u32);
+    put(0);
+    put(0);
+    put(0);
+    put(0);
+    put(0x00FF_0000); // red, green, blue, alpha masks
+    put(0x0000_FF00);
+    put(0x0000_00FF);
+    put(0xFF00_0000);
+    put(0x7352_4742); // LCS_sRGB
+    for _ in 0..12 {
+        put(0); // endpoints and gamma, unused for sRGB
+    }
+    put(4); // LCS_GM_IMAGES
+    put(0);
+    put(0);
+    put(0);
+    for row in img.bgra[..w * h * 4].chunks_exact(w * 4).rev() {
+        out.extend_from_slice(row);
+    }
+    Some(out)
 }
 
 /// State the window proc and `Win32Window` both use. One copy, so a DPI change or a resize by
@@ -248,6 +386,8 @@ struct WindowShared {
     size: Cell<(u32, u32)>,
     cursor: Cell<HCURSOR>,
     allow_drop: Cell<bool>,
+    /// The focused text field's caret (logical px) for the IME windows.
+    ime_caret: Cell<Option<holm_ui::Rect>>,
 }
 
 pub struct Win32Window {
@@ -413,6 +553,8 @@ impl HostWindow for Win32Window {
             CursorKind::Move => IDC_SIZEALL,
             CursorKind::EwResize => IDC_SIZEWE,
             CursorKind::NsResize => IDC_SIZENS,
+            CursorKind::NwseResize => IDC_SIZENWSE,
+            CursorKind::NeswResize => IDC_SIZENESW,
             CursorKind::Crosshair => IDC_CROSS,
         };
         // SAFETY: system cursors need no instance and are never freed.
@@ -441,14 +583,145 @@ impl HostWindow for Win32Window {
             .push_back(HostEvent::RedrawRequested(self.spec.role));
     }
 
-    fn start_file_drag(&mut self, _paths: &[PathBuf]) -> DragOutcome {
-        DragOutcome::None
+    fn set_ime_caret(&mut self, caret: Option<holm_ui::Rect>) {
+        if self.shared.ime_caret.replace(caret) != caret {
+            place_ime(self.hwnd, caret, self.shared.scale.get());
+        }
+    }
+
+    fn start_file_drag(&mut self, paths: &[PathBuf]) -> DragOutcome {
+        // The shell's data object carries the files (CF_HDROP and its own formats) and draws
+        // the drag picture; SHDoDragDrop supplies the drop source.
+        let pidls: Vec<*mut ITEMIDLIST> = paths
+            .iter()
+            // SAFETY: a NUL-terminated path; a null result is skipped.
+            .map(|p| unsafe { ILCreateFromPathW(to_wide(&p.to_string_lossy()).as_ptr()) })
+            .filter(|p| !p.is_null())
+            .collect();
+        if pidls.is_empty() {
+            return DragOutcome::None;
+        }
+        // An empty item list is the desktop, so the absolute item lists are relative to it.
+        let desktop = [0u16; 2];
+        let mut data: *mut c_void = ptr::null_mut();
+        // SAFETY: valid item lists, released right after; `data` is a fresh IDataObject.
+        unsafe {
+            SHCreateDataObject(
+                desktop.as_ptr().cast(),
+                pidls.len() as u32,
+                pidls.as_ptr().cast(),
+                ptr::null_mut(),
+                &IID_IDATAOBJECT,
+                &mut data,
+            );
+            for p in pidls {
+                ILFree(p);
+            }
+        }
+        if data.is_null() {
+            return DragOutcome::None;
+        }
+        // The notch doesn't take its own files back.
+        let allow = self.shared.allow_drop.replace(false);
+        let mut effect = DROPEFFECT_NONE;
+        // SAFETY: modal OLE drag on this (STA) thread; `data` is released once, after it.
+        let hr = unsafe {
+            let hr = SHDoDragDrop(
+                self.hwnd,
+                data,
+                ptr::null_mut(),
+                DROPEFFECT_COPY | DROPEFFECT_MOVE | DROPEFFECT_LINK,
+                &mut effect,
+            );
+            ((**(data as *const *const DataObjectVtbl)).release)(data);
+            hr
+        };
+        self.shared.allow_drop.set(allow);
+        self.after_modal_drag();
+        drag_outcome(hr, effect)
     }
 
     fn close(&mut self) {
         unsafe {
             DestroyWindow(self.hwnd);
         }
+    }
+}
+
+impl Win32Window {
+    /// The drag loop took the mouse and its button-up: start pointer tracking over, and tell
+    /// the app the pointer is gone if the drop happened elsewhere.
+    fn after_modal_drag(&self) {
+        // SAFETY: the user data lives until WM_DESTROY; this runs on the window's thread.
+        let ud = unsafe { GetWindowLongPtrW(self.hwnd, GWLP_USERDATA) } as *mut WindowUserData;
+        if let Some(ud) = unsafe { ud.as_mut() } {
+            ud.pointer_inside = false;
+        }
+        let mut pt = POINT { x: 0, y: 0 };
+        // SAFETY: `pt` is a valid out pointer.
+        if unsafe { GetCursorPos(&mut pt) == 0 || WindowFromPoint(pt) != self.hwnd } {
+            self.pending_events
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push_back(HostEvent::PointerLeave(self.spec.role));
+        }
+    }
+}
+
+/// `DRAGDROP_S_DROP`: the drag ended in a drop.
+const DRAGDROP_S_DROP: HRESULT = 0x0004_0100;
+const IID_IDATAOBJECT: GUID = GUID::from_u128(0x0000010e_0000_0000_c000_000000000046);
+
+/// What a finished `DoDragDrop` did with the files.
+fn drag_outcome(hr: HRESULT, effect: u32) -> DragOutcome {
+    if hr != DRAGDROP_S_DROP {
+        DragOutcome::None
+    } else if effect & DROPEFFECT_MOVE != 0 {
+        DragOutcome::Move
+    } else if effect & DROPEFFECT_COPY != 0 {
+        DragOutcome::Copy
+    } else if effect & DROPEFFECT_LINK != 0 {
+        DragOutcome::Link
+    } else {
+        // An optimized move (Explorer, same drive) reports no effect: the files left anyway,
+        // which the caller sees because they are gone.
+        DragOutcome::None
+    }
+}
+
+/// Puts the IME's composition at the caret and keeps its candidate list off the line.
+fn place_ime(hwnd: HWND, caret: Option<holm_ui::Rect>, scale: f64) {
+    let Some(c) = caret else {
+        return;
+    };
+    let px = |v: f32| (f64::from(v) * scale).round() as i32;
+    let top = POINT { x: px(c.x), y: px(c.y) };
+    let line = RECT {
+        left: top.x,
+        top: top.y,
+        right: px(c.x + c.width.max(1.0)),
+        bottom: px(c.y + c.height),
+    };
+    // SAFETY: this window's input context, released below; the forms are valid for the calls.
+    unsafe {
+        let himc = ImmGetContext(hwnd);
+        if himc.is_null() {
+            return;
+        }
+        let comp = COMPOSITIONFORM {
+            dwStyle: CFS_FORCE_POSITION,
+            ptCurrentPos: top,
+            rcArea: line,
+        };
+        ImmSetCompositionWindow(himc, &comp);
+        let cand = CANDIDATEFORM {
+            dwIndex: 0,
+            dwStyle: CFS_EXCLUDE,
+            ptCurrentPos: POINT { x: top.x, y: line.bottom },
+            rcArea: line,
+        };
+        ImmSetCandidateWindow(himc, &cand);
+        ImmReleaseContext(hwnd, himc);
     }
 }
 
@@ -495,8 +768,35 @@ unsafe extern "system" fn wnd_proc(
             let x = i32::from((lparam & 0xFFFF) as i16) - r.left;
             let y = i32::from(((lparam >> 16) & 0xFFFF) as i16) - r.top;
             // Grips as in the C# hub: 6 px edges, 12 px corners.
-            let px = |v: f64| (v * scale).round() as i32;
-            resize_hit(x, y, r.right - r.left, r.bottom - r.top, px(6.0), px(12.0)) as LRESULT
+            let edge = ResizeEdge::at(
+                f64::from(x),
+                f64::from(y),
+                f64::from(r.right - r.left),
+                f64::from(r.bottom - r.top),
+                (ResizeEdge::EDGE * scale).round(),
+                (ResizeEdge::CORNER * scale).round(),
+            );
+            resize_hit_code(edge) as LRESULT
+        }
+        WM_IME_STARTCOMPOSITION | WM_IME_COMPOSITION => {
+            // Committed text still arrives as WM_CHAR; only the windows' place is Holm's.
+            place_ime(hwnd, ud.shared.ime_caret.get(), scale);
+            unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+        }
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_XBUTTONUP => {
+            // XButton1 is the back button; the forward one has no use in Holm.
+            if ((wparam >> 16) & 0xFFFF) as u16 == XBUTTON1 {
+                let x = f64::from((lparam & 0xFFFF) as i16) / scale;
+                let y = f64::from(((lparam >> 16) & 0xFFFF) as i16) / scale;
+                let button = PointerButton::Back;
+                let event = if msg == WM_XBUTTONUP {
+                    HostEvent::PointerUp { role: ud.role, x, y, button }
+                } else {
+                    HostEvent::PointerDown { role: ud.role, x, y, button, click_count: 1 }
+                };
+                ud.pending.lock().unwrap_or_else(|e| e.into_inner()).push_back(event);
+            }
+            1
         }
         WM_SETCURSOR if (lparam & 0xFFFF) as u32 == HTCLIENT => {
             // SAFETY: the cursor is a shared system cursor.
@@ -847,20 +1147,18 @@ fn push_resized(ud: &WindowUserData, pw: u32, ph: u32) {
         });
 }
 
-/// Hit-test code for `(x, y)` in a borderless `w`×`h` window: `edge`-wide strips along the sides,
-/// `corner`-sized squares in the corners, the rest client.
-fn resize_hit(x: i32, y: i32, w: i32, h: i32, edge: i32, corner: i32) -> u32 {
-    let (cl, cr, ct, cb) = (x < corner, x >= w - corner, y < corner, y >= h - corner);
-    match () {
-        _ if ct && cl => HTTOPLEFT,
-        _ if ct && cr => HTTOPRIGHT,
-        _ if cb && cl => HTBOTTOMLEFT,
-        _ if cb && cr => HTBOTTOMRIGHT,
-        _ if x < edge => HTLEFT,
-        _ if x >= w - edge => HTRIGHT,
-        _ if y < edge => HTTOP,
-        _ if y >= h - edge => HTBOTTOM,
-        _ => HTCLIENT,
+/// `WM_NCHITTEST` code of a resize grip, client outside them.
+fn resize_hit_code(edge: Option<ResizeEdge>) -> u32 {
+    match edge {
+        Some(ResizeEdge::TopLeft) => HTTOPLEFT,
+        Some(ResizeEdge::TopRight) => HTTOPRIGHT,
+        Some(ResizeEdge::BottomLeft) => HTBOTTOMLEFT,
+        Some(ResizeEdge::BottomRight) => HTBOTTOMRIGHT,
+        Some(ResizeEdge::Left) => HTLEFT,
+        Some(ResizeEdge::Right) => HTRIGHT,
+        Some(ResizeEdge::Top) => HTTOP,
+        Some(ResizeEdge::Bottom) => HTBOTTOM,
+        None => HTCLIENT,
     }
 }
 
@@ -916,7 +1214,7 @@ unsafe fn hdrop_paths(hdrop: HDROP) -> Vec<PathBuf> {
 struct DataObjectVtbl {
     _query_interface: usize,
     _add_ref: usize,
-    _release: usize,
+    release: unsafe extern "system" fn(*mut c_void) -> u32,
     get_data: unsafe extern "system" fn(*mut c_void, *const FORMATETC, *mut STGMEDIUM) -> HRESULT,
 }
 
@@ -1366,6 +1664,7 @@ impl HostSession for Win32Session {
             // SAFETY: system cursors need no instance and are never freed.
             cursor: Cell::new(unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) }),
             allow_drop: Cell::new(spec.allow_drop),
+            ime_caret: Cell::new(None),
         });
         let ud = Box::new(WindowUserData {
             role: spec.role,
@@ -1805,19 +2104,55 @@ mod tests {
     }
 
     #[test]
-    fn resize_hit_matches_the_hub_grips() {
-        let hit = |x, y| resize_hit(x, y, 800, 600, 6, 12);
-        assert_eq!(hit(0, 0), HTTOPLEFT);
-        assert_eq!(hit(11, 11), HTTOPLEFT);
-        assert_eq!(hit(799, 0), HTTOPRIGHT);
-        assert_eq!(hit(0, 599), HTBOTTOMLEFT);
-        assert_eq!(hit(799, 599), HTBOTTOMRIGHT);
-        assert_eq!(hit(3, 300), HTLEFT);
-        assert_eq!(hit(796, 300), HTRIGHT);
-        assert_eq!(hit(400, 5), HTTOP);
-        assert_eq!(hit(400, 594), HTBOTTOM);
-        assert_eq!(hit(400, 300), HTCLIENT);
-        assert_eq!(hit(6, 300), HTCLIENT);
+    fn resize_hit_codes_follow_the_grips() {
+        assert_eq!(resize_hit_code(Some(ResizeEdge::TopLeft)), HTTOPLEFT);
+        assert_eq!(resize_hit_code(Some(ResizeEdge::Bottom)), HTBOTTOM);
+        assert_eq!(resize_hit_code(None), HTCLIENT);
+    }
+
+    #[test]
+    fn clipboard_pictures_survive_a_dib_round_trip() {
+        let img = ScreenImage {
+            width: 3,
+            height: 2,
+            bgra: (0..24).map(|i| i as u8 * 10).collect(),
+        };
+        let dib = bgra_to_dibv5(&img).unwrap();
+        let back = dib_to_bgra(&dib).unwrap();
+        assert_eq!((back.width, back.height), (3, 2));
+        assert_eq!(back.bgra, img.bgra);
+    }
+
+    #[test]
+    fn dib_reads_24_bit_bottom_up_and_opaque_32_bit() {
+        // 1x2, 24 bit: rows padded to 4 bytes, the bottom row first.
+        let mut dib = vec![0u8; 40];
+        dib[0] = 40;
+        dib[4] = 1;
+        dib[8] = 2;
+        dib[12] = 1;
+        dib[14] = 24;
+        dib.extend_from_slice(&[1, 2, 3, 0, 4, 5, 6, 0]);
+        let img = dib_to_bgra(&dib).unwrap();
+        assert_eq!(img.bgra, vec![4, 5, 6, 255, 1, 2, 3, 255]);
+        // 32 bit with all alpha zero is an opaque picture.
+        let mut dib = vec![0u8; 40];
+        dib[0] = 40;
+        dib[4] = 1;
+        dib[8] = 1;
+        dib[12] = 1;
+        dib[14] = 32;
+        dib.extend_from_slice(&[9, 8, 7, 0]);
+        assert_eq!(dib_to_bgra(&dib).unwrap().bgra, vec![9, 8, 7, 255]);
+        assert!(dib_to_bgra(&dib[..40]).is_none());
+    }
+
+    #[test]
+    fn drag_outcome_reads_the_drop_effect() {
+        assert_eq!(drag_outcome(DRAGDROP_S_DROP, DROPEFFECT_MOVE), DragOutcome::Move);
+        assert_eq!(drag_outcome(DRAGDROP_S_DROP, DROPEFFECT_COPY), DragOutcome::Copy);
+        assert_eq!(drag_outcome(DRAGDROP_S_DROP, DROPEFFECT_NONE), DragOutcome::None);
+        assert_eq!(drag_outcome(0x0004_0101, DROPEFFECT_COPY), DragOutcome::None);
     }
 
     #[test]

@@ -27,7 +27,8 @@ use holm_ui::{
 
 use crate::host::{
     FileFilterSpec, FilePickerOptions, HostBackendKind, HostClipboardBridge, HostError, HostEvent,
-    HostSession, HostWaker, HostWindowSpec, LoopControl, WakeQueue, compute_wait_timeout,
+    HostSession, HostWaker, HostWindowSpec, LoopControl, ResizeEdge, WakeQueue,
+    compute_wait_timeout,
 };
 use crate::social::call_window::{
     CALL_WINDOW_HEIGHT, CALL_WINDOW_MIN_HEIGHT, CALL_WINDOW_MIN_WIDTH, CALL_WINDOW_WIDTH,
@@ -1180,7 +1181,7 @@ impl WindowRegistry {
             let act = notch.compute_activity(self.stream.is_streaming());
             self.sharing.set_my_activity(act);
         }
-        if let Some(sess) = session {
+        if let Some(sess) = session.as_deref_mut() {
             self.reposition_stream_badge(sess);
         }
 
@@ -1213,6 +1214,35 @@ impl WindowRegistry {
                 self.render_surface_tracked(role);
             }
         }
+        // The IME's windows follow the caret just painted (Win32; the others ignore it).
+        if let Some(sess) = session {
+            for (role, surf) in &self.engine.surfaces {
+                if let Some(win) = sess.window_mut(*role) {
+                    win.set_ime_caret(surf.scene.ime_caret);
+                }
+            }
+        }
+    }
+
+    /// The resize grip under the pointer in the hub or stream viewer, borderless windows the
+    /// window manager can't resize by itself (`SettingsWindow.AddResizeGrips`).
+    fn resize_grip(&self, role: SurfaceRole, x: f64, y: f64) -> Option<ResizeEdge> {
+        // Win32 hit-tests the same grips in `WM_NCHITTEST` (and knows when it is maximized).
+        if self.backend_kind == HostBackendKind::Win32 {
+            return None;
+        }
+        let resizable = match role {
+            SurfaceRole::HubWindow => true,
+            SurfaceRole::StreamViewer => !self.stream_viewer.as_ref().is_some_and(|sv| sv.fullscreen),
+            _ => false,
+        };
+        if !resizable {
+            return None;
+        }
+        // The size the scene was laid out at: the pointer's coordinates are in the same space.
+        let surf = self.engine.surfaces.get(&role)?;
+        let (w, h) = (surf.width, surf.height);
+        ResizeEdge::at(x, y, f64::from(w), f64::from(h), ResizeEdge::EDGE, ResizeEdge::CORNER)
     }
 
     fn step_secondary_windows(
@@ -2777,6 +2807,26 @@ impl WindowRegistry {
         if let HostEvent::PointerLeave(role) = &event {
             self.engine.hide_tooltip(*role);
         }
+        // The mouse's back button goes back a page in the Holm window, as Alt+Left does
+        // (`SettingsWindow`, XButton1); nothing else uses it.
+        if let HostEvent::PointerDown { role, button: holm_ui::PointerButton::Back, .. }
+        | HostEvent::PointerUp { role, button: holm_ui::PointerButton::Back, .. } = event
+        {
+            if role == SurfaceRole::HubWindow
+                && matches!(event, HostEvent::PointerDown { .. })
+                && let Some(ref mut hub) = self.hub
+            {
+                hub.on_key_down(
+                    &mut self.engine,
+                    holm_ui::KeyCode::Left,
+                    holm_ui::Modifiers::ALT,
+                    &self.state.settings,
+                    &self.platform,
+                );
+                self.step_frame_with_session(Some(session), now_s);
+            }
+            return LoopControl::Continue;
+        }
         let handled_by_notch = match &event {
             HostEvent::Resized { role, .. }
             | HostEvent::PointerMove { role, .. }
@@ -3020,6 +3070,8 @@ impl WindowRegistry {
                 self.engine.dispatch_pointer_move(role, x as f32, y as f32);
                 let cursor = if role == SurfaceRole::ColorPickerOverlay {
                     holm_ui::CursorKind::Crosshair
+                } else if let Some(edge) = self.resize_grip(role, x, y) {
+                    edge.cursor()
                 } else {
                     self.engine.resolve_cursor(role, x as f32, y as f32)
                 };
@@ -3030,7 +3082,14 @@ impl WindowRegistry {
             HostEvent::PointerDown {
                 role, x, y, button, ..
             } if role != SurfaceRole::OverlayNotch => {
-                if role == SurfaceRole::ColorPickerOverlay {
+                let grip = (button == holm_ui::PointerButton::Left)
+                    .then(|| self.resize_grip(role, x, y))
+                    .flatten();
+                if let Some(edge) = grip {
+                    if let Some(win) = session.window_mut(role) {
+                        win.begin_resize_drag(edge);
+                    }
+                } else if role == SurfaceRole::ColorPickerOverlay {
                     if let Some(ref mut cp) = self.color_picker {
                         cp.on_pointer_down(&mut self.engine, x, y, button);
                     } else if let Some(ref mut qs) = self.qr_snip {

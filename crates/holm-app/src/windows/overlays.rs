@@ -367,7 +367,7 @@ impl ColorPickerWindow {
                 self.move_to(engine, pos_x, pos_y);
                 self.finish(true);
             }
-            PointerButton::Middle => {}
+            PointerButton::Middle | PointerButton::Back => {}
         }
     }
 
