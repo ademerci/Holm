@@ -524,4 +524,10 @@ impl CustomControl for Snowfall {
     fn needs_frames(&self) -> bool {
         self.is_moving()
     }
+
+    /// 30 fps like the C# `DispatcherTimer`: snow needs no more, and each frame repaints
+    /// the whole hub on the CPU.
+    fn frame_interval_s(&self) -> f64 {
+        Self::FRAME_INTERVAL_S
+    }
 }

@@ -1083,17 +1083,25 @@ impl WindowRegistry {
     }
 
     pub fn next_wait_timeout(&self, now_s: f64) -> Option<Duration> {
-        let needs_frames = self.engine.motion.needs_animation_frames()
-            || self
-                .engine
+        // One frame per period counted from the last frame's start, not an 8 ms sleep after
+        // each frame: that made the period "draw time + 8 ms", uneven and slower than needed.
+        // Springs and tweens take 60 fps; scene controls as often as they ask (snow: 30 fps).
+        const FRAME_S: f64 = 1.0 / 60.0;
+        let period = if self.engine.motion.needs_animation_frames() {
+            Some(FRAME_S)
+        } else {
+            self.engine
                 .surfaces
                 .values()
-                .any(|s| s.scene.needs_frames());
-        if needs_frames {
-            // One frame per 1/60 s counted from the last frame's start, not an 8 ms sleep after
-            // each frame: that made the period "draw time + 8 ms", uneven and slower than needed.
-            const FRAME_S: f64 = 1.0 / 60.0;
-            let wait = (self.last_step_s + FRAME_S - now_s).clamp(0.0, FRAME_S);
+                .filter_map(|s| s.scene.frame_interval_s())
+                .reduce(f64::min)
+                .map(|i| i.max(FRAME_S))
+        };
+        if let Some(period) = period {
+            let mut wait = (self.last_step_s + period - now_s).clamp(0.0, period);
+            if let Some(deadline) = self.engine.motion.next_timer_deadline_s() {
+                wait = wait.min((deadline - now_s).max(0.0));
+            }
             return Some(std::time::Duration::from_secs_f64(wait));
         }
         compute_wait_timeout(false, self.engine.motion.next_timer_deadline_s(), now_s)
