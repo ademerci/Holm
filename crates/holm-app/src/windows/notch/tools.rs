@@ -2345,6 +2345,14 @@ impl ToolsController {
         }
 
         let entries = app_volumes.read();
+        // Icons of apps no longer playing go: the list otherwise grew with every app ever heard.
+        self.mixer_icons.retain(|key, tex| {
+            let keep = entries.iter().any(|e| &e.key == key);
+            if !keep && let Some(id) = tex.take() {
+                engine.textures.remove(id);
+            }
+            keep
+        });
         for e in &entries {
             if !self.mixer_icons.contains_key(&e.key) {
                 let tex = app_volumes
@@ -2595,6 +2603,13 @@ fn upload_app_icon(
             }
             image::RgbaImage::from_raw(img.width.max(0) as u32, img.height.max(0) as u32, px)?
         }
+    };
+    // Drawn 18 px wide: twice that covers 200 % scaling, not a 256 px icon kept whole.
+    const ICON_SIDE: u32 = 36;
+    let rgba = if rgba.width() > ICON_SIDE || rgba.height() > ICON_SIDE {
+        image::DynamicImage::ImageRgba8(rgba).thumbnail(ICON_SIDE, ICON_SIDE).into_rgba8()
+    } else {
+        rgba
     };
     let (w, h) = rgba.dimensions();
     let mut premul = rgba.into_raw();
