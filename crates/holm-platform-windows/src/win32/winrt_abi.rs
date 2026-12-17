@@ -884,7 +884,7 @@ impl IInputStream {
         buffer: P0,
         count: u32,
         options: InputStreamOptions,
-    ) -> Result<IAsyncOperation<IBuffer>> {
+    ) -> Result<IBufferReadOperation> {
         unsafe {
             let mut result__ = ptr::null_mut();
             (Interface::vtable(self).ReadAsync)(
@@ -895,6 +895,59 @@ impl IInputStream {
                 &mut result__,
             )
             .and_then(|| Type::from_abi(result__))
+        }
+    }
+}
+
+/// `IAsyncOperationWithProgress<IBuffer, UInt32>`, what `IInputStream::ReadAsync` returns. It is
+/// not an `IAsyncOperation`: its vtable starts with `SetProgress`/`Progress`, so reading it as one
+/// called `SetCompleted` with a null handler (a crash in combase) or never completed.
+#[repr(transparent)]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct IBufferReadOperation(IUnknown);
+impl windows_core::imp::CanInto<IUnknown> for IBufferReadOperation {}
+impl windows_core::imp::CanInto<IInspectable> for IBufferReadOperation {}
+impl windows_core::imp::CanInto<IAsyncInfo> for IBufferReadOperation {
+    const QUERY: bool = true;
+}
+unsafe impl Interface for IBufferReadOperation {
+    type Vtable = IBufferReadOperation_Vtbl;
+    const IID: GUID = GUID::from_signature(<Self as RuntimeType>::SIGNATURE);
+}
+impl RuntimeType for IBufferReadOperation {
+    const SIGNATURE: ConstBuffer = ConstBuffer::new()
+        .push_slice(b"pinterface({b5d036d7-e297-498f-ba60-0289e76e23dd}")
+        .push_slice(b";")
+        .push_other(IBuffer::SIGNATURE)
+        .push_slice(b";u4)");
+}
+#[repr(C)]
+pub struct IBufferReadOperation_Vtbl {
+    pub base__: IInspectable_Vtbl,
+    pub SetProgress: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
+    pub Progress: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    pub SetCompleted: unsafe extern "system" fn(*mut c_void, *mut c_void) -> HRESULT,
+    pub Completed: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+    pub GetResults: unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT,
+}
+impl IBufferReadOperation {
+    /// Waits for the read by polling `IAsyncInfo::Status` (this delegate type has no handler here).
+    pub fn get_timeout(&self, timeout: Duration) -> Result<IBuffer> {
+        let info: IAsyncInfo = Interface::cast(self)?;
+        let deadline = Instant::now() + timeout;
+        let mut nap = Duration::from_millis(1);
+        while info.Status()? == AsyncStatus::Started {
+            if Instant::now() >= deadline {
+                let _ = info.Cancel();
+                return Err(windows_core::Error::from_hresult(HRESULT_TIMEOUT));
+            }
+            std::thread::sleep(nap);
+            nap = (nap * 2).min(Duration::from_millis(16));
+        }
+        unsafe {
+            let mut r = ptr::null_mut();
+            (Interface::vtable(self).GetResults)(Interface::as_raw(self), &mut r)
+                .and_then(|| Type::from_abi(r))
         }
     }
 }
