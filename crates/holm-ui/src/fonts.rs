@@ -236,7 +236,8 @@ impl FontRegistry {
         let mut next_font_id = 1u32;
 
         for &(_label, bytes) in BUNDLED_FONT_BLOBS {
-            let blob = Blob::new(Arc::new(bytes.to_vec()));
+            // The bytes are in the executable already: no heap copy.
+            let blob = Blob::new(Arc::new(bytes));
             let blob_id = blob.id();
             collection.register_fonts(blob.clone(), None);
             let font_id = next_font_id;
@@ -473,6 +474,14 @@ impl GlyphAtlas {
         self.cursor_x += pad_w;
         self.row_height = self.row_height.max(h);
         Some((x, y))
+    }
+
+    /// Drops every glyph and shrinks back to the starting size; glyphs still drawn come back
+    /// through `TextEngine::ensure_glyphs`.
+    pub fn reset(&mut self) {
+        let version = self.version;
+        *self = Self::default();
+        self.version = version + 1;
     }
 
     /// Drops every glyph, keeping the current size (the renderer uploads it again).

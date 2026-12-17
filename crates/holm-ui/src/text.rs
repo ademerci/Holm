@@ -84,6 +84,11 @@ pub struct TextLayout {
 }
 
 impl TextLayout {
+    /// The paragraph runs right to left.
+    pub fn is_rtl(&self) -> bool {
+        self.parley_layout.is_rtl()
+    }
+
     pub fn hit_test_point(&self, x: f32, y: f32) -> Option<TextHitResult> {
         let (cluster, side) = Cluster::from_point(&self.parley_layout, x, y)?;
         let range = cluster.text_range();
@@ -188,6 +193,8 @@ pub struct TextEngine {
     layout_cx: LayoutContext<Color32>,
     /// Sizes already measured: views measure the same labels on every frame.
     measured: rustc_hash::FxHashMap<MeasureKey, (f32, f32)>,
+    /// Glyph runs of icons: (codepoint, size bits, colour, raster scale) -> runs.
+    icons: rustc_hash::FxHashMap<(char, u32, u32, u8), Vec<GlyphRunBatch>>,
 }
 
 /// Everything that changes a measured size (colour and alignment do not).
@@ -231,7 +238,37 @@ impl TextEngine {
             atlas: GlyphAtlas::default(),
             layout_cx: LayoutContext::new(),
             measured: rustc_hash::FxHashMap::default(),
+            icons: rustc_hash::FxHashMap::default(),
         }
+    }
+
+    /// The glyph runs of an icon of the icon font, shaped once per codepoint, size and colour
+    /// (an icon node is painted on every frame of an animation).
+    pub fn icon_runs(&mut self, codepoint: char, size: f32, color: Color32) -> &[GlyphRunBatch] {
+        let key = (codepoint, size.to_bits(), color.0, GlyphAtlas::raster_scale_q2());
+        if !self.icons.contains_key(&key) {
+            if self.icons.len() >= 1024 {
+                self.icons.clear();
+            }
+            let style = TextStyle {
+                font_family: "icons".to_string(),
+                font_size: size,
+                color,
+                ..TextStyle::default()
+            };
+            let laid = self.layout_text_verbatim(codepoint.encode_utf8(&mut [0; 4]), &style, None);
+            self.icons.insert(key, laid.runs);
+        }
+        &self.icons[&key]
+    }
+
+    /// Drops the glyph atlas, the cached sizes and icons and the unused font files: all come
+    /// back when needed.
+    pub fn trim(&mut self) {
+        self.atlas.reset();
+        self.measured = rustc_hash::FxHashMap::default();
+        self.icons = rustc_hash::FxHashMap::default();
+        self.registry.font_cx.source_cache.prune(0, false);
     }
 
     pub fn layout_text(

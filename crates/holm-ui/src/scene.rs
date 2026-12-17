@@ -537,6 +537,11 @@ pub trait CustomControl: Send + Sync {
     fn needs_frames(&self) -> bool {
         false
     }
+
+    /// Seconds between the frames it needs while `needs_frames`; 0 is every frame (60 fps).
+    fn frame_interval_s(&self) -> f64 {
+        0.0
+    }
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -605,6 +610,8 @@ pub struct Scene {
     /// The focused text field's caret as last painted (window coordinates, before layer
     /// transforms), for the host's IME window.
     pub ime_caret: Option<Rect>,
+    /// Custom nodes, the only ones that can ask for frames (`needs_frames` runs every loop).
+    custom_nodes: Vec<NodeId>,
 }
 
 /// How a tooltip is drawn.
@@ -686,12 +693,14 @@ impl Scene {
             tooltip_look: TooltipLook::default(),
             tip: None,
             ime_caret: None,
+            custom_nodes: Vec::new(),
         }
     }
 
     pub fn add_node(&mut self, parent: NodeId, style: Style, kind: NodeKind) -> NodeId {
         let saved_display = style.display;
         let focusable = matches!(kind, NodeKind::TextInput(_));
+        let custom = matches!(kind, NodeKind::Custom(_));
         let taffy_node = self
             .taffy
             .new_leaf(style.clone())
@@ -718,6 +727,9 @@ impl Scene {
             last_auto_scroll_content: [0.0, 0.0],
         });
         let _ = self.taffy.set_node_context(taffy_node, Some(id));
+        if custom {
+            self.custom_nodes.push(id);
+        }
         if let Some(p) = self.nodes.get_mut(parent) {
             p.children.push(id);
             let p_taffy = p.taffy_node;
@@ -741,6 +753,9 @@ impl Scene {
             self.set_focus(None);
         }
         if let Some(node) = self.nodes.remove(id) {
+            if matches!(node.kind, NodeKind::Custom(_)) {
+                self.custom_nodes.retain(|&c| c != id);
+            }
             if let Some(parent_id) = node.parent {
                 if let Some(parent) = self.nodes.get_mut(parent_id) {
                     parent.children.retain(|&c| c != id);
@@ -814,6 +829,10 @@ impl Scene {
         }
         if !node.visible {
             applied.display = Display::None;
+        }
+        // Views set the same style on every animation frame: that must not lay out again.
+        if node.style == applied {
+            return;
         }
         node.style = applied.clone();
         let taffy_node = node.taffy_node;
@@ -1161,10 +1180,15 @@ impl Scene {
     /// Emits a fresh shared `DisplayList` for the retained tree without re-running `taffy`.
     pub fn paint(&mut self, text_engine: &mut TextEngine) -> DisplayList {
         let mut list = DisplayList::new();
-        self.ime_caret = None;
-        self.paint_node(self.root, [0.0, 0.0], &mut list, text_engine);
-        self.paint_tooltip(&mut list, text_engine);
+        self.paint_into(text_engine, &mut list);
         list
+    }
+
+    /// As `paint`, appending to `list` (a cleared list keeps its buffer).
+    pub fn paint_into(&mut self, text_engine: &mut TextEngine, list: &mut DisplayList) {
+        self.ime_caret = None;
+        self.paint_node(self.root, [0.0, 0.0], list, text_engine);
+        self.paint_tooltip(list, text_engine);
     }
 
     fn paint_node(
@@ -1181,16 +1205,10 @@ impl Scene {
             return;
         }
 
-        let (layout, transform, clip_to_bounds, custom_clip, children) = {
+        let (layout, transform, clip_to_bounds) = {
             let n = &mut self.nodes[id];
             n.dirty.remove(DirtyFlags::PAINT | DirtyFlags::TRANSFORM);
-            (
-                n.layout,
-                n.transform,
-                n.clip_to_bounds,
-                n.custom_clip.clone(),
-                n.children.clone(),
-            )
+            (n.layout, n.transform, n.clip_to_bounds)
         };
 
         if transform.opacity <= 0.0 {
@@ -1203,6 +1221,10 @@ impl Scene {
             layout.width,
             layout.height,
         );
+        let custom_clip = self.nodes[id]
+            .custom_clip
+            .as_ref()
+            .map(|clip| offset_clip_shape(clip, rect.x, rect.y));
 
         let pushed_layer = !transform.is_identity();
         if pushed_layer {
@@ -1214,11 +1236,7 @@ impl Scene {
 
         let mut clip_count = 0usize;
         if let Some(clip) = custom_clip {
-            list.push(DisplayCommand::PushClip(offset_clip_shape(
-                clip,
-                rect.x,
-                rect.y,
-            )));
+            list.push(DisplayCommand::PushClip(clip));
             clip_count += 1;
         } else if clip_to_bounds {
             list.push(DisplayCommand::PushClip(ClipShape::Rect(rect)));
@@ -1262,8 +1280,14 @@ impl Scene {
                 }
                 NodeKind::Text(data) => {
                     let max_w = (rect.width > 0.0).then_some(rect.width);
-                    let needs_rebuild = data.cached_layout.is_none()
-                        || data.cached_max_width.map(|w| (w - rect.width).abs() > 0.25).unwrap_or(max_w.is_some());
+                    let needs_rebuild = match (&data.cached_layout, data.cached_max_width) {
+                        (None, _) => true,
+                        (Some(_), None) => max_w.is_some(),
+                        (Some(laid), Some(w)) => {
+                            (w - rect.width).abs() > 0.25
+                                && !same_layout_at_width(laid, &data.style, rect.width)
+                        }
+                    };
                     if needs_rebuild {
                         data.cached_layout = Some(if data.verbatim {
                             text_engine.layout_text_verbatim(&data.text, &data.style, max_w)
@@ -1295,16 +1319,7 @@ impl Scene {
                     size,
                     color,
                 } => {
-                    let mut s = String::with_capacity(4);
-                    s.push(*codepoint);
-                    let style = TextStyle {
-                        font_family: "icons".to_string(),
-                        font_size: *size,
-                        color: *color,
-                        ..TextStyle::default()
-                    };
-                    let laid = text_engine.layout_text_verbatim(&s, &style, None);
-                    for run in &laid.runs {
+                    for run in text_engine.icon_runs(*codepoint, *size, *color) {
                         let glyphs = run
                             .glyphs
                             .iter()
@@ -1609,8 +1624,12 @@ impl Scene {
         if caret_at.is_some() {
             self.ime_caret = caret_at;
         }
-        for child in children {
+        // By index: painting never adds or removes nodes, and a copy of the list cost an
+        // allocation per node per frame.
+        let mut i = 0;
+        while let Some(&child) = self.nodes.get(id).and_then(|n| n.children.get(i)) {
             self.paint_node(child, child_origin, list, text_engine);
+            i += 1;
         }
 
         for _ in 0..clip_count {
@@ -1622,10 +1641,39 @@ impl Scene {
     }
 
     pub fn needs_frames(&self) -> bool {
-        self.nodes.values().any(|n| {
-            n.visible
-                && matches!(&n.kind, NodeKind::Custom(ctrl) if ctrl.needs_frames())
-        })
+        self.frame_interval_s().is_some()
+    }
+
+    /// The shortest frame interval (seconds, 0 = every frame) the shown custom controls that
+    /// animate ask for; `None` when none animates. Hidden ones are skipped: they are not painted.
+    pub fn frame_interval_s(&self) -> Option<f64> {
+        let mut shortest: Option<f64> = None;
+        for &id in &self.custom_nodes {
+            let Some(NodeKind::Custom(ctrl)) = self.nodes.get(id).map(|n| &n.kind) else {
+                continue;
+            };
+            if !self.shown(id) || !ctrl.needs_frames() {
+                continue;
+            }
+            let interval = ctrl.frame_interval_s().max(0.0);
+            if interval == 0.0 {
+                return Some(0.0);
+            }
+            shortest = Some(shortest.map_or(interval, |s| s.min(interval)));
+        }
+        shortest
+    }
+
+    /// The node and all its ancestors are visible.
+    fn shown(&self, id: NodeId) -> bool {
+        let mut at = Some(id);
+        while let Some(n) = at.and_then(|i| self.nodes.get(i)) {
+            if !n.visible {
+                return false;
+            }
+            at = n.parent;
+        }
+        true
     }
 
     /// Reverse paint-order DFS hit-testing respecting inverse `NodeTransform`,
@@ -1670,7 +1718,7 @@ impl Scene {
         };
 
         if let Some(ref clip) = node.custom_clip {
-            let offset_clip = offset_clip_shape(clip.clone(), rect.x, rect.y);
+            let offset_clip = offset_clip_shape(clip, rect.x, rect.y);
             if !offset_clip.contains(local_pt[0], local_pt[1]) {
                 return false;
             }
@@ -2757,8 +2805,20 @@ fn measure_leaf_node(
     }
 }
 
-fn offset_clip_shape(clip: ClipShape, dx: f32, dy: f32) -> ClipShape {
-    match clip {
+/// True when laying `laid` out again at `width` gives the same glyphs: one start-aligned
+/// left-to-right line, not trimmed, that fits with room to spare. A flex label changes width on
+/// every frame of the notch's spring, and shaping it each time cost more than drawing it.
+fn same_layout_at_width(laid: &TextLayout, style: &TextStyle, width: f32) -> bool {
+    style.align == crate::text::TextAlign::Start
+        && style.max_lines != Some(0)
+        && !laid.trimmed
+        && laid.line_count <= 1
+        && !laid.is_rtl()
+        && laid.width + 0.5 <= width
+}
+
+fn offset_clip_shape(clip: &ClipShape, dx: f32, dy: f32) -> ClipShape {
+    match *clip {
         ClipShape::Rect(r) => ClipShape::Rect(Rect::new(r.x + dx, r.y + dy, r.width, r.height)),
         ClipShape::RoundedRect { rect, radii } => ClipShape::RoundedRect {
             rect: Rect::new(rect.x + dx, rect.y + dy, rect.width, rect.height),
@@ -2772,7 +2832,7 @@ fn offset_clip_shape(clip: ClipShape, dx: f32, dy: f32) -> ClipShape {
             r,
             ear,
         },
-        ClipShape::Path(path) => ClipShape::Path(offset_vector_path(&path, dx, dy)),
+        ClipShape::Path(ref path) => ClipShape::Path(offset_vector_path(path, dx, dy)),
     }
 }
 
