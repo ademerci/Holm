@@ -706,7 +706,8 @@ async fn gif_player_25fps_cap_gating_and_holm_gif_cache_integration() {
     assert!(player.tick(1040, &mut textures));
     assert_eq!(player.current_frame_index(), 1);
     assert_eq!(player.current_delay_ms(), Some(80));
-    assert_eq!(player.uploaded_frame_count(), 2);
+    // Only the shown frame stays uploaded.
+    assert_eq!(player.uploaded_frame_count(), 1);
 
     // Visibility / active-window / animate gating
     player.set_visible(false, 1050);
