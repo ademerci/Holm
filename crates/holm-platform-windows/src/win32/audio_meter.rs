@@ -369,7 +369,8 @@ fn capture_session(
     let mut last_check = Instant::now();
 
     let result = loop {
-        if stop_flag.load(Ordering::SeqCst) || stop_event.wait_ms(10) {
+        // 25 polls a second, as often as the equalizer draws; the 200 ms buffer holds the rest.
+        if stop_flag.load(Ordering::SeqCst) || stop_event.wait_ms(40) {
             break Ok(());
         }
         if last_check.elapsed() >= Duration::from_secs(1) {
@@ -448,7 +449,10 @@ fn capture_session(
         }
 
         if !any {
-            levels.push(0.0);
+            // One quiet 10 ms chunk per 10 ms waited, as when this polled every 10 ms.
+            for _ in 0..4 {
+                levels.push(0.0);
+            }
         }
     };
 

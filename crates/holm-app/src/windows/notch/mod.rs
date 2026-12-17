@@ -1208,7 +1208,8 @@ impl NotchWindow {
                 &state.settings,
                 resolved.state,
                 self.notify.countdown.is_some(),
-                self.motion.motion_running || inputs.hidden_for_fullscreen,
+                self.motion.motion_running,
+                inputs.hidden_for_fullscreen,
                 now_s,
             );
         }
@@ -1402,7 +1403,8 @@ impl NotchWindow {
                     &state.settings,
                     state.notch_state,
                     self.notify.countdown.is_some(),
-                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    self.motion.motion_running,
+                    state.inputs.hidden_for_fullscreen,
                     now_s,
                 );
             }
@@ -1877,7 +1879,8 @@ impl NotchWindow {
                     &state.settings,
                     state.notch_state,
                     self.notify.countdown.is_some(),
-                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    self.motion.motion_running,
+                    state.inputs.hidden_for_fullscreen,
                     now_s,
                 );
             }

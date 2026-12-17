@@ -1421,34 +1421,33 @@ impl MediaEqController {
         state: NotchState,
         has_timer: bool,
         motion_running: bool,
+        hidden: bool,
         now_s: f64,
     ) {
-        let run = state == NotchState::Media
-            && !has_timer
-            && settings.animations
-            && !motion_running;
+        let wanted = state == NotchState::Media && !has_timer && settings.animations && !hidden;
+        let run = wanted && !motion_running;
+
+        // The meter keeps listening while the notch moves (the bars only rest meanwhile):
+        // stopping and restarting it on every hover cost more than the frames it saved.
+        let meter = wanted && settings.reactive_equalizer;
+        if meter != self.eq_reactive {
+            self.eq_reactive = meter;
+            if meter {
+                audio.start_meter();
+            } else {
+                audio.stop_meter();
+            }
+        }
 
         if run == self.eq_running {
-            if run && self.eq_reactive != settings.reactive_equalizer {
-                self.eq_reactive = settings.reactive_equalizer;
-                if self.eq_reactive {
-                    audio.start_meter();
-                } else {
-                    audio.stop_meter();
-                }
-            }
             return;
         }
 
+        // No continuous frames: each TIMER_EQ_40MS tick marks the bars it moves (25 Hz, as C#).
         self.eq_running = run;
-        motion.continuous.eq_running = run;
 
         if !run {
             motion.set_timer_enabled(crate::state::timers::TIMER_EQ_40MS, false, now_s);
-            if self.eq_reactive {
-                audio.stop_meter();
-                self.eq_reactive = false;
-            }
             self.eq_shown = BAR_REST;
             for (i, &bar) in self.eq_bars.iter().enumerate() {
                 if let Some(n) = scene.nodes.get_mut(bar) {
@@ -1457,10 +1456,6 @@ impl MediaEqController {
                 }
             }
         } else {
-            self.eq_reactive = settings.reactive_equalizer;
-            if self.eq_reactive {
-                audio.start_meter();
-            }
             self.eq_started_s = now_s;
             self.eq_last_s = now_s;
             motion.set_timer(
