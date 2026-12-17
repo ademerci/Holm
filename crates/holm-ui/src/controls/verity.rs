@@ -287,6 +287,12 @@ impl VerityFace {
         self.inner.lock().unwrap_or_else(|e| e.into_inner()).active
     }
 
+    /// When the face next changes on its own (a blink, hop or yawn); infinite when never.
+    pub fn next_event_s(&self) -> f64 {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.next_blink_s.min(g.next_hop_s).min(g.next_yawn_s)
+    }
+
     pub fn needs_frames_at(&self, now_s: f64) -> bool {
         self.inner
             .lock()

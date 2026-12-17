@@ -1170,6 +1170,11 @@ impl MediaEqController {
 
     /// Processes any queued `MediaService::on_changed` update on the UI thread,
     /// uploading `MediaBitmap` textures and evicting superseded ones.
+    /// A player update waits for `drain_pending_media`.
+    pub fn has_pending_media(&self) -> bool {
+        self.pending_media.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn drain_pending_media(
         &mut self,
         scene: &mut Scene,

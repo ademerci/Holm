@@ -2827,6 +2827,13 @@ impl SharingHooks for SocialSharingHooks {
         }
     }
 
+    fn needs_tick(&self) -> bool {
+        hub_pages::needs_tick(&self.0)
+            || self.0.chat_ui.lock().unwrap_or_else(|e| e.into_inner()).needs_tick()
+            || self.0.beam_ctrl().is_some_and(|b| b.needs_tick())
+            || self.0.video_call.needs_tick()
+    }
+
     fn on_tick(&mut self, now_ms: u64) {
         self.0.ui_attached.store(true, Ordering::Release);
         self.0.update_now_ms(now_ms);
@@ -3057,6 +3064,10 @@ impl StreamHooks for SocialStreamHooks {
         if let Some(stream) = self.0.stream_ctrl() {
             stream.on_tick(now_s);
         }
+    }
+
+    fn needs_tick(&self) -> bool {
+        self.0.stream_ctrl().is_some_and(|s| s.is_streaming())
     }
 
     fn set_capture_area(&mut self, x: i32, y: i32, w: i32, h: i32) {

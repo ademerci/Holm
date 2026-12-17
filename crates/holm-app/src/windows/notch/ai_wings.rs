@@ -300,6 +300,12 @@ impl AiWingsController {
         self.build_ai_page(scene, look);
     }
 
+    /// A refresh finished and waits for `drain_pending`.
+    pub fn has_pending(&self) -> bool {
+        self.pending_refresh.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+            || self.pending_local_refresh.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn drain_pending(&mut self, scene: &mut Scene, look: &Look, settings: &AppSettings) -> bool {
         let next_bundle = self
             .pending_refresh
@@ -438,6 +444,12 @@ impl AiWingsController {
         let extra_w = (if left_on { AI_WING_WIDTH } else { 0.0 })
             + (if right_on { AI_WING_WIDTH } else { 0.0 });
         (left_on, right_on, extra_w)
+    }
+
+    /// A shown wing's ring circles while its agent works.
+    pub fn rings_spinning(&self) -> bool {
+        (self.ai_left_active && self.left_ring.is_spinning())
+            || (self.ai_right_active && self.right_ring.is_spinning())
     }
 
     pub fn step_rings(&self, scene: &mut Scene, now_s: f64) -> bool {

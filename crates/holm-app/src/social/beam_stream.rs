@@ -3492,6 +3492,14 @@ impl BeamController {
 
     // ─── Periodic 1s Tick (Phone timers, SendLater retries, Task auto-hide) ──
 
+    /// A deadline `on_tick` checks is pending: phone-share expiry, task auto-hide, clipboard retry.
+    pub fn needs_tick(&self) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.phone_session.is_some()
+            || g.task_auto_hide_ms.is_some()
+            || !g.pending_clipboard_retries.is_empty()
+    }
+
     pub fn on_tick(&self, now_ms: u64) {
         // 1. PhoneShare expiry checks + auto-hide task + clipboard retries
         let (stop_phone_expired, stop_phone_finished, hide_task, retries_due) = {

@@ -1280,6 +1280,11 @@ impl WindowRegistry {
         self.sharing.set_notch_hidden(notch_hidden);
         self.sharing.on_tick(now_ms);
         self.stream.on_tick(now_s);
+        // Every frame ticks them anyway; the 1 s timer only wakes the loop while a deadline waits.
+        let social_tick = self.sharing.needs_tick() || self.stream.needs_tick();
+        self.engine
+            .motion
+            .set_timer_enabled(timers::TIMER_SOCIAL_1S, social_tick, now_s);
 
         let task_actions: Vec<(String, usize)> = {
             let mut q = self

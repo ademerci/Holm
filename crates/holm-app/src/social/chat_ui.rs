@@ -907,6 +907,11 @@ impl ChatUiState {
         }
     }
 
+    /// The GIF search waits for its typing pause.
+    pub fn needs_tick(&self) -> bool {
+        self.controller.as_ref().is_some_and(ChatPageController::needs_tick)
+    }
+
     pub fn on_hub_page_shown(&mut self, key: &str) {
         if key == "chat"
             && let Some(ref mut ctrl) = self.controller
@@ -2614,6 +2619,13 @@ impl ChatPageController {
             .unwrap_or_else(|e| e.into_inner())
             .push_back(ChatUiEvent::RefreshExternal);
         self.social.dispatcher.post(Box::new(|| {}));
+    }
+
+    pub fn needs_tick(&self) -> bool {
+        matches!(
+            self.overlay,
+            ChatOverlay::GifPicker { debounce_deadline_ms: Some(d), .. } if d != 0
+        )
     }
 
     pub fn on_tick(&mut self, now_ms: u64) {

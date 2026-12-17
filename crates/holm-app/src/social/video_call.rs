@@ -1195,6 +1195,12 @@ impl VideoCallController {
         }
     }
 
+    /// A call rings or runs: `on_tick` has chimes, time-outs or a window to step.
+    pub fn needs_tick(&self) -> bool {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.call_offer.is_some() || g.live_call.is_some()
+    }
+
     /// Periodic UI tick: advances ringing chimes/timeouts (`3 s` / `45 s`) and ticks active [`CallWindowController`].
     pub fn on_tick(&self, _now_ms: u64) {
         self.step_ring_and_window();
