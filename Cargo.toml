@@ -18,6 +18,13 @@ license = "Apache-2.0"
 
 # The CPU renderer is unusable unoptimized: a debug self-test took 22 s on Windows and the
 # tests that start the app timed out. Only the drawing crates are optimized in dev builds.
+# Dependencies (not the workspace crates) are built optimized and without debug info: tests spend
+# most of their time in crypto, image, text and layout crates, and linking ~40 test binaries with
+# full dependency debug info is slow. Workspace crates stay fully debuggable.
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
 [profile.dev.package.tiny-skia]
 opt-level = 3
 

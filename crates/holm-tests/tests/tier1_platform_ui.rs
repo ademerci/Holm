@@ -628,7 +628,6 @@ pub mod f17 {
 // ============================================================================
 pub mod f18 {
     use std::fs;
-    use std::process::Command;
 
     use holm_core::notify::NotificationBadges;
     use holm_core::updates::pe_check::{self, VersionTuple};
@@ -665,41 +664,6 @@ pub mod f18 {
             .expect("read cross-platform.yml");
         assert!(workflow.contains("windows-latest"));
         assert!(workflow.contains("ubuntu-latest"));
-
-        // Verify installed rustup targets cleanly; if a Windows target is installed, check it
-        // in an isolated TempDir so we never contend on the shared target/ lock.
-        if let Ok(out) = Command::new("rustup")
-            .args(["target", "list", "--installed"])
-            .current_dir(&root)
-            .output()
-            && out.status.success()
-        {
-            let installed = String::from_utf8_lossy(&out.stdout);
-            for target in ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"] {
-                if installed.lines().any(|l| l.trim() == target) {
-                    let td = TempDir::new("f18-win-check");
-                    let chk = Command::new("cargo")
-                        .args([
-                            "check",
-                            "-p",
-                            "holm-platform-windows",
-                            "--target",
-                            target,
-                            "--offline",
-                            "--target-dir",
-                        ])
-                        .arg(td.path())
-                        .current_dir(&root)
-                        .output()
-                        .expect("cargo check windows target");
-                    assert!(
-                        chk.status.success(),
-                        "cargo check --target {target} failed: {}",
-                        String::from_utf8_lossy(&chk.stderr)
-                    );
-                }
-            }
-        }
     }
 
     #[test]

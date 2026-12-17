@@ -282,6 +282,7 @@ fn f02_t2_02_cargo_lock_reproducibility_locked_offline() {
 }
 
 #[test]
+#[ignore = "rebuilds three crates in a fresh target dir (~4 min); CI runs workspace clippy; run with --ignored"]
 fn f02_t2_03_clippy_cleanliness_first_party_crates() {
     let root = workspace_root();
     // Use an isolated RAII TempDir (`Drop` cleans it up even on panic) so parallel
