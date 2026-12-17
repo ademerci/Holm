@@ -124,11 +124,10 @@ impl Screenshots {
 
 /// A snip the snipping tools put on the clipboard; an image copied elsewhere is none of ours.
 pub fn is_snipping_tool(owner: &str) -> bool {
-    let stem = Path::new(owner)
-        .file_stem()
-        .map(|s| s.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    SNIPPING_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(&stem))
+    // Split by hand: the owner is a Windows path, which `Path` doesn't split on Linux.
+    let name = owner.rsplit(['\\', '/']).next().unwrap_or(owner);
+    let stem = name.rsplit_once('.').map_or(name, |(s, _)| s);
+    SNIPPING_TOOLS.iter().any(|t| t.eq_ignore_ascii_case(stem))
 }
 
 /// Deletes kept clipboard snips older than two days that aren't on the shelf.

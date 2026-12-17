@@ -2271,7 +2271,10 @@ mod tests {
         };
         assert_eq!(
             picker_filters(&options),
-            vec![("Images".to_string(), "*.png *.jpg *.gif".to_string())]
+            vec![
+                ("Images".to_string(), "*.png *.jpg *.gif".to_string()),
+                ("All files".to_string(), "*".to_string()),
+            ]
         );
     }
 }
