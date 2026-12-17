@@ -4,19 +4,47 @@
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use rustc_hash::FxHashMap;
 use tiny_skia::{
     Color, FillRule, FilterQuality, GradientStop as SkiaStop, IntSize, LineCap as SkiaCap,
     LineJoin as SkiaJoin, LinearGradient, Mask, Paint, Path, PathBuilder, Pattern, Pixmap,
-    PixmapPaint, RadialGradient, SpreadMode, Stroke, SweepGradient, Transform,
+    PixmapPaint, PixmapRef, RadialGradient, SpreadMode, Stroke, SweepGradient, Transform,
 };
 
 use crate::adapters::{NativeWindow, RwhPlatformWindow};
 use crate::display_list::{
     Affine2D, BoxShadow, Brush, ClipShape, Color32, DisplayCommand, DisplayList, GradientStop,
-    LineCap, LineJoin, PathSegment, PatternKey, Rect, TextureFilter,
+    LineCap, LineJoin, PathSegment, PatternKey, Rect, TextureFilter, TextureId,
 };
+
 use crate::fonts::GlyphAtlas;
 use crate::renderer::{RenderError, TextureStore};
+
+/// A clip being drawn: its children go to a pixmap over just the clip's pixels.
+struct ClipFrame {
+    mask: Mask,
+    below: Pixmap,
+    /// Where the clip's pixmap sits in `below`.
+    at: [usize; 2],
+    prev_transform: Affine2D,
+    prev_origin: [i32; 2],
+}
+
+/// What the first `at` commands of a frame drew: the pixmaps and stacks as they were then.
+/// When the next frame starts with the same commands it starts from here: snow falling over
+/// a still hub redrew the whole window on every frame.
+struct Snapshot {
+    at: usize,
+    /// Pixmap width, height and scale it was drawn at.
+    key: (u32, u32, u64),
+    /// Versions of the textures the first `at` commands draw.
+    textures: Vec<(TextureId, u64)>,
+    pixmap: Pixmap,
+    clips: Vec<ClipFrame>,
+    layers: Vec<LayerFrame>,
+    transform: Affine2D,
+    origin: [i32; 2],
+}
 
 struct LayerFrame {
     /// `None`: an opaque layer, drawn straight onto the pixmap below it.
@@ -31,12 +59,15 @@ enum Presenter {
     Softbuffer {
         _context: softbuffer::Context<Arc<RwhPlatformWindow>>,
         surface: softbuffer::Surface<Arc<RwhPlatformWindow>, Arc<RwhPlatformWindow>>,
+        size: (u32, u32),
     },
     #[cfg(target_os = "linux")]
     X11 {
         window: u32,
         conn: Option<Box<x11rb::rust_connection::RustConnection>>,
         gc: Option<u32>,
+        /// The frame in BGRA, kept between frames.
+        bgra: Vec<u8>,
     },
 }
 
@@ -47,8 +78,22 @@ pub struct CpuRenderer {
     scale: f64,
     pixmap: Pixmap,
     presenter: Presenter,
-    blueprint_tile: Pixmap,
-    dot_matrix_tile: Pixmap,
+    /// Buffers of the pixmaps and masks of clips and translucent layers: allocating them for
+    /// every clip of every frame cost more than drawing into them. `release_scratch` frees them.
+    scratch_pixmaps: Vec<Vec<u8>>,
+    scratch_masks: Vec<Vec<u8>>,
+    /// Where the pixmap drawn into now sits in the window (a clip's starts at the clip).
+    origin: [i32; 2],
+    /// The window's size in pixels while rendering.
+    window_px: [i32; 2],
+    /// Last frame's commands, and what the part the next frame likely repeats drew.
+    prev_cmds: Vec<DisplayCommand>,
+    snapshot: Option<Snapshot>,
+    /// Keep a snapshot for the next frame (while something animates).
+    reuse_frames: bool,
+    pattern_tiles: FxHashMap<(PatternKey, u32, u32, u32), Pixmap>,
+    /// Tinted copies of textures: (texture, tint) -> (texture version, pixels).
+    tinted: FxHashMap<(TextureId, u32), (u64, Pixmap)>,
 }
 
 impl CpuRenderer {
@@ -70,9 +115,38 @@ impl CpuRenderer {
             scale,
             pixmap,
             presenter,
-            blueprint_tile: build_blueprint_tile(Color32::from_argb(48, 255, 255, 255)),
-            dot_matrix_tile: build_dot_matrix_tile(Color32::from_argb(40, 255, 255, 255)),
+            scratch_pixmaps: Vec::new(),
+            scratch_masks: Vec::new(),
+            origin: [0, 0],
+            window_px: [0, 0],
+            prev_cmds: Vec::new(),
+            snapshot: None,
+            reuse_frames: false,
+            pattern_tiles: FxHashMap::default(),
+            tinted: FxHashMap::default(),
         }
+    }
+
+    /// Frees the clip and layer pixmaps kept for the next frame; `trim` also drops the cached pattern tiles and tinted textures.
+    pub fn release_scratch(&mut self) {
+        self.scratch_pixmaps = Vec::new();
+        self.scratch_masks = Vec::new();
+        self.snapshot = None;
+    }
+
+    /// While on, each frame keeps what its unchanged first commands drew for the next frame
+    /// (memory for speed, for animations); off drops it.
+    pub fn set_reuse_frames(&mut self, on: bool) {
+        self.reuse_frames = on;
+        if !on {
+            self.snapshot = None;
+        }
+    }
+
+    pub fn trim(&mut self) {
+        self.release_scratch();
+        self.pattern_tiles = FxHashMap::default();
+        self.tinted = FxHashMap::default();
     }
 
     pub fn resize(&mut self, width: u32, height: u32, scale: f64) {
@@ -89,6 +163,7 @@ impl CpuRenderer {
             && let Some(pm) = Pixmap::new(phys_w, phys_h)
         {
             self.pixmap = pm;
+            self.release_scratch();
         }
     }
 
@@ -107,57 +182,108 @@ impl CpuRenderer {
         textures: &TextureStore,
     ) {
         let scale_f = self.scale as f32;
-        self.pixmap.fill(Color::TRANSPARENT);
-
-        let phys_w = self.pixmap.width();
-        let phys_h = self.pixmap.height();
+        self.origin = [0, 0];
+        self.window_px = [self.pixmap.width() as i32, self.pixmap.height() as i32];
 
         // Always empty: clips are layers (see PushClip), so every draw below runs unmasked.
         let clip_stack: Vec<Mask> = Vec::new();
-        let mut clip_layers: Vec<(Mask, Pixmap)> = Vec::new();
+        let mut clip_layers: Vec<ClipFrame> = Vec::new();
         let mut layer_stack: Vec<LayerFrame> = Vec::new();
         let mut current_transform = Affine2D::scale(scale_f, scale_f);
 
-        for cmd in &list.commands {
+        let key = (self.pixmap.width(), self.pixmap.height(), self.scale.to_bits());
+        let common = list
+            .commands
+            .iter()
+            .zip(&self.prev_cmds)
+            .take_while(|(a, b)| a == b)
+            .count();
+        let mut start = 0;
+        let restorable = self.snapshot.as_ref().is_some_and(|snap| {
+            snap.key == key
+                && snap.at <= common
+                && snap.textures.iter().all(|&(id, v)| textures.get(id).is_some_and(|t| t.version == v))
+        });
+        if let (true, Some(snap)) = (restorable, &self.snapshot) {
+            let px = &mut self.scratch_pixmaps;
+            let masks = &mut self.scratch_masks;
+            let root = copy_pixmap(px, &snap.pixmap);
+            clip_layers = snap.clips.iter().map(|f| copy_clip(px, masks, f)).collect();
+            layer_stack = snap.layers.iter().map(|f| copy_layer(px, f)).collect();
+            current_transform = snap.transform;
+            self.origin = snap.origin;
+            start = snap.at;
+            let old_root = std::mem::replace(&mut self.pixmap, root);
+            self.scratch_pixmaps.push(old_root.take());
+        } else {
+            self.pixmap.fill(Color::TRANSPARENT);
+        }
+        let save_at = (self.reuse_frames && common > start).then_some(common);
+
+        for (i, cmd) in list.commands.iter().enumerate().skip(start) {
+            if save_at == Some(i) {
+                self.save_snapshot(i, key, list, textures, &clip_layers, &layer_stack, current_transform);
+            }
+            let window = self.window_in_target();
             match cmd {
                 DisplayCommand::PushClip(shape) => {
                     // Children draw unclipped into their own pixmap and PopClip composites it
                     // through the mask: tiny-skia fills through a mask cost 2-3x as much, which
-                    // held the open notch at ~12 fps on a 2x display.
-                    let mask = build_clip_mask(
-                        shape,
-                        phys_w,
-                        phys_h,
-                        current_transform.to_tiny_skia(),
-                    )
-                    .unwrap_or_else(|| {
-                        // As before: an unbuildable clip inside a clip adds nothing, a lone one hides all.
-                        let mut m = Mask::new(phys_w, phys_h).expect("mask");
-                        if !clip_layers.is_empty() {
-                            m.data_mut().fill(255);
+                    // held the open notch at ~12 fps on a 2x display. That pixmap covers only
+                    // the clip's pixels: nothing outside them shows.
+                    let ts = current_transform.to_tiny_skia();
+                    let (cw, ch) = (self.pixmap.width(), self.pixmap.height());
+                    let path = clip_path(shape);
+                    let region = match &path {
+                        Some(p) => {
+                            let b = p.bounds();
+                            let local = Rect::new(b.left(), b.top(), b.width(), b.height());
+                            // One pixel more for anti-aliasing.
+                            device_region(local, ts, 1.0, [0, 0, cw as i32, ch as i32])
                         }
-                        m
+                        // As before: an unbuildable clip inside a clip adds nothing, a lone one hides all.
+                        None if clip_layers.is_empty() => None,
+                        None => Some([0, 0, cw as i32, ch as i32]),
+                    };
+                    let [x0, y0, x1, y1] = region.unwrap_or([0, 0, 1, 1]).map(|v| v as usize);
+                    let (w, h) = ((x1 - x0) as u32, (y1 - y0) as u32);
+                    let mut mask = take_mask(&mut self.scratch_masks, w, h);
+                    match (&path, region) {
+                        (Some(p), Some(_)) => mask.fill_path(
+                            p,
+                            FillRule::Winding,
+                            true,
+                            ts.post_translate(-(x0 as f32), -(y0 as f32)),
+                        ),
+                        (None, Some(_)) => mask.data_mut().fill(255),
+                        _ => {}
+                    }
+                    let scratch = take_pixmap(&mut self.scratch_pixmaps, w, h);
+                    let below = std::mem::replace(&mut self.pixmap, scratch);
+                    clip_layers.push(ClipFrame {
+                        mask,
+                        below,
+                        at: [x0, y0],
+                        prev_transform: current_transform,
+                        prev_origin: self.origin,
                     });
-                    let below = std::mem::replace(
-                        &mut self.pixmap,
-                        Pixmap::new(phys_w, phys_h).expect("clip pixmap"),
-                    );
-                    clip_layers.push((mask, below));
+                    current_transform =
+                        Affine2D::translate(-(x0 as f32), -(y0 as f32)) * current_transform;
+                    self.origin = [self.origin[0] + x0 as i32, self.origin[1] + y0 as i32];
                 }
                 DisplayCommand::PopClip => {
-                    if let Some((mask, below)) = clip_layers.pop() {
-                        let clipped = std::mem::replace(&mut self.pixmap, below);
-                        composite_layer(&mut self.pixmap, &clipped, 1.0, Some(&mask));
+                    if let Some(frame) = clip_layers.pop() {
+                        current_transform = frame.prev_transform;
+                        self.pop_clip(frame);
                     }
                 }
                 DisplayCommand::PushLayer { opacity, transform } => {
                     // A full-window pixmap per layer cost ~9 ms a frame each on a 2x display;
                     // an opaque layer composites to the same pixels drawn in place.
                     let prev_pixmap = (*opacity < 0.999).then(|| {
-                        std::mem::replace(
-                            &mut self.pixmap,
-                            Pixmap::new(phys_w, phys_h).expect("layer pixmap"),
-                        )
+                        let (w, h) = (self.pixmap.width(), self.pixmap.height());
+                        let scratch = take_pixmap(&mut self.scratch_pixmaps, w, h);
+                        std::mem::replace(&mut self.pixmap, scratch)
                     });
                     layer_stack.push(LayerFrame {
                         prev_pixmap,
@@ -180,7 +306,9 @@ impl CpuRenderer {
                             &layer_pixmap,
                             frame.opacity,
                             clip_stack.last(),
+                            [0, 0],
                         );
+                        self.scratch_pixmaps.push(layer_pixmap.take());
                     }
                 }
                 DisplayCommand::FillRoundedRect {
@@ -192,6 +320,7 @@ impl CpuRenderer {
                     if let Some(sh) = shadow {
                         draw_box_shadow(
                             &mut self.pixmap,
+                            window,
                             *rect,
                             *radii,
                             *sh,
@@ -369,6 +498,8 @@ impl CpuRenderer {
                     if let Some(tex) = textures.get(*texture) {
                         draw_textured_quad(
                             &mut self.pixmap,
+                            &mut self.tinted,
+                            *texture,
                             tex,
                             *dst,
                             *uv,
@@ -392,17 +523,80 @@ impl CpuRenderer {
                 }
             }
         }
+        if save_at == Some(list.commands.len()) {
+            let at = list.commands.len();
+            self.save_snapshot(at, key, list, textures, &clip_layers, &layer_stack, current_transform);
+        }
+        self.prev_cmds.clone_from(&list.commands);
         // A list that ends inside a clip or layer still shows what was drawn below it.
-        while let Some((mask, below)) = clip_layers.pop() {
-            let clipped = std::mem::replace(&mut self.pixmap, below);
-            composite_layer(&mut self.pixmap, &clipped, 1.0, Some(&mask));
+        while let Some(frame) = clip_layers.pop() {
+            self.pop_clip(frame);
         }
         while let Some(frame) = layer_stack.pop() {
             if let Some(below) = frame.prev_pixmap {
                 let layer = std::mem::replace(&mut self.pixmap, below);
-                composite_layer(&mut self.pixmap, &layer, frame.opacity, None);
+                composite_layer(&mut self.pixmap, &layer, frame.opacity, None, [0, 0]);
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_snapshot(
+        &mut self,
+        at: usize,
+        key: (u32, u32, u64),
+        list: &DisplayList,
+        textures: &TextureStore,
+        clips: &[ClipFrame],
+        layers: &[LayerFrame],
+        transform: Affine2D,
+    ) {
+        if let Some(old) = self.snapshot.take() {
+            self.scratch_pixmaps.push(old.pixmap.take());
+            for f in old.clips {
+                self.scratch_pixmaps.push(f.below.take());
+                self.scratch_masks.push(f.mask.take());
+            }
+            for f in old.layers {
+                self.scratch_pixmaps.extend(f.prev_pixmap.map(Pixmap::take));
+            }
+        }
+        let textures = list.commands[..at]
+            .iter()
+            .filter_map(|c| match c {
+                DisplayCommand::DrawTexturedQuad { texture, .. } => {
+                    Some((*texture, textures.get(*texture).map_or(0, |t| t.version)))
+                }
+                _ => None,
+            })
+            .collect();
+        let px = &mut self.scratch_pixmaps;
+        let masks = &mut self.scratch_masks;
+        self.snapshot = Some(Snapshot {
+            at,
+            key,
+            textures,
+            pixmap: copy_pixmap(px, &self.pixmap),
+            clips: clips.iter().map(|f| copy_clip(px, masks, f)).collect(),
+            layers: layers.iter().map(|f| copy_layer(px, f)).collect(),
+            transform,
+            origin: self.origin,
+        });
+    }
+
+    /// The window in the coordinates of the pixmap drawn into now (blurs clamp to it).
+    fn window_in_target(&self) -> [i32; 4] {
+        let [ox, oy] = self.origin;
+        [-ox, -oy, self.window_px[0] - ox, self.window_px[1] - oy]
+    }
+
+    /// Composites a clip's pixmap onto the one below it and keeps its buffers for the next.
+    fn pop_clip(&mut self, frame: ClipFrame) {
+        let clipped = std::mem::replace(&mut self.pixmap, frame.below);
+        composite_layer(&mut self.pixmap, &clipped, 1.0, Some(&frame.mask), frame.at);
+        self.origin = frame.prev_origin;
+        self.scratch_pixmaps.push(clipped.take());
+        self.scratch_masks.push(frame.mask.take());
     }
 
     pub fn render_and_present(
@@ -420,12 +614,15 @@ impl CpuRenderer {
         let h = self.pixmap.height();
         match &mut self.presenter {
             Presenter::Headless => Ok(()),
-            Presenter::Softbuffer { surface, .. } => {
-                let nz_w = NonZeroU32::new(w).ok_or(RenderError::InvalidSize(w, h))?;
-                let nz_h = NonZeroU32::new(h).ok_or(RenderError::InvalidSize(w, h))?;
-                surface
-                    .resize(nz_w, nz_h)
-                    .map_err(|e| RenderError::Present(e.to_string()))?;
+            Presenter::Softbuffer { surface, size, .. } => {
+                if *size != (w, h) {
+                    let nz_w = NonZeroU32::new(w).ok_or(RenderError::InvalidSize(w, h))?;
+                    let nz_h = NonZeroU32::new(h).ok_or(RenderError::InvalidSize(w, h))?;
+                    surface
+                        .resize(nz_w, nz_h)
+                        .map_err(|e| RenderError::Present(e.to_string()))?;
+                    *size = (w, h);
+                }
                 let mut buf = surface
                     .buffer_mut()
                     .map_err(|e| RenderError::Present(e.to_string()))?;
@@ -440,9 +637,12 @@ impl CpuRenderer {
                     .map_err(|e| RenderError::Present(e.to_string()))
             }
             #[cfg(target_os = "linux")]
-            Presenter::X11 { window, conn, gc } => {
-                present_x11_argb(*window, conn, gc, w, h, self.pixmap.data())
-            }
+            Presenter::X11 {
+                window,
+                conn,
+                gc,
+                bgra,
+            } => present_x11_argb(*window, conn, gc, bgra, w, h, self.pixmap.data()),
         }
     }
 
@@ -507,19 +707,20 @@ impl CpuRenderer {
                 if !width.is_finite() || !height.is_finite() || *width <= 0.0 || *height <= 0.0 {
                     return;
                 }
-                let tile = match key {
-                    PatternKey::BlueprintGrid => build_blueprint_tile_sized(
-                        (*width as u32).max(4),
-                        (*height as u32).max(4),
-                        *color,
-                    ),
-                    PatternKey::DotMatrixDots => build_dot_matrix_tile_sized(
-                        (*width as u32).max(2),
-                        (*height as u32).max(2),
-                        *color,
-                    ),
+                let (tw, th) = match key {
+                    PatternKey::BlueprintGrid => ((*width as u32).max(4), (*height as u32).max(4)),
+                    PatternKey::DotMatrixDots => ((*width as u32).max(2), (*height as u32).max(2)),
                 };
-                let _ = (&self.blueprint_tile, &self.dot_matrix_tile);
+                if self.pattern_tiles.len() >= 16 {
+                    self.pattern_tiles.clear();
+                }
+                let tile = self
+                    .pattern_tiles
+                    .entry((*key, tw, th, color.0))
+                    .or_insert_with(|| match key {
+                        PatternKey::BlueprintGrid => build_blueprint_tile_sized(tw, th, *color),
+                        PatternKey::DotMatrixDots => build_dot_matrix_tile_sized(tw, th, *color),
+                    });
                 let pattern_ts = Transform::from_scale(
                     (*width / tile.width() as f32).max(0.01),
                     (*height / tile.height() as f32).max(0.01),
@@ -575,7 +776,6 @@ impl CpuRenderer {
         if let Some((glow_color, blur_radius)) = glow
             && blur_radius > 0.0
             && glow_color.a() > 0
-            && let Some(mut glow_pm) = Pixmap::new(self.pixmap.width(), self.pixmap.height())
         {
             let mut g_paint = Paint {
                 anti_alias: true,
@@ -586,17 +786,28 @@ impl CpuRenderer {
                 width: width + 1.5,
                 ..stroke.clone()
             };
-            glow_pm.stroke_path(path, &g_paint, &g_stroke, ts, None);
-            blur_pixmap_separable(&mut glow_pm, blur_radius);
-            let pp = PixmapPaint::default();
-            self.pixmap.draw_pixmap(
-                0,
-                0,
-                glow_pm.as_ref(),
-                &pp,
-                Transform::identity(),
-                mask,
+            // Miter joins (limit 4) reach at most twice the stroke width past the path.
+            let reach = g_stroke.width * 2.0 + 1.0;
+            let b = path.bounds();
+            let local = Rect::new(
+                b.left() - reach,
+                b.top() - reach,
+                b.width() + reach * 2.0,
+                b.height() + reach * 2.0,
             );
+            if let Some((mut glow_pm, x0, y0)) = blur_scratch(self.window_in_target(), local, ts, blur_radius) {
+                let to_scratch = ts.post_translate(-(x0 as f32), -(y0 as f32));
+                glow_pm.stroke_path(path, &g_paint, &g_stroke, to_scratch, None);
+                blur_pixmap_separable(&mut glow_pm, blur_radius);
+                self.pixmap.draw_pixmap(
+                    x0,
+                    y0,
+                    glow_pm.as_ref(),
+                    &PixmapPaint::default(),
+                    Transform::identity(),
+                    mask,
+                );
+            }
         }
 
         if let Some(shader) = brush_to_tiny_skia_shader(brush, bounds) {
@@ -637,6 +848,7 @@ fn init_presenter(window: NativeWindow) -> Presenter {
             window: window.get(),
             conn: None,
             gc: None,
+            bgra: Vec::new(),
         },
         _ => {
             let arc_win = Arc::new(RwhPlatformWindow::new(window));
@@ -645,6 +857,7 @@ fn init_presenter(window: NativeWindow) -> Presenter {
                     Ok(surface) => Presenter::Softbuffer {
                         _context: ctx,
                         surface,
+                        size: (0, 0),
                     },
                     Err(e) => {
                         tracing::warn!(error = %e, "softbuffer::Surface::new failed; falling back to headless buffer");
@@ -665,6 +878,7 @@ fn present_x11_argb(
     window: u32,
     conn_opt: &mut Option<Box<x11rb::rust_connection::RustConnection>>,
     gc_opt: &mut Option<u32>,
+    bgra: &mut Vec<u8>,
     w: u32,
     h: u32,
     rgba_premul: &[u8],
@@ -688,7 +902,7 @@ fn present_x11_argb(
     let gc = gc_opt.unwrap();
 
     // X11 ZPixmap expects BGRA bytes on little-endian 32-bit ARGB visuals.
-    let mut bgra = Vec::with_capacity(rgba_premul.len());
+    bgra.clear();
     for px in rgba_premul.as_chunks::<4>().0 {
         bgra.extend_from_slice(&[px[2], px[1], px[0], px[3]]);
     }
@@ -820,8 +1034,112 @@ fn to_skia_stops(stops: &[GradientStop]) -> Option<Vec<SkiaStop>> {
     )
 }
 
-fn build_clip_mask(shape: &ClipShape, w: u32, h: u32, ts: Transform) -> Option<Mask> {
-    let path = match shape {
+/// An empty buffer from `pool` for `n` bytes: the smallest that holds them, else one that grows.
+fn pick_buf(pool: &mut Vec<Vec<u8>>, n: usize) -> Vec<u8> {
+    let fits = pool
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.capacity() >= n)
+        .min_by_key(|(_, b)| b.capacity())
+        .map(|(i, _)| i);
+    let mut buf = fits.or(pool.len().checked_sub(1)).map(|i| pool.swap_remove(i)).unwrap_or_default();
+    buf.clear();
+    buf
+}
+
+/// A zeroed buffer of `n` bytes from `pool`.
+fn take_buf(pool: &mut Vec<Vec<u8>>, n: usize) -> Vec<u8> {
+    let mut buf = pick_buf(pool, n);
+    buf.resize(n, 0);
+    buf
+}
+
+fn copy_pixmap(pool: &mut Vec<Vec<u8>>, src: &Pixmap) -> Pixmap {
+    let mut buf = pick_buf(pool, src.data().len());
+    buf.extend_from_slice(src.data());
+    let size = IntSize::from_wh(src.width(), src.height()).expect("pixmap size");
+    Pixmap::from_vec(buf, size).expect("pixmap copy")
+}
+
+fn copy_clip(px: &mut Vec<Vec<u8>>, masks: &mut Vec<Vec<u8>>, f: &ClipFrame) -> ClipFrame {
+    let mut buf = pick_buf(masks, f.mask.data().len());
+    buf.extend_from_slice(f.mask.data());
+    let size = IntSize::from_wh(f.mask.width(), f.mask.height()).expect("mask size");
+    ClipFrame {
+        mask: Mask::from_vec(buf, size).expect("mask copy"),
+        below: copy_pixmap(px, &f.below),
+        at: f.at,
+        prev_transform: f.prev_transform,
+        prev_origin: f.prev_origin,
+    }
+}
+
+fn copy_layer(px: &mut Vec<Vec<u8>>, f: &LayerFrame) -> LayerFrame {
+    LayerFrame {
+        prev_pixmap: f.prev_pixmap.as_ref().map(|p| copy_pixmap(px, p)),
+        prev_transform: f.prev_transform,
+        opacity: f.opacity,
+        transform: f.transform,
+    }
+}
+
+fn take_pixmap(pool: &mut Vec<Vec<u8>>, w: u32, h: u32) -> Pixmap {
+    let size = IntSize::from_wh(w, h).expect("scratch size");
+    Pixmap::from_vec(take_buf(pool, w as usize * h as usize * 4), size).expect("scratch pixmap")
+}
+
+fn take_mask(pool: &mut Vec<Vec<u8>>, w: u32, h: u32) -> Mask {
+    let size = IntSize::from_wh(w, h).expect("scratch size");
+    Mask::from_vec(take_buf(pool, w as usize * h as usize), size).expect("scratch mask")
+}
+
+/// The pixels `local` covers under `ts`, grown by `margin` and kept inside `bounds`
+/// (`[x0, y0, x1, y1]`); `None` when nothing is left.
+fn device_region(local: Rect, ts: Transform, margin: f32, bounds: [i32; 4]) -> Option<[i32; 4]> {
+    let mut pts = [
+        tiny_skia::Point::from_xy(local.x, local.y),
+        tiny_skia::Point::from_xy(local.right(), local.y),
+        tiny_skia::Point::from_xy(local.x, local.bottom()),
+        tiny_skia::Point::from_xy(local.right(), local.bottom()),
+    ];
+    ts.map_points(&mut pts);
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in pts {
+        if !p.x.is_finite() || !p.y.is_finite() {
+            return None;
+        }
+        x0 = x0.min(p.x);
+        y0 = y0.min(p.y);
+        x1 = x1.max(p.x);
+        y1 = y1.max(p.y);
+    }
+    let clamp = |v: f32, lo: i32, hi: i32| v.clamp(lo as f32, hi as f32) as i32;
+    let r = [
+        clamp((x0 - margin).floor(), bounds[0], bounds[2]),
+        clamp((y0 - margin).floor(), bounds[1], bounds[3]),
+        clamp((x1 + margin).ceil(), bounds[0], bounds[2]),
+        clamp((y1 + margin).ceil(), bounds[1], bounds[3]),
+    ];
+    (r[0] < r[2] && r[1] < r[3]).then_some(r)
+}
+
+/// An empty pixmap over the part of the window (`window`, in the target's coordinates) a blur
+/// of what is drawn inside `local` can reach, with its offset in the target. Past three box
+/// radii a full-window blur stays at zero, so blurring only this part gives the same pixels.
+fn blur_scratch(
+    window: [i32; 4],
+    local: Rect,
+    ts: Transform,
+    blur_radius: f32,
+) -> Option<(Pixmap, i32, i32)> {
+    let margin = (3 * blur_box_radius(blur_radius) + 2) as f32;
+    let [x0, y0, x1, y1] = device_region(local, ts, margin, window)?;
+    let pm = Pixmap::new((x1 - x0) as u32, (y1 - y0) as u32)?;
+    Some((pm, x0, y0))
+}
+
+fn clip_path(shape: &ClipShape) -> Option<Path> {
+    match shape {
         ClipShape::Rect(r) => tiny_skia::Rect::from_xywh(r.x, r.y, r.width, r.height)
             .map(PathBuilder::from_rect),
         ClipShape::RoundedRect { rect, radii } => build_rounded_rect_path(*rect, *radii),
@@ -830,45 +1148,54 @@ fn build_clip_mask(shape: &ClipShape, w: u32, h: u32, ts: Transform) -> Option<M
             vector_path_to_tiny_skia(&vp)
         }
         ClipShape::Path(vp) => vector_path_to_tiny_skia(vp),
-    }?;
-    let mut mask = Mask::new(w, h)?;
-    mask.fill_path(&path, FillRule::Winding, true, ts);
-    Some(mask)
+    }
 }
 
-/// Source-over of a same-size premultiplied layer at `opacity`, through `mask`.
-/// tiny-skia's `draw_pixmap` took ~8 ms for a full 2x notch window; this skips empty pixels.
-fn composite_layer(dst: &mut Pixmap, src: &Pixmap, opacity: f32, mask: Option<&Mask>) {
+/// Source-over of a premultiplied layer at `opacity`, through `mask` (the layer's size), onto
+/// `dst` with the layer's top left at `at`. tiny-skia's `draw_pixmap` took ~8 ms for a full 2x
+/// notch window; this skips empty pixels.
+fn composite_layer(
+    dst: &mut Pixmap,
+    src: &Pixmap,
+    opacity: f32,
+    mask: Option<&Mask>,
+    at: [usize; 2],
+) {
     let op = (opacity.clamp(0.0, 1.0) * 255.0).round() as u32;
     let mask = mask.map(|m| m.data());
-    for (i, (d, s)) in dst
-        .data_mut()
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(src.data().as_chunks::<4>().0.iter())
-        .enumerate()
-    {
-        if s[3] == 0 {
-            continue;
+    let (dw, dh) = (dst.width() as usize, dst.height() as usize);
+    let sw = src.width() as usize;
+    let w = sw.min(dw.saturating_sub(at[0]));
+    let h = (src.height() as usize).min(dh.saturating_sub(at[1]));
+    let dst_px = dst.data_mut().as_chunks_mut::<4>().0;
+    let src_px = src.data().as_chunks::<4>().0;
+    for y in 0..h {
+        let d_row = (y + at[1]) * dw + at[0];
+        for x in 0..w {
+            let i = y * sw + x;
+            let s = &src_px[i];
+            if s[3] == 0 {
+                continue;
+            }
+            // Coverage 0..=255 of this pixel: layer opacity times clip mask.
+            let k = match mask {
+                Some(m) => div255(op * m[i] as u32),
+                None => op,
+            };
+            if k == 0 {
+                continue;
+            }
+            let d = &mut dst_px[d_row + x];
+            if k == 255 && s[3] == 255 {
+                *d = *s;
+                continue;
+            }
+            let inv = 255 - div255(s[3] as u32 * k);
+            let (sp, dp) = (u32::from_le_bytes(*s), u32::from_le_bytes(*d));
+            let rb = div255_lanes((sp & LANES) * k + (dp & LANES) * inv);
+            let ag = div255_lanes(((sp >> 8) & LANES) * k + ((dp >> 8) & LANES) * inv);
+            *d = (rb | (ag << 8)).to_le_bytes();
         }
-        // Coverage 0..=255 of this pixel: layer opacity times clip mask.
-        let k = match mask {
-            Some(m) => div255(op * m[i] as u32),
-            None => op,
-        };
-        if k == 0 {
-            continue;
-        }
-        if k == 255 && s[3] == 255 {
-            *d = *s;
-            continue;
-        }
-        let inv = 255 - div255(s[3] as u32 * k);
-        let (sp, dp) = (u32::from_le_bytes(*s), u32::from_le_bytes(*d));
-        let rb = div255_lanes((sp & LANES) * k + (dp & LANES) * inv);
-        let ag = div255_lanes(((sp >> 8) & LANES) * k + ((dp >> 8) & LANES) * inv);
-        *d = (rb | (ag << 8)).to_le_bytes();
     }
 }
 
@@ -1217,6 +1544,7 @@ pub(crate) fn svg_arc_to_cubics(
 
 fn draw_box_shadow(
     dst: &mut Pixmap,
+    window: [i32; 4],
     rect: Rect,
     radii: [f32; 4],
     shadow: BoxShadow,
@@ -1248,65 +1576,52 @@ fn draw_box_shadow(
         return;
     }
 
-    if let Some(mut shadow_pm) = Pixmap::new(dst.width(), dst.height()) {
-        shadow_pm.fill_path(&path, &paint, FillRule::Winding, ts, None);
+    let local = Rect::new(shifted.x - 1.0, shifted.y - 1.0, shifted.width + 2.0, shifted.height + 2.0);
+    if let Some((mut shadow_pm, x0, y0)) = blur_scratch(window, local, ts, shadow.blur_radius) {
+        let to_scratch = ts.post_translate(-(x0 as f32), -(y0 as f32));
+        shadow_pm.fill_path(&path, &paint, FillRule::Winding, to_scratch, None);
         blur_pixmap_separable(&mut shadow_pm, shadow.blur_radius);
         let pp = PixmapPaint::default();
-        dst.draw_pixmap(0, 0, shadow_pm.as_ref(), &pp, Transform::identity(), mask);
+        dst.draw_pixmap(x0, y0, shadow_pm.as_ref(), &pp, Transform::identity(), mask);
     }
 }
 
+/// Radius of each of the three box passes of `blur_pixmap_separable`.
+fn blur_box_radius(blur_radius: f32) -> usize {
+    let r = (blur_radius.ceil() as usize).clamp(1, 24);
+    ((r as f32) * 0.55).round().max(1.0) as usize
+}
+
+/// 3-pass integer box blur approximating a Gaussian, edges clamped.
 fn blur_pixmap_separable(pm: &mut Pixmap, blur_radius: f32) {
     let w = pm.width() as usize;
     let h = pm.height() as usize;
-    let r = (blur_radius.ceil() as usize).clamp(1, 24);
+    let box_r = blur_box_radius(blur_radius);
     let data = pm.data_mut();
     let mut temp = vec![0u8; data.len()];
-
-    // 3-pass integer box blur approximating Gaussian
-    let passes = 3;
-    let box_r = ((r as f32) * 0.55).round().max(1.0) as isize;
-    let kernel = (box_r * 2 + 1) as u32;
-
-    for _ in 0..passes {
-        // Horizontal
+    for _ in 0..3 {
         for y in 0..h {
-            let row = y * w * 4;
-            for x in 0..w {
-                let mut acc = [0u32; 4];
-                for dx in -box_r..=box_r {
-                    let sx = (x as isize + dx).clamp(0, w as isize - 1) as usize;
-                    let idx = row + sx * 4;
-                    acc[0] += data[idx] as u32;
-                    acc[1] += data[idx + 1] as u32;
-                    acc[2] += data[idx + 2] as u32;
-                    acc[3] += data[idx + 3] as u32;
-                }
-                let out_idx = row + x * 4;
-                temp[out_idx] = (acc[0] / kernel) as u8;
-                temp[out_idx + 1] = (acc[1] / kernel) as u8;
-                temp[out_idx + 2] = (acc[2] / kernel) as u8;
-                temp[out_idx + 3] = (acc[3] / kernel) as u8;
-            }
+            box_line(&data[y * w * 4..], &mut temp[y * w * 4..], w, 4, box_r);
         }
-        // Vertical
-        for y in 0..h {
-            for x in 0..w {
-                let mut acc = [0u32; 4];
-                for dy in -box_r..=box_r {
-                    let sy = (y as isize + dy).clamp(0, h as isize - 1) as usize;
-                    let idx = (sy * w + x) * 4;
-                    acc[0] += temp[idx] as u32;
-                    acc[1] += temp[idx + 1] as u32;
-                    acc[2] += temp[idx + 2] as u32;
-                    acc[3] += temp[idx + 3] as u32;
-                }
-                let out_idx = (y * w + x) * 4;
-                data[out_idx] = (acc[0] / kernel) as u8;
-                data[out_idx + 1] = (acc[1] / kernel) as u8;
-                data[out_idx + 2] = (acc[2] / kernel) as u8;
-                data[out_idx + 3] = (acc[3] / kernel) as u8;
-            }
+        for x in 0..w {
+            box_line(&temp[x * 4..], &mut data[x * 4..], h, w * 4, box_r);
+        }
+    }
+}
+
+/// One line of `n` RGBA pixels `stride` bytes apart: each the truncated mean of the
+/// `2 * r + 1` around it, with the end pixels repeated. A running sum, same results as summing.
+fn box_line(src: &[u8], dst: &mut [u8], n: usize, stride: usize, r: usize) {
+    let kernel = (2 * r + 1) as u32;
+    let at = |i: usize, c: usize| src[i.min(n - 1) * stride + c] as u32;
+    let mut acc = [0u32; 4];
+    for (c, a) in acc.iter_mut().enumerate() {
+        *a = at(0, c) * (r as u32 + 1) + (1..=r).map(|d| at(d, c)).sum::<u32>();
+    }
+    for x in 0..n {
+        for (c, a) in acc.iter_mut().enumerate() {
+            dst[x * stride + c] = (*a / kernel) as u8;
+            *a = *a + at(x + r + 1, c) - at(x.saturating_sub(r), c);
         }
     }
 }
@@ -1314,6 +1629,8 @@ fn blur_pixmap_separable(pm: &mut Pixmap, blur_radius: f32) {
 #[allow(clippy::too_many_arguments)]
 fn draw_textured_quad(
     dst: &mut Pixmap,
+    tinted: &mut FxHashMap<(TextureId, u32), (u64, Pixmap)>,
+    texture: TextureId,
     tex: &crate::renderer::UploadedTexture,
     dst_rect: Rect,
     uv: Rect,
@@ -1329,18 +1646,33 @@ fn draw_textured_quad(
     let Some(src_size) = IntSize::from_wh(tex.width, tex.height) else {
         return;
     };
-    let mut src_bytes = tex.rgba_premul.clone();
-    if tint != Color32::WHITE {
-        let [tr, tg, tb, ta] = [tint.r() as u32, tint.g() as u32, tint.b() as u32, tint.a() as u32];
-        for px in src_bytes.as_chunks_mut::<4>().0 {
-            px[0] = ((px[0] as u32 * tr * ta + 32512) / 65025) as u8;
-            px[1] = ((px[1] as u32 * tg * ta + 32512) / 65025) as u8;
-            px[2] = ((px[2] as u32 * tb * ta + 32512) / 65025) as u8;
-            px[3] = ((px[3] as u32 * ta + 127) / 255) as u8;
+    let src_pm: PixmapRef<'_> = if tint == Color32::WHITE {
+        let Some(pm) = PixmapRef::from_bytes(&tex.rgba_premul, tex.width, tex.height) else {
+            return;
+        };
+        pm
+    } else {
+        let key = (texture, tint.0);
+        if !tinted.get(&key).is_some_and(|(v, _)| *v == tex.version) {
+            // shortcut: dropped whole when full; an LRU only if many tints show up at once.
+            if tinted.len() >= 32 {
+                tinted.clear();
+            }
+            let mut src_bytes = tex.rgba_premul.clone();
+            let [tr, tg, tb, ta] =
+                [tint.r() as u32, tint.g() as u32, tint.b() as u32, tint.a() as u32];
+            for px in src_bytes.as_chunks_mut::<4>().0 {
+                px[0] = ((px[0] as u32 * tr * ta + 32512) / 65025) as u8;
+                px[1] = ((px[1] as u32 * tg * ta + 32512) / 65025) as u8;
+                px[2] = ((px[2] as u32 * tb * ta + 32512) / 65025) as u8;
+                px[3] = ((px[3] as u32 * ta + 127) / 255) as u8;
+            }
+            let Some(pm) = Pixmap::from_vec(src_bytes, src_size) else {
+                return;
+            };
+            tinted.insert(key, (tex.version, pm));
         }
-    }
-    let Some(src_pm) = Pixmap::from_vec(src_bytes, src_size) else {
-        return;
+        tinted[&key].1.as_ref()
     };
 
     let uv_x = (uv.x * tex.width as f32).max(0.0);
@@ -1365,7 +1697,7 @@ fn draw_textured_quad(
     let paint = Paint {
         anti_alias: true,
         shader: Pattern::new(
-            src_pm.as_ref(),
+            src_pm,
             SpreadMode::Pad,
             quality,
             1.0,
@@ -1494,10 +1826,6 @@ fn draw_glyph_run(
     }
 }
 
-pub(crate) fn build_blueprint_tile(color: Color32) -> Pixmap {
-    build_blueprint_tile_sized(32, 32, color)
-}
-
 pub(crate) fn build_blueprint_tile_sized(w: u32, h: u32, color: Color32) -> Pixmap {
     let mut pm = Pixmap::new(w.max(2), h.max(2)).expect("blueprint tile");
     pm.fill(Color::TRANSPARENT);
@@ -1540,10 +1868,6 @@ pub(crate) fn build_blueprint_tile_sized(w: u32, h: u32, color: Color32) -> Pixm
     pm
 }
 
-pub(crate) fn build_dot_matrix_tile(color: Color32) -> Pixmap {
-    build_dot_matrix_tile_sized(6, 6, color)
-}
-
 pub(crate) fn build_dot_matrix_tile_sized(w: u32, h: u32, color: Color32) -> Pixmap {
     let mut pm = Pixmap::new(w.max(2), h.max(2)).expect("dot tile");
     pm.fill(Color::TRANSPARENT);
@@ -1575,7 +1899,7 @@ mod composite_layer_tests {
         let mut ours = Pixmap::new(8, 8).unwrap();
         ours.fill(Color::from_rgba8(10, 90, 220, 255));
         let mut theirs = ours.clone();
-        composite_layer(&mut ours, &layer, 0.6, Some(&mask));
+        composite_layer(&mut ours, &layer, 0.6, Some(&mask), [0, 0]);
         let paint = PixmapPaint {
             opacity: 0.6,
             blend_mode: BlendMode::SourceOver,
@@ -1585,6 +1909,128 @@ mod composite_layer_tests {
         for (a, b) in ours.data().iter().zip(theirs.data()) {
             assert!(a.abs_diff(*b) <= 2, "{a} vs {b}");
         }
+    }
+
+    /// The blur as it was: each output pixel summed over its whole box.
+    fn blur_by_summing(pm: &mut Pixmap, blur_radius: f32) {
+        let (w, h) = (pm.width() as isize, pm.height() as isize);
+        let r = blur_box_radius(blur_radius) as isize;
+        let kernel = (2 * r + 1) as u32;
+        for _ in 0..3 {
+            for horizontal in [true, false] {
+                let s = pm.data().to_vec();
+                let out = pm.data_mut();
+                for y in 0..h {
+                    for x in 0..w {
+                        for c in 0..4 {
+                            let sum: u32 = (-r..=r)
+                                .map(|k| {
+                                    let (sx, sy) = if horizontal {
+                                        ((x + k).clamp(0, w - 1), y)
+                                    } else {
+                                        (x, (y + k).clamp(0, h - 1))
+                                    };
+                                    s[((sy * w + sx) * 4) as usize + c] as u32
+                                })
+                                .sum();
+                            out[((y * w + x) * 4) as usize + c] = (sum / kernel) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn running_sum_blur_matches_summing() {
+        let mut pm = Pixmap::new(37, 23).unwrap();
+        for (i, b) in pm.data_mut().iter_mut().enumerate() {
+            *b = ((i * 2_654_435_761) >> 7) as u8;
+        }
+        for radius in [1.0, 3.0, 6.5, 30.0] {
+            let mut ours = pm.clone();
+            let mut theirs = pm.clone();
+            blur_pixmap_separable(&mut ours, radius);
+            blur_by_summing(&mut theirs, radius);
+            assert_eq!(ours.data(), theirs.data(), "radius {radius}");
+        }
+    }
+
+    #[test]
+    fn shadow_in_its_own_region_matches_a_full_window_one() {
+        let shadow = BoxShadow {
+            color: Color32::from_argb(140, 0, 0, 0),
+            blur_radius: 12.0,
+            spread: 2.0,
+            offset: [0.0, 4.0],
+        };
+        // One near the window edge (clamped there) and one inside it.
+        for rect in [Rect::new(-6.0, -10.0, 80.0, 40.0), Rect::new(40.0, 30.0, 60.0, 30.0)] {
+            let ts = Transform::from_scale(2.0, 2.0);
+            let mut ours = Pixmap::new(300, 200).unwrap();
+            draw_box_shadow(&mut ours, [0, 0, 300, 200], rect, [8.0; 4], shadow, ts, None);
+
+            let path = build_rounded_rect_path(
+                Rect::new(rect.x - 2.0, rect.y + 2.0, rect.width + 4.0, rect.height + 4.0),
+                [8.0; 4],
+            )
+            .unwrap();
+            let mut paint = Paint { anti_alias: true, ..Default::default() };
+            paint.set_color(shadow.color.to_tiny_skia());
+            let mut full = Pixmap::new(300, 200).unwrap();
+            full.fill_path(&path, &paint, FillRule::Winding, ts, None);
+            blur_by_summing(&mut full, shadow.blur_radius);
+            let mut theirs = Pixmap::new(300, 200).unwrap();
+            theirs.draw_pixmap(0, 0, full.as_ref(), &PixmapPaint::default(), Transform::identity(), None);
+            assert_eq!(ours.data(), theirs.data());
+        }
+    }
+
+    #[test]
+    fn a_frame_started_from_the_last_one_draws_the_same() {
+        let card = DisplayCommand::FillRoundedRect {
+            rect: Rect::new(10.0, 10.0, 120.0, 80.0),
+            radii: [12.0; 4],
+            brush: Brush::Solid(Color32::from_argb(255, 30, 30, 40)),
+            shadow: Some(BoxShadow {
+                offset: [0.0, 4.0],
+                blur_radius: 10.0,
+                spread: 0.0,
+                color: Color32::from_argb(120, 0, 0, 0),
+            }),
+        };
+        let dot = |x: f32, a: u8| DisplayCommand::FillEllipse {
+            center: [x, 40.0],
+            rx: 6.0,
+            ry: 6.0,
+            brush: Brush::Solid(Color32::from_argb(a, 255, 255, 255)),
+        };
+        let frame = |x: f32| DisplayList {
+            commands: vec![
+                card.clone(),
+                DisplayCommand::PushClip(ClipShape::RoundedRect {
+                    rect: Rect::new(10.0, 10.0, 120.0, 80.0),
+                    radii: [12.0; 4],
+                }),
+                DisplayCommand::PushLayer { opacity: 0.5, transform: Affine2D::IDENTITY },
+                dot(20.0, 255),
+                DisplayCommand::PopLayer,
+                dot(x, 200),
+                DisplayCommand::PopClip,
+                dot(x + 30.0, 255),
+            ],
+        };
+        let atlas = GlyphAtlas::default();
+        let textures = TextureStore::new();
+        let mut reused = CpuRenderer::new(NativeWindow::Headless, 160, 120, 2.0);
+        reused.set_reuse_frames(true);
+        for x in [30.0, 40.0, 50.0, 50.0, 60.0] {
+            reused.render_to_pixmap(&frame(x), &atlas, &textures);
+            let mut fresh = CpuRenderer::new(NativeWindow::Headless, 160, 120, 2.0);
+            fresh.render_to_pixmap(&frame(x), &atlas, &textures);
+            assert_eq!(reused.pixmap().data(), fresh.pixmap().data(), "x {x}");
+        }
+        assert_eq!(reused.snapshot.as_ref().map(|s| s.at), Some(5));
     }
 
     #[test]

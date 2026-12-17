@@ -101,6 +101,8 @@ struct CachedMesh {
     vbuf: wgpu::Buffer,
     ibuf: wgpu::Buffer,
     index_count: u32,
+    /// The frame that last drew it (`WgpuRenderer::frame`).
+    last_used: u64,
 }
 
 pub struct WgpuRenderer {
@@ -135,9 +137,18 @@ pub struct WgpuRenderer {
     sampler_nearest: wgpu::Sampler,
     dummy_rgba_view: wgpu::TextureView,
     atlas_tex: Option<GpuTexture>,
+    /// `GlyphAtlas::layout_version` of `atlas_tex`.
+    atlas_layout: u64,
     gpu_textures: FxHashMap<TextureId, GpuTexture>,
     pattern_textures: FxHashMap<(PatternKey, u32, u32, u32), wgpu::TextureView>,
+    /// Fill meshes by path hash; an animated path is a new mesh each frame, so meshes the
+    /// last frame did not draw are dropped after it.
     mesh_cache: FxHashMap<(u64, u32), CachedMesh>,
+    frame: u64,
+    /// Window-sized targets of the glow passes (`glow_targets[i]` for the i-th glow of a frame,
+    /// `glow_scratch` for the blur between them), kept from frame to frame.
+    glow_targets: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    glow_scratch: Option<(wgpu::Texture, wgpu::TextureView)>,
 }
 
 impl WgpuRenderer {
@@ -850,9 +861,13 @@ impl WgpuRenderer {
             sampler_nearest,
             dummy_rgba_view,
             atlas_tex: None,
+            atlas_layout: 0,
             gpu_textures: FxHashMap::default(),
             pattern_textures: FxHashMap::default(),
             mesh_cache: FxHashMap::default(),
+            frame: 0,
+            glow_targets: Vec::new(),
+            glow_scratch: None,
         })
     }
 
@@ -1068,15 +1083,41 @@ impl WgpuRenderer {
         }
 
         let mut glow_views: FxHashMap<usize, (wgpu::TextureView, bool)> = FxHashMap::default();
-        let mut glow_textures: Vec<wgpu::Texture> = Vec::new();
         let mut pre_buffers: Vec<wgpu::Buffer> = Vec::new();
         let mut pre_bgs: Vec<wgpu::BindGroup> = Vec::new();
-        let mut scratch_b: Option<(wgpu::Texture, wgpu::TextureView)> = None;
+        self.frame += 1;
 
         {
             let mut pre_layers: Vec<(Affine2D, f32)> = vec![(Affine2D::IDENTITY, 1.0)];
             let tex_w = self.phys_width.max(1);
             let tex_h = self.phys_height.max(1);
+            let glow_size = |t: &wgpu::Texture| t.width() == tex_w && t.height() == tex_h;
+            if !self.glow_scratch.as_ref().is_none_or(|(t, _)| glow_size(t))
+                || !self.glow_targets.first().is_none_or(|(t, _)| glow_size(t))
+            {
+                self.glow_scratch = None;
+                self.glow_targets.clear();
+            }
+            let new_glow_target = |device: &wgpu::Device, format, label| {
+                let tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: wgpu::Extent3d {
+                        width: tex_w,
+                        height: tex_h,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                });
+                let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+                (tex, view)
+            };
+            let mut glow_count = 0usize;
             for (cmd_idx, cmd) in list.commands.iter().enumerate() {
                 let (cur_ts, cur_op) = *pre_layers.last().unwrap();
                 match cmd {
@@ -1110,41 +1151,20 @@ impl WgpuRenderer {
                         ) else {
                             continue;
                         };
-                        let (_, view_b) = scratch_b.get_or_insert_with(|| {
-                            let tex = self.device.create_texture(&wgpu::TextureDescriptor {
-                                label: Some("path-glow-scratch"),
-                                size: wgpu::Extent3d {
-                                    width: tex_w,
-                                    height: tex_h,
-                                    depth_or_array_layers: 1,
-                                },
-                                mip_level_count: 1,
-                                sample_count: 1,
-                                dimension: wgpu::TextureDimension::D2,
-                                format: self.target_format,
-                                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                                view_formats: &[],
-                            });
-                            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-                            (tex, view)
-                        });
-                        let tex_a = self.device.create_texture(&wgpu::TextureDescriptor {
-                            label: Some("path-glow-a"),
-                            size: wgpu::Extent3d {
-                                width: tex_w,
-                                height: tex_h,
-                                depth_or_array_layers: 1,
-                            },
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: wgpu::TextureDimension::D2,
-                            format: self.target_format,
-                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                                | wgpu::TextureUsages::TEXTURE_BINDING,
-                            view_formats: &[],
-                        });
-                        let view_a = tex_a.create_view(&wgpu::TextureViewDescriptor::default());
+                        let format = self.target_format;
+                        let view_b = &self
+                            .glow_scratch
+                            .get_or_insert_with(|| {
+                                new_glow_target(&self.device, format, "path-glow-scratch")
+                            })
+                            .1
+                            .clone();
+                        if self.glow_targets.len() <= glow_count {
+                            let target = new_glow_target(&self.device, format, "path-glow-a");
+                            self.glow_targets.push(target);
+                        }
+                        let view_a = self.glow_targets[glow_count].1.clone();
+                        glow_count += 1;
 
                         // Pass 1: rasterize stroke+1.5 in glow_color into view_a
                         let ubo = create_path_ubo(
@@ -1337,7 +1357,6 @@ impl WgpuRenderer {
                         }
 
                         glow_views.insert(cmd_idx, (view_a, includes_stroke));
-                        glow_textures.push(tex_a);
                         pre_buffers.extend([vbuf, ibuf, ubo, h_ubo, v_ubo]);
                         pre_bgs.extend([path_bg, h_bg, v_bg]);
                     }
@@ -1804,10 +1823,13 @@ impl WgpuRenderer {
                                 vbuf,
                                 ibuf,
                                 index_count,
+                                last_used: self.frame,
                             },
                         );
                     }
-                    if let Some(mesh) = self.mesh_cache.get(&key) {
+                    if let Some(mesh) = self.mesh_cache.get_mut(&key) {
+                        mesh.last_used = self.frame;
+                        let mesh = &*mesh;
                         let ubo =
                             create_path_ubo(&self.device, brush, path.bounds(), cur_ts, cur_op);
                         let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -2055,16 +2077,53 @@ impl WgpuRenderer {
         }
 
         drop(pass);
+        let frame = self.frame;
+        self.mesh_cache.retain(|_, m| m.last_used == frame);
+    }
+
+    /// Drops the caches it can rebuild: meshes, pattern tiles and glow targets.
+    pub fn trim(&mut self) {
+        self.mesh_cache = FxHashMap::default();
+        self.pattern_textures = FxHashMap::default();
+        self.glow_targets = Vec::new();
+        self.glow_scratch = None;
     }
 
     fn sync_atlas(&mut self, atlas: &GlyphAtlas) {
-        if self
-            .atlas_tex
-            .as_ref()
-            .is_some_and(|t| t.version == atlas.version)
-        {
-            return;
+        if let Some(t) = &mut self.atlas_tex {
+            if t.version == atlas.version {
+                return;
+            }
+            // Only glyphs were added since: upload just those, not the whole atlas.
+            if self.atlas_layout == atlas.layout_version
+                && atlas.added.first().is_some_and(|(v, _)| *v <= t.version + 1)
+            {
+                for &(_, [x, y, w, h]) in atlas.added.iter().filter(|(v, _)| *v > t.version) {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &t._texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &atlas.pixels[(y * atlas.width + x) as usize..],
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(atlas.width),
+                            rows_per_image: None,
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                t.version = atlas.version;
+                return;
+            }
         }
+        self.atlas_layout = atlas.layout_version;
         let tex = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {

@@ -217,6 +217,29 @@ impl ActiveRenderer {
         }
     }
 
+    /// Frees the window-sized buffers kept between frames of an animation.
+    pub fn release_scratch(&mut self) {
+        if let Self::Cpu(r) = self {
+            r.release_scratch();
+        }
+    }
+
+    /// While on (something animates), the CPU renderer starts each frame from what the last
+    /// one drew for the same first commands.
+    pub fn set_reuse_frames(&mut self, on: bool) {
+        if let Self::Cpu(r) = self {
+            r.set_reuse_frames(on);
+        }
+    }
+
+    /// Frees every cache it can rebuild.
+    pub fn trim(&mut self) {
+        match self {
+            Self::Wgpu(r) => r.trim(),
+            Self::Cpu(r) => r.trim(),
+        }
+    }
+
     pub fn render(
         &mut self,
         list: &DisplayList,

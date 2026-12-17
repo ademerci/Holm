@@ -535,7 +535,14 @@ impl UiEngine {
         }
     }
 
-    pub fn trim_memory(&self) {
+    /// Drops what can be rebuilt (glyphs, measured sizes, render caches), then lets the
+    /// platform return freed memory.
+    pub fn trim_memory(&mut self) {
+        self.text_engine.trim();
+        for surf in self.surfaces.values_mut() {
+            surf.last_display_list = DisplayList::new();
+            surf.renderer.trim();
+        }
         self.platform.trim_memory();
     }
 
@@ -573,12 +580,20 @@ impl UiEngine {
         };
         surf.scene
             .layout(surf.width as f32, surf.height as f32, &mut self.text_engine);
-        let list = surf.scene.paint(&mut self.text_engine);
+        // Painted into last frame's list, so its buffer is reused.
+        let mut list = std::mem::take(&mut surf.last_display_list);
+        list.clear();
+        surf.scene.paint_into(&mut self.text_engine, &mut list);
         self.text_engine.ensure_glyphs(&list);
-        surf.renderer
-            .render(&list, &self.text_engine.atlas, &self.textures)?;
+        surf.renderer.set_reuse_frames(self.animation_frame_active);
+        let rendered = surf
+            .renderer
+            .render(&list, &self.text_engine.atlas, &self.textures);
         surf.last_display_list = list;
-        Ok(())
+        if !self.animation_frame_active {
+            surf.renderer.release_scratch();
+        }
+        rendered
     }
 
     pub fn render_offscreen_png(

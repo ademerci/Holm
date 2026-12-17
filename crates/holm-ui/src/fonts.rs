@@ -236,7 +236,8 @@ impl FontRegistry {
         let mut next_font_id = 1u32;
 
         for &(_label, bytes) in BUNDLED_FONT_BLOBS {
-            let blob = Blob::new(Arc::new(bytes.to_vec()));
+            // The bytes are in the executable already: no heap copy.
+            let blob = Blob::new(Arc::new(bytes));
             let blob_id = blob.id();
             collection.register_fonts(blob.clone(), None);
             let font_id = next_font_id;
@@ -325,6 +326,12 @@ pub struct GlyphAtlas {
     pub height: u32,
     pub pixels: Vec<u8>,
     pub version: u64,
+    /// Changes when glyphs already placed move or go (grow, clear): a GPU copy must then be
+    /// uploaded whole; otherwise `added` says what is new since its version.
+    pub layout_version: u64,
+    /// `(version, [x, y, width, height])` of each glyph placed since `layout_version` changed
+    /// (the newest few hundred).
+    pub added: Vec<(u64, [u32; 4])>,
     cursor_x: u32,
     cursor_y: u32,
     row_height: u32,
@@ -347,6 +354,8 @@ impl GlyphAtlas {
             height: h,
             pixels: vec![0; (w * h) as usize],
             version: 1,
+            layout_version: 1,
+            added: Vec::new(),
             cursor_x: 1,
             cursor_y: 1,
             row_height: 0,
@@ -442,6 +451,10 @@ impl GlyphAtlas {
         }
 
         self.version += 1;
+        if self.added.len() >= 512 {
+            self.added.drain(..256);
+        }
+        self.added.push((self.version, [ax, ay, gw, gh]));
         let entry = AtlasEntry {
             x: ax as u16,
             y: ay as u16,
@@ -475,6 +488,15 @@ impl GlyphAtlas {
         Some((x, y))
     }
 
+    /// Drops every glyph and shrinks back to the starting size; glyphs still drawn come back
+    /// through `TextEngine::ensure_glyphs`.
+    pub fn reset(&mut self) {
+        let (version, layout_version) = (self.version, self.layout_version);
+        *self = Self::default();
+        self.version = version + 1;
+        self.layout_version = layout_version + 1;
+    }
+
     /// Drops every glyph, keeping the current size (the renderer uploads it again).
     fn clear(&mut self) {
         self.pixels.fill(0);
@@ -483,6 +505,8 @@ impl GlyphAtlas {
         self.cursor_y = 1;
         self.row_height = 0;
         self.version += 1;
+        self.layout_version += 1;
+        self.added.clear();
     }
 
     fn grow_to(&mut self, new_w: u32, new_h: u32) -> Option<()> {
@@ -501,6 +525,8 @@ impl GlyphAtlas {
         self.height = new_h;
         self.pixels = new_pixels;
         self.version += 1;
+        self.layout_version += 1;
+        self.added.clear();
         Some(())
     }
 }
@@ -521,5 +547,31 @@ mod atlas_tests {
         atlas.clear();
         assert!(atlas.version > version);
         assert_eq!(atlas.allocate_rect(1000, 1000), Some((1, 1)));
+    }
+
+    #[test]
+    fn added_glyphs_are_listed_until_the_layout_changes() {
+        let registry = super::FontRegistry::new(false);
+        let mut atlas = GlyphAtlas::default();
+        let key = |glyph_id| crate::display_list::GlyphCacheKey {
+            font_id: 1,
+            glyph_id,
+            size_q4: 52,
+            subpixel_x_q2: 0,
+            scale_q2: 4,
+        };
+        let layout = atlas.layout_version;
+        for g in 40..44 {
+            atlas.get_or_rasterize(&registry, key(g));
+        }
+        assert_eq!(atlas.layout_version, layout);
+        assert!(!atlas.added.is_empty());
+        assert_eq!(atlas.added.last().map(|a| a.0), Some(atlas.version));
+        for (_, [x, y, w, h]) in &atlas.added {
+            let e = atlas.entries.values().find(|e| (e.x as u32, e.y as u32) == (*x, *y)).unwrap();
+            assert_eq!((e.width as u32, e.height as u32), (*w, *h));
+        }
+        atlas.reset();
+        assert!(atlas.layout_version > layout && atlas.added.is_empty());
     }
 }
