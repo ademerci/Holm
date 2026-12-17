@@ -20,7 +20,7 @@ use holm_ui::RenderBackend;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-use crate::host::{HostEventLoop, HostWaker, LoopControl, create_host_driver};
+use crate::host::{HostEvent, HostEventLoop, HostWaker, LoopControl, create_host_driver};
 use crate::windows::{AppUiDispatcher, WindowRegistry};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -523,8 +523,8 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
 ///    computing `next_wait_timeout(now_s)` so animations/timers armed on background threads
 ///    never miss their timeout.
 /// 2. Wait/drain OS events with `step_with(timeout, ...)`.
-/// 3. If `!handled_any` (timeout expired with 0 OS events), step frame anyway so due timers
-///    & spring steps still advance on Win32/X11/Wayland.
+/// 3. Step one frame after the batch (or the expired timeout) so due timers & spring steps
+///    advance on Win32/X11/Wayland, and the events' changes are drawn in this iteration.
 pub fn step_program_loop_once(
     ev_loop: &mut HostEventLoop,
     registry: &mut WindowRegistry,
@@ -536,14 +536,19 @@ pub fn step_program_loop_once(
 
     let now_s = ev_loop.now_s();
     let timeout = registry.next_wait_timeout(now_s);
-    let mut handled_any = false;
+    let mut pending = false;
     let ctrl = ev_loop.step_with(timeout, |sess, ev, ts| {
-        handled_any = true;
-        registry.handle_event(sess, ev, ts)
+        // Pointer moves and wheel ticks of one batch share one frame; any other event still
+        // sees the frame its predecessors produced.
+        if pending && !matches!(ev, HostEvent::PointerMove { .. } | HostEvent::Wheel { .. }) {
+            registry.step_frame_with_session(Some(sess), ts);
+        }
+        pending = true;
+        registry.dispatch_event(sess, ev, ts)
     });
-    if ctrl == LoopControl::Continue && !handled_any {
+    if ctrl == LoopControl::Continue {
         let t = ev_loop.now_s();
-        registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        return registry.step_after_events(ev_loop.session_mut(), t);
     }
     ctrl
 }

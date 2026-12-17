@@ -2851,7 +2851,32 @@ impl WindowRegistry {
         }
     }
 
+    /// Handles one event and steps a frame for it.
     pub fn handle_event(
+        &mut self,
+        session: &mut dyn HostSession,
+        event: HostEvent,
+        now_s: f64,
+    ) -> LoopControl {
+        if self.dispatch_event(session, event, now_s) == LoopControl::Exit {
+            return LoopControl::Exit;
+        }
+        self.step_after_events(session, now_s)
+    }
+
+    /// The frame after one or more dispatched events.
+    pub fn step_after_events(&mut self, session: &mut dyn HostSession, now_s: f64) -> LoopControl {
+        self.step_frame_with_session(Some(session), now_s);
+        if self.should_quit {
+            LoopControl::Exit
+        } else {
+            LoopControl::Continue
+        }
+    }
+
+    /// Handles one event without stepping a frame: the main loop steps once per batch, so a
+    /// burst of pointer moves costs one frame, not one each.
+    pub fn dispatch_event(
         &mut self,
         session: &mut dyn HostSession,
         event: HostEvent,
@@ -2876,7 +2901,6 @@ impl WindowRegistry {
                     &self.state.settings,
                     &self.platform,
                 );
-                self.step_frame_with_session(Some(session), now_s);
             }
             return LoopControl::Continue;
         }
@@ -3307,7 +3331,6 @@ impl WindowRegistry {
             }
             _ => {}
         }
-        self.step_frame_with_session(Some(session), now_s);
         if self.should_quit {
             LoopControl::Exit
         } else {
