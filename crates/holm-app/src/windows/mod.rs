@@ -1006,6 +1006,7 @@ impl WindowRegistry {
                     if let Some(ref upd) = hub.updates_page {
                         upd.detach();
                     }
+                    hub.release_textures(&mut self.engine.textures);
                 }
                 let players = self.sharing.active_gif_players();
                 let refs: Vec<&GifPlayer> = players.iter().collect();
@@ -1017,6 +1018,9 @@ impl WindowRegistry {
                     .motion
                     .set_timer_enabled(timers::TIMER_HUB_TOTP_1S, false, self.last_step_s);
                 self.sharing.on_hub_closed();
+                // The chat's avatars it just retired go now, not when the hub opens again.
+                let now_ms = (self.last_step_s.max(0.0) * 1000.0).round() as u64;
+                let _ = self.sharing.tick_gifs(now_ms, &mut self.engine.textures);
             }
             SurfaceRole::ColorPickerOverlay => {
                 if let Some(cp) = self.color_picker.take() {
