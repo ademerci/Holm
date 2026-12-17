@@ -320,7 +320,18 @@ impl SettingsWindow {
     ) -> Self {
         let look = Look::from_settings(settings);
         let theme = HubTheme::from_look(look.clone());
-        let geom = theme.settings_shell_geometry(work_height);
+        #[cfg_attr(not(windows), allow(unused_mut))]
+        let mut geom = theme.settings_shell_geometry(work_height);
+        // The Win32 hub is not truly transparent (DWM fills see-through pixels with the white frame
+        // colour), so the card fills the window; Windows 11 rounds it and draws the shadow itself.
+        #[cfg(windows)]
+        {
+            geom.outer_margin = 0.0;
+            geom.shadow = None;
+            if !theme.look.prism {
+                geom.corners = 0.0;
+            }
+        }
         let groups = build_settings_groups(platform);
         let me_account_name = Some(platform.identity.account_name())
             .filter(|n| !n.trim().is_empty())
@@ -386,10 +397,12 @@ impl SettingsWindow {
                 root,
                 Style {
                     flex_direction: FlexDirection::Row,
+                    // Grow and stretch instead of 100 % size, so the margin fits inside the window.
                     flex_grow: 1.0,
-                    size: Size {
-                        width: percent(1.0),
-                        height: percent(1.0),
+                    flex_basis: length(0.0),
+                    min_size: Size {
+                        width: length(0.0),
+                        height: length(0.0),
                     },
                     margin: taffy::Rect {
                         left: length(geom.outer_margin),
@@ -925,10 +938,16 @@ impl SettingsWindow {
                 sidebar,
                 Style {
                     flex_direction: FlexDirection::Column,
+                    // Takes the height left under the header; 100 % would run past the window.
                     flex_grow: 1.0,
+                    flex_basis: length(0.0),
                     size: Size {
                         width: percent(1.0),
-                        height: percent(1.0),
+                        height: auto(),
+                    },
+                    min_size: Size {
+                        width: length(0.0),
+                        height: length(0.0),
                     },
                     ..Default::default()
                 },
@@ -1569,10 +1588,16 @@ impl SettingsWindow {
                 content,
                 Style {
                     flex_direction: FlexDirection::Column,
+                    // Takes the height left under the header; 100 % would run past the window.
                     flex_grow: 1.0,
+                    flex_basis: length(0.0),
                     size: Size {
                         width: percent(1.0),
-                        height: percent(1.0),
+                        height: auto(),
+                    },
+                    min_size: Size {
+                        width: length(0.0),
+                        height: length(0.0),
                     },
                     ..Default::default()
                 },
@@ -3125,12 +3150,15 @@ impl SettingsWindow {
             {
                 if let Some(n) = scene.nodes.get_mut(nid) {
                     let mut st = n.style.clone();
-                    st.inset = taffy::Rect {
-                        left: length(margin),
-                        top: length(margin),
-                        right: length(margin),
-                        bottom: length(margin),
-                    };
+                    // The surface is in the flow: its margin places it, an inset would shift it again.
+                    if nid != self.surface_node {
+                        st.inset = taffy::Rect {
+                            left: length(margin),
+                            top: length(margin),
+                            right: length(margin),
+                            bottom: length(margin),
+                        };
+                    }
                     if nid == self.surface_node {
                         st.margin = taffy::Rect {
                             left: length(margin),
