@@ -1062,10 +1062,12 @@ impl WindowRegistry {
         session.close_window(role);
 
         if role == SurfaceRole::HubWindow {
-            self.engine.trim_memory();
-            self.engine
-                .motion
-                .set_timer(timers::TIMER_TRIM_MEM, 5.0, true, self.last_step_s);
+            self.engine.motion.set_timer(
+                timers::TIMER_TRIM_MEM,
+                notch::feeds::MEMORY_REST_S,
+                true,
+                self.last_step_s,
+            );
             if self.stream.is_streaming() {
                 self.update_stream_exclusion_and_mask(Some(session));
             }

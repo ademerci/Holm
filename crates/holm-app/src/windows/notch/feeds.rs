@@ -35,7 +35,9 @@ const VPN_EVERY_S: f64 = 20.0;
 const WEATHER_STALE: SignedDuration = SignedDuration::from_hours(3);
 /// A failed lookup tries again in five minutes, not at once.
 const WEATHER_RETRY: SignedDuration = SignedDuration::from_mins(5);
-const MEMORY_REST_S: f64 = 6.0;
+/// Memory goes back to Windows only after a minute's rest: trimmed after a few seconds (C#
+/// waits 5 to 6), the next hover faulted every page straight back in.
+pub const MEMORY_REST_S: f64 = 60.0;
 
 /// The coordinates asked about and the answer (`Err` when the lookup failed).
 type WeatherAnswer = ((f64, f64), Result<Option<WeatherNow>, ()>);
@@ -675,7 +677,7 @@ impl NotchWindow {
         } else if (was_open && !open) || (was_playing && !playing && !self.hovered) {
             engine
                 .motion
-                .set_timer(timers::TIMER_TRIM_MEM, MEMORY_REST_S, false, now_s);
+                .set_timer(timers::TIMER_TRIM_MEM, MEMORY_REST_S, true, now_s);
         }
     }
 }

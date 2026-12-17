@@ -895,9 +895,11 @@ fn hub_shell_navigation_badges_apply_reset_modals_and_close_cleanup() {
         0,
         "closing Hub must call GifPlayer::release_decoded"
     );
+    // Memory goes back after a minute's rest, not at once.
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), t + 61.0);
     assert!(
         notch_plat.trimmed.load(Ordering::SeqCst) >= 1,
-        "closing Hub must call engine.trim_memory()"
+        "a minute after the Hub closed, engine.trim_memory() runs"
     );
 
     // Verify Prism ("liquid") design triggers set_rounded_window_region scaled by HiDPI scale
@@ -2230,6 +2232,8 @@ fn host_event_closed_cleans_up_hub_and_overlays_without_close_requested() {
     // 1. Direct HostEvent::Closed(HubWindow) without prior CloseRequested
     reg.open_settings(ev_loop.session_mut(), Some("general"))
         .unwrap();
+    // The notch's start-up frame has run (it sets up the memory timer) before the hub closes.
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), 0.9);
     let trim_before = notch_plat.trimmed.load(Ordering::SeqCst);
     reg.handle_event(
         ev_loop.session_mut(),
@@ -2239,6 +2243,7 @@ fn host_event_closed_cleans_up_hub_and_overlays_without_close_requested() {
     assert!(reg.hub.is_none());
     assert!(!reg.open_surfaces.contains_key(&SurfaceRole::HubWindow));
     assert!(reg.engine.scene(SurfaceRole::HubWindow).is_none());
+    reg.step_frame_with_session(Some(ev_loop.session_mut()), 62.0);
     assert!(notch_plat.trimmed.load(Ordering::SeqCst) > trim_before);
     assert_eq!(player.uploaded_frame_count(), 0);
     assert_eq!(closed_count.load(Ordering::SeqCst), 1);
