@@ -137,6 +137,8 @@ pub struct WgpuRenderer {
     sampler_nearest: wgpu::Sampler,
     dummy_rgba_view: wgpu::TextureView,
     atlas_tex: Option<GpuTexture>,
+    /// `GlyphAtlas::layout_version` of `atlas_tex`.
+    atlas_layout: u64,
     gpu_textures: FxHashMap<TextureId, GpuTexture>,
     pattern_textures: FxHashMap<(PatternKey, u32, u32, u32), wgpu::TextureView>,
     /// Fill meshes by path hash; an animated path is a new mesh each frame, so meshes the
@@ -859,6 +861,7 @@ impl WgpuRenderer {
             sampler_nearest,
             dummy_rgba_view,
             atlas_tex: None,
+            atlas_layout: 0,
             gpu_textures: FxHashMap::default(),
             pattern_textures: FxHashMap::default(),
             mesh_cache: FxHashMap::default(),
@@ -2087,13 +2090,40 @@ impl WgpuRenderer {
     }
 
     fn sync_atlas(&mut self, atlas: &GlyphAtlas) {
-        if self
-            .atlas_tex
-            .as_ref()
-            .is_some_and(|t| t.version == atlas.version)
-        {
-            return;
+        if let Some(t) = &mut self.atlas_tex {
+            if t.version == atlas.version {
+                return;
+            }
+            // Only glyphs were added since: upload just those, not the whole atlas.
+            if self.atlas_layout == atlas.layout_version
+                && atlas.added.first().is_some_and(|(v, _)| *v <= t.version + 1)
+            {
+                for &(_, [x, y, w, h]) in atlas.added.iter().filter(|(v, _)| *v > t.version) {
+                    self.queue.write_texture(
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &t._texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d { x, y, z: 0 },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        &atlas.pixels[(y * atlas.width + x) as usize..],
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(atlas.width),
+                            rows_per_image: None,
+                        },
+                        wgpu::Extent3d {
+                            width: w,
+                            height: h,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+                t.version = atlas.version;
+                return;
+            }
         }
+        self.atlas_layout = atlas.layout_version;
         let tex = self.device.create_texture_with_data(
             &self.queue,
             &wgpu::TextureDescriptor {
