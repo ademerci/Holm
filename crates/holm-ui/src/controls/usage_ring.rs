@@ -665,8 +665,10 @@ impl CustomControl for UsageRing {
         UsageRing::paint_with_text(self, bounds, list, Some(text));
     }
 
+    // The owner steps the spin from a ~30 fps timer: as a frame source it kept the whole
+    // window at 60 fps for as long as an agent worked.
     fn needs_frames(&self) -> bool {
-        self.is_spinning()
+        false
     }
 }
 

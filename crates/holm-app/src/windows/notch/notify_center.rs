@@ -23,6 +23,7 @@ use holm_core::tools::countdown::Countdown;
 use holm_core::updates::UpdateRelease;
 use holm_platform::{
     NotificationSnapshot, PlatformServices, RemovableDrive, SensorActivity, SystemNotification,
+    UiDispatcher,
 };
 use holm_ui::display_list::Brush;
 use holm_ui::text::{TextStyle, TextTrimming};
@@ -1050,7 +1051,12 @@ impl NotifyCenterController {
             .push(action);
     }
 
-    pub fn start_download_watcher(&mut self, folder: PathBuf, folder_wait: Option<FolderWait>) {
+    pub fn start_download_watcher(
+        &mut self,
+        folder: PathBuf,
+        folder_wait: Option<FolderWait>,
+        dispatcher: Arc<dyn UiDispatcher>,
+    ) {
         let watcher = DownloadWatcher::new(folder);
         if let Some(wait) = folder_wait {
             watcher.set_folder_wait(wait);
@@ -1058,6 +1064,7 @@ impl NotifyCenterController {
         let queue = Arc::clone(&self.pending_dl_events);
         watcher.on_event(move |ev| {
             queue.lock().unwrap_or_else(|p| p.into_inner()).push(ev);
+            dispatcher.post(Box::new(|| {}));
         });
         watcher.start();
         self.download_watcher = Some(watcher);
@@ -1074,7 +1081,7 @@ impl NotifyCenterController {
         platform: &PlatformServices,
         now_s: f64,
         motion: &mut MotionScheduler,
-    ) {
+    ) -> bool {
         let events: Vec<DownloadEvent> = {
             let mut guard = self
                 .pending_dl_events
@@ -1082,9 +1089,11 @@ impl NotifyCenterController {
                 .unwrap_or_else(|p| p.into_inner());
             std::mem::take(&mut *guard)
         };
+        let any = !events.is_empty();
         for ev in events {
             self.handle_download_event(ev, platform, now_s, motion);
         }
+        any
     }
 
     pub fn handle_download_event(

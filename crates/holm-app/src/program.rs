@@ -20,7 +20,7 @@ use holm_ui::RenderBackend;
 use tracing::span::{Attributes, Id, Record};
 use tracing::{Event, Level, Metadata, Subscriber};
 
-use crate::host::{HostEventLoop, HostWaker, LoopControl, create_host_driver};
+use crate::host::{HostEvent, HostEventLoop, HostWaker, LoopControl, create_host_driver};
 use crate::windows::{AppUiDispatcher, WindowRegistry};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -337,10 +337,10 @@ pub fn resolve_render_backend(
     } else {
         holm_selftest_env
     };
-    // Windows draws on the CPU unless HOLM_GPU=1, as the C# build does: the wgpu path there
-    // paints the transparent areas black, lags behind window resizes (cut off or blurry) and
-    // holds about 140 MB more private memory.
-    if cfg!(target_os = "windows") && holm_gpu != Some("1") {
+    // Holm draws on the CPU unless HOLM_GPU=1, as the C# build does: each window's wgpu device
+    // holds about 140 MB more private memory, and on Windows the wgpu path also paints the
+    // transparent areas black and lags behind window resizes (cut off or blurry).
+    if holm_gpu != Some("1") {
         return RenderBackend::ForceCpu;
     }
     RenderBackend::resolve(holm_gpu, holm_cpu, selftest_flag)
@@ -365,6 +365,13 @@ pub fn listen_instance_wake_in(
 }
 
 pub fn run() -> ExitCode {
+    // Two glibc malloc arenas instead of up to eight per core: each worker thread's own arena
+    // otherwise keeps its freed memory resident after a busy moment.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the first thing Holm does, before any other thread; it only tunes the allocator.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     let cli = CliArgs::from_env();
     run_with_args(cli)
 }
@@ -523,8 +530,8 @@ pub fn run_with_args(cli: CliArgs) -> ExitCode {
 ///    computing `next_wait_timeout(now_s)` so animations/timers armed on background threads
 ///    never miss their timeout.
 /// 2. Wait/drain OS events with `step_with(timeout, ...)`.
-/// 3. If `!handled_any` (timeout expired with 0 OS events), step frame anyway so due timers
-///    & spring steps still advance on Win32/X11/Wayland.
+/// 3. Step one frame after the batch (or the expired timeout) so due timers & spring steps
+///    advance on Win32/X11/Wayland, and the events' changes are drawn in this iteration.
 pub fn step_program_loop_once(
     ev_loop: &mut HostEventLoop,
     registry: &mut WindowRegistry,
@@ -536,14 +543,19 @@ pub fn step_program_loop_once(
 
     let now_s = ev_loop.now_s();
     let timeout = registry.next_wait_timeout(now_s);
-    let mut handled_any = false;
+    let mut pending = false;
     let ctrl = ev_loop.step_with(timeout, |sess, ev, ts| {
-        handled_any = true;
-        registry.handle_event(sess, ev, ts)
+        // Pointer moves and wheel ticks of one batch share one frame; any other event still
+        // sees the frame its predecessors produced.
+        if pending && !matches!(ev, HostEvent::PointerMove { .. } | HostEvent::Wheel { .. }) {
+            registry.step_frame_with_session(Some(sess), ts);
+        }
+        pending = true;
+        registry.dispatch_event(sess, ev, ts)
     });
-    if ctrl == LoopControl::Continue && !handled_any {
+    if ctrl == LoopControl::Continue {
         let t = ev_loop.now_s();
-        registry.step_frame_with_session(Some(ev_loop.session_mut()), t);
+        return registry.step_after_events(ev_loop.session_mut(), t);
     }
     ctrl
 }

@@ -1170,6 +1170,11 @@ impl MediaEqController {
 
     /// Processes any queued `MediaService::on_changed` update on the UI thread,
     /// uploading `MediaBitmap` textures and evicting superseded ones.
+    /// A player update waits for `drain_pending_media`.
+    pub fn has_pending_media(&self) -> bool {
+        self.pending_media.lock().unwrap_or_else(|e| e.into_inner()).is_some()
+    }
+
     pub fn drain_pending_media(
         &mut self,
         scene: &mut Scene,
@@ -1228,11 +1233,20 @@ impl MediaEqController {
         {
             textures.remove(old_bg);
         }
+        // A bitmap's id is new for each decoded picture: the same id is the same picture, already
+        // uploaded, and a position or play/pause update needn't copy it again.
+        let fresh = |id: TextureId, shown: Option<TextureId>, textures: &TextureStore| {
+            shown != Some(id) || textures.get(id).is_none()
+        };
         if let Some(ref i) = info {
-            if let Some(ref art) = i.art {
+            if let Some(ref art) = i.art
+                && fresh(art.texture_id, self.art_texture, textures)
+            {
                 art.upload_to(textures);
             }
-            if let Some(ref bg) = i.backdrop {
+            if let Some(ref bg) = i.backdrop
+                && fresh(bg.texture_id, self.backdrop_texture, textures)
+            {
                 bg.upload_to(textures);
             }
         }
@@ -1421,34 +1435,33 @@ impl MediaEqController {
         state: NotchState,
         has_timer: bool,
         motion_running: bool,
+        hidden: bool,
         now_s: f64,
     ) {
-        let run = state == NotchState::Media
-            && !has_timer
-            && settings.animations
-            && !motion_running;
+        let wanted = state == NotchState::Media && !has_timer && settings.animations && !hidden;
+        let run = wanted && !motion_running;
+
+        // The meter keeps listening while the notch moves (the bars only rest meanwhile):
+        // stopping and restarting it on every hover cost more than the frames it saved.
+        let meter = wanted && settings.reactive_equalizer;
+        if meter != self.eq_reactive {
+            self.eq_reactive = meter;
+            if meter {
+                audio.start_meter();
+            } else {
+                audio.stop_meter();
+            }
+        }
 
         if run == self.eq_running {
-            if run && self.eq_reactive != settings.reactive_equalizer {
-                self.eq_reactive = settings.reactive_equalizer;
-                if self.eq_reactive {
-                    audio.start_meter();
-                } else {
-                    audio.stop_meter();
-                }
-            }
             return;
         }
 
+        // No continuous frames: each TIMER_EQ_40MS tick marks the bars it moves (25 Hz, as C#).
         self.eq_running = run;
-        motion.continuous.eq_running = run;
 
         if !run {
             motion.set_timer_enabled(crate::state::timers::TIMER_EQ_40MS, false, now_s);
-            if self.eq_reactive {
-                audio.stop_meter();
-                self.eq_reactive = false;
-            }
             self.eq_shown = BAR_REST;
             for (i, &bar) in self.eq_bars.iter().enumerate() {
                 if let Some(n) = scene.nodes.get_mut(bar) {
@@ -1457,10 +1470,6 @@ impl MediaEqController {
                 }
             }
         } else {
-            self.eq_reactive = settings.reactive_equalizer;
-            if self.eq_reactive {
-                audio.start_meter();
-            }
             self.eq_started_s = now_s;
             self.eq_last_s = now_s;
             motion.set_timer(

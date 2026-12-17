@@ -906,6 +906,13 @@ impl ProfilePageController {
         }
     }
 
+    /// Drops the uploaded picture when the page goes away.
+    pub fn release_texture(&mut self, textures: &mut TextureStore) {
+        if let Some(id) = self.avatar_tex_id.take() {
+            textures.remove(id);
+        }
+    }
+
     /// The unapplied edits, if any, to keep while the person visits another page.
     pub fn take_draft(&self) -> Option<ProfileDraft> {
         self.has_changes().then(|| ProfileDraft {

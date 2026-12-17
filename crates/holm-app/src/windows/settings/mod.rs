@@ -2265,8 +2265,11 @@ impl SettingsWindow {
         self.start_page = None;
         self.design_page = None;
         self.updates_page = None;
-        if let Some(d) = self.profile_page.take().and_then(|p| p.take_draft()) {
-            self.profile_draft = Some(d);
+        if let Some(mut p) = self.profile_page.take() {
+            p.release_texture(&mut engine.textures);
+            if let Some(d) = p.take_draft() {
+                self.profile_draft = Some(d);
+            }
         }
         self.network_page = None;
         self.language_page = None;
@@ -2736,6 +2739,16 @@ impl SettingsWindow {
                 buttons: vec![("Cancel".to_string(), 0), ("Delete".to_string(), 1)],
             },
         );
+    }
+
+    /// The window's own pictures (the sidebar face, the profile page's) go with it.
+    pub fn release_textures(&mut self, textures: &mut holm_ui::TextureStore) {
+        if let Some((id, _)) = self.me_picture.take() {
+            textures.remove(id);
+        }
+        if let Some(ref mut p) = self.profile_page {
+            p.release_texture(textures);
+        }
     }
 
     pub fn show_which_friend_code_dialog(&mut self, engine: &mut UiEngine) {

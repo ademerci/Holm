@@ -690,7 +690,7 @@ pub fn decode_cover(bytes: &[u8]) -> Option<DecodedCover> {
         .ok()?;
     reader.limits(limits);
     let dyn_img = reader.decode().ok()?;
-    let rgba_img = dyn_img.to_rgba8();
+    let rgba_img = dyn_img.into_rgba8();
     let (src_w, src_h) = rgba_img.dimensions();
     if src_w == 0
         || src_h == 0

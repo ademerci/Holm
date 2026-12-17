@@ -250,12 +250,13 @@ impl NotchWindow {
 
         let motion = NotchMotion::new();
         motion.init_scheduler(&mut engine.motion, now_s);
-        engine.motion.set_timer(timers::TIMER_LIVE_500MS, 0.5, true, now_s);
-        engine.motion.set_timer(timers::TIMER_MINUTE, services::until_next_minute(), false, now_s);
+        engine.motion.set_timer(timers::TIMER_LIVE_500MS, 0.5, false, now_s);
+        engine.motion.set_timer(timers::TIMER_MINUTE, services::until_next_minute(), true, now_s);
         // The first look waits until start-up is over (`StartAiUsage`).
         engine.motion.set_timer(timers::TIMER_AI_REFRESH, 8.0, true, now_s);
         engine.motion.set_timer(timers::TIMER_VERITY_CALM, 1.0, false, now_s);
         engine.motion.set_timer(timers::TIMER_GIF_40MS, 0.040, false, now_s);
+        engine.motion.set_timer(timers::TIMER_AI_SPIN_33MS, 1.0 / 30.0, false, now_s);
 
         let initial = resolve_notch_state(&state.inputs);
 
@@ -1208,7 +1209,8 @@ impl NotchWindow {
                 &state.settings,
                 resolved.state,
                 self.notify.countdown.is_some(),
-                self.motion.motion_running || inputs.hidden_for_fullscreen,
+                self.motion.motion_running,
+                inputs.hidden_for_fullscreen,
                 now_s,
             );
         }
@@ -1251,6 +1253,10 @@ impl NotchWindow {
     fn sync_periodic_timers(&self, engine: &mut UiEngine, state: NotchState, now_s: f64) {
         let eq_on = self.media_eq.eq_running && state == NotchState::Media;
         engine.motion.set_timer_enabled(timers::TIMER_EQ_40MS, eq_on, now_s);
+        // Only the open notch's progress and a call's time tick on their own; new data wakes the
+        // loop itself, so nothing needs two wake-ups a second while idle.
+        let live_on = state == NotchState::Expanded || self.notify.active_call.is_some();
+        engine.motion.set_timer_enabled(timers::TIMER_LIVE_500MS, live_on, now_s);
 
         // Only while a face or the lane shows (`VerityLane.cs:119-124`) or a GIF plays: not
         // 25 wake-ups a second with Verity off.
@@ -1276,8 +1282,13 @@ impl NotchWindow {
         motion_step: &MotionStepResult,
         now_s: f64,
     ) {
-        self.notify
+        // Each download event updates the notch at once, as C# `RefreshDownload` does.
+        let downloads_dirty = self
+            .notify
             .drain_download_events(platform, now_s, &mut engine.motion);
+        if self.media_eq.has_pending_media() || self.ai_wings.has_pending() {
+            self.live_tick(engine, state, platform, sharing, session, dev_top, now_s);
+        }
         let sleep_evs: Vec<bool> = {
             let mut g = self
                 .pending_sleep_events
@@ -1402,7 +1413,8 @@ impl NotchWindow {
                     &state.settings,
                     state.notch_state,
                     self.notify.countdown.is_some(),
-                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    self.motion.motion_running,
+                    state.inputs.hidden_for_fullscreen,
                     now_s,
                 );
             }
@@ -1477,8 +1489,125 @@ impl NotchWindow {
             self.step_services(engine, state, platform, sharing, session, dev_top, now_s)
                 | self.step_feeds(engine, state, platform, sharing, session, dev_top, now_s)
                 | self.step_updates(state, sharing, now_s, &mut engine.motion);
-        if dirty || conn_dirty || outage_dirty || hotkey_dirty || services_dirty {
+        if dirty || conn_dirty || outage_dirty || hotkey_dirty || services_dirty || downloads_dirty {
             self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+        }
+        self.pace_verity_timer(engine, now_s);
+        let spin = self.ai_wings.rings_spinning();
+        engine.motion.set_timer_enabled(timers::TIMER_AI_SPIN_33MS, spin, now_s);
+    }
+
+    /// A still face sleeps until its next blink, hop or yawn instead of waking 25 times a
+    /// second; anything that moves (the lane, a cue, a pet, a hop, a task GIF) gets 40 ms again.
+    fn pace_verity_timer(&self, engine: &mut UiEngine, now_s: f64) {
+        const FRAME_S: f64 = 0.040;
+        let Some(t) = engine.motion.timers.get(&timers::TIMER_GIF_40MS).copied() else {
+            return;
+        };
+        if !t.enabled {
+            return;
+        }
+        let faces = [&self.verity.idle_face, &self.verity.compact_face, &self.verity.lane.face];
+        let moving = self.verity.lane.is_timer_active()
+            || self.notify.has_task_gif()
+            || self.verity.petted_flag.load(Ordering::Acquire)
+            || self.verity.ate_flag.load(Ordering::Acquire)
+            || faces.iter().any(|f| f.needs_frames_at(now_s));
+        if moving {
+            if t.interval_s != FRAME_S {
+                engine.motion.set_timer(timers::TIMER_GIF_40MS, FRAME_S, true, now_s);
+            }
+            return;
+        }
+        // shortcut: wakes at least every 10 s, so a mood change elsewhere is never later than that.
+        let next = faces
+            .iter()
+            .filter(|f| f.is_active())
+            .map(|f| f.next_event_s())
+            .fold(now_s + 10.0, f64::min)
+            .max(now_s + FRAME_S);
+        if t.interval_s == FRAME_S || next < t.next_deadline_s - 0.001 {
+            engine.motion.set_timer(timers::TIMER_GIF_40MS, next - now_s, true, now_s);
+        }
+    }
+
+    /// New media or AI numbers, and the live text of an open notch or a call (`_liveTimer`).
+    /// Runs on the 500 ms timer only while something shown ticks; new data from the workers
+    /// wakes the loop and runs it at once.
+    #[allow(clippy::too_many_arguments)]
+    fn live_tick(
+        &mut self,
+        engine: &mut UiEngine,
+        state: &mut AppState,
+        platform: &PlatformServices,
+        sharing: &mut dyn SharingHooks,
+        session: &mut Option<&mut dyn HostSession>,
+        dev_top: i32,
+        now_s: f64,
+    ) {
+        let prev_fg = (self.notify.foreground_browser, self.notify.foreground_fullscreen);
+        let prev_call = self
+            .notify
+            .active_call
+            .as_ref()
+            .map(|c| (c.key.clone(), c.since));
+        let prev_sensors: Vec<(bool, String)> = self
+            .notify
+            .sensor_activities
+            .iter()
+            .map(|a| (a.camera, a.key.clone()))
+            .collect();
+        let prev_dictating = self.notify.dictation_listening;
+        self.notify.refresh_system_status(&state.settings);
+        let _ = self.notify.drain_download_events(platform, now_s, &mut engine.motion);
+        let outage_changed = self.notify.drain_outage_events(now_s, &mut engine.motion);
+
+        let media_changed = if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+            let sum = self.media_eq.drain_pending_media(
+                &mut surf.scene,
+                &mut engine.textures,
+                &state.look,
+                &state.settings,
+                self.home.choosing_place,
+            );
+            if sum.track_changed_playing_titled {
+                let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = book.add(AchievementBook::SONGS, 1);
+            }
+            if state.notch_state == NotchState::Expanded {
+                self.media_eq.update_live_progress(&mut surf.scene);
+            }
+            let ai_changed = self.ai_wings.drain_pending(&mut surf.scene, &state.look, &state.settings);
+            sum.changed || ai_changed
+        } else {
+            false
+        };
+
+        let next_call = self
+            .notify
+            .active_call
+            .as_ref()
+            .map(|c| (c.key.clone(), c.since));
+        let next_sensors: Vec<(bool, String)> = self
+            .notify
+            .sensor_activities
+            .iter()
+            .map(|a| (a.camera, a.key.clone()))
+            .collect();
+
+        if media_changed
+            || outage_changed
+            || prev_fg != (self.notify.foreground_browser, self.notify.foreground_fullscreen)
+            || prev_call != next_call
+            || prev_sensors != next_sensors
+            || prev_dictating != self.notify.dictation_listening
+        {
+            self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
+        } else {
+            if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+                self.notify.tick_call(&mut surf.scene);
+            }
+            self.update_call_pause(&state.settings);
         }
     }
 
@@ -1617,6 +1746,11 @@ impl NotchWindow {
                     self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
                 }
             }
+            timers::TIMER_AI_SPIN_33MS => {
+                if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
+                    let _ = self.ai_wings.step_rings(&mut surf.scene, now_s);
+                }
+            }
             timers::TIMER_EQ_40MS => {
                 if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
                     self.media_eq
@@ -1647,70 +1781,7 @@ impl NotchWindow {
                 }
             }
             timers::TIMER_LIVE_500MS => {
-                let prev_fg = (self.notify.foreground_browser, self.notify.foreground_fullscreen);
-                let prev_call = self
-                    .notify
-                    .active_call
-                    .as_ref()
-                    .map(|c| (c.key.clone(), c.since));
-                let prev_sensors: Vec<(bool, String)> = self
-                    .notify
-                    .sensor_activities
-                    .iter()
-                    .map(|a| (a.camera, a.key.clone()))
-                    .collect();
-                let prev_dictating = self.notify.dictation_listening;
-                self.notify.refresh_system_status(&state.settings);
-                self.notify.drain_download_events(platform, now_s, &mut engine.motion);
-                let outage_changed = self.notify.drain_outage_events(now_s, &mut engine.motion);
-
-                let media_changed = if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                    let sum = self.media_eq.drain_pending_media(
-                        &mut surf.scene,
-                        &mut engine.textures,
-                        &state.look,
-                        &state.settings,
-                        self.home.choosing_place,
-                    );
-                    if sum.track_changed_playing_titled {
-                        let mut book = self.achievements.lock().unwrap_or_else(|e| e.into_inner());
-                        let _ = book.add(AchievementBook::SONGS, 1);
-                    }
-                    if state.notch_state == NotchState::Expanded {
-                        self.media_eq.update_live_progress(&mut surf.scene);
-                    }
-                    let ai_changed = self.ai_wings.drain_pending(&mut surf.scene, &state.look, &state.settings);
-                    sum.changed || ai_changed
-                } else {
-                    false
-                };
-
-                let next_call = self
-                    .notify
-                    .active_call
-                    .as_ref()
-                    .map(|c| (c.key.clone(), c.since));
-                let next_sensors: Vec<(bool, String)> = self
-                    .notify
-                    .sensor_activities
-                    .iter()
-                    .map(|a| (a.camera, a.key.clone()))
-                    .collect();
-
-                if media_changed
-                    || outage_changed
-                    || prev_fg != (self.notify.foreground_browser, self.notify.foreground_fullscreen)
-                    || prev_call != next_call
-                    || prev_sensors != next_sensors
-                    || prev_dictating != self.notify.dictation_listening
-                {
-                    self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
-                } else {
-                    if let Some(surf) = engine.surfaces.get_mut(&SurfaceRole::OverlayNotch) {
-                        self.notify.tick_call(&mut surf.scene);
-                    }
-                    self.update_call_pause(&state.settings);
-                }
+                self.live_tick(engine, state, platform, sharing, session, dev_top, now_s);
             }
             timers::TIMER_MINUTE => {
                 let now_utc = Timestamp::now();
@@ -1749,7 +1820,7 @@ impl NotchWindow {
                 // the idle line, winter, and the battery in case an event was missed.
                 engine
                     .motion
-                    .set_timer(timers::TIMER_MINUTE, services::until_next_minute(), false, now_s);
+                    .set_timer(timers::TIMER_MINUTE, services::until_next_minute(), true, now_s);
                 self.on_minute(platform, now_s, &mut engine.motion);
                 self.apply_state(engine, state, platform, sharing, session, dev_top, true, now_s);
             }
@@ -1877,7 +1948,8 @@ impl NotchWindow {
                     &state.settings,
                     state.notch_state,
                     self.notify.countdown.is_some(),
-                    self.motion.motion_running || state.inputs.hidden_for_fullscreen,
+                    self.motion.motion_running,
+                    state.inputs.hidden_for_fullscreen,
                     now_s,
                 );
             }

@@ -686,7 +686,8 @@ impl NotchWindow {
             let folder = platform.shell.downloads_folder();
             if want.downloads && folder.is_dir() {
                 let folder_wait = platform.shell.folder_wait(&folder);
-                self.notify.start_download_watcher(folder, folder_wait);
+                self.notify
+                    .start_download_watcher(folder, folder_wait, Arc::clone(&self.dispatcher));
             }
         }
         if changed(|s| s.media_keys) {

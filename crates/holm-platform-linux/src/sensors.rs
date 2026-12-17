@@ -13,7 +13,8 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use holm_platform::{EventHub, SensorActivity, SensorPlatform, Subscription};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::event::{EventfdFlags, PollFd, PollFlags, Timespec, eventfd, poll};
+use rustix::fd::OwnedFd;
 use rustix::fs::inotify::{CreateFlags, ReadFlags, Reader, WatchFlags, add_watch, init};
 
 use crate::pulse::PulseLib;
@@ -57,6 +58,8 @@ pub struct LinuxSensorPlatform {
     shared: Arc<SensorShared>,
     stopping: Arc<AtomicBool>,
     camera_thread: Mutex<Option<JoinHandle<()>>>,
+    /// Wakes the camera watch's blocking poll so `stop` needn't wait for a time-out.
+    camera_wake: Mutex<Option<Arc<OwnedFd>>>,
 }
 
 impl Default for LinuxSensorPlatform {
@@ -74,6 +77,7 @@ impl LinuxSensorPlatform {
             }),
             stopping: Arc::new(AtomicBool::new(false)),
             camera_thread: Mutex::new(None),
+            camera_wake: Mutex::new(None),
         }
     }
 
@@ -342,6 +346,10 @@ impl LinuxSensorPlatform {
         self.stopping.store(false, Ordering::SeqCst);
         let shared = Arc::clone(&self.shared);
         let stopping = Arc::clone(&self.stopping);
+        let wake = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)
+            .ok()
+            .map(Arc::new);
+        (*self.camera_wake.lock().unwrap_or_else(|e| e.into_inner())).clone_from(&wake);
 
         let handle = std::thread::Builder::new()
             .name("Holm camera watch".to_string())
@@ -366,16 +374,36 @@ impl LinuxSensorPlatform {
                 Self::read_cameras(&shared);
 
                 let mut buf = [MaybeUninit::<u8>::uninit(); 4096];
-                let timeout = Timespec {
-                    tv_sec: 0,
-                    tv_nsec: 200_000_000,
-                };
                 let mut debounce_due: Option<Instant> = None;
 
                 while !stopping.load(Ordering::SeqCst) {
-                    let mut pfd = [PollFd::new(&ino, PollFlags::IN)];
-                    match poll(&mut pfd, Some(&timeout)) {
-                        Ok(0) => {
+                    // Blocks until a camera opens or closes, or `stop` wakes it; it only times
+                    // out for a pending debounce (or every 200 ms without an eventfd).
+                    let wait = match (debounce_due, &wake) {
+                        (Some(due), _) => Some(due.saturating_duration_since(Instant::now())),
+                        (None, None) => Some(Duration::from_millis(200)),
+                        (None, Some(_)) => None,
+                    };
+                    let timeout = wait.map(|d| Timespec {
+                        tv_sec: d.as_secs() as i64,
+                        tv_nsec: i64::from(d.subsec_nanos()),
+                    });
+                    let polled = match &wake {
+                        Some(w) => {
+                            let mut pfd =
+                                [PollFd::new(&ino, PollFlags::IN), PollFd::new(&**w, PollFlags::IN)];
+                            poll(&mut pfd, timeout.as_ref())
+                                .map(|n| (n, pfd[0].revents().contains(PollFlags::IN)))
+                        }
+                        None => {
+                            let mut pfd = [PollFd::new(&ino, PollFlags::IN)];
+                            poll(&mut pfd, timeout.as_ref())
+                                .map(|n| (n, pfd[0].revents().contains(PollFlags::IN)))
+                        }
+                    };
+                    match polled {
+                        Ok((_, true)) => {}
+                        Ok((0, false)) => {
                             if let Some(due) = debounce_due
                                 && Instant::now() >= due
                             {
@@ -384,7 +412,8 @@ impl LinuxSensorPlatform {
                             }
                             continue;
                         }
-                        Ok(_) => {}
+                        // Only `stop` woke it: the loop condition ends the thread.
+                        Ok(_) => continue,
                         Err(_) => break,
                     }
 
@@ -617,6 +646,9 @@ impl SensorPlatform for LinuxSensorPlatform {
 
     fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
+        if let Some(w) = self.camera_wake.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = rustix::io::write(&*w, &1u64.to_ne_bytes());
+        }
         let cam_handle = self
             .camera_thread
             .lock()

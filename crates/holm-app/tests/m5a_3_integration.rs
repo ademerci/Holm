@@ -3395,7 +3395,11 @@ mod m5a3_remediation_regressions {
                 .get(&timers::TIMER_EQ_40MS)
                 .is_some_and(|tm| !tm.enabled)
         );
-        assert!(audio.stops.load(Ordering::SeqCst) >= 1);
+        assert_eq!(
+            audio.stops.load(Ordering::SeqCst),
+            0,
+            "the meter keeps listening while the notch only moves"
+        );
 
         // Leave notch and settle back into Media, then start a countdown timer -> must pause EQ
         registry.handle_event(
@@ -3423,6 +3427,7 @@ mod m5a3_remediation_regressions {
             !registry.notch.as_ref().unwrap().media_eq.eq_running,
             "equalizer must pause when a countdown timer is active (has_timer == true)"
         );
+        assert!(audio.stops.load(Ordering::SeqCst) >= 1, "a countdown stops the meter");
     }
 
     #[test]

@@ -126,6 +126,13 @@ impl GifPlayerInner {
         {
             return Some(id);
         }
+        // Only the shown frame stays uploaded: the decoded animation already holds every frame,
+        // and a second copy of all of them doubled each GIF's memory.
+        for slot in &mut self.uploaded_frames {
+            if let Some(old) = slot.take() {
+                textures.remove(old);
+            }
+        }
         let frame = &anim.frames[idx];
         let id = TextureId(NEXT_GIF_TEXTURE_ID.fetch_add(1, Ordering::Relaxed));
         let pixels = frame_to_rgba_premul(frame, anim.format);

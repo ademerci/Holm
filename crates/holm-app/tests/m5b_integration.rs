@@ -997,7 +997,7 @@ fn hub_escape_closes_chat_extras_without_closing_hub() {
         "none"
     );
 
-    // Second Escape closes HubWindow and arms 5s TIMER_TRIM_MEM
+    // Second Escape closes HubWindow and arms the 60 s TIMER_TRIM_MEM
     reg.handle_event(
         ev_loop.session_mut(),
         HostEvent::KeyDown {
@@ -1014,7 +1014,7 @@ fn hub_escape_closes_chat_extras_without_closing_hub() {
             .motion
             .timers
             .get(&timers::TIMER_TRIM_MEM)
-            .is_some_and(|t| t.enabled && (t.interval_s - 5.0).abs() < 1e-6)
+            .is_some_and(|t| t.enabled && (t.interval_s - 60.0).abs() < 1e-6)
     );
 }
 

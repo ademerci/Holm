@@ -185,6 +185,8 @@ pub struct WindowRegistry {
     deferred_social_commands: Vec<SocialCommand>,
     render_counts: [u64; 6],
     should_quit: bool,
+    /// What `sharing` was last told the person is doing: it hears only of a change.
+    shared_activity: Option<holm_core::sharing::friends::FriendActivity>,
 }
 
 impl WindowRegistry {
@@ -262,6 +264,7 @@ impl WindowRegistry {
             deferred_social_commands: Vec::new(),
             render_counts: [0; 6],
             should_quit: false,
+            shared_activity: None,
         }
     }
 
@@ -294,6 +297,7 @@ impl WindowRegistry {
         self.sharing = sharing;
         self.account = account;
         self.stream = stream;
+        self.shared_activity = None;
         if start_hooks && !self.selftest_mode {
             let ctx = self.app_context();
             self.sharing.start(&ctx);
@@ -1006,6 +1010,7 @@ impl WindowRegistry {
                     if let Some(ref upd) = hub.updates_page {
                         upd.detach();
                     }
+                    hub.release_textures(&mut self.engine.textures);
                 }
                 let players = self.sharing.active_gif_players();
                 let refs: Vec<&GifPlayer> = players.iter().collect();
@@ -1017,6 +1022,9 @@ impl WindowRegistry {
                     .motion
                     .set_timer_enabled(timers::TIMER_HUB_TOTP_1S, false, self.last_step_s);
                 self.sharing.on_hub_closed();
+                // The chat's avatars it just retired go now, not when the hub opens again.
+                let now_ms = (self.last_step_s.max(0.0) * 1000.0).round() as u64;
+                let _ = self.sharing.tick_gifs(now_ms, &mut self.engine.textures);
             }
             SurfaceRole::ColorPickerOverlay => {
                 if let Some(cp) = self.color_picker.take() {
@@ -1058,10 +1066,12 @@ impl WindowRegistry {
         session.close_window(role);
 
         if role == SurfaceRole::HubWindow {
-            self.engine.trim_memory();
-            self.engine
-                .motion
-                .set_timer(timers::TIMER_TRIM_MEM, 5.0, true, self.last_step_s);
+            self.engine.motion.set_timer(
+                timers::TIMER_TRIM_MEM,
+                notch::feeds::MEMORY_REST_S,
+                true,
+                self.last_step_s,
+            );
             if self.stream.is_streaming() {
                 self.update_stream_exclusion_and_mask(Some(session));
             }
@@ -1200,7 +1210,10 @@ impl WindowRegistry {
         self.step_secondary_windows(&mut session, now_s);
         if let Some(ref mut notch) = self.notch {
             let act = notch.compute_activity(self.stream.is_streaming());
-            self.sharing.set_my_activity(act);
+            if act != self.shared_activity {
+                self.shared_activity.clone_from(&act);
+                self.sharing.set_my_activity(act);
+            }
         }
         if let Some(sess) = session.as_deref_mut() {
             self.reposition_stream_badge(sess);
@@ -1280,6 +1293,11 @@ impl WindowRegistry {
         self.sharing.set_notch_hidden(notch_hidden);
         self.sharing.on_tick(now_ms);
         self.stream.on_tick(now_s);
+        // Every frame ticks them anyway; the 1 s timer only wakes the loop while a deadline waits.
+        let social_tick = self.sharing.needs_tick() || self.stream.needs_tick();
+        self.engine
+            .motion
+            .set_timer_enabled(timers::TIMER_SOCIAL_1S, social_tick, now_s);
 
         let task_actions: Vec<(String, usize)> = {
             let mut q = self
@@ -2851,7 +2869,32 @@ impl WindowRegistry {
         }
     }
 
+    /// Handles one event and steps a frame for it.
     pub fn handle_event(
+        &mut self,
+        session: &mut dyn HostSession,
+        event: HostEvent,
+        now_s: f64,
+    ) -> LoopControl {
+        if self.dispatch_event(session, event, now_s) == LoopControl::Exit {
+            return LoopControl::Exit;
+        }
+        self.step_after_events(session, now_s)
+    }
+
+    /// The frame after one or more dispatched events.
+    pub fn step_after_events(&mut self, session: &mut dyn HostSession, now_s: f64) -> LoopControl {
+        self.step_frame_with_session(Some(session), now_s);
+        if self.should_quit {
+            LoopControl::Exit
+        } else {
+            LoopControl::Continue
+        }
+    }
+
+    /// Handles one event without stepping a frame: the main loop steps once per batch, so a
+    /// burst of pointer moves costs one frame, not one each.
+    pub fn dispatch_event(
         &mut self,
         session: &mut dyn HostSession,
         event: HostEvent,
@@ -2876,7 +2919,6 @@ impl WindowRegistry {
                     &self.state.settings,
                     &self.platform,
                 );
-                self.step_frame_with_session(Some(session), now_s);
             }
             return LoopControl::Continue;
         }
@@ -3307,7 +3349,6 @@ impl WindowRegistry {
             }
             _ => {}
         }
-        self.step_frame_with_session(Some(session), now_s);
         if self.should_quit {
             LoopControl::Exit
         } else {

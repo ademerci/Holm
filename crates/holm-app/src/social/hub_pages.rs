@@ -4849,6 +4849,13 @@ pub fn on_hub_closed(ctx: &Arc<SocialContext>) {
     release_runtime(ctx);
 }
 
+/// The activity page is shown: it asks and re-renders on a clock.
+pub fn needs_tick(ctx: &Arc<SocialContext>) -> bool {
+    let rt = runtime_for(ctx);
+    let g = rt.lock().unwrap_or_else(|e| e.into_inner());
+    g.activity.is_some() && g.active_page.as_deref() == Some("activity")
+}
+
 pub fn on_tick(ctx: &Arc<SocialContext>, now_ms: u64) {
     let rt = runtime_for(ctx);
     let mut should_ping = false;
