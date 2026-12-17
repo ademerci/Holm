@@ -185,6 +185,8 @@ pub struct WindowRegistry {
     deferred_social_commands: Vec<SocialCommand>,
     render_counts: [u64; 6],
     should_quit: bool,
+    /// What `sharing` was last told the person is doing: it hears only of a change.
+    shared_activity: Option<holm_core::sharing::friends::FriendActivity>,
 }
 
 impl WindowRegistry {
@@ -262,6 +264,7 @@ impl WindowRegistry {
             deferred_social_commands: Vec::new(),
             render_counts: [0; 6],
             should_quit: false,
+            shared_activity: None,
         }
     }
 
@@ -294,6 +297,7 @@ impl WindowRegistry {
         self.sharing = sharing;
         self.account = account;
         self.stream = stream;
+        self.shared_activity = None;
         if start_hooks && !self.selftest_mode {
             let ctx = self.app_context();
             self.sharing.start(&ctx);
@@ -1206,7 +1210,10 @@ impl WindowRegistry {
         self.step_secondary_windows(&mut session, now_s);
         if let Some(ref mut notch) = self.notch {
             let act = notch.compute_activity(self.stream.is_streaming());
-            self.sharing.set_my_activity(act);
+            if act != self.shared_activity {
+                self.shared_activity.clone_from(&act);
+                self.sharing.set_my_activity(act);
+            }
         }
         if let Some(sess) = session.as_deref_mut() {
             self.reposition_stream_badge(sess);

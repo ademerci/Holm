@@ -2174,23 +2174,33 @@ impl SocialContext {
     /// so UI-side `AppSettings::save()` calls never clobber persisted friend/identity state.
     pub fn copy_owned_settings(&self, target: &mut AppSettings) {
         let s = self.settings.lock().unwrap_or_else(|e| e.into_inner());
-        target.friends = s.friends.clone();
-        target.friends_topic = s.friends_topic.clone();
-        target.friends_key = s.friends_key.clone();
-        target.friends_server = s.friends_server.clone();
-        target.friends_since = s.friends_since;
-        target.friends_relay = s.friends_relay;
-        target.friends_relay_since = s.friends_relay_since;
-        target.blocked_keys = s.blocked_keys.clone();
-        target.friends_seen = s.friends_seen.clone();
-        target.friends_seen_times = s.friends_seen_times.clone();
-        target.device_id = s.device_id.clone();
-        target.friend_invites = s.friend_invites.clone();
-        target.pending_friend_requests = s.pending_friend_requests.clone();
-        target.incoming_friend_requests = s.incoming_friend_requests.clone();
-        target.send_queue = s.send_queue.clone();
-        target.recent_gifs = s.recent_gifs.clone();
-        target.gif_search_key = s.gif_search_key.clone();
+        // Runs several times a frame: compare first, so an unchanged list costs no copy.
+        macro_rules! sync {
+            ($($f:ident),*) => {$(
+                if target.$f != s.$f {
+                    target.$f = s.$f.clone();
+                }
+            )*};
+        }
+        sync!(
+            friends,
+            friends_topic,
+            friends_key,
+            friends_server,
+            friends_since,
+            friends_relay,
+            friends_relay_since,
+            blocked_keys,
+            friends_seen,
+            friends_seen_times,
+            device_id,
+            friend_invites,
+            pending_friend_requests,
+            incoming_friend_requests,
+            send_queue,
+            recent_gifs,
+            gif_search_key
+        );
         if s.account_offered {
             target.account_offered = true;
         }
