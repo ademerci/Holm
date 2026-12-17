@@ -372,14 +372,10 @@ fn snapped_idle_window_height_includes_overshoot_and_cli_selftest_forces_cpu() {
         resolve_render_backend(true, Some("1"), None, None),
         RenderBackend::AutoGpuWithCpuFallback
     );
-    // Windows defaults to the CPU renderer (as C#); HOLM_GPU=1 opts in.
+    // Windows and Linux default to the CPU renderer (as C#); HOLM_GPU=1 opts in.
     assert_eq!(
         resolve_render_backend(false, None, None, None),
-        if cfg!(target_os = "windows") {
-            RenderBackend::ForceCpu
-        } else {
-            RenderBackend::AutoGpuWithCpuFallback
-        }
+        RenderBackend::ForceCpu
     );
     assert_eq!(
         resolve_render_backend(false, Some("1"), None, None),

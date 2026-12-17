@@ -337,10 +337,10 @@ pub fn resolve_render_backend(
     } else {
         holm_selftest_env
     };
-    // Windows draws on the CPU unless HOLM_GPU=1, as the C# build does: the wgpu path there
-    // paints the transparent areas black, lags behind window resizes (cut off or blurry) and
-    // holds about 140 MB more private memory.
-    if cfg!(target_os = "windows") && holm_gpu != Some("1") {
+    // Holm draws on the CPU unless HOLM_GPU=1, as the C# build does: each window's wgpu device
+    // holds about 140 MB more private memory, and on Windows the wgpu path also paints the
+    // transparent areas black and lags behind window resizes (cut off or blurry).
+    if holm_gpu != Some("1") {
         return RenderBackend::ForceCpu;
     }
     RenderBackend::resolve(holm_gpu, holm_cpu, selftest_flag)
@@ -365,6 +365,13 @@ pub fn listen_instance_wake_in(
 }
 
 pub fn run() -> ExitCode {
+    // Two glibc malloc arenas instead of up to eight per core: each worker thread's own arena
+    // otherwise keeps its freed memory resident after a busy moment.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: the first thing Holm does, before any other thread; it only tunes the allocator.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
     let cli = CliArgs::from_env();
     run_with_args(cli)
 }
