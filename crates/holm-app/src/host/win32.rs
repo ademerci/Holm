@@ -12,9 +12,9 @@ use std::mem::size_of;
 use std::path::PathBuf;
 use std::ptr;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use holm_platform::{ClipPrivacy, ClipboardFormats, HitRect, NativeWindow, ScreenImage};
 use holm_platform_windows::win32::native::{from_wide_nul, screens, to_wide};
@@ -865,6 +865,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DPICHANGED => {
+            MONITORS_GEN.fetch_add(1, Ordering::AcqRel);
             let dpi = (wparam & 0xFFFF) as f64;
             ud.shared.scale.set((dpi / 96.0).clamp(0.5, 4.0));
             // SAFETY: for WM_DPICHANGED, lparam points at the suggested window RECT.
@@ -1104,6 +1105,7 @@ unsafe extern "system" fn wnd_proc(
             0
         }
         WM_DISPLAYCHANGE => {
+            MONITORS_GEN.fetch_add(1, Ordering::AcqRel);
             let mons = query_win32_monitors();
             ud.pending
                 .lock()
@@ -1569,6 +1571,16 @@ fn win32_vk_to_key(vk: u16) -> KeyCode {
     }
 }
 
+/// Bumped when the displays or their scaling change: the session's monitor list is stale then.
+static MONITORS_GEN: AtomicU64 = AtomicU64::new(0);
+
+/// The last monitor list, asked for by every notch state update.
+struct MonitorCache {
+    generation: u64,
+    at: Instant,
+    list: Vec<ScreenMonitorInfo>,
+}
+
 fn query_win32_monitors() -> Vec<ScreenMonitorInfo> {
     screens()
         .into_iter()
@@ -1628,6 +1640,7 @@ pub struct Win32Session {
     windows: HashMap<SurfaceRole, Win32Window>,
     pending_events: Arc<Mutex<VecDeque<HostEvent>>>,
     quit: bool,
+    monitor_cache: Mutex<Option<MonitorCache>>,
 }
 
 impl HostSession for Win32Session {
@@ -1636,7 +1649,19 @@ impl HostSession for Win32Session {
     }
 
     fn monitors(&self) -> Vec<ScreenMonitorInfo> {
-        query_win32_monitors()
+        // shortcut: a work-area change alone (the taskbar moved) shows up to 1 s late; handle
+        // WM_SETTINGCHANGE here too if that is ever seen.
+        let generation = MONITORS_GEN.load(Ordering::Acquire);
+        let mut cache = self.monitor_cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(c) = cache.as_ref()
+            && c.generation == generation
+            && c.at.elapsed() < Duration::from_secs(1)
+        {
+            return c.list.clone();
+        }
+        let list = query_win32_monitors();
+        *cache = Some(MonitorCache { generation, at: Instant::now(), list: list.clone() });
+        list
     }
 
     fn create_window(&mut self, spec: HostWindowSpec) -> Result<NativeWindow, HostError> {
@@ -2085,6 +2110,7 @@ impl Win32HostDriver {
                 windows: HashMap::new(),
                 pending_events: Arc::new(Mutex::new(VecDeque::new())),
                 quit: false,
+                monitor_cache: Mutex::new(None),
             },
         })
     }
@@ -2142,8 +2168,9 @@ impl HostEventLoopDriver for Win32HostDriver {
             .unwrap_or_else(|e| e.into_inner())
             .is_empty();
         if !has_pending && !self.session.quit {
+            // Rounded up: 0.4 ms truncated to 0 spun the loop until the deadline passed.
             let ms = timeout
-                .map(|d| d.as_millis().min(u32::MAX as u128) as u32)
+                .map(|d| d.as_nanos().div_ceil(1_000_000).min(u128::from(INFINITE - 1)) as u32)
                 .unwrap_or(INFINITE);
             unsafe {
                 MsgWaitForMultipleObjectsEx(0, ptr::null(), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE);

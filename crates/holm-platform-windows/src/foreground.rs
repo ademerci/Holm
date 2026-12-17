@@ -3,7 +3,7 @@
 //! Foreground window inspection (monitor match, fullscreen state, process name, maximized)
 //! and `EVENT_SYSTEM_FOREGROUND` hook forwarding (`WindowsForegroundPlatform.cs`).
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use holm_platform::{ForegroundPlatform, ForegroundWindow};
 use windows_sys::Win32::Foundation::{POINT, RECT};
@@ -18,12 +18,15 @@ use crate::logic::foreground::{is_fullscreen_cover, monitor_center_point};
 use crate::win32::msg_loop::watch_foreground;
 use crate::win32::native::process_name_of;
 
+/// Remembers the last foreground process's name: each focus change asked it afresh.
 #[derive(Debug, Default)]
-pub struct WindowsForegroundPlatform;
+pub struct WindowsForegroundPlatform {
+    names: Mutex<PidNameCache>,
+}
 
 impl WindowsForegroundPlatform {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 }
 
@@ -41,8 +44,8 @@ impl ForegroundPlatform for WindowsForegroundPlatform {
         if !on_ours {
             return ForegroundWindow::default();
         }
-        let mut cache = PidNameCache::new();
-        let process_name = process_name_of(fg, &mut cache);
+        let process_name =
+            process_name_of(fg, &mut self.names.lock().unwrap_or_else(|e| e.into_inner()));
         let mut rect = RECT::default();
         let window_rect = if unsafe { GetWindowRect(fg, &mut rect) } != 0 {
             Some((rect.left, rect.top, rect.right, rect.bottom))
