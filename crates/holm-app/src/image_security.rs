@@ -70,6 +70,8 @@ impl ImageSecurity {
     pub const MAX_AVATAR_SIDE: u32 = 512;
     pub const MAX_AVATAR_PIXELS: u64 =
         (Self::MAX_AVATAR_SIDE as u64) * (Self::MAX_AVATAR_SIDE as u64);
+    /// Faces are drawn at most 84 px wide (the profile card): twice that covers 200 % scaling.
+    pub const AVATAR_DECODE_SIDE: u32 = 168;
     pub const MAX_STREAM_SIDE: u32 = 8192;
     pub const MAX_STREAM_PIXELS: u64 = 32 * 1024 * 1024;
     pub const MAX_STREAM_BYTES: usize = 1024 * 1024;
@@ -136,7 +138,7 @@ impl ImageSecurity {
             .ok()?;
         reader.limits(limits);
         let dyn_img = reader.decode().ok()?;
-        let rgba_img = dyn_img.to_rgba8();
+        let rgba_img = dyn_img.into_rgba8();
         let (dw, dh) = rgba_img.dimensions();
         if dw == 0
             || dh == 0
@@ -177,7 +179,7 @@ impl ImageSecurity {
             &bytes,
             Self::MAX_AVATAR_SIDE,
             Self::MAX_AVATAR_PIXELS,
-            Some(Self::MAX_AVATAR_SIDE),
+            Some(Self::AVATAR_DECODE_SIDE),
         )
     }
 
