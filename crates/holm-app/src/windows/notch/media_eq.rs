@@ -1233,11 +1233,20 @@ impl MediaEqController {
         {
             textures.remove(old_bg);
         }
+        // A bitmap's id is new for each decoded picture: the same id is the same picture, already
+        // uploaded, and a position or play/pause update needn't copy it again.
+        let fresh = |id: TextureId, shown: Option<TextureId>, textures: &TextureStore| {
+            shown != Some(id) || textures.get(id).is_none()
+        };
         if let Some(ref i) = info {
-            if let Some(ref art) = i.art {
+            if let Some(ref art) = i.art
+                && fresh(art.texture_id, self.art_texture, textures)
+            {
                 art.upload_to(textures);
             }
-            if let Some(ref bg) = i.backdrop {
+            if let Some(ref bg) = i.backdrop
+                && fresh(bg.texture_id, self.backdrop_texture, textures)
+            {
                 bg.upload_to(textures);
             }
         }

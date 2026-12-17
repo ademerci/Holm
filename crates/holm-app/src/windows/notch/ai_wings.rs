@@ -1422,7 +1422,7 @@ fn upload_png_bytes(textures: &mut TextureStore, bytes: &[u8], id_hint: u64) -> 
         .ok()?
         .decode()
         .ok()?
-        .to_rgba8();
+        .into_rgba8();
     let (w, h) = img.dimensions();
     let mut premul = img.into_raw();
     for px in premul.as_chunks_mut::<4>().0 {
