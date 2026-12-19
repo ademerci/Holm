@@ -55,5 +55,5 @@ public sealed class NoPlatformServices : IPlatformServices
     public ILocationPlatform Location { get; } = new NoLocationPlatform();
     public ISoundPlatform Sound { get; } = new NoSoundPlatform();
     public ICallMediaPlatform CallMedia { get; } = new NoCallMediaPlatform();
-    public IIdentityPlatform Identity { get; } = new UnixIdentityPlatform(System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData), "Holm"));
+    public IIdentityPlatform Identity { get; } = new UnixIdentityPlatform(System.IO.Path.Combine(System.Environment.GetFolderPath(System.Environment.SpecialFolder.ApplicationData, System.Environment.SpecialFolderOption.Create), "Holm"));
 }

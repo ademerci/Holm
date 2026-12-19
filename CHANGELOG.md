@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.10.1 – 2026-12-19
+
+### Added
+
+- **Linux: volume and media keys can show only in the notch.** *Replaces the system volume and media pop-ups* now works on X11 too. A key your desktop already holds (GNOME, KDE) stays with the desktop, and turning the switch off gives every key back.
+- **Linux: the weather finds your approximate location by itself.** Holm asks the desktop's location service (GeoClue) once, at city accuracy, and rounds the position to about 10 km. Without that service, or if you say no, you pick a place as before.
+
+### Fixed
+
+- **Linux: Holm starts on a fresh account.** When `~/.config` didn't exist yet, Holm quit without a message.
+
 ## 2.10.0 – 2026-12-15
 
 ### Added
