@@ -404,8 +404,9 @@ internal static class Autostart
 internal static class Diag
 {
     public static bool Enabled;
-    /// <summary>Holm's data: settings, account, chats. The tests point it at a folder of their own (Holm.Tests/TestSetup.cs).</summary>
-    public static string Folder { get; internal set; } = DevFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Holm");
+    /// <summary>Holm's data: settings, account, chats. The tests point it at a folder of their own (Holm.Tests/TestSetup.cs).
+    /// Create: without it .NET answers "" when ~/.config doesn't exist yet (a fresh Linux account), and Holm quit without a word.</summary>
+    public static string Folder { get; internal set; } = DevFolder ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData, Environment.SpecialFolderOption.Create), "Holm");
 
     /// <summary>Dev and bench builds only: HOLM_DATA=folder runs Holm on test data beside your own Holm (measurements, snapshots).</summary>
     public static string? DevFolder =>
