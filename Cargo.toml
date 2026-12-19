@@ -1,0 +1,42 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/holm-core",
+    "crates/holm-gif",
+    "crates/holm-platform",
+    "crates/holm-platform-linux",
+    "crates/holm-platform-windows",
+    "crates/holm-ui",
+]
+
+[workspace.package]
+version = "2.9.2"
+edition = "2024"
+license = "Apache-2.0"
+
+# The CPU renderer is unusable unoptimized: a debug self-test took 22 s on Windows and the
+# tests that start the app timed out. Only the drawing crates are optimized in dev builds.
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.dev.package.holm-ui]
+opt-level = 2
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[profile.release.package.tiny-skia]
+opt-level = 3
+
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release.package.holm-core]
+opt-level = 3
