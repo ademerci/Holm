@@ -1,0 +1,1973 @@
+{
+  "schema_version": "1.0.0",
+  "source": "Holm.Core & Holm.Tests (C# .NET 10 reference)",
+  "feature_areas": [
+    3,
+    4,
+    5,
+    6,
+    7,
+    8,
+    9
+  ],
+  "settings": {
+    "defaults": {
+      "input_json": "{}",
+      "expected": {
+        "Animations": true,
+        "Bounce": true,
+        "BounceLevel": 1.0,
+        "Jelly": false,
+        "ShowVerity": false,
+        "VerityInClosedNotch": false,
+        "VerityFedAt": null,
+        "ReactiveEqualizer": true,
+        "MiniIdle": false,
+        "Draggable": false,
+        "NotchPosition": null,
+        "HideOverBrowsers": false,
+        "MediaControls": true,
+        "CheckForUpdatesAutomatically": true,
+        "Monitor": null,
+        "Ai": "claude",
+        "AiPath": null,
+        "TeamsMessages": true,
+        "MutedApps": [],
+        "ReadToasts": [],
+        "QuietHours": false,
+        "MutePopOuts": false,
+        "QuietFrom": "22:00",
+        "QuietUntil": "07:00",
+        "QuietVips": [],
+        "Downloads": true,
+        "Vpn": true,
+        "Privacy": true,
+        "Calls": true,
+        "PauseForCalls": true,
+        "Shelf": [],
+        "Screenshots": true,
+        "ScreenshotText": true,
+        "SleepTimer": true,
+        "Notes": true,
+        "NoteText": "",
+        "Reminders": true,
+        "ReminderList": [],
+        "Calculator": true,
+        "ClipboardHistory": true,
+        "AppVolume": true,
+        "ClearPasswords": true,
+        "ColorPicker": true,
+        "Focumon": true,
+        "HomeSections": [],
+        "HomeHidden": [],
+        "HomeSwapped": [],
+        "HomeTools": [],
+        "HomeHiddenTools": [],
+        "CapsLock": true,
+        "AllNotifications": false,
+        "NotchOnlyPopups": false,
+        "Dictation": false,
+        "HotKey": true,
+        "DiskWarning": true,
+        "DiskWarned": false,
+        "UsbDrives": true,
+        "Connectivity": true,
+        "Weather": true,
+        "SkyColors": true,
+        "InstrumentLook": false,
+        "Design": "",
+        "AccentColor": "",
+        "AiUsage": true,
+        "AiRings": true,
+        "ClockShowSeconds": true,
+        "ClockShowDate": true,
+        "ClockShowMedia": true,
+        "ClockStyle": "light",
+        "ClockColor": "white",
+        "WeatherAutoLocation": true,
+        "WeatherPlace": null,
+        "WeatherLatitude": null,
+        "WeatherLongitude": null,
+        "AirDrop": true,
+        "Relay": null,
+        "AchievementPopups": true,
+        "ShareActivity": true,
+        "ChatPopups": true,
+        "QuickReactions": [
+          "❤️",
+          "😂",
+          "😮",
+          "😢",
+          "😡",
+          "👍"
+        ],
+        "RecentGifs": [],
+        "GifSearchKey": null,
+        "Waves": true,
+        "SendFolders": true,
+        "BeamText": true,
+        "SendLater": true,
+        "SendQueue": [],
+        "CollapsedScale": 1.0,
+        "ExpandedScale": 1.0,
+        "ProfileName": null,
+        "ProfileStatus": null,
+        "ProfileColor": null,
+        "ProfilePicture": null,
+        "Friends": [],
+        "FriendsTopic": null,
+        "FriendsKey": null,
+        "FriendsServer": null,
+        "FriendsSince": null,
+        "FriendsRelay": false,
+        "FriendsRelaySince": null,
+        "FriendsSeen": [],
+        "DeviceId": null,
+        "FriendInvites": [],
+        "PendingFriendRequests": [],
+        "IncomingFriendRequests": [],
+        "AccountOffered": false,
+        "AccountHidden": false,
+        "Language": "system",
+        "WinterSidebarHat": true,
+        "WinterFeatures": 65519,
+        "WinterSleighSeen": null,
+        "CalculatorKeypad": false,
+        "CalculatorScientific": false,
+        "WebSearch": true,
+        "SearchEngine": "google",
+        "Totp": true,
+        "TeamsPopups": true,
+        "SpotifyPopups": false,
+        "ClosedNotchMessages": true,
+        "ExpandedWidth": 520.0,
+        "HotKeyCombo": "Ctrl+H",
+        "HideNotch": false,
+        "FriendsSeenTimes": [],
+        "Lyrics": false,
+        "SettingsLockEnabled": false,
+        "SettingsLockHash": null
+      }
+    },
+    "modern_canonical": {
+      "Animations": true,
+      "Bounce": true,
+      "BounceLevel": 1.25,
+      "Jelly": false,
+      "ShowVerity": true,
+      "VerityInClosedNotch": true,
+      "VerityFedAt": "2026-10-27T11:30:00",
+      "ReactiveEqualizer": true,
+      "MiniIdle": true,
+      "Draggable": true,
+      "NotchPosition": 0.42,
+      "HideOverBrowsers": true,
+      "MediaControls": true,
+      "CheckForUpdatesAutomatically": false,
+      "Monitor": "\\\\.\\DISPLAY1",
+      "Ai": "claude",
+      "AiPath": null,
+      "TeamsMessages": false,
+      "MutedApps": [
+        "discord"
+      ],
+      "ReadToasts": [
+        {
+          "Id": 42,
+          "App": "whatsapp",
+          "UtcTicks": 639287400000000000
+        }
+      ],
+      "QuietHours": true,
+      "MutePopOuts": false,
+      "QuietFrom": "22:30",
+      "QuietUntil": "06:45",
+      "QuietVips": [
+        "app:whatsapp",
+        "who:Lena"
+      ],
+      "Downloads": true,
+      "Vpn": true,
+      "Privacy": true,
+      "Calls": true,
+      "PauseForCalls": true,
+      "Shelf": [
+        "/home/user/report.pdf"
+      ],
+      "Screenshots": true,
+      "ScreenshotText": true,
+      "SleepTimer": true,
+      "Notes": true,
+      "NoteText": "Book train for Friday",
+      "Reminders": true,
+      "ReminderList": [
+        {
+          "Id": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
+          "Text": "Dentist",
+          "Due": "2026-10-27T14:30:00Z"
+        }
+      ],
+      "Calculator": true,
+      "ClipboardHistory": true,
+      "AppVolume": true,
+      "ClearPasswords": true,
+      "ColorPicker": true,
+      "Focumon": true,
+      "HomeSections": [
+        "status",
+        "tools",
+        "main",
+        "today",
+        "live",
+        "shelf"
+      ],
+      "HomeHidden": [
+        "today"
+      ],
+      "HomeSwapped": [
+        "main"
+      ],
+      "HomeTools": [
+        "color",
+        "notes",
+        "reminders",
+        "calculator",
+        "chats",
+        "clipboard",
+        "mixer",
+        "ai",
+        "beam"
+      ],
+      "HomeHiddenTools": [
+        "color"
+      ],
+      "CapsLock": true,
+      "AllNotifications": false,
+      "NotchOnlyPopups": false,
+      "Dictation": false,
+      "HotKey": true,
+      "DiskWarning": true,
+      "DiskWarned": false,
+      "UsbDrives": true,
+      "Connectivity": true,
+      "Weather": true,
+      "SkyColors": true,
+      "InstrumentLook": false,
+      "Design": "nocturne",
+      "AccentColor": "#FF9F0A",
+      "AiUsage": true,
+      "AiRings": true,
+      "ClockShowSeconds": true,
+      "ClockShowDate": true,
+      "ClockShowMedia": true,
+      "ClockStyle": "mono",
+      "ClockColor": "amber",
+      "WeatherAutoLocation": false,
+      "WeatherPlace": "Zurich, Switzerland",
+      "WeatherLatitude": 47.3769,
+      "WeatherLongitude": 8.5417,
+      "AirDrop": true,
+      "Relay": "transit.magic-wormhole.io:4001",
+      "AchievementPopups": true,
+      "ShareActivity": true,
+      "ChatPopups": true,
+      "QuickReactions": [
+        "❤️",
+        "😂",
+        "🔥",
+        "🎉",
+        "👀",
+        "👍"
+      ],
+      "RecentGifs": [
+        "https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif"
+      ],
+      "GifSearchKey": null,
+      "Waves": true,
+      "SendFolders": true,
+      "BeamText": true,
+      "SendLater": true,
+      "SendQueue": [
+        {
+          "Id": "00112233445566778899aabbccddeeff",
+          "FriendKey": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
+          "FriendName": "Lena",
+          "Paths": [
+            "/tmp/Later/pack.zip"
+          ],
+          "Text": false,
+          "QueuedUtc": "2026-10-27T10:00:00Z",
+          "AskedUtc": "2026-10-27T10:15:00Z",
+          "NotedUtc": null
+        }
+      ],
+      "CollapsedScale": 0.85,
+      "ExpandedScale": 1.15,
+      "ProfileName": "Alex",
+      "ProfileStatus": "Focusing",
+      "ProfileColor": "#0A84FF",
+      "ProfilePicture": null,
+      "Friends": [
+        {
+          "Name": "Lena",
+          "Topic": "wnf-abcdefghijklmnopqrstuvwxyz",
+          "Key": "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE",
+          "Server": "https://relay.holmnotch.ch",
+          "AddedByRequestId": null,
+          "Picture": null,
+          "Status": null,
+          "Color": "#FF375F",
+          "ProfileSent": null
+        }
+      ],
+      "FriendsTopic": "wnf-234567abcdefghijklmnopqr",
+      "FriendsKey": "AQAAAAAAAAA=",
+      "FriendsServer": "https://relay.holmnotch.ch",
+      "FriendsSince": 1761566400,
+      "FriendsRelay": true,
+      "FriendsRelaySince": 1761566400,
+      "FriendsSeen": [
+        "n:abc123"
+      ],
+      "DeviceId": "0123456789abcdef0123456789abcdef",
+      "FriendInvites": [
+        {
+          "Code": "HOLM-7KQ2-X9XF-4M8P-2RTV",
+          "Proof": "0123456789abcdef0123456789abcdef",
+          "Expires": 1761609600
+        }
+      ],
+      "PendingFriendRequests": [],
+      "IncomingFriendRequests": [],
+      "AccountOffered": true,
+      "AccountHidden": false,
+      "Language": "de",
+      "WinterSidebarHat": false,
+      "WinterFeatures": 65519,
+      "WinterSleighSeen": "2026-12-24",
+      "CalculatorKeypad": true,
+      "CalculatorScientific": true,
+      "WebSearch": true,
+      "SearchEngine": "duckduckgo",
+      "Totp": true,
+      "TeamsPopups": false,
+      "SpotifyPopups": true,
+      "ClosedNotchMessages": false,
+      "ExpandedWidth": 560.0,
+      "HotKeyCombo": "Ctrl+Alt+H",
+      "HideNotch": false,
+      "FriendsSeenTimes": [
+        1761566400
+      ],
+      "Lyrics": true,
+      "SettingsLockEnabled": false,
+      "SettingsLockHash": null
+    },
+    "legacy_winnotch_payload": {
+      "input_json": "{\"Animations\":false,\"TeamsMessages\":false,\"AirDrop\":false,\"Scale\":1.15,\"Verity\":true,\"UnknownLegacyPhoneSetting\":true,\"PhoneDeviceId\":\"old-android-123\",\"HomeTools\":[\"phone\",\"notes\",\"beam\"],\"HomeHiddenTools\":[\"phone\"]}",
+      "expected": {
+        "Animations": false,
+        "Messages": false,
+        "Beam": false,
+        "CollapsedScale": 1.15,
+        "ExpandedScale": 1.15,
+        "ShowVerity": false,
+        "must_not_serialize_key": "Scale",
+        "must_serialize_keys": [
+          "TeamsMessages",
+          "AirDrop",
+          "CollapsedScale",
+          "ExpandedScale"
+        ],
+        "home_layout_tool_order": [
+          "notes",
+          "reminders",
+          "calculator",
+          "search",
+          "chats",
+          "totp",
+          "clipboard",
+          "mixer",
+          "ai",
+          "color",
+          "beam",
+          "settings"
+        ],
+        "home_layout_hidden_tools": []
+      }
+    },
+    "scale_precedence_cases": [
+      {
+        "json": "{}",
+        "collapsed": 1.0,
+        "expanded": 1.0
+      },
+      {
+        "json": "{\"Scale\":0.85}",
+        "collapsed": 0.85,
+        "expanded": 0.85
+      },
+      {
+        "json": "{\"Scale\":1.15,\"CollapsedScale\":0.85}",
+        "collapsed": 0.85,
+        "expanded": 1.15
+      },
+      {
+        "json": "{\"CollapsedScale\":0.85,\"Scale\":1.15}",
+        "collapsed": 0.85,
+        "expanded": 1.15
+      },
+      {
+        "json": "{\"Scale\":1.15,\"ExpandedScale\":1.3}",
+        "collapsed": 1.15,
+        "expanded": 1.3
+      },
+      {
+        "json": "{\"ExpandedScale\":1.3,\"Scale\":1.15}",
+        "collapsed": 1.15,
+        "expanded": 1.3
+      },
+      {
+        "json": "{\"CollapsedScale\":0.85,\"ExpandedScale\":1.3,\"Scale\":1.15}",
+        "collapsed": 0.85,
+        "expanded": 1.3
+      },
+      {
+        "json": "{\"CollapsedScale\":0.85}",
+        "collapsed": 0.85,
+        "expanded": 1.0
+      },
+      {
+        "json": "{\"ExpandedScale\":1.3}",
+        "collapsed": 1.0,
+        "expanded": 1.3
+      }
+    ]
+  },
+  "designs": {
+    "valid_custom_ocean_night": {
+      "raw_json": "{\n  // trailing comment & comma allowed\n  \"name\": \"Ocean Night!\",\n  \"base\": \"instrument\",\n  \"fill\": [\"#02060A\", \"#0B1620\"],\n  \"fillKind\": \"diagonal\",\n  \"accent\": \"#32ADE6\",\n  \"corners\": 99,\n  \"edgeWidth\": -3,\n  \"font\": \"mono\",\n  \"unknown\": 1,\n}",
+      "expected": {
+        "id": "custom-ocean-night",
+        "name": "Ocean Night!",
+        "description": "Imported",
+        "instrument": true,
+        "fill_argb": [
+          "0xFF02060A",
+          "0xFF0B1620"
+        ],
+        "fillKind": "diagonal",
+        "accent_argb": "0xFF32ADE6",
+        "corners": 30.0,
+        "edgeWidth": 0.0,
+        "font": "mono"
+      }
+    },
+    "valid_custom_clamped": {
+      "raw_json": "{\"name\": \"Clamped Theme\", \"accent\": \"#40FF0000\", \"coverShade\": 0.05}",
+      "expected": {
+        "id": "custom-clamped-theme",
+        "accent_argb": "0xFFFF0000",
+        "shade": 0.2
+      }
+    },
+    "invalid_fixtures": [
+      {
+        "case": "missing_name",
+        "raw_json": "{ \"fill\": \"#000\" }",
+        "error_hint": "name"
+      },
+      {
+        "case": "bad_accent_color",
+        "raw_json": "{ \"name\": \"x\", \"accent\": \"blue\" }",
+        "error_hint": "accent"
+      },
+      {
+        "case": "bad_font",
+        "raw_json": "{ \"name\": \"x\", \"font\": \"Comic Sans\" }",
+        "error_hint": "font"
+      },
+      {
+        "case": "bad_base",
+        "raw_json": "{ \"name\": \"x\", \"base\": \"nope\" }",
+        "error_hint": "base"
+      },
+      {
+        "case": "low_contrast_1_0",
+        "raw_json": "{ \"name\": \"x\", \"ink\": \"#1E1E20\", \"panel\": \"#1E1E20\" }",
+        "error_hint": "read"
+      },
+      {
+        "case": "low_contrast_under_2_5",
+        "raw_json": "{ \"name\": \"x\", \"ink\": \"#666666\", \"panel\": \"#333333\" }",
+        "error_hint": "read"
+      },
+      {
+        "case": "non_object_root",
+        "raw_json": "[1, 2]",
+        "error_hint": "object"
+      },
+      {
+        "case": "truncated_json",
+        "raw_json": "{ \"name\": ",
+        "error_hint": "JSON"
+      },
+      {
+        "case": "exceeds_max_depth_8",
+        "raw_json": "{\"name\":\"deep\",\"x\":[[[[[[[[[1]]]]]]]]]}",
+        "error_hint": "JSON"
+      }
+    ],
+    "color_parsing": [
+      {
+        "input": "#FFF",
+        "argb": "0xFFFFFFFF"
+      },
+      {
+        "input": "#0A84FF",
+        "argb": "0xFF0A84FF"
+      },
+      {
+        "input": "#800A84FF",
+        "argb": "0x800A84FF"
+      }
+    ],
+    "on_color": [
+      {
+        "bg": "0xFF0A84FF",
+        "expected_fg": "0xFFFFFFFF"
+      },
+      {
+        "bg": "0xFFF2F2F2",
+        "expected_fg": "0xFF0B0B0C"
+      },
+      {
+        "bg": "0xFFFFD60A",
+        "expected_fg": "0xFF0B0B0C"
+      }
+    ],
+    "built_in_25_summary": [
+      {
+        "id": "classic",
+        "name": "Classic",
+        "instrument": false,
+        "wash": true,
+        "shade": 1.0,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xFA1E1E20",
+        "accent": "0xFF0A84FF",
+        "toggle": "0xFF30D158",
+        "font": "sans",
+        "corners": 14,
+        "glass": false
+      },
+      {
+        "id": "festive",
+        "name": "Festive",
+        "instrument": false,
+        "wash": true,
+        "shade": 1.0,
+        "ink": "0xFFF3F8FF",
+        "panel": "0xFF142235",
+        "accent": "0xFFB7E5F4",
+        "toggle": "0xFF86CFAF",
+        "font": "sans",
+        "corners": 14,
+        "glass": false
+      },
+      {
+        "id": "instrument",
+        "name": "Instrument",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFF2F2F2",
+        "panel": "0xFF0B0B0C",
+        "accent": "0xFFF2F2F2",
+        "toggle": null,
+        "font": "sans",
+        "corners": 4,
+        "glass": false
+      },
+      {
+        "id": "frosted",
+        "name": "Frosted Glass",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xB8262A34",
+        "accent": "0xFF7FB2FF",
+        "toggle": null,
+        "font": "sans",
+        "corners": 18,
+        "glass": true
+      },
+      {
+        "id": "neon",
+        "name": "Neon",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFE9E4FF",
+        "panel": "0xFF07040D",
+        "accent": "0xFF22F0FF",
+        "toggle": null,
+        "font": "sans",
+        "corners": 10,
+        "glass": false
+      },
+      {
+        "id": "paper",
+        "name": "Paper",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF2B2724",
+        "panel": "0xFFFBF8F2",
+        "accent": "0xFFC2410C",
+        "toggle": null,
+        "font": "serif",
+        "corners": 14,
+        "glass": false
+      },
+      {
+        "id": "terminal",
+        "name": "Terminal",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF39FF7A",
+        "panel": "0xFF020402",
+        "accent": "0xFF39FF7A",
+        "toggle": null,
+        "font": "mono",
+        "corners": 0,
+        "glass": false
+      },
+      {
+        "id": "brutalist",
+        "name": "Brutalist",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF000000",
+        "panel": "0xFFFFFFFF",
+        "accent": "0xFFFF4D00",
+        "toggle": null,
+        "font": "sans",
+        "corners": 0,
+        "glass": false
+      },
+      {
+        "id": "aurora",
+        "name": "Aurora",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xFF0B0C16",
+        "accent": "0xFF03E1FF",
+        "toggle": null,
+        "font": "sans",
+        "corners": 22,
+        "glass": false
+      },
+      {
+        "id": "liquid",
+        "name": "Prism Glass",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF121A24",
+        "panel": "0xCDE8ECF1",
+        "accent": "0xFF005CAA",
+        "toggle": "0xFF249552",
+        "font": "sans",
+        "corners": 24,
+        "glass": true
+      },
+      {
+        "id": "material",
+        "name": "Material",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF1D192B",
+        "panel": "0xFFF7F2FA",
+        "accent": "0xFF6750A4",
+        "toggle": null,
+        "font": "sans",
+        "corners": 28,
+        "glass": false
+      },
+      {
+        "id": "mica",
+        "name": "Mica",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xD8202834",
+        "accent": "0xFF60CDFF",
+        "toggle": null,
+        "font": "sans",
+        "corners": 8,
+        "glass": true
+      },
+      {
+        "id": "dotmatrix",
+        "name": "Dot Matrix",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xFF000000",
+        "accent": "0xFFD71921",
+        "toggle": "0xFFFFFFFF",
+        "font": "mono",
+        "corners": 16,
+        "glass": false
+      },
+      {
+        "id": "hardware",
+        "name": "Hardware",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF1A1A1A",
+        "panel": "0xFFE4E4DF",
+        "accent": "0xFFFF5A00",
+        "toggle": null,
+        "font": "mono",
+        "corners": 6,
+        "glass": false
+      },
+      {
+        "id": "aero",
+        "name": "Frutiger Aero",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF0A2B43",
+        "panel": "0xFFDFF6FF",
+        "accent": "0xFF075C9D",
+        "toggle": "0xFF437D14",
+        "font": "sans",
+        "corners": 16,
+        "glass": false
+      },
+      {
+        "id": "retro98",
+        "name": "Retro 98",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF000000",
+        "panel": "0xFFC0C0C0",
+        "accent": "0xFF000080",
+        "toggle": null,
+        "font": "sans",
+        "corners": 0,
+        "glass": false
+      },
+      {
+        "id": "pocket",
+        "name": "Pocket",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF0F380F",
+        "panel": "0xFF9BBC0F",
+        "accent": "0xFF0F380F",
+        "toggle": null,
+        "font": "mono",
+        "corners": 0,
+        "glass": false
+      },
+      {
+        "id": "album",
+        "name": "Album",
+        "instrument": false,
+        "wash": true,
+        "shade": 0.55,
+        "ink": "0xFFFFFFFF",
+        "panel": "0xFF181818",
+        "accent": "0xFF1ED760",
+        "toggle": null,
+        "font": "sans",
+        "corners": 10,
+        "glass": false
+      },
+      {
+        "id": "blueprint",
+        "name": "Blueprint",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFE6F5FC",
+        "panel": "0xFF163557",
+        "accent": "0xFFA8EDFF",
+        "toggle": null,
+        "font": "plex",
+        "corners": 3,
+        "glass": false
+      },
+      {
+        "id": "matcha",
+        "name": "Matcha",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF203C30",
+        "panel": "0xFFE6EDDD",
+        "accent": "0xFF35634A",
+        "toggle": null,
+        "font": "sans",
+        "corners": 26,
+        "glass": false
+      },
+      {
+        "id": "kiln",
+        "name": "Kiln",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFFFEFDF",
+        "panel": "0xFF432B27",
+        "accent": "0xFFFFBA86",
+        "toggle": null,
+        "font": "sans",
+        "corners": 12,
+        "glass": false
+      },
+      {
+        "id": "nocturne",
+        "name": "Nocturne",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFF0E6F9",
+        "panel": "0xFF2C2438",
+        "accent": "0xFFD6B2EE",
+        "toggle": null,
+        "font": "spectral",
+        "corners": 18,
+        "glass": false
+      },
+      {
+        "id": "signalbox",
+        "name": "Signal Box",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF241F19",
+        "panel": "0xFFFFE6A2",
+        "accent": "0xFF9F2B1E",
+        "toggle": null,
+        "font": "sans",
+        "corners": 2,
+        "glass": false
+      },
+      {
+        "id": "marginnotes",
+        "name": "Margin Notes",
+        "instrument": false,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFF302923",
+        "panel": "0xFFF7F3EA",
+        "accent": "0xFFA24429",
+        "toggle": null,
+        "font": "spectral",
+        "corners": 10,
+        "glass": false
+      },
+      {
+        "id": "commanddeck",
+        "name": "Command Deck",
+        "instrument": true,
+        "wash": false,
+        "shade": 1.0,
+        "ink": "0xFFE8EEF5",
+        "panel": "0xFF191D24",
+        "accent": "0xFF8CC8FF",
+        "toggle": null,
+        "font": "plex",
+        "corners": 6,
+        "glass": false
+      }
+    ]
+  },
+  "achievements": {
+    "all_22_definitions": [
+      {
+        "id": "friend-1",
+        "title": "Better together",
+        "counter": "friends",
+        "goal": 1
+      },
+      {
+        "id": "friends-5",
+        "title": "Squad",
+        "counter": "friends",
+        "goal": 5
+      },
+      {
+        "id": "beam-1",
+        "title": "Beam me up",
+        "counter": "files-sent",
+        "goal": 1
+      },
+      {
+        "id": "beam-25",
+        "title": "Courier",
+        "counter": "files-sent",
+        "goal": 25
+      },
+      {
+        "id": "beam-gb",
+        "title": "Heavy lifter",
+        "counter": "mb-sent",
+        "goal": 1024
+      },
+      {
+        "id": "chat-1",
+        "title": "Say hi",
+        "counter": "messages",
+        "goal": 1
+      },
+      {
+        "id": "chat-100",
+        "title": "Chatterbox",
+        "counter": "messages",
+        "goal": 100
+      },
+      {
+        "id": "wave-1",
+        "title": "Hello there",
+        "counter": "waves",
+        "goal": 1
+      },
+      {
+        "id": "stream-1",
+        "title": "Going live",
+        "counter": "streams",
+        "goal": 1
+      },
+      {
+        "id": "stream-60",
+        "title": "Broadcaster",
+        "counter": "stream-minutes",
+        "goal": 60
+      },
+      {
+        "id": "watch-1",
+        "title": "Front row",
+        "counter": "watched",
+        "goal": 1
+      },
+      {
+        "id": "timer-10",
+        "title": "On the clock",
+        "counter": "timers",
+        "goal": 10
+      },
+      {
+        "id": "reminder-10",
+        "title": "Never forget",
+        "counter": "reminders",
+        "goal": 10
+      },
+      {
+        "id": "notes-1",
+        "title": "Note to self",
+        "counter": "notes",
+        "goal": 1
+      },
+      {
+        "id": "shots-25",
+        "title": "Snap happy",
+        "counter": "screenshots",
+        "goal": 25
+      },
+      {
+        "id": "color-10",
+        "title": "Color nerd",
+        "counter": "colors",
+        "goal": 10
+      },
+      {
+        "id": "songs-100",
+        "title": "Soundtrack",
+        "counter": "songs",
+        "goal": 100
+      },
+      {
+        "id": "profile",
+        "title": "That's me",
+        "counter": "profile-picture",
+        "goal": 1
+      },
+      {
+        "id": "night-owl",
+        "title": "Night owl",
+        "counter": "night",
+        "goal": 1
+      },
+      {
+        "id": "streak-7",
+        "title": "Regular",
+        "counter": "streak",
+        "goal": 7
+      },
+      {
+        "id": "streak-30",
+        "title": "Part of the furniture",
+        "counter": "streak",
+        "goal": 30
+      },
+      {
+        "id": "verity",
+        "title": "Verity",
+        "counter": "verity",
+        "goal": 1
+      }
+    ],
+    "golden_achievements_json": {
+      "Counters": {
+        "friends": 2,
+        "files-sent": 3,
+        "messages": 12,
+        "notes": 1,
+        "songs": 45,
+        "streak": 4,
+        "verity": 1
+      },
+      "Unlocked": {
+        "friend-1": 1761500000,
+        "beam-1": 1761510000,
+        "chat-1": 1761520000,
+        "notes-1": 1761530000,
+        "verity": 1761540000
+      },
+      "StreakDay": "2026-10-27"
+    },
+    "sync_merge_case": {
+      "local": {
+        "Counters": {
+          "songs": 45,
+          "timers": 10
+        },
+        "Unlocked": {
+          "timer-10": 1761550000
+        },
+        "StreakDay": "2026-10-27"
+      },
+      "remote": {
+        "Counters": {
+          "songs": 102,
+          "timers": 4
+        },
+        "Unlocked": {
+          "timer-10": 1761540000,
+          "songs-100": 1761560000
+        },
+        "StreakDay": "2026-10-28"
+      },
+      "expected_merged": {
+        "Counters": {
+          "songs": 102,
+          "timers": 10
+        },
+        "Unlocked": {
+          "timer-10": 1761540000,
+          "songs-100": 1761560000
+        },
+        "StreakDay": "2026-10-28"
+      }
+    }
+  },
+  "calculator": {
+    "valid": [
+      {
+        "input": "1+2",
+        "expected": 3.0
+      },
+      {
+        "input": "2+3*4",
+        "expected": 14.0
+      },
+      {
+        "input": "(2+3)*4",
+        "expected": 20.0
+      },
+      {
+        "input": "10/4",
+        "expected": 2.5
+      },
+      {
+        "input": "2^10",
+        "expected": 1024.0
+      },
+      {
+        "input": "2^3^2",
+        "expected": 512.0
+      },
+      {
+        "input": "-2^2",
+        "expected": -4.0
+      },
+      {
+        "input": "(-2)^2",
+        "expected": 4.0
+      },
+      {
+        "input": "--3",
+        "expected": 3.0
+      },
+      {
+        "input": "200*15%",
+        "expected": 30.0
+      },
+      {
+        "input": "50 + 15%",
+        "expected": 57.5
+      },
+      {
+        "input": "80 - 25%",
+        "expected": 60.0
+      },
+      {
+        "input": "12,5 × 4 + 15%",
+        "expected": 57.5
+      },
+      {
+        "input": "50 + 2*15%",
+        "expected": 50.3
+      },
+      {
+        "input": "50 + (15%)",
+        "expected": 50.15
+      },
+      {
+        "input": "15%",
+        "expected": 0.15
+      },
+      {
+        "input": "50 + 10%^2",
+        "expected": 50.01
+      },
+      {
+        "input": "1,5 × 2",
+        "expected": 3.0
+      },
+      {
+        "input": "9 ÷ 3",
+        "expected": 3.0
+      },
+      {
+        "input": "7 − 2",
+        "expected": 5.0
+      },
+      {
+        "input": "2(3+4)",
+        "expected": 14.0
+      },
+      {
+        "input": "sqrt(16)+1",
+        "expected": 5.0
+      },
+      {
+        "input": "sqrt 2 ^ 2",
+        "expected": 2.0
+      },
+      {
+        "input": "abs(-3)",
+        "expected": 3.0
+      },
+      {
+        "input": "log(1000)",
+        "expected": 3.0
+      },
+      {
+        "input": "1 000 000 / 4",
+        "expected": 250000.0
+      },
+      {
+        "input": "1e3+1",
+        "expected": 1001.0
+      },
+      {
+        "input": "3 * 4 =",
+        "expected": 12.0
+      },
+      {
+        "input": ".5+.25",
+        "expected": 0.75
+      },
+      {
+        "input": "2pi",
+        "expected": 6.283185307179586
+      },
+      {
+        "input": "ln(e)",
+        "expected": 1.0
+      },
+      {
+        "input": "sin(pi)",
+        "expected": 0.0,
+        "tolerance": 1e-12
+      }
+    ],
+    "invalid": [
+      "",
+      "   ",
+      "1+",
+      "(1+2",
+      "1/0",
+      "2*/3",
+      "hello",
+      "Process.Start(\"calc\")",
+      "sqrt(-1)",
+      "10^400"
+    ],
+    "format": [
+      {
+        "value": 42.0,
+        "expected": "42"
+      },
+      {
+        "value": 2.5,
+        "expected": "2.5"
+      },
+      {
+        "value": 0.3333333333333333,
+        "expected": "0.333333333333"
+      },
+      {
+        "value": 0.30000000000000004,
+        "expected": "0.3"
+      },
+      {
+        "value": -0.0,
+        "expected": "0"
+      },
+      {
+        "value": 1e-17,
+        "expected": "0"
+      },
+      {
+        "value": 123456789012345.0,
+        "expected": "1.23456789012E+14"
+      }
+    ]
+  },
+  "reminders": {
+    "now_utc": "2026-10-27T13:05:00Z",
+    "relative_en_de": [
+      {
+        "input": "20 min Wäsche",
+        "due_utc": "2026-10-27T13:25:00Z",
+        "text": "Wäsche"
+      },
+      {
+        "input": "in 20 min laundry",
+        "due_utc": "2026-10-27T13:25:00Z",
+        "text": "Laundry"
+      },
+      {
+        "input": "20m tea",
+        "due_utc": "2026-10-27T13:25:00Z",
+        "text": "Tea"
+      },
+      {
+        "input": "1 h 30 min call Lena",
+        "due_utc": "2026-10-27T14:35:00Z",
+        "text": "Call Lena"
+      },
+      {
+        "input": "1h30m stretch",
+        "due_utc": "2026-10-27T14:35:00Z",
+        "text": "Stretch"
+      },
+      {
+        "input": "2 Stunden Parkuhr",
+        "due_utc": "2026-10-27T15:05:00Z",
+        "text": "Parkuhr"
+      },
+      {
+        "input": "1,5 Stunden lernen",
+        "due_utc": "2026-10-27T14:35:00Z",
+        "text": "Lernen"
+      },
+      {
+        "input": "Pizza in 12 Minuten",
+        "due_utc": "2026-10-27T13:17:00Z",
+        "text": "Pizza"
+      },
+      {
+        "input": "45 minutes",
+        "due_utc": "2026-10-27T13:50:00Z",
+        "text": "Reminder"
+      },
+      {
+        "input": "in 20 min call tomorrow's guests",
+        "due_utc": "2026-10-27T13:25:00Z",
+        "text": "Call tomorrow's guests"
+      }
+    ],
+    "clock_en_de": [
+      {
+        "input": "14:30 Zahnarzt",
+        "due_utc": "2026-10-27T14:30:00Z",
+        "text": "Zahnarzt"
+      },
+      {
+        "input": "dentist at 14.30",
+        "due_utc": "2026-10-27T14:30:00Z",
+        "text": "Dentist"
+      },
+      {
+        "input": "um 17 Uhr Sport",
+        "due_utc": "2026-10-27T17:00:00Z",
+        "text": "Sport"
+      },
+      {
+        "input": "9 Uhr Arzt",
+        "due_utc": "2026-10-28T09:00:00Z",
+        "text": "Arzt"
+      },
+      {
+        "input": "2:30pm pick up the kids",
+        "due_utc": "2026-10-27T14:30:00Z",
+        "text": "Pick up the kids"
+      },
+      {
+        "input": "9am standup",
+        "due_utc": "2026-10-28T09:00:00Z",
+        "text": "Standup"
+      },
+      {
+        "input": "12am backup",
+        "due_utc": "2026-10-28T00:00:00Z",
+        "text": "Backup"
+      },
+      {
+        "input": "tomorrow 8:15 train",
+        "due_utc": "2026-10-28T08:15:00Z",
+        "text": "Train"
+      },
+      {
+        "input": "morgen 7 Uhr Joggen",
+        "due_utc": "2026-10-28T07:00:00Z",
+        "text": "Joggen"
+      },
+      {
+        "input": "übermorgen 10:00 Termin",
+        "due_utc": "2026-10-29T10:00:00Z",
+        "text": "Termin"
+      },
+      {
+        "input": "tomorrow 08:15 walk 20 min",
+        "due_utc": "2026-10-28T08:15:00Z",
+        "text": "Walk 20 min"
+      },
+      {
+        "input": "14:30 tomorrow's guests",
+        "due_utc": "2026-10-27T14:30:00Z",
+        "text": "Tomorrow's guests"
+      },
+      {
+        "input": "13:04 just passed",
+        "due_utc": "2026-10-28T13:04:00Z",
+        "text": "Just passed"
+      }
+    ],
+    "invalid": [
+      "",
+      "laundry",
+      "buy 3 apples",
+      "25:00 nope",
+      "today 09:00 dentist",
+      "13pm nope",
+      "0 min nothing",
+      "30 days holiday",
+      "200 h too far",
+      "99999999999999999 hours laundry",
+      "100 h 100 h too far in total",
+      "١٤:٣٠ dentist"
+    ],
+    "dst_europe_zurich": [
+      {
+        "now_utc": "2026-03-29T00:45:00Z",
+        "input": "2 h laundry",
+        "expected_due_utc": "2026-03-29T02:45:00Z"
+      },
+      {
+        "now_utc": "2026-10-24T23:45:00Z",
+        "input": "2 h laundry",
+        "expected_due_utc": "2026-10-25T01:45:00Z"
+      }
+    ],
+    "describe_utc": [
+      {
+        "minutes_ahead": 20,
+        "expected": "in 20 min"
+      },
+      {
+        "minutes_ahead": 59,
+        "expected": "in 59 min"
+      },
+      {
+        "minutes_ahead": 85,
+        "expected": "today at 14:30"
+      },
+      {
+        "minutes_ahead": 1200,
+        "expected": "tomorrow at 09:05"
+      },
+      {
+        "minutes_ahead": 4320,
+        "expected": "Fri at 13:05"
+      }
+    ]
+  },
+  "motion_and_audio": {
+    "spring_ease": {
+      "Bouncy": {
+        "0.0": 0.0,
+        "0.25": 0.975594173288,
+        "0.5": 1.032184260655,
+        "0.75": 0.994788885547,
+        "1.0": 1.0
+      },
+      "Snappy": {
+        "0.0": 0.0,
+        "0.25": 1.062865509457,
+        "0.5": 1.011556011493,
+        "0.75": 0.995083434926,
+        "1.0": 1.0
+      },
+      "Smooth": {
+        "0.0": 0.0,
+        "0.25": 0.670871617179,
+        "0.5": 0.94439924017,
+        "0.75": 0.992193458067,
+        "1.0": 1.0
+      },
+      "Bounce0_Bouncy": {
+        "0.0": 0.0,
+        "0.25": 0.670871617179,
+        "0.5": 0.94439924017,
+        "0.75": 0.992193458067,
+        "1.0": 1.0
+      },
+      "Jelly_Bouncy": {
+        "0.0": 0.0,
+        "0.25": 0.820883911924,
+        "0.5": 0.973848924505,
+        "0.75": 0.997212364173,
+        "1.0": 1.0
+      }
+    },
+    "spring_value_trajectories": {
+      "dt": 0.016666666666666666,
+      "initial": 0.0,
+      "target": 100.0,
+      "response": 0.36,
+      "cases": [
+        {
+          "name": "underdamped_bouncy",
+          "damping": 0.64,
+          "bounce": 1.0,
+          "jelly": false,
+          "checkpoints": [
+            {
+              "step": 1,
+              "value": 3.725452316,
+              "velocity": 417.954961592,
+              "settled": false
+            },
+            {
+              "step": 5,
+              "value": 53.217354135,
+              "velocity": 805.044970833,
+              "settled": false
+            },
+            {
+              "step": 10,
+              "value": 99.389623226,
+              "velocity": 277.937126423,
+              "settled": false
+            },
+            {
+              "step": 20,
+              "value": 102.532210997,
+              "velocity": -53.260439979,
+              "settled": false
+            },
+            {
+              "step": 30,
+              "value": 99.529500443,
+              "velocity": 3.493308131,
+              "settled": false
+            }
+          ],
+          "settled_step": 36,
+          "settled_seconds": 0.6,
+          "peak": 107.30326716
+        },
+        {
+          "name": "critical_smooth",
+          "damping": 1.0,
+          "bounce": 1.0,
+          "jelly": false,
+          "checkpoints": [
+            {
+              "step": 1,
+              "value": 3.493294535,
+              "velocity": 379.552923503,
+              "settled": false
+            },
+            {
+              "step": 5,
+              "value": 42.681226973,
+              "velocity": 592.813069471,
+              "settled": false
+            },
+            {
+              "step": 10,
+              "value": 78.682261467,
+              "velocity": 276.880293121,
+              "settled": false
+            },
+            {
+              "step": 20,
+              "value": 97.972228114,
+              "velocity": 30.200254512,
+              "settled": false
+            },
+            {
+              "step": 30,
+              "value": 100.0,
+              "velocity": 0.0,
+              "settled": true
+            }
+          ],
+          "settled_step": 30,
+          "settled_seconds": 0.5,
+          "peak": 100.0
+        },
+        {
+          "name": "overdamped_1_3",
+          "damping": 1.3,
+          "bounce": 1.0,
+          "jelly": false,
+          "checkpoints": [
+            {
+              "step": 1,
+              "value": 3.316597376,
+              "velocity": 351.229391379,
+              "settled": false
+            },
+            {
+              "step": 5,
+              "value": 36.470272158,
+              "velocity": 483.461152885,
+              "settled": false
+            },
+            {
+              "step": 10,
+              "value": 67.312793929,
+              "velocity": 266.090821902,
+              "settled": false
+            },
+            {
+              "step": 20,
+              "value": 91.639834487,
+              "velocity": 68.478795997,
+              "settled": false
+            },
+            {
+              "step": 30,
+              "value": 97.865474627,
+              "velocity": 17.484929234,
+              "settled": false
+            }
+          ],
+          "settled_step": 46,
+          "settled_seconds": 0.766667,
+          "peak": 100.0
+        },
+        {
+          "name": "jelly_bouncy",
+          "damping": 0.64,
+          "bounce": 1.0,
+          "jelly": true,
+          "checkpoints": [
+            {
+              "step": 1,
+              "value": 1.618565166,
+              "velocity": 191.945890208,
+              "settled": false
+            },
+            {
+              "step": 5,
+              "value": 35.317275134,
+              "velocity": 753.337947504,
+              "settled": false
+            },
+            {
+              "step": 10,
+              "value": 105.855579717,
+              "velocity": 818.480352669,
+              "settled": false
+            },
+            {
+              "step": 20,
+              "value": 155.956260162,
+              "velocity": -280.092038291,
+              "settled": false
+            },
+            {
+              "step": 30,
+              "value": 77.457316936,
+              "velocity": -378.541753833,
+              "settled": false
+            },
+            {
+              "step": 60,
+              "value": 106.960667786,
+              "velocity": -210.075575856,
+              "settled": false
+            }
+          ],
+          "settled_step": 214,
+          "settled_seconds": 3.566667,
+          "peak": 161.85103612
+        }
+      ]
+    },
+    "cover_math": {
+      "gradient_24x24_bgra_formula": "for y in 0..24, x in 0..24: B=(x*10+y*2)%256, G=(y*10)%256, R=((23-x)*10)%256, A=255",
+      "gradient_expected": {
+        "luminance": 0.454979800261,
+        "shade": 0.516462049802,
+        "first_4_pixels_bgra": [
+          2,
+          0,
+          255,
+          255,
+          7,
+          0,
+          255,
+          255,
+          16,
+          0,
+          255,
+          255,
+          27,
+          0,
+          249,
+          255
+        ],
+        "pixel_12_12_bgra": [
+          153,
+          120,
+          107,
+          255
+        ],
+        "accent_rgb": [
+          188,
+          192,
+          255
+        ]
+      },
+      "solid_red_bgra": [
+        0,
+        0,
+        255,
+        255
+      ],
+      "solid_red_expected": {
+        "luminance": 0.2126,
+        "shade": 0.25,
+        "accent_rgb": [
+          255,
+          50,
+          50
+        ]
+      },
+      "neutral_grey_bgra": [
+        120,
+        120,
+        120,
+        255
+      ],
+      "neutral_grey_expected": {
+        "accent_rgb": [
+          235,
+          235,
+          240
+        ]
+      }
+    },
+    "level_envelope": {
+      "rms_sequence": [
+        0.01,
+        0.02,
+        0.05,
+        0.1,
+        0.25,
+        0.5,
+        0.3,
+        0.1,
+        0.02,
+        0.0,
+        0.0,
+        0.0,
+        0.4,
+        0.4,
+        0.4,
+        0.4,
+        0.4
+      ],
+      "expected_bars_4": [
+        0.9951566,
+        0.7325681,
+        0.7371943,
+        0.8717541
+      ],
+      "expected_peak": 0.4731773
+    }
+  },
+  "focumon_link": {
+    "port_default": 47631,
+    "route_path": "/focumon",
+    "required_header": "X-Holm-Focumon: 1",
+    "valid_cases": [
+      {
+        "name": "focus_countdown_chrome_ext",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abcdefghijklmnop",
+        "x_holm_focumon": "1",
+        "body": {
+          "v": 1,
+          "phase": "focus",
+          "down": true,
+          "seconds": 1500,
+          "monster": "Embrix",
+          "image": "https://www.focumon.com/assets/focumon/mini/124-e8d047c8.png"
+        },
+        "expected_http_status": 204,
+        "expected_phase": "Focus",
+        "expected_counts_down": true,
+        "expected_monster": "Embrix",
+        "expected_image_url": "https://www.focumon.com/assets/focumon/mini/124-e8d047c8.png"
+      },
+      {
+        "name": "gone_firefox_ext",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "localhost:47631",
+        "origin": "moz-extension://12345678-1234-1234-1234-1234567890ab",
+        "x_holm_focumon": "1",
+        "body": {
+          "v": 1,
+          "phase": "gone"
+        },
+        "expected_http_status": 204,
+        "expected_gone": true
+      }
+    ],
+    "rejected_cases": [
+      {
+        "name": "web_origin",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "https://www.focumon.com",
+        "x_holm_focumon": "1",
+        "body": "{\"v\":1,\"phase\":\"idle\"}",
+        "expected_http_status": 403
+      },
+      {
+        "name": "missing_origin",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": null,
+        "x_holm_focumon": "1",
+        "body": "{\"v\":1,\"phase\":\"idle\"}",
+        "expected_http_status": 403
+      },
+      {
+        "name": "missing_header",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": null,
+        "body": "{\"v\":1,\"phase\":\"idle\"}",
+        "expected_http_status": 403
+      },
+      {
+        "name": "bad_host",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "evil.example",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": "1",
+        "body": "{\"v\":1,\"phase\":\"idle\"}",
+        "expected_http_status": 403
+      },
+      {
+        "name": "wrong_path",
+        "method": "POST",
+        "target": "/other",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": "1",
+        "body": "{\"v\":1,\"phase\":\"idle\"}",
+        "expected_http_status": 403
+      },
+      {
+        "name": "wrong_method_get",
+        "method": "GET",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": "1",
+        "body": "",
+        "expected_http_status": 405
+      },
+      {
+        "name": "body_too_big",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": "1",
+        "content_length": 4097,
+        "expected_http_status": 413
+      },
+      {
+        "name": "invalid_json_body",
+        "method": "POST",
+        "target": "/focumon",
+        "host": "127.0.0.1:47631",
+        "origin": "chrome-extension://abc",
+        "x_holm_focumon": "1",
+        "body": "not json",
+        "expected_http_status": 400
+      }
+    ],
+    "safe_image_cases": [
+      {
+        "url": "https://www.focumon.com/assets/focumon/mini/124-e8d047c8.png",
+        "allowed": true
+      },
+      {
+        "url": "https://www.focumon.com/assets/focumon/battle/124-460dc07e.png",
+        "allowed": true
+      },
+      {
+        "url": "https://cdn.focumon.com/assets/focumon/mini/1-abc.png",
+        "allowed": true
+      },
+      {
+        "url": "https://www.focumon.com/assets/logo/active-2f9cbc6b.png",
+        "allowed": false
+      },
+      {
+        "url": "https://www.focumon.com/assets/app/desktop_app-51314787.png",
+        "allowed": false
+      },
+      {
+        "url": "http://www.focumon.com/assets/focumon/mini/1.png",
+        "allowed": false
+      },
+      {
+        "url": "https://focumon.com.evil.example/assets/focumon/mini/1.png",
+        "allowed": false
+      },
+      {
+        "url": "https://evilfocumon.com/assets/focumon/mini/1.png",
+        "allowed": false
+      },
+      {
+        "url": "https://user:pass@www.focumon.com/assets/focumon/mini/1.png",
+        "allowed": false
+      },
+      {
+        "url": "https://www.focumon.com:8443/assets/focumon/mini/1.png",
+        "allowed": false
+      },
+      {
+        "url": "file:///C:/secret.png",
+        "allowed": false
+      }
+    ]
+  },
+  "updates": {
+    "valid_github_release_json": {
+      "tag_name": "v2.5.0",
+      "draft": false,
+      "prerelease": false,
+      "assets": [
+        {
+          "name": "Holm-2.5.0-win-x64.zip",
+          "state": "uploaded",
+          "size": 12582912,
+          "digest": "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "browser_download_url": "https://github.com/ademerci/Holm/releases/download/v2.5.0/Holm-2.5.0-win-x64.zip"
+        },
+        {
+          "name": "Holm-2.5.0-linux-x64.tar.gz",
+          "state": "uploaded",
+          "size": 11534336,
+          "digest": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
+          "browser_download_url": "https://github.com/ademerci/Holm/releases/download/v2.5.0/Holm-2.5.0-linux-x64.tar.gz"
+        }
+      ]
+    },
+    "valid_expected_release": {
+      "Version": "2.5.0",
+      "Tag": "v2.5.0",
+      "ReleaseUrl": "https://github.com/ademerci/Holm/releases/tag/v2.5.0",
+      "DownloadUrl": "https://github.com/ademerci/Holm/releases/download/v2.5.0/Holm-2.5.0-win-x64.zip",
+      "Size": 12582912,
+      "Sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    "pe_validation_expectations": {
+      "coff_machine_amd64": "0x8664",
+      "coff_characteristics_must_exclude_dll": "0x2000",
+      "optional_header_subsystem_windows_gui": 2,
+      "version_info_product_name": "Holm",
+      "version_info_file_version_matches": "Normalize(expectedVersion)",
+      "zip_limits": {
+        "max_download_bytes": 268435456,
+        "max_executable_bytes": 536870912,
+        "max_entries": 20,
+        "max_extra_entry_bytes": 16777216,
+        "allowed_extra_extensions": [
+          ".txt",
+          ".md",
+          ".pdb"
+        ],
+        "allowed_extra_exact_names": [
+          "LICENSE"
+        ],
+        "forbidden_name_chars": [
+          "/",
+          "\\",
+          ":"
+        ],
+        "forbidden_posix_symlink_mode_mask": "0xF000 == 0xA000"
+      }
+    }
+  }
+}
