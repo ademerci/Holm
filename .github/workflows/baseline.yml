@@ -1,0 +1,85 @@
+# Measures a released Holm (the old .NET app) on both systems, as the baseline the Rust
+# rewrite has to beat: docs/baseline.md. Runs when this file or the script changes on the
+# rewrite branch, or by hand once the workflow is on the default branch.
+name: Baseline
+
+on:
+  push:
+    branches: [feature/rust-rewrite]
+    paths: [.github/workflows/baseline.yml, tools/measure.py]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Released Holm version to measure (without v)
+        default: "2.10.1"
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ inputs.version || '2.10.1' }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install psutil==6.1.1
+
+      # The measured app must never reach Holm's live relay or the old ntfy inboxes: the relay
+      # cuts a network address off after faults, and a CI runner is not a user. With these names
+      # pointing nowhere Holm retries quietly, the same for every build measured.
+      - name: Keep Holm away from the relay (Linux)
+        if: runner.os == 'Linux'
+        run: echo "127.0.0.1 relay.holmnotch.ch ntfy.sh transit.magic-wormhole.io" | sudo tee -a /etc/hosts
+      - name: Keep Holm away from the relay (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-Content "$env:SystemRoot\System32\drivers\etc\hosts" "`n127.0.0.1 relay.holmnotch.ch ntfy.sh transit.magic-wormhole.io"
+
+      - name: Download Holm ${{ env.VERSION }} (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "Holm-$VERSION-win-x64.zip" -D dl
+          python -m zipfile -e "dl/Holm-$VERSION-win-x64.zip" app && test -f app/Holm.exe
+      - name: Download Holm ${{ env.VERSION }} (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          gh release download "v$VERSION" -R "$GITHUB_REPOSITORY" -p "Holm-$VERSION-linux-x64.tar.gz" -D dl
+          mkdir app && tar -xzf "dl/Holm-$VERSION-linux-x64.tar.gz" -C app && test -f app/Holm && chmod +x app/Holm
+          sudo apt-get update -q && sudo apt-get install -y -q xdotool xvfb scrot
+
+      # A fresh profile is not idle: 4 s after its first start Holm opens its window with the
+      # sign-in offer, and in December snow falls in it (first run of this workflow: half a
+      # processor core). These three settings give the state the limits are about, on any date:
+      # notch closed, no window, no seasonal effects. Everything else stays at its default.
+      - name: Settings for a quiet Holm
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then dir="$APPDATA/Holm"; else dir="$HOME/.config/Holm"; fi
+          mkdir -p "$dir"
+          echo '{"AccountOffered": true, "WinterFeatures": 0, "WinterSidebarHat": false}' > "$dir/settings.json"
+
+      - name: Measure (Windows)
+        if: runner.os == 'Windows'
+        run: python tools/measure.py app/Holm.exe --label "old-${{ env.VERSION }}" --out measure-windows.json
+      - name: Measure (Linux)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" python tools/measure.py app/Holm --label "old-${{ env.VERSION }}" --out measure-linux.json --shots idle-linux
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: baseline-${{ matrix.os }}
+          path: |
+            measure-*.json
+            idle-*.png

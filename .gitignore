@@ -1,0 +1,4 @@
+# Private analysis notes of the planner: never published (docs/status.md)
+docs/analysis/
+__pycache__/
+target/
