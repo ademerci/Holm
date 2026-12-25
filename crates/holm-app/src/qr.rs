@@ -1258,7 +1258,12 @@ fn find_alignment_center(
                 continue;
             }
             let x_start = (cx0 - radius).max(0) as usize;
-            let x_end = (cx0 + radius).min(width as isize - 1) as usize;
+            // An estimate left of the picture gives a negative end, which `as usize` would turn into a huge one.
+            let x_end = (cx0 + radius).min(width as isize - 1);
+            if x_end < 0 {
+                continue;
+            }
+            let x_end = x_end as usize;
             let row = y as usize * width;
             let mut counts = [0u32; 3];
             let mut state = 0usize;
@@ -2193,6 +2198,14 @@ mod tests {
                 Some(text),
                 "bgra decode for {text}"
             );
+        }
+    }
+
+    #[test]
+    fn qr_alignment_search_outside_the_picture_finds_nothing() {
+        let dark = vec![true; 40 * 40];
+        for (x, y) in [(-50.0, 39.0), (90.0, 39.0), (20.0, -50.0), (20.0, 90.0)] {
+            assert_eq!(find_alignment_center(&dark, 40, 40, x, y, 3.0), None, "estimate at {x},{y}");
         }
     }
 
