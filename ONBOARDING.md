@@ -34,7 +34,7 @@ pull request from there.
 You need Git and Python 3 (no packages). Phase 2 needs no Rust, no compiler and no running Holm. Check that everything works:
 
 ```sh
-python tools/check_features.py --index   # expect: HARD (0), SOFT (0), 671 in 19 chapters
+python tools/check_features.py         # expect: HARD (0), SOFT (0), 671 in 19 chapters
 python tools/check_design.py --list      # expect: HARD (0), 0 of 41 documents written, then their names
 ```
 
