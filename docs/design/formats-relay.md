@@ -1,0 +1,374 @@
+# Format contract: Holm's relay (HTTP and WebSocket)
+
+This contract lays down every request new Holm sends to Holm's relay and every answer it reads from it: addresses,
+headers, bodies, replies, close codes and limits. Text, JSON and Base64 rules are in `formats-basics.md` and are not
+repeated. The inbox name, the read token and the invite inbox are derived in `formats-identity.md`; the inner layout
+of a note and of an invite card is in `formats-notes.md`. This file says only what the relay checks of them.
+**State:** not finished. All vectors below are *computed* (section 5); none is *recorded* yet. Section 6 names the job
+that records them.
+
+Words used below:
+
+- **Relay** is the server at `https://relay.holmnotch.ch`. It is not changed by the rewrite (SRV-026).
+- **Inbox** is a personal inbox, name `wnf-` and 26 letters. **Invite inbox** is the inbox of an invite code, name
+  `holm-inv-` and 20 letters. **Topic** means either of them.
+- **Note** is the text of one message left in a topic. **Kept** notes are stored by the relay; **live-only** notes are
+  passed on to connected followers and then forgotten.
+- **Follower** is one WebSocket connection that listens to an inbox.
+- **Fault** is a request the relay counts against the sending address (SRV-011). New Holm sends none (SRV-027).
+
+## 1. Who reads and writes it
+
+| Side | Who | What |
+| --- | --- | --- |
+| Client | Old Holm 2.4.2 to 2.10.1, new Holm | sends notes, polls invite inboxes, follows its own inbox |
+| Client | Old Holm 1.18 to 2.4.1 | sends notes; its reads are refused by today's relay (SRV-031) |
+| Server | The relay (a Cloudflare Worker, one store per topic) | takes notes, keeps them, hands them out |
+
+The relay also answers on `/`, `/robots.txt`, `/.well-known/security.txt` and `/admin...`. New Holm never requests
+any of them (SRV-001, SRV-015, SRV-027 acceptance 5). A request to any path other than the three of section 2 is a
+fault.
+
+Old Holm can also be configured to use another ntfy-compatible server, or the public `ntfy.sh`. Those servers are
+not this contract; their use by new Holm is decided in FRD-011 and SRV-031.
+
+## 2. Layout
+
+### 2.1 Address
+
+| Part | Value |
+| --- | --- |
+| Base, HTTPS | `https://relay.holmnotch.ch` (no trailing slash, port 443) |
+| Base, WebSocket | `wss://relay.holmnotch.ch` |
+| Topic in the path | the topic text as it is; it holds only `a-z`, `0-9`, `-`, so no percent escape is needed |
+
+A development or test build uses a local relay instead (SRV-028); the paths and rules below are the same.
+
+### 2.2 Topic names
+
+| Kind | Pattern (whole text) | Length |
+| --- | --- | --- |
+| Inbox | `^wnf-[a-z2-7]{26}$` | 30 |
+| Invite inbox | `^holm-inv-[a-z2-7]{20}$` | 29 |
+
+The pattern is matched against the whole text with no trailing line break. Any other first path segment is answered
+`404 no such inbox`.
+
+How the relay ties an inbox to its read token (new style, called *v2*): the inbox name is `wnf-` followed by 26
+characters; character *i* is `abcdefghijklmnopqrstuvwxyz234567[b & 31]`, where *b* is byte *i* (0..25) of the SHA-256
+of the UTF-8 bytes of the read token text. An inbox made this way can always be taken back by its owner (section 4.4).
+An old-style inbox (*v1*, made before 2.4.2) does not follow from its token. How Holm makes either token is in
+`formats-identity.md`.
+
+### 2.3 Read token
+
+| Field | Value |
+| --- | --- |
+| Pattern | `^[A-Za-z0-9_-]{32,128}$` after removing blanks at both ends |
+| What Holm sends | 43 characters: base64url without padding of 32 bytes (`formats-basics.md` 6.4; derivation in `formats-identity.md`) |
+| Header | `X-Holm-Read-Token: <token>` |
+
+The relay also takes `Authorization: Bearer <token>` when `X-Holm-Read-Token` is absent. Old Holm never sends that
+form; new Holm does not either. A header that is present but does not match the pattern is a fault (`401`).
+
+### 2.4 Headers on every request to a topic
+
+| Header | Value new Holm writes | What the relay demands |
+| --- | --- | --- |
+| `User-Agent` | `Holm-Friends/1` | matches `^Holm-Friends/\d+(?:\.\d+)*$` after trimming blanks; else `403 Holm clients only` |
+| `X-Holm-Client` | `holm/<major>.<minor>.<patch>` of the running app, digits only, for example `holm/3.0.0` | if present, matches `^holm/\d+(?:\.\d+)*$`; else `403`. Today it may be missing, but a server setting can make it required, so new Holm always sends it |
+
+Rules for the version text: take the app version, cut it at the first `-` or `+`, keep three groups of digits. If no
+version is known, write `holm/2` (this is what old Holm writes then). The relay counts versions only in the form
+`holm/` with one to three groups of one to three digits (SRV-013), so every group stays at most 999.
+
+Headers new Holm never sends to the relay: `Origin`, `Referer`, `Cookie`, `Sec-CH-UA*`, `Sec-Fetch-*`,
+`Sec-WebSocket-Protocol`, `Authorization`. No header value contains `holynotch`, `elifox`, or `holm` followed by
+`bridge` with or without one of `-`, `_`, space between them, in any case. The relay treats each of these as a fault.
+The read token goes only to the inbox it belongs to, never to another topic and never on a POST.
+
+### 2.5 Leave a note: `POST /<topic>`
+
+Request:
+
+| Part | Value |
+| --- | --- |
+| Method | `POST` (the relay also takes `PUT`; Holm never sends it) |
+| Path | `/<topic>`, nothing after it, no query |
+| `Content-Type` | `text/plain; charset=utf-8` |
+| `Cache` | `no` for a live-only note; absent for a kept note. The relay also reads `X-Cache` and matches `no` in any case; Holm writes exactly `Cache: no` |
+| Body | the note, UTF-8, no byte order mark, nothing before or after it |
+
+Note patterns the relay takes (whole body, no line break at the end, at most 4096 UTF-16 units; all valid notes are
+ASCII, so this is 4096 bytes):
+
+| Topic kind | Pattern |
+| --- | --- |
+| Inbox | `^wnf1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE[A-Za-z0-9_-]{86}={0,2} [A-Za-z0-9_-]{30,}={0,2}$` |
+| Invite inbox | `^hinv1 [A-Za-z0-9_-]{30,}={0,2}$` |
+
+The fixed text `MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE` is the base64url of the 27-byte header of a P-256 public key
+in SubjectPublicKeyInfo form; with the 64 key bytes that follow, the key text is 122 characters. Its exact making is
+in `formats-identity.md`, the rest of the note in `formats-notes.md`. A note to an inbox never goes to an invite inbox
+and the other way round.
+
+Answer 200 (`Content-Type: application/json`), one line ending in `\n`:
+
+```
+{"id":"<12 chars>","time":<unix seconds>,"event":"message","topic":"<topic>","message":"<the note>"}
+```
+
+`id` is 12 characters of `A-Za-z0-9`. `time` is a whole number of seconds since 1970 by the relay's clock. A 200 means
+"taken by the relay", not "read by the friend" (SRV-002).
+
+### 2.6 Poll an invite inbox: `GET /<topic>/json?poll=1&since=<since>`
+
+Request: method `GET`, path `/<topic>/json`, query exactly `poll=1&since=12h`, the headers of 2.4, no body. Old Holm
+polls only invite inboxes and so sends no read token. The relay serves polling of a personal inbox too, but only with
+its read token; new Holm does not poll its own inbox (it follows it, 2.7).
+
+Query values the relay reads:
+
+| Name | Values | Meaning |
+| --- | --- | --- |
+| `poll` | `1`, `true` or `yes` | required; anything else is `400 only polling: use /ws to follow` |
+| `since` | missing or empty | only new notes, so the poll answer is empty |
+| | `all` | every kept note |
+| | 1 to 12 digits | kept notes with `time` at or after this Unix second |
+| | 1 to 6 digits and one of `s m h d` | kept notes from this long ago (seconds, minutes, hours, days) |
+| | anything else | as missing |
+
+Answer 200, `Content-Type: application/x-ndjson`: zero or more lines, each one JSON object and `\n`, oldest first:
+
+```
+{"id":"<12 chars>","time":<unix seconds>,"message":"<note>","event":"message","topic":"<topic>"}
+```
+
+The member order differs from the POST answer. Readers take members in any order (2.8).
+
+### 2.7 Follow the own inbox: `GET /<inbox>/ws?since=<unix seconds>`
+
+Request: a WebSocket opening handshake (`Upgrade: websocket`) on `wss://relay.holmnotch.ch/<inbox>/ws?since=<n>`,
+with the headers of 2.4 and `X-Holm-Read-Token`. *n* is the Unix second to catch up from (section 3.3). No
+subprotocol, no extension is asked for. Invite inboxes are never followed: the relay answers
+`405 invites use polling: /json?poll=1`.
+
+After the switch (`101`) the relay sends text messages only, each one JSON object without a line break:
+
+| Order | Message |
+| --- | --- |
+| 1 | `{"id":"<12 chars>","time":<relay now>,"event":"open","topic":"<inbox>"}` |
+| 2 | each kept note with `time` ≥ *since*, oldest first, in the poll form of 2.6 |
+| 3 | each new note when it arrives, kept or live-only, in the POST answer form of 2.5 |
+
+The relay sends no keep-alive of its own. It answers protocol pings. The client sends no text or binary message at
+all: the relay closes on the first one with `1008 listen only`, and it is a fault.
+
+Close codes the relay uses:
+
+| Code | Reason text | When |
+| --- | --- | --- |
+| 1000 | `bye` | it echoes the client's close (a close without code is echoed as 1000) |
+| 1008 | `listen only` | the client sent a data message |
+| 4001 | `rebound` | the owner of a v2 inbox has taken it back from a follower with another token (4.4) |
+| 1000 | `idle` | about 60 s after opening; the relay does this only to clients it has cut off (SRV-012) |
+
+### 2.8 One line or message from the relay (for the reader)
+
+| Member | JSON type | Use |
+| --- | --- | --- |
+| `event` | text | `message` is a note; `open` opens a connection; any other value is ignored except for its `time` |
+| `id` | text | the relay's id of the note; used to skip a note seen before |
+| `time` | whole number | Unix seconds by the relay's clock |
+| `topic` | text | not used by Holm |
+| `message` | text | the note, only on `event` = `message` |
+
+Unknown members are ignored. A member of the wrong JSON type counts as missing.
+
+### 2.9 Refusals
+
+Every refusal is `Content-Type: application/json`, one line ending in `\n`:
+
+```
+{"code":<status>,"error":"<text>"}
+```
+
+| Status | `error` text | Request |
+| --- | --- | --- |
+| 400 | `not a Holm note` | POST body does not match 2.5 |
+| 400 | `only polling: use /ws to follow` | `/json` without a valid `poll` |
+| 401 | `unauthorized` | read without token, with a malformed token, with a token the inbox is not bound to, or an empty v1 inbox (4.4) |
+| 403 | `Holm clients only` | headers of 2.4 wrong |
+| 404 | `no such inbox` | topic not as 2.2, or more than two path segments |
+| 405 | `not here` | any other method or second segment |
+| 405 | `invites use polling: /json?poll=1` | `/ws` on an invite inbox |
+| 413 | `note too large` | POST body over 8192 bytes, by `Content-Length` or by counting |
+| 426 | `a WebSocket only` | `/ws` without `Upgrade: websocket` |
+| 429 | `too many requests, wait a minute` | all requests of the address, or reads of the address |
+| 429 | `too many WebSocket connections, wait a minute` | WebSocket openings of the address |
+| 429 | `too many notes, wait a minute` | all notes of the address |
+| 429 | `too many notes from this address to this inbox` | notes of the address to this topic in a minute |
+| 429 | `too many kept notes from this address to this inbox` | kept notes of the address to this topic in an hour |
+| 429 | `too many live notes from this address to this inbox` | live-only notes of the address to this inbox in an hour |
+| 429 | `this inbox takes no more notes this minute` | notes to this topic from everybody |
+| 429 | `too many new inboxes, wait an hour` | topics new to the relay, per address |
+| 429 | `too many followers` | ninth follower of one inbox |
+| 500 | `internal error` | the relay failed |
+
+Every answer except `101` carries `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
+`Strict-Transport-Security: max-age=63072000; includeSubDomains` and `Referrer-Policy: no-referrer`. Holm needs none
+of them.
+
+### 2.10 Limits of the relay
+
+Copied from SRV-009 and SRV-010; "this many are accepted, the next is refused". Windows slide (the last 60 s or 3600 s
+by arrival), they are not clock minutes.
+
+| What | Limit |
+| --- | --- |
+| Note length | 4096 characters (2.5); body hard cap 8192 bytes |
+| Notes from one address to one topic | 20 a minute, kept and live-only together |
+| Kept notes from one address to one inbox | 100 an hour |
+| Kept cards from one address to one invite inbox | 6 an hour |
+| Live-only notes from one address to one inbox | 180 an hour |
+| Notes to one topic from everybody | 60 a minute |
+| Notes from one address in all | 120 a minute |
+| Reads and WebSocket openings from one address | 60 a minute, of these 30 WebSocket openings |
+| All requests from one address | 300 a minute |
+| Topics new to the relay, per address, reading and writing | 20 an hour; a topic stays known 24 h after its last use |
+| Followers of one inbox | 8 |
+| Kept notes per inbox | newest 300, at most 60 from one address; 7 days |
+| Kept cards per invite inbox | newest 20, at most 6 from one address; 12 hours |
+| Binding of a read token to an inbox | 30 days, renewed when a follower connects with 15 days or less left |
+
+An IPv6 address counts as its `/64`. Everybody behind one public address shares these limits.
+
+## 3. Writing
+
+### 3.1 Before any request
+
+New Holm checks, in this order, and sends nothing if one fails (SRV-027): the base address is the relay or the
+configured local relay; the topic matches 2.2; for a POST the note matches 2.5 for this topic kind and has at most
+4096 characters; the request has exactly the headers of 2.4 (and the read token only on its own inbox's `/ws`); the
+pace of its own requests stays inside 2.10 with the reserve set in the `relay` design. A note that fails is an error
+shown at the sender, never sent.
+
+### 3.2 The three requests
+
+| Purpose | Request | Old Holm's timeout |
+| --- | --- | --- |
+| Note to a friend or to an own device | `POST /<inbox>`; `Cache: no` for presence and own-device notes (SRV-003) | 20 s for the answer headers |
+| Invite card | `POST /<invite inbox>`, kept | 20 s |
+| Fetch invite cards | `GET /<invite inbox>/json?poll=1&since=12h` | 20 s for the whole answer |
+| Follow the own inbox | `GET wss://…/<inbox>/ws?since=<n>` with `X-Holm-Read-Token` | 20 s to open |
+
+On the WebSocket new Holm sends a protocol ping every 30 s and ends the connection when no pong comes within 30 s.
+It sends one follower per computer. After a lost connection it waits 2 s, doubling up to 2 minutes (SRV-027 11).
+
+### 3.3 The value of `since` on `/ws`
+
+New Holm always writes a Unix second (old Holm does too). The first time, it is the current time; afterwards it is
+the catch-up point of 4.3, kept on disk (`formats-files.md`). Never `all`, never a duration.
+
+## 4. Reading
+
+### 4.1 Order of the relay's checks (so that new Holm can predict every answer)
+
+For a request on a topic path the relay checks, in this order: the rate of all requests of the address (429); topic
+pattern and segment count (404); headers of 2.4 (403); then per request:
+
+- **POST:** notes of the address (429); body size (413, before the body is kept); note pattern (400); notes of the
+  address to this topic per minute (429); new topic (429); then in the topic's store: notes to the topic per minute,
+  the address's notes per minute, kept or live-only per hour (429). Then the note is passed to followers and, if kept,
+  stored, and 200 comes back.
+- **`/json`:** `poll` value (400); reads of the address (429); for an inbox, the token (401); new topic (429); the
+  token against the inbox's binding (401); the lines.
+- **`/ws`:** WebSocket openings of the address (429); invite inbox (405); `Upgrade` (426); reads of the address (429);
+  token (401); new topic (429); token against the binding (401); followers (429); then `101`.
+
+### 4.2 What new Holm accepts from the relay
+
+| Answer | Limit, checked before the bytes are kept | Then |
+| --- | --- | --- |
+| POST | status only; the body is not read | 2xx: sent. Anything else: an error with the status, handled by the `relay` design |
+| Poll | at most 256 KiB (`Content-Length` above it is refused at once, otherwise counted while reading) | split at `\n`, a `\r` before it is dropped; each line read as 2.8; a line that is not a JSON object is skipped; only `event` = `message` whose `message` starts with `hinv1 ` is taken; at most 32 cards; then newest first |
+| WebSocket message | text only (a binary message ends the connection); at most 64 KiB and 32 fragments per message | read as 2.8; a message that is not a JSON object is skipped |
+
+JSON is read by the rules of `formats-basics.md` section 5. A note that comes through is then checked fully by
+`formats-notes.md`; this layer decides nothing about its content.
+
+### 4.3 Time and catch-up point (what old Holm does, and new Holm keeps)
+
+For each line or message with a `time`:
+
+1. Clamp: a `time` ≤ 0 counts as 0; a `time` more than 300 s after the computer's clock counts as that clock + 300.
+2. *Relay now* is the largest clamped `time` seen on this connection. The `open` event sets it first.
+3. For a `message` with an `id`: its age is *relay now* − clamped `time`, never below 0. A note whose `message`
+   starts with `wnf1 ` goes on with `id`, age and text; then the catch-up point becomes its clamped `time`.
+4. The `open` event moves the catch-up point only when there was none yet.
+
+Because the relay sends notes with `time` ≥ *since*, the last note of the previous connection comes again. The
+reader skips an `id` it has handled (SRV-006).
+
+### 4.4 Read tokens and binding
+
+- An inbox stores the SHA-256 of the first token it is read with, for 30 days (2.10).
+- A different token gets `401`, unless the inbox's v2 name follows from that token (2.2): then the binding moves to
+  it and every follower with the old token is closed with `4001 rebound`. Holm, when it is the owner, connects again
+  after its usual wait.
+- An inbox with no binding and no stored note is opened only by its v2 token. An empty v1 inbox answers `401` until a
+  note is left in it (SRV-031). The `401` text is the same in all cases.
+- After a `401` on its own inbox, new Holm does not try again with the same token within 24 hours, except as SRV-031
+  allows (SRV-027 8).
+
+## 5. Vectors
+
+All *computed* on 2026-12-27 by throwaway scripts (Python 3 and Node) in a temp folder, from the text of this
+contract. Test token values only.
+
+| # | Input | Result |
+| --- | --- | --- |
+| R1 | read token `AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8` (base64url of bytes 00..1F) | SHA-256 `ea866a757e4c38babfa8127cbe9a409d3e1f93a00ff1488ff735fcf917afffd0`; inbox `wnf-kgkv6my27is462a567tapripxv` |
+| R2 | read token of 43 × `A` | inbox `wnf-patfwzuxosugfpbjead7dquq6k` |
+| R3 | note `wnf1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE` + 86 × `B` + space + 30 × `C`, to `wnf-kgkv6my27is462a567tapripxv` | taken (pattern of 2.5 matches) |
+| R4 | POST answer for R3 with id `abcdefghijkl` at time 1767225600 | `{"id":"abcdefghijkl","time":1767225600,"event":"message","topic":"wnf-kgkv6my27is462a567tapripxv","message":"<R3>"}` and `\n` |
+| R5 | open event on the same inbox, same id and time | `{"id":"abcdefghijkl","time":1767225600,"event":"open","topic":"wnf-kgkv6my27is462a567tapripxv"}` |
+
+Complete request of R3 (lines end in CR LF; the body follows the empty line):
+
+```
+POST /wnf-kgkv6my27is462a567tapripxv HTTP/1.1
+Host: relay.holmnotch.ch
+User-Agent: Holm-Friends/1
+X-Holm-Client: holm/3.0.0
+Content-Type: text/plain; charset=utf-8
+Content-Length: 158
+
+wnf1 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBBBB…(86 × B)… CCCCCCCCCCCCCCCCCCCCCCCCCCCCCC
+```
+
+Refusals (each must be refused by new Holm before sending, so that the relay never sees it):
+
+| # | Input | Why |
+| --- | --- | --- |
+| X1 | R3 with `\n` at the end | 2.5: no line break at the end |
+| X2 | R3 with 29 × `C` | 2.5: at least 30 characters after the second space |
+| X3 | R3 with 85 × `B` | 2.5: exactly 86 key characters |
+| X4 | R3 sent to `holm-inv-aaaaaaaaaaaaaaaaaaaa` | 2.5: a `wnf1` note never goes to an invite inbox |
+| X5 | topic `wnf-KGKV6MY27IS462A567TAPRIPXV` | 2.2: small letters only |
+| X6 | topic `wnf-kgkv6my27is462a567tapripx1` | 2.2: `1` is not in the alphabet |
+| X7 | a note of 4097 characters | 2.5 |
+| X8 | `X-Holm-Client: holm/3.0.0-beta` | 2.4 (relay answers 403) |
+| X9 | `/ws` on `holm-inv-aaaaaaaaaaaaaaaaaaaa` | 2.7 (relay answers 405) |
+| X10 | read token `short` | 2.3 (relay answers 401) |
+
+Missing (*recorded*): the same requests made by 2.10.1 and the relay's answers, captured against a local relay.
+
+## 6. Open points
+
+| Point | Test that settles it |
+| --- | --- |
+| No vector is *recorded* | CI job *reference data* (`ci.md`): 2.10.1 sends R3, polls an invite and follows an inbox on a local relay; the requests and answers are stored and compared with sections 2 and 5 |
+| How long Cloudflare keeps a quiet WebSocket with pings every 30 s | Not found. A follower on a local relay and, with the owner's consent (SRV-034), one on the live relay, held for 14 days |
+| Exact `X-Holm-Client` text of 2.10.1 | Not measured: it comes from the assembly version cut to three groups. The recording job above captures it |
+| Whether a note left in an empty v1 inbox by its owner opens it (SRV-031 proposal) | A test on a local relay, as SRV-031 asks |
