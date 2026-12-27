@@ -414,7 +414,7 @@ Chapter: [features/crypto.md](features/crypto.md)
 | CRY-030 | Password for the settings window | keep, fix |
 | CRY-031 | Holm account: the service cannot read the data | keep |
 | CRY-032 | Account sign-in and authenticator codes are protected the same way | keep, fix |
-| CRY-033 | Updates are not signed | decide |
+| CRY-033 | Updates are signed | decide |
 | CRY-034 | Only established cryptography | keep |
 | CRY-035 | Everything from outside is checked | keep |
 | CRY-036 | Working together with old Holm is proven, not assumed | keep |

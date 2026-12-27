@@ -120,7 +120,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
   - Given two different damaged files one after the other, then both still exist.
   - Given a file in which the list of groups is `null`, then Holm starts and shows the conversations.
   - Given a saved chat, then its text cannot be read in the file.
-- **Old behaviour:** A file that could not be read, or was invalid inside, gave an empty history without a copy, and the next save overwrote it. Unusual content was handled less robustly. The one copy that was made in other cases, `chats.json.corrupt`, was replaced each time.
+- **Old behaviour:** A file that could not be read, or was invalid inside, gave an empty history without a copy, and the next save overwrote it. The one copy that was made in other cases, `chats.json.corrupt`, was replaced each time.
 - **Status:** `keep, fix` (the whole history could be lost)
 - **Source:** `analysis/chat.md CHT-009`, T3, contract 7; SET-016, SET-033, CRY-021; P2C C346; `ChatTests.Chat_store_encrypts_at_rest_and_migrates_plaintext`, `.Locked_encrypted_chat_store_protects_file_until_identity_returns`, `.Chat_store_reencrypts_on_identity_change_and_backs_up_undecryptable_files`; **not** to be ported as it is: `.A_damaged_history_file_starts_empty` (pins the defect)
 
@@ -129,7 +129,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 - **Edge cases:**
   - Only own messages that were sent, never GIFs. No time limit. Saving the same text changes nothing.
   - An edit is not split. Over 1500 bytes the box says "Too long"; over 40 line breaks it says so too.
-  - The change shows here at once and is sent up to twice. If both tries fail, the message says that the friend still has the old text, and it can be tried again.
+  - The change shows here at once and is sent up to twice. If both tries fail, the message says that the friend still has the old text, and it can be tried again, also after a restart.
   - An edit for a message the friend does not have is ignored there. In a group only the author can edit, whoever else claims it.
 - **Platform:** both. Holm older than 2.9.0 ignores edits.
 - **Acceptance:**
@@ -143,7 +143,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
 ### CHT-011 My messages on my other computers
 - **Behaviour:** Messages, GIFs, reactions, edits, new groups, added members and leaving that I do on one computer also show on my other computers with the same identity. Received messages reach every computer anyway.
-- **Edge cases:** A copy that could not be delivered is tried again later. A copy for someone who is no friend on that computer is ignored. A copy keeps the time of the original however late it arrives; only a time after its arrival is set back. All copies go to one inbox, my own, so they share its relay limits (CHT-037) over all chats together; what is over them waits. Not carried over: what is read or unread, failed messages, drafts, and the history from before a computer joined. At most 8 computers can follow one inbox. A computer that is off gets at most the 60 newest copies sent from one address (CHT-005).
+- **Edge cases:** A copy that could not be delivered is tried again later, also after a restart. A copy for someone who is no friend on that computer is ignored. A copy keeps the time of the original however late it arrives; only a time after its arrival is set back. All copies go to one inbox, my own, so they share its relay limits (CHT-037) over all chats together; what is over them waits. Not carried over: what is read or unread, failed messages, drafts, and the history from before a computer joined. At most 8 computers can follow one inbox. A computer that is off gets at most the 60 newest copies sent from one address (CHT-005).
 - **Platform:** both.
 - **Acceptance:**
   - Given two computers with one identity, when I write on A, then B shows it as mine and not as unread.
@@ -153,7 +153,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 - **Source:** `analysis/chat.md CHT-011`; FRD-020 (when copies are sent at all); P2C C322; `OwnDevicesTests.Own_chat_and_reaction_sync_notes_round_trip`, `.A_message_and_reaction_sent_from_another_PC_sync_into_this_PCs_chat`
 
 ### CHT-012 Create a group
-- **Behaviour:** The button *New group chat* above the list opens a small form: a name (at most 40 characters) and the friends to tick, with "{n} / 16 members". *Create group* makes the group, tells everyone in it and opens it. The people added are not asked; they see "Added to group …" in the notch for 5 s.
+- **Behaviour:** The button *New group chat* above the list opens a small form: a name (at most 40 characters) and the friends to tick, with "{n} / 12 members" (2.10.1: 16; question 12, see CHT-013). *Create group* makes the group, tells everyone in it and opens it. The people added are not asked; they see "Added to group …" in the notch for 5 s.
 - **Edge cases:**
   - A name and at least one friend are needed. Without friends the form says "Add friends first to create a group." and the button stays off. Once the group is full, the names not ticked cannot be chosen any more.
   - With 64 groups no more can be made, and Holm says so. The same holds when someone adds me to a 65th.
@@ -170,20 +170,21 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 - **Source:** `analysis/chat.md CHT-012`; P2S-004 (form), T047, T167; P2F-001 (colour rule); P2T S-094; P2C C320
 
 ### CHT-013 Group member lists and the size of a group
-- **Behaviour:** A group has at most 16 members. When a group is made or someone is added, every member gets the list of members. The new app must deliver it so that **old Holm receives it completely**, and must warn the user when that takes time or cannot work.
+- **Behaviour:** A group has at most 16 members. **For now the new app makes groups of at most 12 and adds nobody beyond 12** (question 12 in `docs/open-decisions.md`, decided by the planner), because friends on old Holm never receive a larger one; groups of 13 to 16 that exist already stay and work on. When a group is made or someone is added, every member gets the list of members. The new app must deliver it so that **old Holm receives it completely**, and must warn the user when that takes time or cannot work.
 - **Edge cases:**
   - *What old receivers accept (enforced there, not by the relay):* from one sender, for **all** groups together, 2 parts of lists at once and then one every 20 minutes. All parts of a list must arrive within 10 minutes. A part has at most 1600 bytes and holds 6 to 7 members (5, at worst 4, with very long names). An emoji in a name takes 12 bytes there instead of 4, so names full of emoji leave room for fewer still *(calculated)*. The number of parts decides, not the number of people.
   - *What follows:* a list in one or two parts arrives: groups up to **12** members, up to 14 if all names are very short (7 bytes on average), only 8 to 10 if they are very long. A list in three parts, usually **from 13 members**, never becomes complete there: the third part is dropped, and a place for it comes free only after the first two were forgotten. Members who already have the group keep it as it was; someone new never sees it.
   - Adding people counts too: create a group, add one person, add another within 20 minutes, and the third list is lost. Two-part lists use up both places, so the next change has to wait 40 minutes. The fifth part in quick succession (five small lists, or a list of three parts sent twice) silences the sender for 5 minutes, chat included.
   - Because every list holds all members, a later complete list repairs a lost one. For a member who never got the group this works only if the list comes from one of their friends (CHT-014). Changes made quickly after each other are therefore sent as one list.
-  - For a member who is offline, spacing does not help: all waiting parts count at the moment they come back. Rule for the new app as sender: at most 2 parts are on their way to someone who has not been heard from since; the newest list is held back until then, and further parts follow one per 20 minutes.
+  - For a member who is offline, spacing does not help: all waiting parts count at the moment they come back. Rule for the new app as sender: at most 2 parts are on their way to someone who has not been heard from since; the newest list is held back until then, and further parts follow one per 20 minutes. Who still lacks a list is remembered over a restart.
   - The new app itself receives groups of 16 at once, in any order of the parts. Parts that never become complete are forgotten after 10 minutes; at most 4 unfinished lists per sender and 32 in all are kept. One invalid member makes a part invalid.
 - **Platform:** both.
 - **Acceptance:**
   - Given a group of 12 with ordinary names and members on 2.10.1, when it is created, then all have it with 12 members.
   - Given a member on 2.10.1, when I create a group and add two people within 5 minutes, then that member ends up with the complete list, no chat message from me is lost, and I can see that the update is still on its way.
-  - Given a group of 16 whose members all run the new app, when it is created, then all 15 others have it with 16 members.
-  - Given the user picks more people than old Holm can take, then the form says so before the group is made.
+  - Given a group of 16 made by an old Holm, when its list arrives in any order of the parts, then the group is here with 16 members, and chat, leaving and removing work in it.
+  - Given 12 members are chosen, then the form takes no further one and says that 12 are the most for now.
+  - Given very long names, so that even fewer fit into two parts, then the form says so before the group is made.
 - **Old behaviour:** It offered 16 members, but by calculation (never run) groups from about 13 members never appeared for the others, and quick additions were lost without a sign.
 - **Status:** `decide`
 - **Source:** `analysis/chat.md CHT-013`, T2, contract 6 and 10; FRD-025, FRD-031, CRY-022; `ChatTests.Group_invite_of_16_members_splits_under_4KB_and_reassembles_out_of_order` (passes without the limit, so it proved too little); `SharingSecurityHardeningTests.GroupRules_blocks_version_freeze_prefers_local_friends_and_ChatStore_caps_groups`; `BridgeBlockTests.Add_friend_and_group_chat_reject_blocked_fork_servers`
@@ -207,12 +208,12 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 - **Source:** `analysis/chat.md CHT-014`, contract 6; `ChatTests.Group_rules_enforce_membership_authorization_and_leave_tombstones`; `SharingSecurityHardeningTests.GroupRules_blocks_version_freeze_prefers_local_friends_and_ChatStore_caps_groups`; `FriendsServiceSecurityHardeningTests.Stranger_GroupInvite_and_untrusted_server_switch_are_rejected`
 
 ### CHT-015 Group messages
-- **Behaviour:** A message goes to every other member separately, also to members who are not my friends. The sender's name stands above their bubbles; my own name for a friend wins. Everything else is as in a chat with one friend. If some members could not be reached, the message says how many and who, and *try again* sends it only to them.
+- **Behaviour:** A message goes to every other member separately, also to members who are not my friends. The sender's name stands above their bubbles; my own name for a friend wins. Everything else is as in a chat with one friend. If some members could not be reached, the message says how many and who, and *try again* sends it only to them, also after a restart.
 - **Edge cases:**
   - "Not sent" only if nobody got it. In a group in which nobody else is left, nothing can be sent.
   - Members whose inbox lies on a server Holm does not trust cannot be reached; they are named like the others.
   - The relay takes about 120 notes a minute from one address. In a full group that is about 7 messages a minute (fewer if several people share the address); further ones wait their turn instead of failing. It also takes notes for only 20 inboxes an hour that it has not seen for a day, so the first message to several large groups can have to wait for some members.
-  - A message for a group this computer does not know yet, because the list came late, is kept for a short time and shows when the list is there. Old Holm drops such a message; so the new app sends a member no messages of a group before that member's list has gone out.
+  - A message for a group this computer does not know yet, because the list came late, is kept for a short time and shows when the list is there, also if Holm is restarted in between. Old Holm drops such a message; so the new app sends a member no messages of a group before that member's list has gone out.
 - **Platform:** both.
 - **Acceptance:**
   - Given a group of three with one unreachable member, when I write, then the other one gets it and I can see who did not; when I try again, then the first does not get it twice.
@@ -223,7 +224,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
 ### CHT-016 Leave a group
 - **Behaviour:** *Leave group…* (right-click on the group, or in the members panel) asks once, tells the others, and deletes the group with its history here and on the own other computers.
-- **Edge cases:** The group goes from the list at once, also without network; the others are told as soon as that is possible. The group does not come back through an old list (the last 500 left groups are remembered). For the others I can never be added again. They see no line that I left.
+- **Edge cases:** The group goes from the list at once, also without network; the others are told as soon as that is possible, also after a restart. The group does not come back through an old list (the last 500 left groups are remembered). For the others I can never be added again. They see no line that I left.
 - **Platform:** both.
 - **Acceptance:**
   - Given I left, when a member sends an old list, then the group does not come back, also after a restart.
@@ -244,7 +245,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
 ### CHT-018 Reactions
 - **Behaviour:** Each person can put one emoji on a message; a new one replaces it. A double click gives ❤️ or takes it away. The smiley beside the bubble, or *React…* in the menu, opens a bar with 6 quick reactions and "+" for more. Reactions stand in a pill below the bubble, with the number from 2 on and the names in the tooltip. A click on the pill takes back one's own.
-- **Edge cases:** Choosing the same emoji again takes it away. The reaction shows here at once and is sent up to twice; if both fail, that is visible and can be tried again. A reaction to a message the friend no longer has is ignored there. At most 16 people per group message. What counts as one emoji follows the exact rule of old Holm, which also lets single signs such as `!` and `+` through, and the flags of England, Scotland and Wales, although these turn black in texts (CHT-002).
+- **Edge cases:** An emoji in the bar or the picker grows to 1.22 times its size under the mouse, in 180 ms and with a slight overshoot, and shrinks back the same way. Choosing the same emoji again takes it away. The reaction shows here at once and is sent up to twice; if both fail, that is visible and can be tried again, also after a restart. A reaction to a message the friend no longer has is ignored there. At most 16 people per group message. What counts as one emoji follows the exact rule of old Holm, which also lets single signs such as `!` and `+` through, and the flags of England, Scotland and Wales, although these turn black in texts (CHT-002).
 - **Platform:** both. Reactions exist since 1.9.2, in groups since 2.9.0.
 - **Acceptance:**
   - Given a received message, when I double click it, then both sides show ❤️; again, and it is gone on both.
@@ -289,8 +290,11 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 ### CHT-022 GIFs in the conversation
 - **Behaviour:** GIFs are 220 wide with fitting height. They move only while they are visible, the Holm window is the active one and *Animations* is on. "GIF" stands there while loading, "GIF unavailable" if it fails.
 - **Edge cases:** At most 25 pictures a second. Pictures with no real delay (10 ms or less) stand for 100 ms. Very long GIFs lose pictures but keep their length. A received GIF is loaded as soon as it shows in the chat, in the list or on the card in the notch, so GIPHY or Tenor learns the receiver's internet address and which GIF it is.
+  - A new switch, "Load GIFs by themselves" (on, *Settings › Friends*; decided by the planner), lets the user stop that. Off: a received GIF that is not stored here yet shows "GIF" and "Click to load", and a click loads this one; in the list and on the card it is only the word "GIF". The GIF picker is not affected, and GIFs already stored here show at once.
+  - The switch belongs to this computer and does not sync: old Holm would drop it from `settings.json`, and the account rules allow no new field (ACC-021). It is kept in `holm3.json`.
 - **Platform:** both.
 - **Acceptance:**
+  - Given the switch is off, when a friend sends a GIF and the chat is opened, then no request goes to GIPHY or Tenor until the GIF is clicked.
   - Given a chat with a GIF, when another window becomes active, then the GIF stops and Holm uses no processor time for it.
   - Given *Animations* off, then the first picture stands still.
 - **Status:** `decide`
@@ -303,12 +307,15 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
   - *Refused or cut off:* other file types, larger sides (also of a single picture inside), pictures that reach beyond 1024 pixels to the right or below, no usable picture, more than 1000 pictures, more than 40 million pixels of work in all. A file that gives its size as 0 is judged by its real size.
   - Loading: at most 3 redirects, each only to an allowed server again; private and local network addresses are refused. No answer within 25 s, or a download that stalls, ends as "GIF unavailable".
   - Memory has fixed upper limits (24 GIFs and 96 MB, 16 MB for one), also while a GIF is taken apart, and is given back when the Holm window closes.
-  - On disk the newest 150 files are kept, checked again each time, readable only for the user.
+  - On disk the newest 150 files are kept, checked again each time, readable only for the user, and **sealed with the key of the chats** (CRY-021; decided by the planner). Without that key nothing is stored, and a GIF is loaded again each time. A file that does not open with it, for example after a change of identity, is deleted and the GIF loaded again.
+  - Folder and names stay those of 2.10.1: `gifs/`, the first 32 hex digits (capitals) of the SHA-256 of the address, `.gif`. So someone who already has an address can still tell that this GIF was here. The plain files that 2.10.1 left are checked and sealed in place, one after the other, once the new Holm has started well; one that is not a good GIF is deleted.
+  - After going back by hand, 2.10.1 takes a sealed file for damaged, deletes it and loads the GIF again. They stay when a conversation is deleted, until 150 newer ones push them out.
 - **Platform:** both.
 - **Acceptance:**
   - Given a GIF 1025 pixels wide, then it is not decoded and "GIF unavailable" shows.
   - Given a GIF that claims size 0 and holds 60 full pictures of 1024 × 1024, then at most 38 are decoded.
   - Given a GIF cut off in the middle, then the pictures before the cut show.
+  - Given a GIF was shown, when its file is read outside Holm, then it does not begin with `GIF8` and no picture program opens it. Given plain files of 2.10.1, when the new Holm has run for a minute, then all of them are sealed and still show without a network.
   - Given an allowed address that redirects to another server or into the local network, then nothing is loaded from there.
 - **Old behaviour:** The stored GIFs are not encrypted although the chats are, so they show which GIFs were seen. They stay when a conversation is deleted.
 - **Status:** `decide`

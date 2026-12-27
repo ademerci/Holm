@@ -61,7 +61,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 - **Source:** `analysis/platform-windows.md WIN-004`
 
 ### WIN-005 Staying above other topmost windows
-- **Behaviour:** The app asks: "If something covers the notch, bring it back on top." Checked on each change of the front window (event) and every 1.5 s (poll, together with WIN-011). Windows: a walk through the windows above the notch, then the topmost position again, only if one really covers it.
+- **Behaviour:** The app asks: "If something covers the notch, bring it back on top." The app checks on each change of the front window (event) and every 1.5 s (poll, together with WIN-011, which needs it). Windows: a walk through the windows above the notch, then the topmost position again, only if one really covers it.
 - **Edge cases:**
   - Nothing is raised if nothing covers it, because raising forces a redraw.
   - Not while a Holm menu is open (it would flicker) or the notch is hidden.
@@ -123,7 +123,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
   - Fullscreen only if all three hold: the shell says busy, fullscreen or presentation; the program is not the Explorer; its window covers the whole screen. The last one is needed because the shell goes on saying "fullscreen" after Alt+Tab out of a game.
   - The shell states that count are 2 (busy), 3 (fullscreen 3D) and 4 (presentation). A front window on another screen counts as nothing.
   - An unreadable program has an empty name. **Proposal:** a process id that Windows uses again never gives the old name.
-  - The foreground event alone is not enough: a program that turns fullscreen while already in front (F11 in a browser) is found by the poll (inferred from how the event works, to be tested).
+  - The foreground event alone is not enough: a program that turns fullscreen while already in front (F11 in a browser) is found by the poll (inferred from how the event works, to be tested). The shell's own message about fullscreen programs does not replace the poll: in a measurement it was missing for one of 12 changes (`architecture.md` 3.5).
   - Changes to one of Holm's own windows are left out of the event and noticed only by the poll. The poll also runs while the notch is hidden. If the shell gives no state, it counts as not fullscreen.
 - **Platform:** both.
 - **Acceptance:**
@@ -462,7 +462,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 - **Source:** `analysis/platform-windows.md WIN-040` and its *Compatibility contract*; same data as SET-013, CRY-002; test vectors 30 and 47 in `analysis/crypto.md`
 
 ### WIN-041 Following the dictation app Handy
-- **Behaviour:** With `Dictation` (default false) the app is told when Handy listens, and moves Handy's own bar off the screen so that the notch shows instead. Windows: window events (event); a check every 1 s only while dictating, because an end was once missed.
+- **Behaviour:** With `Dictation` (default false) the app is told when Handy listens, also if Handy was installed only after Holm started (TLB-015), and moves Handy's own bar off the screen so that the notch shows instead. Windows: window events (event); a check every 1 s only while dictating, because an end was once missed.
 - **Edge cases:** Handy's bar is recognised by process `handy`, window class `Tauri Window` and title `Recording`; a new Handy version can break that, and then Holm simply shows nothing. The bar is moved, never hidden or closed. A hanging Handy never blocks Holm. Position events are asked for from Handy's process only; otherwise every mouse move would wake Holm. If Handy's bar is switched off in Handy, there is nothing to follow, and Holm says "Turn Handy's overlay on" / "Handy › Settings" (5 s). Switching `Dictation` on starts Handy hidden if it is installed. While it is on, Windows reports every window that is shown or hidden on the PC.
 - **Platform:** Windows; on Linux Holm goes by Handy using the microphone, and its bar stays visible (TLB-013).
 - **Acceptance:** Given Handy runs, when dictation starts, then the notch shows it and Handy's bar is on no screen. Given `Dictation` is off, then Holm watches no windows for this.
@@ -470,15 +470,15 @@ This is the one chapter that names operating-system interfaces, because the rewr
 - **Source:** `analysis/platform-windows.md WIN-041`; P2T S-066, T-052
 
 ### WIN-042 Finding, starting and installing Handy (security)
-- **Behaviour:** The app asks whether Handy is installed, starts it in the background, or downloads and runs its installer after the user's click. Windows: the uninstall record in the registry, else `%LOCALAPPDATA%\Handy\handy.exe`.
+- **Behaviour:** The app asks whether Handy is installed, starts it in the background, or opens its release page after the user's click (TLB-015, question 21). Windows: the uninstall record in the registry, else `%LOCALAPPDATA%\Handy\handy.exe`.
 - **Edge cases:**
   - Only the installed path is started; links are refused.
-  - The installer comes only from Handy's latest release on GitHub over HTTPS; at most 5 redirects, each only to `github.com`, `api.github.com` or `githubusercontent.com` and its subdomains; at most 200 MiB and 15 min. It is deleted afterwards. Without a SHA-256 checksum in the release no download is requested; with a wrong one nothing runs.
-  - A file whose signature Windows finds faulty is not started.
+  - **Only if the owner brings the download back (answer 21a):** the installer comes only from Handy's latest release on GitHub over HTTPS; at most 5 redirects, each only to `github.com`, `api.github.com` or `githubusercontent.com` and its subdomains; at most 200 MiB and 15 min. It is deleted afterwards. Without a SHA-256 checksum in the release no download is requested; with a wrong one nothing runs.
+  - With 21a: a file whose signature Windows finds faulty is not started.
   - The Microsoft Store version, which is built from its own branch, opens Handy's page instead; the 2.10.1 this catalogue describes has no such case.
-- **Platform:** the installer is Windows only.
-- **Acceptance:** Given a release without a checksum, then nothing is downloaded. Given one changed byte, then the installer does not run. Given a redirect to any host outside GitHub's, then it stops.
-- **Status:** `decide` (Holm runs another maker's installer)
+- **Platform:** Windows; the same request on Linux is LNX-031.
+- **Acceptance:** Given Handy is not installed, when the user asks for it, then its release page opens and Holm downloads nothing. Only with 21a: given a release without a checksum, then nothing is downloaded. Given one changed byte, then the installer does not run. Given a redirect to any host outside GitHub's, then it stops.
+- **Status:** `decide` (decided by the planner: the page instead of the installer)
 - **Source:** `analysis/platform-windows.md WIN-042`; P2C C290; P2T N-031; `WindowsSecurityTests` (the five about Handy and signatures); `ClientPlatformSecurityTests.HandyBridge_blocks_untrusted_redirects_on_release_and_download`
 
 ### WIN-043 Approximate location
@@ -499,10 +499,11 @@ This is the one chapter that names operating-system interfaces, because the rewr
 
 ### WIN-045 Microphone and speaker for calls
 - **Behaviour:** The app asks for the microphone and speaker of a call as one-channel sound in its own rate. Windows: the default *communications* devices, marked as a call so that Windows removes echo and noise (WASAPI, own thread, read every 10 ms, only during a call). **Windows' privacy settings must allow the microphone for desktop apps.**
-- **Edge cases:** A device that disappears: the call goes on with the new default, tried again after 0.3 to 3 s (microphone) or at most once a second (speaker). In 2.10.1 a new default device is taken only when the old one fails, not while it still works; whether the call should follow at once is an owner decision below. A device that offers no echo or noise removal is used without it. Problems are told apart by Windows' error: blocked 0x80070005, missing 0x80070490, in use 0x8889000A, else failed. Sound beyond the 500 ms speaker buffer is dropped, so the delay does not grow.
+- **Edge cases:** A device that disappears: the call goes on with the new default, tried again after 0.3 to 3 s (microphone) or at most once a second (speaker). If the user makes another device the default during the call, the call changes over to it at once (within a second, without ending). Only if the new one does not open, it stays on the old one and says so (CAL-022). A device that offers no echo or noise removal is used without it. Problems are told apart by Windows' error: blocked 0x80070005, missing 0x80070490, in use 0x8889000A, else failed. Sound beyond the 500 ms speaker buffer is dropped, so the delay does not grow.
 - **Platform:** both.
-- **Acceptance:** Given microphone access is off in Windows, then the call says "blocked", not "missing". Given the headset is unplugged during a call, then the sound goes on through the new default.
-- **Status:** `decide` (following a new default device during a call)
+- **Acceptance:** Given microphone access is off in Windows, then the call says "blocked", not "missing". Given the headset is unplugged during a call, then the sound goes on through the new default. Given a running call, when the user chooses another microphone or speaker in Windows, then the call uses it within a second and goes on.
+- **Old behaviour:** A new default device was taken only when the old one failed.
+- **Status:** `decide` (decided by the planner: follow the new default device at once)
 - **Source:** `analysis/platform-windows.md WIN-045`
 
 ### WIN-046 Camera for calls
@@ -545,7 +546,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 - **Behaviour:** Since 2.10.0 the app also asks Windows to open a key that **Cursor** sealed for the same user, to read Cursor's sign-in for the AI page. Windows: DPAPI for the current user **without** a purpose (call). Windows asks nobody.
 - **Edge cases:** Holm's own secrets always have a purpose; only this foreign value has none. The opened key is wiped after use, never stored or logged. A value that does not open gives "Couldn't open Cursor's stored sign-in".
 - **Platform:** Windows.
-- **Acceptance:** Given a key sealed without a purpose, when opened, then the bytes are equal. Given AI usage is off (or the user did not agree, if AI-018 adds consent), then no foreign value is opened.
+- **Acceptance:** Given a key sealed without a purpose, when opened, then the bytes are equal. Given AI usage is off, or the user has not chosen *Allow* on this computer (AI-001), then no foreign value is opened.
 - **Status:** `decide` (goes with AI-018)
 - **Source:** DLT-002 (row WIN); AI-018
 
@@ -645,7 +646,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 | App logos (WIN-039) | WinRT app information | call | yes | none |
 | Secrets, user name (WIN-040) | DPAPI; account name | call | yes | none |
 | Follow Handy (WIN-041) | window events | event + poll 1 s while dictating | yes | off by default; when on, every window shown or hidden on the PC |
-| Find and install Handy (WIN-042) | registry, HTTPS, signature check | call | yes | none |
+| Find Handy, open its page (WIN-042) | registry; HTTPS and signature check only with answer 21a | call | yes | none |
 | Location (WIN-043) | WinRT location | call, once | yes | none |
 | Sounds (WIN-044) | winmm | call | yes | none |
 | Call sound (WIN-045) | WASAPI | poll 10 ms during a call | yes, with permission | none |

@@ -29,7 +29,7 @@ General rule of the owner (2026-12-22): the new Holm is rebuilt from scratch but
 | UPD-020 | 3.0.0 "Grassholm" | Higher than every release; a new small island |
 | `docs/architecture.md`, chapter 13 | Eight technical points: second encryption suite only prepared; updates signed with Ed25519; letters may differ at their edges; 6 to 8 s before the first sending; no web covers through a proxy on Linux; the memory limit gives way, not a feature; glibc 2.31; 3.0.0 | See there |
 
-**Defaults that visibly differ from 2.10.1** and are not repairs, so that you can object: consent before reading AI sign-ins (question 16), Handy's page instead of its installer (21), 12 instead of 16 people in new groups (12), only "Holm" as the name nearby until one is set (BEA-008), friends see how many watch a stream but not who (CAL-010), a switch for loading GIFs (CHT-022), and a stricter wait after wrong passwords (HUB-010).
+**Defaults that visibly differ from 2.10.1** and are not repairs, so that you can object: consent before reading AI sign-ins (question 16), Handy's page instead of its installer (21), 12 instead of 16 people in new groups (12), only "Holm" as the name nearby until one is set (BEA-008), friends see how many watch a stream but not who (CAL-010), a switch for loading GIFs (CHT-022), a call that changes over at once to the microphone or speaker you choose in Windows (WIN-045), and a stricter wait after wrong passwords (HUB-010).
 
 ## Tier 1: decisions that change scope, architecture or risk
 
@@ -62,6 +62,7 @@ General rule of the owner (2026-12-22): the new Holm is rebuilt from scratch but
 - Why it matters: the rule so far is "only in GitHub Actions". You also said "test this version" and "always use this version locally", which can mean the folder or the running app. The running app would touch your real keys, friends and chats.
 - a) Nothing on the laptop, as now; b) build and test there, but only with separate test data; c) as b, and later also run it with your real data, once the design for taking over data is accepted and a backup exists
 - **Answered 2026-12-22: b.** Building and testing on the laptop is allowed. Still open: c (running it with your real data), which stays off until the design for taking over data is accepted and a backup exists
+- **Seen on 2026-12-24:** this laptop has no C compiler and no Windows SDK, and two of the planned libraries need them. So for now the whole program can only be built in GitHub Actions, and only single parts here. If you want to build it here, Microsoft's C++ build tools have to be installed (several GB). Not needed before Phase 4; the planner installs nothing without your yes
 - Covers: two questions in `docs/status.md`
 
 **6. Is there anything beyond version 2.10.1 that the first new Holm must have?**
@@ -823,4 +824,11 @@ No reading of code can settle these, and nobody else may contact the live servic
 | 11 | Where does an installed Store version keep its data? | A computer with the Store version | SET-035 |
 | 12 | Do the terms of Anthropic, Cursor and GitHub allow Holm to use those sign-ins? Does `agy` cost quota? | The makers' terms, or their support | AI-005, AI-008, AI-017, AI-019 |
 
-The planner also set two details that you may change: the backup made before the first write (SET-031) is one full copy, not a series, and stays until the user deletes it; "start fresh" always needs a click (SET-033).
+The planner also set some details that you may change:
+
+- The backup made before the first write (SET-031) is one full copy per take-over from old Holm, not a series, and stays until the user deletes it.
+- "Start fresh" always needs a click (SET-033).
+- A send to a friend ends as if nobody had come if no answer arrives within 90 s after the two computers have met (BEA-004). 2.10.1 waits without a limit.
+- What only the new app remembers stands in one file of its own, `holm3.json`. It never syncs, and Holm works without it (list in `docs/architecture.md`, 7.1).
+- If you go back to an old Holm by hand and come again later, the next start of the new one is a take-over once more: messages that were still waiting then show "Not sent" instead of going out weeks later (SET-034).
+- An account sync that was cut off in the middle is finished at the next start, but only if no other program has synced since. Otherwise Holm leaves everything as it is and syncs afresh (`docs/architecture.md`, 7.7).

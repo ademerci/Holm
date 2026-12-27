@@ -27,7 +27,7 @@ candidate and Skia on the processor as its twin.
 | A list of draw commands between view models and painter | one draft | left to the design document of the UI | It is inside `holm-ui` and changes no border |
 | Who owns windows and pixel buffers | the toolkit may (one draft); always Holm (one draft) | always Holm | 5.4: both toolkits that own their windows show processor pixels through a crate without transparency |
 | UI candidates | Slint; Slint and iced; iced | neither | 5.6, read first-hand |
-| Wake-ups at rest on Windows | at most 8; 5 to 45 until measured | the honest range | 3.5: two system events are unproven |
+| Wake-ups at rest on Windows | at most 8; 5 to 45 until measured | 48 (old: 76) | 3.5: measured; the system message that would have allowed 8 was missing for one of 12 changes |
 | Quiet time at the first start | 8 s; 6 s | 6 s | The catalogue says 6 s (UPD-027) |
 | Files that must change together | not treated; a journal | the journal | 7.7 |
 | Signature of updates | Ed25519; an algorithm named in the file | the named algorithm | 8.7 |
@@ -151,6 +151,7 @@ Dates are those of the last stable release seen on crates.io on 2026-12-22.
 | JSON | `serde`, `serde_json` | 1.0.230, 2026-12-08; 1.0.157, 2026-12-07 | own output formatter, see 7.3 |
 | Wiping keys | `zeroize` | 1.9.2, 2026-11-17 | |
 | Unicode forms | `unicode-normalization` | 0.1.26, 2026-10-16 | sign-in names, safety numbers |
+| Unicode text rules | `unicode-segmentation`; `unicode-general-category` | 1.14.0, 2026-12-08; 1.1.0, 2025-09-16 (both seen on 2026-12-24) | counting and cutting names by visible characters; the rule that a reaction is not a letter. `char::is_alphabetic` is no substitute: it takes the emoji U+1F170 for a letter |
 | GIF, JPEG, PNG | `gif`; `zune-jpeg`; `jpeg-encoder`; `png` | 0.14.2, 2026-04-09; 0.5.17, 2026-12-16; 0.7.1, 2026-07-27; 0.18.1, 2026-02-14 | |
 | QR codes | `qrcode`, `rqrr` | 0.15.0, 2026-11-19; 0.11.0, 2026-09-02 | |
 | ZIP | `zip` | 9.10.0, 2026-12-18 | folders in Beam, the updater |
@@ -253,32 +254,43 @@ entry. Entries carry a tolerance, and entries whose windows overlap run in the s
 
 | Cause | Old Windows / min | Old Linux / min | New Windows / min | New Linux / min |
 | --- | --- | --- | --- | --- |
-| Which window is in front, is it fullscreen | 40 | 40 | 0 to 40, measure first (see below) | 0 (X property event) |
-| Notification database | 30 | 0 | 1 if the folder event works (plus a safety look every 60 s), else on the same tick as the line above | 0 (bus message) |
+| Which window is in front, is it fullscreen, does a window cover the notch (Windows) | 40 | 40 | 40 (the old check stays, see below) | 0 (X property event) |
+| Notification database | 30 | 0 | 1 (folder event, plus a safety look every 60 s) | 0 (bus message) |
 | Camera in use | 0 | 60 | 0 (registry event) | 0 (`inotify`) |
 | Clock minute | 1 | 1 | 1 | 1 |
 | Relay "still there?" | 2 | 2 | 2 | 2 |
 | Nearby announcement | 2 | 2 | 2 | 2 |
 | AI usage pass, if switched on | 1 | 1 | 1 (0.2 without a tool) | 1 (0.2 without a tool) |
 | Own computers, weather, disk, account, updates | under 1 | under 1 | under 1 | under 1 |
-| **Sum** | **about 76** | **about 106** | **8 if both events work, up to 48 if neither does** | **at most 7** |
+| **Sum** | **about 76** | **about 106** | **at most 48** | **at most 7** |
 
 The old sums are 2 higher than "about 74" and "104", because this table adds the relay row, which counts
 only with an identity. Merging entries with a tolerance of a few seconds can
-bring the new sums to about 5. The limit to test is **10 wake-ups a minute** from our own code on
-Linux. On Windows the limit is set after the prototype has measured the two events below. Until then
-the old check every 1.5 s is the fallback; it fits into the processor limit, because the old app does
+save two or three more. The limit to test is **10 wake-ups a minute** from our own code on Linux and **50** on Windows,
+where the old check every 1.5 s stays; it fits into the processor limit, because the old app does
 the same and more within its measured 31 to 78 ms a minute.
 
-Three points need care:
+Four points need care:
 
 - *Front window on Windows.* A window can become fullscreen without a change of the front window (F11
-  in a browser). The event for a changed window position is therefore registered for the front
-  window's process only. That event also fires while the user scrolls or drags, so it may cost more
-  than the check it replaces. The prototype measures both and the loser is dropped.
-- *Notification database.* The old app compares 48 undocumented bytes every 2 s. Whether the folder
-  event fires for every new entry is an assumption. The safety look limits the damage to a minute;
-  the prototype must measure how often it was needed.
+  in a browser). The event for a changed window position is **not** the way to see it: registered for the front window's process only, it
+  came 12,572 times in 13 minutes of normal use (2026-12-24), because it also reports text cursors and parts of windows; 35 of them were about
+  the front window. That is 24 times as often as the old check.
+  The documented message `ABN_FULLSCREENAPP`, which Windows sends to a registered app bar when a program goes to fullscreen or back, is **not enough
+  either**. Compared with the rule of WIN-011 for 23 minutes of normal use (2026-12-24, Windows 11): of 12 changes, 11 had a message of the same kind
+  within 1.9 s; for one change to fullscreen the nearest was 163 s away. The rule set before the measurement was: missing once, and the old check stays. So **the check every 1.5 s
+  stays**, together with the event for a change of the front window. Not known: which case was missed, and whether the front window event would have
+  caught it (the probe did not count that event). The prototype may count all three together; the check goes only if nothing is missed then.
+- *Staying on top on Windows (WIN-005).* The same tick also brings the notch back when another topmost
+  window covers it, within 1.5 s. As the tick stays, it goes on doing this, and Holm needs nothing else. Two events could replace this part if the tick
+  ever goes. Tried on 2026-12-24 on Windows 11 (26300) with small windows of our own
+  and of a second program: when the order of top-level windows changes, `EVENT_OBJECT_REORDER` comes for the desktop window; when a window
+  appears, `EVENT_OBJECT_SHOW` comes for it; an unchanged order gives nothing. In normal use these two and the event for the front window came
+  44 times a minute together (7 to 212), about as often as the old tick; at rest they do not come at all. Not tried: windows of programs that run as administrator.
+- *Notification database.* The old app compares 48 undocumented bytes every 2 s. The folder event replaces this. Measured on 2026-12-24 on Windows 11
+  for 15 minutes: the bytes changed 28 times (ten of them by our own silent test notifications) and the folder reported 21 writes to the `-wal` file. Every
+  change had a report between 1.0 s before and 1.8 s after it; changes close together share one, and four had theirs before the change was seen. So Holm compares the bytes 0.7 s and again 2.5 s after an event. The safety look once a minute limits the
+  damage if an event is missing; Holm counts in `diag.log` how often it was needed.
 - *Drawing.* No frame is drawn unless a spring moves, a visible animation runs or a view model changed.
   The circling arc of the AI ring (OVL-030) runs only while a session works, at 30 pictures a second,
   and redraws only its own 20 x 20 px.
@@ -296,10 +308,12 @@ The decision is blocking threads, for these reasons:
   encryption is inside), so one thread may read and another write without sharing a TLS state.
 - **The relay socket needs one thread only.** Notes are sent by HTTPS POST; on the WebSocket Holm sends
   nothing but pings. The loop: wait until the socket can be read or 30 s have passed (the system's
-  `poll`), read without blocking, send a ping when one is due. `tungstenite` treats a read that would
+  `poll`), read without blocking until nothing is left (TLS can hold more than one
+  message), send a ping when one is due. `tungstenite` treats a read that would
   block as the one I/O error that is not fatal (read in its source on 2026-12-22). A blocking read
-  with a time limit is not used, because a socket whose read timed out should not be used further on
-  Windows (Winsock documentation, from memory; the prototype confirms it).
+  with a time limit (`set_read_timeout`) is used only where a timeout ends the connection anyway: on Windows, "if a
+  blocking receive call times out, the connection is in an indeterminate state and should be closed"
+  (Microsoft, *SOL_SOCKET Socket Options*, read on 2026-12-24; the same for sending). The UDP socket of `nearby` waits with `poll` too.
 
 The price is up to 32 threads while 16 viewers watch, at 256 KiB reserved and much less used each. This
 is a rare, active state. One reader thread and one writer thread per viewer also keep one slow viewer from
@@ -323,11 +337,14 @@ Start order, with the target of 0.45 s (Windows) and 0.50 s (Linux) until the no
 
 1. Take the instance lock (`holm-app.lock`). If another Holm holds it: wake it through the named event or
    socket, stay alive for 6 s without a window, then end. (Ending at once would make the old updater
-   put the old program back, UPD-027.)
+   put the old program back, UPD-027.) Old and new Holm see each other's lock only in this form: on Windows the
+   file is opened with share mode 0 (`share_mode(0)`; the second one gets error 32), on Linux with `flock`, exclusive and
+   without waiting (`File::try_lock`). A POSIX lock (`fcntl`) is not seen. Measured on 2026-12-24 with .NET 10: Rust against .NET on
+   Windows, `flock` and `fcntl` of another program against .NET on Linux, both directions each.
 2. The disk thread reads `settings.json` first; the main thread waits for it, because nothing can be drawn without the design.
 3. Create the notch window and draw the closed notch.
-4. In parallel, as jobs: read chats, account, codes, achievements; start the system backends; scan system
-   fonts only when a character is missing in the built-in fonts.
+4. In parallel, as jobs: read chats, `holm3.json`, account, codes, achievements; start the system backends; scan system
+   fonts only when a character is missing in the built-in fonts. Nothing is sent before `holm3.json` is read, because it holds the pace.
 5. After the first drawing: relay, nearby, account sync (5 s later), update check.
 
 End: the core returns the last effects, the disk thread finishes its queue, sockets are closed. A timer
@@ -374,9 +391,16 @@ Names in `code` are messages. "Main" is the main thread with core and UI.
    view model of the notch card and of the open chat page, if it is open.
 5. `holm-data` marks `chats` as changed. After 0.75 s without a further change, the core hands a copy to a
    job, which writes the JSON, encrypts it and passes the bytes to the **disk thread**.
-6. When the disk thread answers "written", the core moves the inbox position forward and marks
-   `settings` as changed. So a crash between 3 and 6 fetches the note again, and the replay id prevents a
-   second copy. No message is lost, none shows twice.
+6. When the disk thread answers "written", the core moves the inbox position forward, adds the replay ids of these notes to
+   `settings` and marks it as changed. Two rules make this safe:
+   - Position and replay ids reach `settings.json` **only after** `chats.json` holds the message (for an "added you" offer: `holm3.json`). If `settings` is saved for another
+     reason in between, it still gets the old ones. Otherwise a crash would leave an id without its message, and the note would be refused when it comes again.
+   - The position never passes a note that still waits in memory: one above a friend's limit (FRD-025), or a message for a group whose
+     list has not come yet (CHT-015). After a restart the relay delivers it again.
+   So a crash between 3 and 6 fetches the note again, and the message id (not the replay id, which is not on the disk yet) prevents a second
+   copy. No message is lost, none shows twice. Reactions, edits and leavings name a state and do not switch it (old code
+   `Holm.Core/Sharing/Chat.cs:447-462`, `:474`, `:535-543`), so taking them again in the same order ends in the same state. A card shown before the stop may show again; the
+   conversation is right either way.
 7. The user presses Enter. The UI returns `Chat::Send{conversation, text}`. The core adds the message with
    the state `Sending`, builds the note (`holm-wire`) and puts it into the pacing queue of this friend
    (CHT-037: ten at once, then 20 a minute). If it must wait, the view model says so.
@@ -395,8 +419,9 @@ Names in `code` are messages. "Main" is the main thread with core and UI.
    temporary folder. It answers `Beam::Prepared`.
 3. The core lets `holm-social` make a new secret from the random bytes it was handed, and builds the
    sealed `files` note. The note goes through the relay gatekeeper as in 4.2.
-4. A **session thread** connects to the transit relay: resolve once, use only public addresses, send
-   `please relay <token> for side <side>`, wait for `ok`. It runs the channel of `holm-wire` over the socket.
+4. A **session thread** connects to the transit relay: resolve once, use only public addresses, keep-alive 60 s, send
+   `please relay <token> for side <side>`, wait for `ok`. The side is made once per meeting and stays the same for every
+   try, and a changed network starts a new try (why: 8.1). It runs the channel of `holm-wire` over the socket.
    The sender speaks first: offer at once.
 5. The session thread reports `Transfer::Phase` and, at most ten times a second, `Transfer::Progress`.
    The core turns them into the card with the known texts. After 40 s without the friend the core moves the
@@ -432,22 +457,28 @@ disk thread needs in order to write an old file. No other code can create that v
    without a window. The old updater looks after 5 s and is content.
 5. After 6 s the state changes to `BackingUp`. The disk thread copies all data files into
    `backup-before-3.0.0.partial-<12 hex>`, forces them to the disk, reads them back, compares the SHA-256 of each,
-   writes a list with sizes and sums, and only then renames the folder to `backup-before-3.0.0`. An existing
-   `backup-before-3.0.0` is never touched; a `.partial` folder is never taken for a backup.
+   writes a list with sizes and sums, and only then renames the folder to `backup-before-3.0.0`. A finished backup is
+   never touched. If the sums of one agree with the files as they are now, it is the backup of this start; if not, the new copy takes the
+   next free name (`backup-before-3.0.0-2`, `-3`). A `.partial` folder is never taken for a backup.
 6. If a file changed or could not be copied, the state stays `BackingUp`. Holm works from memory, tells the
    user once, and tries again every 10 minutes and when it quits.
-7. Then the state is `Open`. Now the tidying that old files need runs in this order: encrypt a plain
-   chat file, move the old send queue, clean helper files, first normal save. Then account sync and
-   sending start.
+7. Then the state is `Open`. The first save adds the one member of ours to `settings.json`: `Holm3`, with the version that
+   wrote it. Then the tidying that old files need runs in this order: encrypt a plain chat file, move the old send queue, clean
+   helper files. Each of these can be repeated, so a later start finishes what was cut off. Then account sync and sending start.
 8. **The way back, automatic:** if the process dies within 5 s, the old updater restores 2.10.1. All old files
    are byte-identical, because no permit existed.
 9. **The way back, by hand:** old Holm finds files in its own format (chapter 7). What only the new app
    knows is in `holm3.json`, which old Holm ignores. If the old files should ever get a new format, the
    backup is the way back, and the app says so before.
+10. **And forward again:** old Holm reads over members it does not know and drops them at its first save. So a `settings.json`
+    without `Holm3` was last written by an old Holm, whether for the first time or after the way back. Every such start goes through steps 1 to 7,
+    with a new backup if the files have changed. What then counts in `holm3.json` is in the last column of the table in 7.1: nothing that the old
+    Holm may have changed meanwhile is acted on, and no message is sent weeks later by itself. If an old Holm ran without saving its settings, `Holm3` is still
+    there and nothing has to be taken over: every start reads the other files anew anyway.
 
 A user without old data has nothing to protect; `Quiet` still lasts 6 s, but no backup is made. On later starts
-the finished backup is found and the permit is `Open` at once, except in the first start of each new version,
-which keeps the 6 s because our own updater rolls back in the same way.
+`Holm3` names this version and the permit is `Open` at once. If it names another one, this is the first start of a new version: it
+keeps the 6 s, because our own updater rolls back in the same way, and makes no backup.
 
 ### 4.5 A setting changed on another computer arrives through the account
 
@@ -464,7 +495,7 @@ which keeps the 6 s because our own updater rolls back in the same way.
    ask for a permission: these effects need a proof value that only a user intent carries.
 6. View models change. An open settings page shows the new value; a field the user is editing keeps the
    draft (ACC-024), because drafts live in the UI's page state and not in the settings.
-7. `settings.json` is saved after its usual delay. Sections to write go back to the job, which writes them
+7. `settings.json` and the memory of the sync in `account.json` are saved as a pair (`sync.journal`, 7.7). Sections to write go back to the job, which writes them
    only if the document is unchanged since the read, and starts over otherwise, up to 4 times.
 8. Because old Holm compares the written text, a value that did not change is sent with the very text the
    account had. Only a really changed value gets new text from our writer.
@@ -538,11 +569,19 @@ buffers, and the painter only fills a buffer it is handed.** 5.6 lists what was 
   The backend sets it itself: a window region on Windows (as old Holm does), an input shape on X11.
 - *Bringing pixels to a transparent window:* the usual crate `softbuffer` 0.4.8 (2025-12-13) has no transparency;
   support was merged on 2026-03-05 (request 321) but is not released. Until then the backend has a presenter of
-  its own, about 200 lines per system (estimate): `UpdateLayeredWindow` or an alpha bitmap on Windows, shared-memory images into a
-  32-bit window on X11. Which of the two Windows ways works together with a `winit` window, the region and the
-  exclusion from capture is the **first question of the prototype**, together
-  with whether the window can keep its size while the buffer is smaller (5.7). The Holm window is opaque except for its
-  corners and uses the same presenter.
+  its own, about 200 lines per system (estimate): `UpdateLayeredWindow` on Windows, shared-memory images into a
+  32-bit window on X11. The Windows half was tried on 2026-12-24 with plain system calls on Windows 11 (26300), without `winit`:
+  pictures with alpha, a window region, clicks that go through and the exclusion from capture (`WDA_EXCLUDEFROMCAPTURE`) work
+  together, also when the picture changes while excluded. **See-through pixels let clicks through by themselves** (Windows names the window below
+  at such a point, asked with `WindowFromPoint`; no real click was sent), so the region is
+  not needed there. Place, size and picture change in one call. One picture takes 0.3 ms at 840 x 90 pixels, 0.6 to 0.9 ms at
+  840 x 900, 0.2 ms with a changed area of 40 x 40; opening in 120 steps took 1.7 ms a step (median), 4.2 ms at most.
+  The X11 half was tried the same day on XWayland (Ubuntu 26.04 in WSL): a 32-bit window keeps half see-through pixels; without an input shape it
+  is hit everywhere, also where nothing is drawn; with one, a point beside it hits the window below; an empty shape is never hit (asked of the
+  X server, no real click was sent). So the input shape is **needed** on X11. A picture of 560 x 300 pixels takes 0.4 ms, with shared memory 0.1 ms (median, until the X server is done with it).
+  Still the **first question of the prototype**: the same with a `winit` window, on Windows 10, and on the usual Linux desktops (WSL has a window
+  manager of its own, which put a frame around a window of the type *dock*). The Holm window is opaque except
+  for its corners and uses the same presenter.
 - *Text:* `parley` 0.14.0 (2026-12-02) does shaping (with HarfRust), line breaking, right-to-left order and
   font fallback; its `PlainEditor` has selection, word movement and the calls for text that is being composed
   (`set_compose`, `ime_cursor_area`). Built-in fonts first; system fonts for emoji, Cyrillic, Chinese,
@@ -631,7 +670,8 @@ one buffer, so there is never a second full copy, and this case is outside the i
 
 A buffer for the largest notch state, kept for ever, would cost up to 5 MiB at scale 2. The rule is: the buffer
 has the size of the **larger of the two states** of a running movement and shrinks when the springs are at
-rest. The window itself keeps its fixed size, as in the old app; only our memory follows the content. When
+rest. On Windows the window takes the size of each picture (5.4), so it is never larger than what is drawn; on X11 it
+keeps its fixed size, as in the old app, and only our memory follows the content. When
 the Holm window closes, its buffer, glyph cache and pictures are dropped (HUB-008).
 
 Only changed areas are drawn and sent to the window. Winter snow over the open window is the worst case: the
@@ -734,12 +774,31 @@ The data folder and all old names stay (`%APPDATA%\Holm`, `$XDG_CONFIG_HOME/Holm
 | `totp.json` | codes, sealed | old, `HOLMTOTP1.` | at once |
 | `achievements.json` | counters, trophies | old | 5 s, at the end |
 | `secret.key` (Linux) | 32 random bytes | old | once; never if sealed data exists without it |
-| `designs/`, `Later/`, GIF store | imported designs, waiting files, loaded GIFs | old | on use |
-| `holm3.json` | only what old Holm cannot hold: ids of waiting messages, wait times of the settings lock, consents per computer, first-start state | new, with a version number | 1 s |
-| `backup-before-3.0.0/` | the copy of 4.4 | copies plus a list of sums | once |
+| `designs/`, `Later/` | imported designs, waiting files | old | on use |
+| `gifs/` | loaded GIFs, only a cache | old folder and names, content sealed with the key of the chats (CHT-023) | on use |
+| `holm3.json` | only what old Holm has no place for; the complete list stands below | new, with a version number | 1 s |
+| `sync.journal` | an account sync between its two writes (7.7) | new | removed when both are done |
+| `backup-before-3.0.0/` (`-2`, `-3`) | the copy of 4.4 | copies plus a list of sums | once per take-over from old Holm |
 | `error.log`, `diag.log` | logs | text, limited size | at once |
 
-Two rules for `holm3.json`: nothing important may exist only there, and deleting it must leave a working Holm.
+Two rules for `holm3.json`: nothing important may exist only there, and deleting it must leave a working Holm. It never syncs.
+It names friends and says when they were written to, so it is protected like `settings.json`. A time in it that lies in the future counts as now.
+That an old Holm has written last is seen in `settings.json`, not here (4.4, step 10). This is the complete list; a design that needs another member adds it here first:
+
+| Kept in `holm3.json` | For | If it is lost | If an old Holm has written since (4.4, step 10) |
+| --- | --- | --- | --- |
+| ids of messages that wait to be sent; one counts only as long as its message stands as `Failed` in `chats.json` | CHT-006, CHT-037 | they show "Not sent", and a click sends them | dropped |
+| what else still has to go out, as ids, keys and kinds only: edits and reactions a friend does not have yet; who lacks a group message, the newest list of a group or the news that the user has left it; copies for the user's own computers; who lacks the newest profile or the new address of the inbox. What is sent is made at that moment from the other files | CHT-010, CHT-011, CHT-013, CHT-015, CHT-016, CHT-018, CHT-038, FRD-010, FRD-020, FRD-031 | nobody learns that somebody lacks something, as in 2.10.1 | stays: what goes out says what the other files say then |
+| ids of waiting files that a friend declined | BEA-019, CHT-035 | Holm offers them once more by itself | stays as long as the send is in `SendQueue` |
+| what was sent when, per inbox and kind, for the last 24 h; the last "no" of a friend and its step; until when the relay wants to be left alone, also after its 401 | FRD-031, BEA-026, CAL-031, CHT-034, CHT-037, SRV-027 | Holm may send a little too early once | stays; what is older than 24 h does not count anyway |
+| "added you" offers that nobody has answered, at most 32 | FRD-006 | they are gone, as in 2.10.1 after a restart | stays, without people who are friends or blocked by now |
+| names of blocked people, beside the keys in `BlockedKeys` | FRD-023 | the list shows the short form of the key | stays; a name whose key is no longer in `BlockedKeys` is dropped |
+| the running or paused timer: end or rest, and length | TLA-004 | the timer is gone, as in 2.10.1 after a restart | dropped |
+| the settings lock: end of the wait, number of tries | HUB-010, SET-012 | the wait is over | stays, at most 300 s |
+| answers given for this computer: reading AI tools, starting Handy | AI-001, ACC-025, TLB-014 | Holm asks again | stays |
+| the switch "Load GIFs by themselves" | CHT-022 | on | stays |
+| a deletion of the account under way, with the number of the account | ACC-007 | the check for the vault (ACC-007) still stops uploads | counts only for this account number |
+| a sign-out that could not delete `account.json`, with the SHA-256 of that file | ACC-006 | the user is signed in again | counts only while the file is still that one: a sign-in made with the old Holm is not touched |
 
 ### 7.2 Who may write
 
@@ -767,7 +826,8 @@ the old serializer.
 2. A member of the wrong type gives this member its default, and the original file is copied aside. If the member is
    the friends list, the identity, the notes or the reminders, the whole load counts as failed.
 3. When saving, only members whose *value* changed get new text. All others keep their old text and their place.
-   Unknown members stay too. Old Holm drops them at its own next save; that is why nothing depends on them.
+   Unknown members stay too. Old Holm drops them at its own next save; that is why nothing depends on them, except `Holm3`,
+   which is there to be dropped (4.4, step 10).
 4. New text comes from one compact writer with two sets of escape rules: the strict one for the local files (all
    characters outside ASCII, and `<`, `>`, `&`, `'`, `+`, `"`, `` ` `` as `\uXXXX`) and the relaxed one for account
    sections. Whole numbers are written without `.0`. The formatter trait of `serde_json` has hooks for text pieces,
@@ -796,6 +856,7 @@ Left-over helper files are deleted at a later start, by their exact name pattern
 | Damaged, cut off, unknown format | The part stays `Failed`. The original stays. The user reads once which part is affected, with *Try again* and *Start fresh...* |
 | Sealed part cannot be opened (other user, lost `secret.key`) | As damaged; in addition no new identity is made. If the account has one, the user is asked (CRY-004) |
 | `settings.json` failed | Holm runs with defaults in memory, shows the message, saves nothing, syncs nothing, sends nothing |
+| `holm3.json` damaged, or written by a newer version | It is set aside under a new unique name and a new one is begun, without a message: 7.1 says what is lost |
 | Disk full, no rights | The change stays in memory and is tried again; the message shows once until it works |
 
 ### 7.6 Memory versus files
@@ -809,8 +870,13 @@ core keeps per conversation only the newest 80 messages as values and the rest a
 Each file is replaced atomically, but some changes span two files. The order is fixed, so that a stop
 between two writes loses nothing and invents nothing:
 
-- **Message and reading position:** first `chats.json`, then the position in `settings.json` (4.2). A
-  note that comes twice is recognised by its id.
+- **Message and reading position:** first `chats.json`, then the position and the replay ids in `settings.json` (4.2, step 6). A
+  message that comes twice is recognised by its id.
+- **Waiting message:** first `chats.json` with the message as `Failed`, then its id in `holm3.json`. After sending, first `chats.json` with
+  `Sent`; an id whose message is no longer `Failed` is dropped. A stop between sending and saving sends the message once more with the same
+  message id; old and new receivers show it once.
+- **Leaving a group:** first `holm3.json` with the people who have to be told, then `chats.json` without the group. The other way round a
+  stop in between would leave nobody who knows whom to tell.
 - **New identity:** `secret.key` (Linux), then `settings.json`, then `chats.json` with the new key. The
   old chat file is kept until the new one has been read back.
 - **Account sync:** the values are in `settings.json` and the memory of the sync in `account.json`.
@@ -818,7 +884,9 @@ between two writes loses nothing and invents nothing:
   thread writes `sync.journal` with the new values and the new memory, then `settings.json`, then
   `account.json`, then removes the journal. A start that finds a complete journal repeats the two
   writes, but keeps any setting whose value differs from both the journal's old and new value, because
-  somebody changed it since. An incomplete journal is removed: nothing had been written yet.
+  somebody changed it since. An incomplete journal is removed: nothing had been written yet. So is one whose time has passed: it holds the
+  SHA-256 of `account.json` before and after, and if the file is neither, another program (an old Holm after the way back) has synced since,
+  and repeating the writes would bring old values back into the account.
 
 `sync.journal` is a file of the new app; old Holm ignores it.
 
@@ -839,6 +907,19 @@ between two writes loses nothing and invents nothing:
 
 The transit relay sits behind one trait with one function, "connect these two sides by a token". A later way
 through port 443 (an open decision) is a second implementation of it and changes nothing else.
+
+How that relay behaves, by its published source (`magic-wormhole-transit-relay`, `master` of 2026-12-24, release 0.5.0; the version on
+the public server is not known, and nothing was tried against it), and what follows:
+
+| The relay | Therefore |
+| --- | --- |
+| pairs the first two connections with the same token and *different* sides, says `ok` to both and forgets the token; equal sides are never paired | one side per meeting for all tries, or a new try meets our own lost connection |
+| on a match, hangs up on waiting connections left over with this token | a hang-up while waiting is normal: try again within the same wait |
+| lets a third connection wait for a fourth; the pair is not disturbed | an offer that comes twice is ignored by the receiver, never answered on a second connection |
+| has no limit for waiting, bytes or speed, and is silent while a side waits | our own limits (BEA-028); keep-alive; a new try when the network changes |
+| ends the connection with `impatient` if a byte comes before `ok`, and with `bad handshake` after a wrong first line | the sender's first frame leaves only after `ok` |
+| writes out what it holds before it closes the other side, but can leave that side open if it was slow | the end is known from the messages, never from the hang-up |
+| holds about 10 MB for a slow receiver | the sender's progress is ahead of the receiver; no time limit while it waits for `Received` |
 
 ### 8.2 The relay gatekeeper
 
@@ -876,12 +957,12 @@ protects the *receiver* on old Holm. Both numbers come from one table in `holm-w
 
 **Choice: `aws-lc-rs` 1.20.0 (2026-12-12) for everything.** `rustls` 0.23 uses it by default, so it is in the program
 anyway. A second set of libraries would add about ten crates for the same functions. The price: it is C and
-assembler, needs a C compiler, and on Windows NASM or its feature `prebuilt-nasm`. Whether it links with the static C
-runtime was not checked; that belongs into the first prototype build.
+assembler, needs a C compiler, and on Windows NASM or its feature `prebuilt-nasm`. Its build script has a
+path for the static C runtime (read, not built); the first prototype build proves it.
 
 | Needed (chapter crypto) | In `aws-lc-rs` | Checked today |
 | --- | --- | --- |
-| ECDH on P-256 | `agreement`, private key from DER; out as PKCS#8 (`Pkcs8V1Der`, for the account), as the bare number D (`EcPrivateKeyBin`, for the chat key); public key to DER | all exist; whether .NET reads its PKCS#8 and whether the 138-byte export of Windows and the shorter one of Linux are both read is the first test |
+| ECDH on P-256 | `agreement`, private key from DER; out as PKCS#8 (`Pkcs8V1Der`, for the account), as the bare number D (`EcPrivateKeyBin`, for the chat key); public key to DER | all exist. Measured on 2026-12-24 with .NET 10 on Windows: the key is exported in one form of 138 bytes, and the code .NET uses on Linux gives the same bytes; .NET also reads a key without its public part. By its source the library reads the 138 bytes. On Linux .NET 10 gives and reads the same (run on 2026-12-24). The library itself is still to be tested in a build |
 | Refusing other curves, compressed and invalid points | our strict check of the 91 bytes before the library, which checks the point | by test |
 | AES-256-GCM with the tag in front | `seal_in_place_separate_tag`, `open_in_place_separate_tag` | exists |
 | HKDF-SHA256, whole and only the second half | `hkdf` with `Prk::new_less_safe` for the second half | exists |
@@ -900,6 +981,10 @@ cryptography. Sealing for the Windows user is the system's `CryptProtectData`.
 (2026-03-27), `aes` 0.9.4 (2026-11-02), `cbc` 0.2.1 (2026-05-20), `subtle` 2.6.1 (2024-06-24), `ed25519-dalek` 3.0.0
 (2026-07-06). They are maintained, but the README of `p256` says its arithmetic was never independently audited. `ring` 0.17.14
 is from 2025-03-11 and is not chosen. Because only `holm-crypto` calls these libraries, the change would stay in one crate.
+Measured on 2026-12-24: a throwaway program with `p256`, `aes-gcm`, `hkdf`, `hmac`, `pbkdf2`, `sha1` and `sha2` in these versions, written from the
+format descriptions with fixed test keys, gives the same 204 values as .NET 10 (keys, all 22 kinds of notes, invites, share codes, channel
+frames, chat file, account envelopes, one-time codes). It reads the private key .NET exported and writes the same 138 bytes. So the
+alternative works. `p256` also accepts a compressed public key; our own check of the 91 bytes must therefore come first with every library.
 
 `holm-crypto` offers *purposes*, not primitives: `seal_note`, `open_note`, `ChannelKeys`, `ChatFileKey`, `Vault`, `sas_code`,
 `safety_number`, `totp`. Nobody else can choose a nonce, a label or an order of tag and text. The labels with the old name
@@ -914,7 +999,7 @@ The rule: raw bytes or text go in, a typed value comes out, and only the typed v
 | Relay frame | `net::relay` | `RawNote` | size, JSON form, id form |
 | Note, sender key | `wire::note` | `OpenedNote` | exact pattern, one accepted key form, time window later in `social` |
 | Friend card, invite, long code | `wire::invite` | `Card` | inbox name, key, name cleaned, 64 x 64 picture size |
-| Share code | `wire::share_code` | `ShareSecret` | alphabet, check characters |
+| Share code | `wire::share_code` | `ShareSecret` | form and alphabet; the code has no checksum, a mistyped one just meets nobody |
 | Channel frame | `wire::channel` | plain bytes | 16 to 1,048,592 bytes, counter |
 | Transfer offer and pieces, file names | `wire::transfer` | `Offer`, `SafeFileName` | 1 to 1000 files, 100 GiB, reserved names, direction characters |
 | Stream and call frames | `wire::stream`, `wire::call` | `Frame`, `Pcm` | sizes, only JPEG, at most 1280 px |
@@ -1042,6 +1127,11 @@ that names only system libraries.
 | Package check | ZIP and old updater | `tar.gz`: one program, licences, start in a clean container without libpulse and without a notification service |
 | Measurement against the limits | yes, median of 3 | yes, median of 3 |
 
+**On a developer's own Windows PC** the whole program needs Microsoft's C++ build tools, the Windows SDK and NASM or `prebuilt-nasm`, because of
+`aws-lc` and Skia. Checked on the planner's PC on 2026-12-24: none is installed. The GNU toolchain that is there builds pure Rust crates only; it already
+fails at `getrandom` 0.4, because its `dlltool` finds no assembler. Until the tools are there, `holm-crypto` and all that depends on it are built and
+tested in CI; by their lists of crates only `base`, `media`, `view` and `platform` need no C and no random numbers (not tried).
+
 A release needs both columns green. The release job signs the package description with the offline key's daily counterpart
 (8.7) and checks its own draft release before it is published.
 
@@ -1050,13 +1140,13 @@ A release needs both columns green. The release job signs the package descriptio
 ### 11.1 Limits and how they are split
 
 The tight limits are the private memory and the working set on Windows and the start time. The idle processor limit (80 ms a
-minute) is generous against the old 31 and 40 ms; the limit of 10 wake-ups a minute from section 3.5 is the sharper tool.
+minute) is generous against the old 31 and 40 ms; the limits for wake-ups from section 3.5 (Linux 10, Windows 50) are the sharper tool.
 
-**Private memory on Windows, idle, at most 35 MiB** (old: 38.5). All rows are estimates that the prototype must replace:
+**Private memory on Windows, idle, at most 35 MiB** (old: 38.5). All rows but the first are estimates that the prototype must replace:
 
 | Part | MiB | Remark |
 | --- | --- | --- |
-| Process, heap, system libraries (COM, WinRT, sound) | 9 | measured first with an empty window and all backends started |
+| Process, heap, system libraries (COM, WinRT, sound) | 5 | measured on 2026-12-24 on Windows 11 with a bare Rust program: 3.1 with an overlay window, window events, volume, media sessions, the WinRT parts for network, Bluetooth, devices, notifications and location, the root certificates and SQLite. Not in it: their events in real use, camera and microphone notices |
 | Threads of our own, about 7 | 1 | stacks are used only as far as needed |
 | Fonts, shaping tables, glyph cache | 5 | built-in fonts stay in the program file and are not copied |
 | Painter and pixel buffers, notch closed | 2 | 5.7 |
@@ -1064,25 +1154,26 @@ minute) is generous against the old 31 and 40 ms; the limit of 10 wake-ups a min
 | Core state, 25 designs, one language catalogue | 4 | other languages stay in the file |
 | Chat history, 5,000 messages | 3 | |
 | TLS with the certificate check, relay socket | 3 | |
-| Reserve | 6 | |
+| Reserve | 10 | |
 | **Sum** | **35** | |
 
 | Limit | Value | Split |
 | --- | --- | --- |
-| Working set Windows / resident Linux | 43 / 75 MiB | Windows: at most 30 MiB of the private memory may be resident, 13 MiB remain for pages of the program file and system libraries. So the private reserve above must stay unused, and this limit may prove tighter than the 35. Linux: mostly libraries, not split yet |
+| Working set Windows / resident Linux | 43 / 75 MiB | Windows: the bare program above has 20 to 25 MiB in its working set, of them only 2.3 MiB private: the rest are pages of system libraries. So about 20 MiB remain for all our private memory and the pages of our program file, and **this limit is tighter than the 35**. The way out is measured too: old Holm gives its memory back when it has come to rest (UPD-015); the bare program then stays at 0.2 MiB while idle. This is built if the prototype ends above 43. Linux: mostly libraries, not split yet |
 | Peak working set Windows | 80 MiB | start 45; open Holm window at scale 1 plus 15; one GIF or one picture being decoded plus 15 at most |
 | Program file | 40 MiB | code 14, `aws-lc` 2, painter and text 3 to 8, fonts and icons 4, texts 1, sounds and pictures 1, reserve 10 |
 | Download | 20 MiB | follows from the file |
-| Start | 0.45 / 0.50 s | process 0.05, settings 0.02, window 0.08, first text layout and drawing 0.10, reserve 0.20 |
-| Processor idle | 80 ms a minute | 10 wake-ups of at most 2 ms, the rest reserve |
+| Start | 0.45 / 0.50 s | process and window 0.13 (the bare program shows its first picture 0.06 to 0.11 s after it was started), settings 0.02, first text layout and drawing 0.10, reserve 0.20 |
+| Processor idle | 80 ms a minute | Linux: 10 wake-ups of at most 2 ms; Windows: 50 of at most 1 ms on average; the rest reserve |
 | Open window with snow | a quarter of the old: 2.8 / 7.3 s a minute | snow layer 60 %, equalizer and seconds 20 %, reserve |
 
 ### 11.2 What to measure first
 
-1. An empty transparent `winit` window with our presenter, for memory and start, on both systems. This gives the floor.
+1. An empty transparent `winit` window with our presenter, for memory and start, on both systems. This gives the floor. Without `winit`, on Windows 11: 1.5 MiB
+   private, 12.7 MiB working set.
 2. The same with the closed notch by candidates 1 and 2: private memory, peak, program size.
 3. The same with all Windows backends started, one by one. The WinRT media interface and the sound client are the likely
-   surprises, because we cannot make them smaller.
+   surprises, because we cannot make them smaller. In the bare program they took 0.5 and 0.3 MiB; open is what their events cost while music plays.
 4. The TLS connection with the platform certificate check: memory before and after.
 5. Snow over the open window: seconds a minute with redrawing of flakes only and with redrawing of everything.
 6. Wake-ups a minute, counted by the app itself in development builds and checked from outside.
@@ -1096,8 +1187,8 @@ Every merge into the main branch stores the numbers. CI warns when a value grows
 
 | No. | Risk | Early sign |
 | --- | --- | --- |
-| 1 | **Transparent, click-through overlay without a graphics card** does not work with `winit` and our presenter on every Windows 10/11 and X11 desktop | First prototype week: black corners, clicks caught beside the notch, missing exclusion from screen capture. Way out: create the notch window in the backend ourselves |
-| 2 | **Private memory on Windows** stays above 35 MiB, because system libraries take most of it | Measurement 3 of 11.2 is over 20 MiB before any feature exists |
+| 1 | **Transparent, click-through overlay without a graphics card** does not work with `winit` and our presenter on every Windows 10/11 and X11 desktop | First prototype week: black corners, clicks caught beside the notch, missing exclusion from screen capture. The plain system calls work together on Windows 11 and on XWayland (5.4); open are `winit`, Windows 10 and the usual Linux desktops. Way out: create the notch window in the backend ourselves |
+| 2 | **Memory on Windows** stays above the limits. The system libraries are not the danger (3.1 MiB private, 11.1); text, fonts, the widget tree and TLS are not measured | Measurement 2 or 4 of 11.2 is over 20 MiB private, or the working set over 43 MiB also after memory was given back |
 | 3 | **Our own widget set** (text field, input methods, screen reader, lists) grows beyond the estimate | The test window of the prototype needs more than 3,000 lines, or Japanese input and Narrator still fail after two weeks |
 | 4 | **Text looks different** from the old app | Differences above 1 % in text areas of the first ten pictures |
 | 5 | **Loss or false change of data** through the JSON details shared with old Holm | Any fixture that is not byte-identical; an old Holm in the test account that uploads after a sync without changes |
@@ -1139,8 +1230,7 @@ change; the list for the owner is `docs/open-decisions.md`:
 4. **The first start** may hold back sending for 6 to 8 seconds (4.4). It protects the old data.
 5. **Through a proxy** covers from web addresses on Linux stay empty (8.3). The address check would be
    impossible, and the notch shows its usual picture for a song without a cover.
-6. **Private memory over 35 MiB** because of system libraries (risk 2): the limit gives way, never a
-   feature.
+6. **Private memory over 35 MiB** (risk 2): the limit gives way, never a feature.
 7. **Oldest Linux:** glibc 2.31, the lower limit of prebuilt Skia, so that both painters stay possible.
 8. **Version number:** 3.0.0 (UPD-020), as the names `holm3.json` and `backup-before-3.0.0` assume.
 
@@ -1168,29 +1258,10 @@ change; the list for the owner is `docs/open-decisions.md`:
 
 ## 15. Design documents to write next
 
-| Document | Content |
-| --- | --- |
-| `docs/design/formats-*.md` | The byte formats shared with old Holm and the relay (notes, invites, share codes, channel, transfer, stream, call, account sections, data files), as public contracts with test vectors made from test keys. Today they exist only in the planner's private analysis notes; nothing can be built from this document without them |
-| `docs/design/crates.md` | The edge table that CI reads, forbidden crates, rule for modules |
-| `docs/design/prototype.md` | The seven test pieces, the measuring plan, the decision table for the toolkit |
-| `docs/design/first-start.md` | Write permit, quiet time, backup, tidying, all ways it can be interrupted |
-| `docs/design/storage.md` | Every file and member, exact text rules, atomic write, failed parts |
-| `docs/design/events-and-effects.md` | The message types, numbers of operations, the scheduler with its tolerances |
-| `docs/design/notch-cards.md` | The order of the 14 states, slots, the silence table, the closing rule |
-| `docs/design/view-models.md` | Views, intents, page state and drafts |
-| `docs/design/overlay-window.md` | Window creation, presenter, input region, scales, several screens, capture protection |
-| `docs/design/motion.md` | Spring equations and table, view changes, when drawing stops |
-| `docs/design/widgets-and-text.md` | Widget set, focus order, input methods, screen reader names |
-| `docs/design/relay.md` | Receiving, position, gatekeeper, pacing table, reconnecting |
-| `docs/design/friends-and-chat.md` | Checks of a note, invitations, groups, waiting messages |
-| `docs/design/transfer.md` | Beam in all its ways, session threads, cancelling, send later |
-| `docs/design/streams-and-calls.md` | Frames, sound, reconnecting, bounded queues |
-| `docs/design/account-sync.md` | Merge function, raw texts, conflicts, identity change |
-| `docs/design/crypto.md` | Purposes, labels, key life, list of vectors, choice of library with test results |
-| `docs/design/dialler.md` | Proxies, certificates, address rules, service table |
-| `docs/design/update.md` | Conditions of the old updater, own updater, signature, rollback |
-| `docs/design/platform-windows.md` and `platform-linux.md` | Per trait: system calls, events, thread, fallback, recorded answers |
-| `docs/design/ci.md` | Jobs, reference data, picture comparison, measurement, release |
+The list is in `docs/design/README.md`: 11 format contracts and 30 design documents, with the rules for
+writing them and the owner of every one of the 671 features. `python tools/check_design.py` fails if a feature
+has no owner or two. The contracts come first: without them nothing in this document that talks to old Holm
+can be built.
 
 ## 16. Not checked
 
@@ -1202,21 +1273,20 @@ the three architects on the same day and not read again.
 
 **Not checked:**
 
-- Nothing was built, started or measured. Every memory, size, time and line number marked as an
-  estimate is judgement, not data.
-- Whether `winit` windows accept our presenter, the click-through region and the exclusion from
-  screen capture together on Windows.
+- Apart from small probes on 2026-12-24 (named in 3.5, 3.7, 5.4 and 8.4) nothing was built, started or measured. Every memory, size, time and
+  line number marked as an estimate is judgement, not data.
+- Whether `winit` windows accept our presenter; the system calls themselves work together on both systems (5.4).
 - Whether `skia-safe` has a prebuilt Windows package for the static C runtime. One draft found none
   for 0.159.0; then candidate 2 means building Skia from source in CI.
 - Colour emoji in `vello_cpu` with both systems' emoji fonts.
-- Whether `aws-lc-rs` reads both old forms of the private key, links with the static C runtime, and
-  how large it is in the program.
-- The statement about a timed-out socket on Windows in 3.6.
+- Whether `aws-lc-rs` reads the old private key and links with the static C runtime was read in its source,
+  not run; how large it is in the program is open. It cannot be built without a C compiler, and the planner's PC has none (10.3).
 - Behaviour behind proxies with sign-in; `ureq`'s resolver and transport hooks are marked as not
   covered by its version promise.
-- Whether folder events fire for each new Windows notification, and window events for each change
-  to fullscreen.
-- Whether Windows and all common Linux systems ship a SQLite library with the needed functions.
+- Whether `ABN_FULLSCREENAPP` and the event for the front window together see every change to fullscreen; the message alone does not (3.5). The folder event for notifications was measured on one computer
+  for 15 minutes, not on Windows 10.
+- Whether all common Linux systems ship `libsqlite3.so.0`. Checked on 2026-12-24: the `winsqlite3.dll` of Windows 11 (SQLite 3.53.4) exports every
+  function the small reader needs, and Ubuntu 26.04 has the library. Without it the two features say so (AI-018, WIN-051).
 - Wayland without XWayland.
 - The full tree of indirect crates was not listed.
 - The architects read the feature chapters to different depths. Hub pages, winter scenes and the

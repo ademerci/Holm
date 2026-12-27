@@ -16,7 +16,7 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
 | Pi | `~/.pi/agent/sessions/**/*.jsonl` (`PI_CODING_AGENT_SESSION_DIR`, else `PI_CODING_AGENT_DIR` + `/sessions`) | none | no | AI-009 |
 | Cursor | none | `https://api2.cursor.sh/…/GetCurrentPeriodUsage`, then `https://cursor.com/api/usage-summary`, with Cursor's own sign-in from its `state.vscdb` (opened with `Local State` on Windows; account id also from `~/.cursor/cli-config.json`) | yes, once it has a percentage and a place is free | AI-017, AI-018 |
 
-**Consent.** In the old app all of this is on by default and starts 8 seconds after launch, without asking. Every feature that reads another application's credentials or private files, sends its token, or starts another program has the status `decide`.
+**Consent.** In the old app all of this is on by default and starts 8 seconds after launch, without asking. Every feature that reads another application's credentials or private files, sends its token, or starts another program has the status `decide`. The new Holm asks once per computer before it reads anything (question 16 in `docs/open-decisions.md`, decided by the planner): how it asks stands in AI-001.
 
 ## Features
 
@@ -24,6 +24,8 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
 - **Behaviour:**
   - `AiUsage` (default `true`), *AI usage* on Settings › Start page, is the **only** switch that stops the reading. Off: no AI tool's file is opened, no request goes out, no program is started; rings, page and tool button disappear, and an open AI page closes.
   - `AiRings` (default `true`), *AI usage rings* on Settings › General, **only hides the rings** in the closed notch. Reading files and asking vendors goes on for the page.
+  - **The question before the first reading** (question 16, decided by the planner; new). As long as `AiUsage` is on and this computer has no answer, no AI tool's file is opened, no request goes out and no program is started. If at least one of the tools is here, 8 s after the start a card (OVL-024) asks for 15 s: "Show your AI usage?" / "Holm would read your AI tools' session files and sign-ins here, and ask their makers for your limits." with *Allow* and *Not now*. The AI page shows the same question with *Allow* and the list of what is read and who is asked. *Allow* starts a pass at once. After *Not now* the card never comes again and the question stays on the page; a card that ran out without an answer comes again at the next start.
+  - The answer holds for this computer only: it is kept in `holm3.json` and never syncs. Below the numbers the page says "Allowed on this computer" with *Stop here*: the reading ends at once, everything read is forgotten, the rings go and the question is back on the page.
   - First pass 8 s after start, then every minute; every 5 minutes while no tool was found and the page is closed. Opening the page or switching `AiUsage` on starts a pass at once.
   - Limits of Claude, Antigravity, Cursor and Copilot are asked for at the same time as the logs are read, without blocking the notch.
   - A tool is listed if it has a percentage, a session at work, activity in the last 24 hours or limits. Cursor is also listed when it only has a reason why there are none; so are Claude and Copilot when a stored sign-in exists but gave no numbers *(proposal; in 2.10.1 only Cursor is; decided with AI-013)*.
@@ -36,19 +38,25 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
   - A tool folder that is missing or empty is no error: the tool is not listed.
   - Results appear together, once the slowest request has finished.
   - Installed Cursor counts as activity even with only a reason, so the pace stays at one minute.
-  - Both switches sync with the account. Switching `AiUsage` on for one computer starts the reading on the others too. Proposal, only if consent is introduced (question 16): it must be given per computer and must not sync.
+  - Both switches sync with the account. Switching `AiUsage` on for one computer switches it on for the others too, but each of them reads only after its own *Allow*.
+  - Whether a tool is here is decided by looking whether its folder or file exists (table above); nothing is opened for that. Without any tool no card comes.
+  - Someone who comes from 2.10.1 with `AiUsage` on is asked like everybody else; the rings are missing until the answer. If `holm3.json` is lost, Holm asks again.
   - Folders and environment variables are looked up once per run.
   - In self-test mode nothing is read; fixed sample data is shown.
 - **Platform:** both; paths differ.
 - **Acceptance:**
+  - Given 2.10.1 had `AiUsage` on and Claude Code is installed, when the new Holm starts for the first time, then the card comes once, and until *Allow* no AI tool's file is opened, no request goes out and `agy` is not started.
+  - Given *Not now*, when Holm is restarted, then no card comes, and the page shows the question with *Allow*.
+  - Given two signed-in computers, when *Allow* is chosen on one, then the other still reads nothing.
+  - Given *Stop here*, then the rings are gone and no further pass runs, also after a restart. Given no AI tool on this computer, then no card comes.
   - Given `AiUsage` off, when Holm runs for 10 minutes, then no AI tool's file is opened, no request goes out and `agy` is not started.
   - Given `AiUsage` on and `AiRings` off, then no ring shows, the page still has current numbers, and the text beside the switch says that reading goes on.
   - Given a fullscreen app in front, then no pass runs. Given the page is opened, then a pass starts unless one is running.
   - Given one tool's file or answer is malformed in any way, then all other tools still update.
   - Given a server that starts its answer and then sends nothing more, then that request ends after 15 s and later passes run.
   - Given the privacy text, then it names all seven tools, all vendors, `agy`, and *AI usage* as the switch.
-- **Old behaviour:** *AI usage* had only the help text "Limits and recent activity for supported AI tools", *AI usage rings* only "Requires AI usage on the Start page". Cursor alone was listed with just a reason. The privacy text of the Store knows only Claude and Codex, and wrongly says that *AI usage rings* stops the reading; the website's privacy page mentions none of Claude, Codex and Anthropic.
-- **Status:** `keep, fix` (one tool's error no longer blocks the others; privacy texts name the right switch and all tools)
+- **Old behaviour:** Nobody was asked before the first reading. *AI usage* had only the help text "Limits and recent activity for supported AI tools", *AI usage rings* only "Requires AI usage on the Start page". Cursor alone was listed with just a reason. The privacy text of the Store knows only Claude and Codex, and wrongly says that *AI usage rings* stops the reading; the website's privacy page mentions none of Claude, Codex and Anthropic.
+- **Status:** `keep, fix` (one question per computer before anything is read; one tool's error no longer blocks the others; privacy texts name the right switch and all tools)
 - **Source:** `analysis/ai-usage.md AI-001`, its section *Security decisions*; DLT-001, DLT-004; P2T S-079, S-080, E-010, T-006, T-007, N-008 and section 6 (AI-001); P2C C244; `AiUsageTests.Missing_folders_mean_nothing_to_show`.
 
 ### AI-002 Reading the tools' logs piece by piece
@@ -329,12 +337,12 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
 - **Source:** `analysis/delta-2.10.1.md` DLT-004; P2C C367; P2T E-012, T-007; `CursorAndCopilotLimitsTests`: `CopilotReadsLimitedQuotasAndSkipsUnlimitedOnes`, `CopilotFreePlanComparesMonthlyWithWhatIsLeft`, `CopilotEntitlementWithoutPercentIsComputed`, `CopilotTokenComesFromTheGithubComEntry`.
 
 ### AI-020 AI button opens the installed app first
-- **Behaviour:** for a built-in service the AI button opens the installed app, and the website only if there is none.
+- **Behaviour:** **Not built for the first release** (decided by the planner): the button opens the website as in 2.10.1 (AI-015). The idea: for a built-in service the AI button opens the installed app, and the website only if there is none.
 - **Edge cases:** the last version before the Avalonia move did this for Claude, Gemini and ChatGPT, and also found Store apps and web apps installed from Edge or Chrome. The search must not delay opening the notch. That version also showed a chosen program's own icon and product name; 2.10.1 shows a general icon and the file name.
 - **Platform:** the old search was Windows only. Linux would need its own (`.desktop` entries).
-- **Acceptance:** Given the Claude desktop app is installed, when the button is clicked, then the app opens; given it is not, then `https://claude.ai/new` opens.
+- **Acceptance:** Given the Claude desktop app is installed, when the button is clicked, then the website opens. Only if the owner wants the idea: the app opens, and if it is not installed, then `https://claude.ai/new` opens.
 - **Old behaviour:** promised in 1.1.0, lost in the move to Avalonia; 2.10.1 always opens the website.
-- **Status:** `restore?`
+- **Status:** `restore?` (not for the first release, decided by the planner)
 - **Source:** P2C-021, P2C C008; old tag `v1.12.11`.
 
 ### AI-021 Name of a ring for screen readers

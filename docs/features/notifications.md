@@ -14,7 +14,17 @@ Words used below:
 ## Features
 
 ### NTF-001 Messenger recognition
-- **Behaviour:** Six apps count as messengers, in this fixed order: WhatsApp, Discord, Outlook, Telegram, Signal, Slack. A notification belongs to a messenger if its app id contains one of the messenger's id parts, or if it comes from another app (a browser) and its last line names one of the messenger's web addresses. The id parts, program names, web addresses, colours and link schemes are in the table "Messengers" of the source file.
+- **Behaviour:** Six apps count as messengers, in this fixed order: WhatsApp, Discord, Outlook, Telegram, Signal, Slack. A notification belongs to a messenger if its app id contains one of the messenger's id parts, or if it comes from another app (a browser) and its last line names one of the messenger's web addresses. The first column is also the key in `MutedApps` and `ReadToasts`.
+
+| Key | App id contains | Program in front, without `.exe` | Web address | Colour | Link that opens it |
+| --- | --- | --- | --- | --- | --- |
+| `whatsapp` | `whatsapp` | `whatsapp`, `whatsapp.root` | `web.whatsapp.com` | `#25D366` | `whatsapp:` |
+| `discord` | `discord` | `discord`, `discordptb`, `discordcanary` | `discord.com` | `#5865F2` | `discord:` |
+| `outlook` | `outlook`, `windowslive.mail` | `olk`, `outlook`, `hxoutlook` | `outlook.office.com`, `outlook.office365.com`, `outlook.live.com`, `outlook.cloud.microsoft` | `#0F6CBD` | none |
+| `telegram` | `telegram` | `telegram` | `web.telegram.org` | `#2AABEE` | `tg:` |
+| `signal` | `whispersystems`, `signal-desktop` | `signal` | none | `#3A76F0` | none |
+| `slack` | `slack` | `slack` | `app.slack.com` | `#E01E5A` | `slack:` |
+
 - **Edge cases:**
   - Microsoft Teams is deliberately not a messenger, also not on the web: it never changes the unread count (NTF-009 can show its pop-outs).
   - Matching ignores upper and lower case; the first match wins. The app's display name is used only if the app id is empty.
@@ -148,7 +158,7 @@ Words used below:
 - **Source:** `analysis/notifications.md NTF-008`; `analysis/platform-linux.md LNX-023`; `P2T-001`; `QuietHoursTests.Settings_from_before_quiet_hours_still_load`; leftover rows: old code `Holm.App/NotchWindow.Messages.cs:192-200, 520-528`
 
 ### NTF-009 Notifications of all apps
-- **Behaviour:** With `AllNotifications` (default `false`, "All notifications in the notch") the notifications of all other apps pop out too, for 5 s: the app's own icon (28 px; without one a chat sign on `#5B5FC7`), the first line as the title, the rest joined with " · ". Two switches exclude noisy apps: `TeamsPopups` (default `true`) and `SpotifyPopups` (default `false`, so that track changes do not pop out). Both only matter while `AllNotifications` is on.
+- **Behaviour:** With `AllNotifications` (default `false`, "All notifications in the notch") the notifications of all other apps pop out too, for 5 s: the app's own icon (28 px; without one a chat sign on `#5B5FC7`), the first line as the title, the rest joined with " · ". Two switches exclude noisy apps: `TeamsPopups` (default `true`) and `SpotifyPopups` (default `false`, so that track changes do not pop out). Both only matter while `AllNotifications` is on. Teams is an app id with `MSTeams`, `MicrosoftTeams` or `squirrel.Teams` in it, or just `Teams` or `Microsoft Teams`; Spotify is one with `Spotify` in it (upper and lower case do not count).
 - **Edge cases:**
   - Switching it on starts reading notifications and asks for access; if access is refused, the system's settings page for it opens. This happens only on the computer where the user switched it, never through account sync.
   - The system still shows its own banner. The switch's help says "Use Do Not Disturb to hide duplicate system banners."
@@ -316,10 +326,11 @@ Words used below:
 ### NTF-019 VPN indicator
 - **Behaviour:** While a VPN is connected, the idle closed notch shows a small lock (U+E72E), and the open notch a green lock beside the batteries whose tooltip says "VPN connected: {name}". A line says "VPN connected" with a green lock and the name, or "VPN disconnected" with a plain one. Setting `Vpn` (default `true`).
 - **Edge cases:**
-  - Recognised by words in the network adapter's name or description (list "VPN words" in the source file). Adapters of Hyper-V, VirtualBox, VMware, WSL, Docker and similar are never a VPN.
+  - Recognised by words in the network adapter's name or description, in lower case. The first word that fits names the VPN: `nordlynx`, `nordvpn` NordVPN; `protonvpn`, `proton vpn` Proton VPN; `mullvad` Mullvad; `expressvpn` ExpressVPN; `surfshark` Surfshark; `cyberghost` CyberGhost; `windscribe` Windscribe; `private internet access` PIA; `cloudflare warp` Cloudflare WARP; `anyconnect` Cisco AnyConnect; `cisco` Cisco VPN; `pangp`, `globalprotect` GlobalProtect; `forticlient`, `fortinet` FortiClient; `pulse secure` Pulse Secure; `ivanti` Ivanti; `sonicwall` SonicWall; `check point` Check Point; `zscaler` Zscaler; `wireguard` WireGuard; `openvpn`, `tap-windows` OpenVPN; `wintun`, `vpn` VPN.
+  - Never a VPN, whatever else the text says: `hyper-v`, `vethernet`, `virtualbox`, `vmware`, `loopback`, `teredo`, `isatap`, `6to4`, `ip-https`, `bluetooth`, `wsl`, `docker`, `npcap`, `kernel debug`.
   - Adapters that are not up are ignored: an installed but unconnected VPN is no VPN.
   - A VPN connection made in Windows itself shows the name the user gave it. An unknown tunnel is just "VPN"; then line and tooltip show no name.
-  - Tailscale counts only while it has an address in its own network. If all traffic goes through another computer of that network, the name is "Tailscale · exit node". A full VPN wins over Tailscale that only reaches its own network.
+  - Tailscale (`tailscale` in the text) counts only while it has an address in its own network, `100.64.0.0/10` or `fd7a:115c:a1e0::/48`. If all traffic goes through another computer of that network, the name is "Tailscale · exit node". A full VPN wins over Tailscale that only reaches its own network.
   - A VPN already connected at the start, or when the setting is switched on, gets the lock but no line. Changes are announced about 1.5 s after the network has settled.
 - **Platform:** both. Linux also goes by the interface name: `wg…` is WireGuard, `ppp…` is a VPN, `tun…` and `utun…` are a VPN if they have an IPv4 address.
 - **Acceptance:**
@@ -431,7 +442,7 @@ Words used below:
 - **Behaviour:** On the "Wi-Fi" page, Start measures ping, then download, then upload against Cloudflare, about 15 s in all, with the value changing live ("Measuring ping…", "Measuring download…", "Measuring upload…"). At the end the download is the big number, beside ping, download and upload, and a line says "Via Cloudflare (ZRH) · public IP …". During the upload the big number is the upload. Before the first test the values are "–" and it says "Tests ping and speed in about 15 seconds." and "Cloudflare speed test. Uses up to 600 MB." While it runs, the button is Stop; afterwards it is Again (or Start if no test was completed).
 - **Edge cases:**
   - It runs only on the user's click; never by itself. Leaving the page stops it.
-  - Each of download and upload takes 7 s or ends early at 300 MB. The first 1.5 s do not count, because connections speed up first.
+  - Each of download and upload takes 7 s or ends early at 300 MB. The first 1.5 s do not count, because connections speed up first. Each runs over four connections at once, download in pieces of 25 MB, upload in pieces of 8 MB.
   - The ping is the median of 8 answers; a ping without an answer for 5 s ends the test.
   - A part fails only if no data came through at all: "The test server couldn't be reached. Check the connection and try again." Stop shows "Stopped." In both cases the values of the last completed test come back.
   - Speeds have no decimals from 100 Mbps, one from 10, two below. The ping has one decimal below 10 ms.

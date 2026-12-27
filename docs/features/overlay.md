@@ -290,10 +290,11 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-029`, P2C-024; details NTF-014
 
 ### OVL-030 No work while nothing moves
-- **Behaviour:** Frames are drawn only while something moves; at rest none are requested. Continuous animations exist only for: the equalizer (every 40 ms; only in Media, no timer showing, shape at rest), the AI ring (one turn in 1.4 s while a session is working), the dictation dot (550 ms per half while listening) and Verity. All stop with animations off, and the ring also in the slim shape and in fullscreen. The open notch refreshes every 500 ms only while open; the idle clock once a minute; timer, call and countdown texts when the shown second changes; a live Focumon session every 500 ms. 6 s after start, closing, music stopping or an update check, unused memory is returned to the system.
-- **Edge cases:** Memory is not returned while the notch or the Holm window is open. The 1.5 s check of the front window always runs. By calculation from the code (not measured) the idle app wakes about 74 times a minute on Windows, 104 on Linux.
+- **Behaviour:** Frames are drawn only while something moves; at rest none are requested. Continuous animations exist only for: the equalizer (every 40 ms; only in Media, no timer showing, shape at rest), the AI ring (one turn in 1.4 s while a session is working), the dictation dot (550 ms per half while listening) and Verity. All stop with animations off, and the ring also in the slim shape and in fullscreen. The open notch refreshes every 500 ms only while open; the idle clock once a minute; timer, call and countdown texts when the shown second changes; a live Focumon session every 500 ms.
+- **Edge cases:** What else runs at rest is in `architecture.md` 3.5. Whether Holm hands memory back at rest is UPD-015.
 - **Platform:** both
 - **Acceptance:** Given the idle notch untouched for 10 s with no AI session working, then no animation frames are requested. Given music pauses, then the equalizer stops. Given an AI session ends, then its ring stops turning and frames stop.
+- **Old behaviour:** By calculation from the code (not measured) the idle app woke about 74 times a minute on Windows, 104 on Linux; the check of the front window every 1.5 s was 40 of them. On Windows it stays (WIN-011), on Linux an event replaces it (LNX-007). 6 s after start, closing, music stopping or an update check, unused memory was returned to the system, but not while the notch or the Holm window was open.
 - **Status:** keep
 - **Source:** `analysis/overlay.md OVL-030` (corrected: the equalizer is not the only continuous animation), P2T-004, `analysis/second-pass-tests.md` (section 6)
 
@@ -515,7 +516,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - A card still waiting for an answer from the other side ("Asking…") counts as busy, so incoming files and calls are declined: BEA, CAL (coverage seam 1).
 - A friend request that arrives during another card is not brought up afterwards: FRD (P2F-002).
 - The clipboard's first-run card blocks later clipboard cards: TLA, TLB (coverage seam 4).
-- Quiet hours, mute and fullscreen need one rule for all pop-outs: NTF (table in `analysis/second-pass-coverage.md`).
+- Quiet hours, mute and fullscreen follow one rule for all pop-outs: NTF-028 (table there).
 - Which tools get a ring, its look and its turning arc: AI-011; hovering or clicking a ring opens the AI page, a right click the menu: AI-012; the page: AI-013; ring names for screen readers: AI-021.
 - The AI tool button follows `AiUsage` and the start page only: AI-001, TLA-001. The separate AI button that opens an AI app: AI-015, AI-020.
 - Volume pop-out and media keys: MED-013, MED-015.

@@ -4,7 +4,7 @@ The user can show their screen live to one or more friends and can make a one-to
 
 Features: 32 (4 new: CAL-029 to CAL-032, from the analysis, the verifications and a check of the changelog). Owner decisions: 26.
 
-**Proposal** marks what differs from 2.10.1 and waits for the owner's yes; *Old behaviour* then says what 2.10.1 does. A new Holm must stream to and call a 2.10.1, so every time, number and order here counts. The byte layouts (invitation note, encrypted messages, stream and call messages, reconnect secrets) are left out on purpose: whoever builds CAL-006, CAL-008, CAL-011, CAL-019 to CAL-025 and CAL-030 needs them from the design document; until it exists, from the *Compatibility contract* in `analysis/calls.md`.
+**Proposal** marks what differs from 2.10.1; it is built unless the owner says otherwise (`docs/open-decisions.md`). *Old behaviour* then says what 2.10.1 does. A new Holm must stream to and call a 2.10.1, so every time, number and order here counts. The byte layouts (invitation note, encrypted messages, stream and call messages, reconnect secrets) are left out on purpose: whoever builds CAL-006, CAL-008, CAL-011, CAL-019 to CAL-025 and CAL-030 needs them from the design document; until it exists, from the *Compatibility contract* in `analysis/calls.md`.
 
 ## Features
 
@@ -451,12 +451,12 @@ Features: 32 (4 new: CAL-029 to CAL-032, from the analysis, the verifications an
 - **Source:** `analysis/calls.md CAL-017`; `analysis/friends.md FRD-025` and *Verification* (correction 5); FRD-031, CRY-023, CRY-024
 
 ### CAL-032 Start and stop a stream from the notch's menu
-- **Behaviour:** The right-click menu of the notch has "Stream my screen to" with the list of friends; while live it is called "Add a viewer", and "Stop streaming" is there too.
+- **Behaviour:** **Not built** (decided by the planner): chat, *Active now* and the badge are enough. The idea: the right-click menu of the notch has "Stream my screen to" with the list of friends; while live it is called "Add a viewer", and "Stop streaming" is there too.
 - **Edge cases:** Friends who already watch can't be chosen.
 - **Platform:** both; before the move it existed on Windows only.
-- **Acceptance:** Given I'm not live, when I choose Lena under "Stream my screen to", then the invitation of CAL-001 starts. Given I'm live, when I choose "Stop streaming", then the stream ends.
+- **Acceptance:** Given the right-click menu is open, then it has no entry for streams. Only if the owner wants the idea: given I'm not live, when I choose Lena under "Stream my screen to", then the invitation of CAL-001 starts; given I'm live, when I choose "Stop streaming", then the stream ends.
 - **Old behaviour:** Was in the last version before the Avalonia move (1.12.11), promised by the changelog for 1.9.0, and is missing since. Streams now start only in the chat and on *Active now*, and stop only in the badge.
-- **Status:** `restore?`
+- **Status:** `restore?` (no, decided by the planner)
 - **Source:** found while writing this chapter: `CHANGELOG.md` 1.9.0 ("Friends has … *Stream my screen to*"); old code `git:v1.12.11:WinNotch/MainWindow.Stream.cs:255-272`; no such menu entry in `Holm.App` at 2.9.2
 
 ## Cross-area behaviour

@@ -15,7 +15,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
 - **Acceptance:**
   - Given an unchanged relay running locally, when old Holm 2.10.1 and new Holm exchange an invite, a request and chat messages, then both sides receive everything.
   - Given the finished rewrite, when `relay/`, `firebase/`, `extension/focumon/` and `website/` are compared with the start, then no change there was needed for the new app to work.
-- **Status:** `decide` (the owner has not confirmed yet that the servers are outside the rewrite)
+- **Status:** `decide` (decided by the planner, question 1: the servers are outside the rewrite)
 - **Source:** `analysis/servers.md` *Scoping answer*; `delta-2.10.1.md` *Not touched in this range*
 
 ### SRV-027 The new app never sends a request the relay counts as a fault
@@ -266,7 +266,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
 - **Platform:** both.
 - **Acceptance:**
   - Given settings of old Holm with an old-style inbox, when the new app connects to a local relay, then waiting notes arrive and the inbox name is unchanged.
-  - Given such an inbox is empty and unknown to the relay, when the new app starts and runs for a week, then the relay never comes near cutting it off, and the first note a friend leaves arrives within 2 minutes (within a day, if the owner chooses option b).
+  - Given such an inbox is empty and unknown to the relay, when the new app starts and runs for a week, then the relay never comes near cutting it off, and the first note a friend leaves arrives within 2 minutes (within a day, if the test of the proposal above fails).
   - Given default settings, then the new app never contacts ntfy.sh.
 - **Old behaviour:** 2.10.1 listened on ntfy.sh until its first connection to the relay; 1.18 to 2.9.1 always listened on both.
 - **Status:** `decide`
@@ -403,7 +403,7 @@ Every place the app contacts by itself, as of 2.10.1. "Sent" leaves out what eve
 | `firestore.googleapis.com` | account data | ACC-009 to ACC-016 | only when signed in: hourly, after changes and on *Sync now*; 5 reads a round in 2.10.1 (**proposal:** 6 in the new app, because it reads the key packet first, ACC-007), again after a collision (ACC-010), and one write per changed part | sealed data, account number, sign-in token |
 | `api.github.com` (`/repos/ademerci/Holm/releases/latest`) | update check | UPD-001, UPD-002 | on: 20 s after the start, every 2 hours, and by hand | nothing personal |
 | `github.com`, `*.githubusercontent.com` | download of an update | UPD-006 | Windows, after a click | nothing personal |
-| `api.github.com` (`/repos/cjpais/Handy/…`), `github.com`, `*.githubusercontent.com` | download of the dictation app Handy | TLB-015 | Windows, only on *Get Handy* | nothing personal |
+| `api.github.com` (`/repos/cjpais/Handy/…`), `github.com`, `*.githubusercontent.com` | download of the dictation app Handy | TLB-015 | not at all as decided (question 21: Holm opens the page in the browser); with answer 21a on Windows, only on *Get Handy* | nothing personal |
 | `api.github.com` (`/copilot_internal/user`), **new in 2.10.0** | GitHub Copilot quotas | AI-019 | on (`AiUsage`), if a Copilot sign-in is found: at most every 5 min | **the Copilot sign-in token of the user's editor** |
 | `api2.cursor.sh`, **new in 2.10.0** | Cursor usage | AI-017, AI-018 | on (`AiUsage`), if Cursor is installed and signed in: at most every 5 min | **Cursor's sign-in token** |
 | `cursor.com`, **new in 2.10.0** | the same, second way | AI-017 | in the same round, if the first gave no numbers and was not a 429 | **Cursor's sign-in token and account number** |

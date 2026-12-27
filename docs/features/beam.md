@@ -66,7 +66,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
 - **Edge cases:**
   - The sender waits up to 40 s for the friend's Holm. If it does not come, the send is kept for later (BEA-019); with *Send later* off: "X isn't available / They're offline or Holm is closed".
   - The friend's inbox cannot be reached or refuses: "Couldn't send" with `HM-I01`; this is **not** kept for later.
-  - While the friend decides, the sender sets no time limit; the friend's own 60 s end it (BEA-010).
+  - While the friend decides, the friend's own 60 s end it (BEA-010). **Proposal:** if no answer at all has come 90 s after the two have met, the sender ends the try as if nobody had come, because the other end can be a dead connection (BEA-028). 2.10.1 sets no limit there.
   - The receiving Holm ignores an offer older than 45 s, one from a stranger, one it cannot read, and one from a sender whose clock is more than 5 minutes ahead. A clock that is slow by up to about 10 minutes does no harm (FRD-012). An ignored offer gets no answer: the sender only sees that nobody came.
   - "X declined" can mean: a person said no, 60 s passed, Holm there could not ask, or there was no space. Old Holm does not say which.
 - **Platform:** both.
@@ -90,7 +90,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - Given PC2 runs the new app and needs 12 s to reach the relay, when the repeated offer arrives, then the first transfer goes on and succeeds.
   - Given PC1 runs 2.10.1 and PC2 the new app, or the reverse, and both reach the relay at once, then a file arrives in both directions.
 - **Old behaviour:** The repetition counted as a second offer. If the first was still connecting, the automatic "no" to the second could end the send as "declined" (read from code, not tested).
-- **Open points:** Whether that really happens depends on how the public transit relay treats a third connection with the same meeting token; this could not be found out from the code. Until a test settles it: an old Holm as receiver may still show this fault, and the new sender should repeat the offer only if the two sides have not met on the relay yet.
+- **Open points:** None for the new app. By the published source of the transit relay (BEA-028) a third connection does not disturb two that have met. So the fault appears only if the automatic "no" gets to the relay before the first connection does. An old Holm as receiver can still show it then; the new sender repeats the offer only if the two sides have not met yet.
 - **Status:** `keep, fix` (a repeated offer is not a second offer)
 - **Source:** `analysis/beam.md BEA-005`, *Second verification* (path "Own device"), *Unknowns*; `P2C` C285, C341; `P2S` T098; `OwnDevicesTests.Files_for_one_device_say_which_and_from_which`
 
@@ -324,7 +324,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
 - **Source:** `analysis/beam.md BEA-018`; `P2S-010`; `P2S` T110, T118; `P2C` C345; `P2T` S-100; `FileTransferTests.A_text_offer_cannot_save_a_program_extension`, `.A_beamed_text_always_ends_in_txt`, `TextBeamTests.A_beamed_text_arrives_marked_as_text_where_the_receiver_wants_it`, `.Holm_before_17_reads_a_text_offer_as_an_ordinary_file`
 
 ### BEA-019 Send later
-- **Behaviour:** With *Send later when a friend is offline* on (`SendLater`, default on) a send to a friend who could not be reached waits, also across restarts, and starts by itself when the friend's Holm is there. The card says "Couldn't reach X right now / It goes once you're both online" with *Don't send*. Waiting sends are rows in the open notch: "For X: name / Goes when their Holm is back" with *Don't send*. **A "no" does not delete a waiting send:** the row then says that X declined and offers *Try again* and *Don't send*; Holm does not try again by itself.
+- **Behaviour:** With *Send later when a friend is offline* on (`SendLater`, default on) a send to a friend who could not be reached waits, also across restarts, and starts by itself when the friend's Holm is there. The card says "Couldn't reach X right now / It goes once you're both online" with *Don't send*. Waiting sends are rows in the open notch: "For X: name / Goes when their Holm is back" with *Don't send*. **A "no" does not delete a waiting send:** the row then says that X declined and offers *Try again* and *Don't send*; Holm does not try again by itself, also not after a restart (kept in `holm3.json`).
 - **Edge cases:**
   - Only for friends: not for own computers, codes or LAN peers. A nearby send that switched to the friend's way (BEA-009) counts as one to a friend. Not when the inbox failed (BEA-004).
   - Holm asks for the friend every 15 minutes for 2 hours, then hourly, and leaves a "something is waiting" note after about 5 s and then every 6 hours: one note per friend, however many sends wait for them (FRD-031). After 7 days: "Couldn't reach X within a week".
@@ -435,7 +435,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
 - **Source:** `analysis/beam.md BEA-025`; HUB-024 (its note that folders add no size is wrong: the ZIP is counted, `Holm.App/NotchWindow.Achievements.cs:44-55`)
 
 ### BEA-026 Space between offers to one friend
-- **Behaviour:** The new app never sends one friend file offers faster than an old Holm accepts them: at least 15 s after the last offer, and on average one per 30 s, with streams and calls counted together. A second send within that time waits by itself; the card says so and has *Cancel*. After a no the next offer waits out the friend's pause (30 s, longer when repeated).
+- **Behaviour:** The new app never sends one friend file offers faster than an old Holm accepts them: at least 15 s after the last offer, and on average one per 30 s, with streams and calls counted together. A second send within that time waits by itself; the card says so and has *Cancel*. After a no the next offer waits out the friend's pause (30 s, longer when repeated). A restart does not shorten these times.
 - **Edge cases:** This is the Beam side of FRD-031, which has the full table. Repeated tries of a waiting send (BEA-019) obey the same rule. Own computers and LAN peers are exempt.
   The friend's Holm counts when the offers arrive, in whole seconds, so the sender leaves a second or two more than the limit. The user's other computers use up the same limit. A nearby send that switches to the friend's way (BEA-009) counts too.
 - **Platform:** both.
@@ -463,7 +463,10 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - The relay sees both internet addresses and the times, and can estimate the size of each single file; never names, content or codes.
   - The wait covers everything until the two have met: finding the server, connecting, waiting, pauses. It does not limit the transfer. Within it Holm tries again 3 s after every failure, a hang-up or an unexpected answer of the relay. Each address of the relay gets 5 s, IPv4 first, so a network that swallows IPv6 does not use up the wait.
   - Holm uses no proxy for this connection.
-  - The relay belongs to others: it can be slow, limited or gone. Its limits are not known.
+  - The relay belongs to others: it can be slow, limited or gone. Its published source (release 0.5.0 of 2026-03-02, read on 2026-12-24; which version the public server runs is not known, and nothing was tried against it) has no limit for waiting, size or speed, and says nothing while one side waits.
+  - **Two connections meet when their token is the same and their `side` is different; any two.** After a change of network a lost connection of our own can still be waiting there, and a new try with a new `side` would meet it: "X's notch is open" with nobody there. So the new app keeps **one `side` for all tries of one meeting**, sets the connection's keep-alive to 60 s, and connects again when the network changes while it waits. What remains: the partner can meet our lost connection once. Then the relay hangs up on our waiting one, and both sides try again within the same wait. A receiver that hears nothing for 10 s after `ok` does the same instead of showing an error.
+  - The relay holds back up to about 10 MB for a slow receiver. The sender's bar can be that far ahead and stand at 100 % for a while; this is no reason to give up (BEA-013).
+  - When one side hangs up, the relay still delivers what it has, but it may leave the other connection open. Each side knows from the messages when a transfer is over and never waits for the hang-up.
   - Any new way must be announced so that an old Holm is not affected; an old Holm knows only port 4001 (CRY-038). Only extra fields in the offer, the friend's note or the nearby announcement are safe; any new or changed message in the transfer itself makes an old Holm end it with `HM-P01`. A code has no room for such a field.
 - **Platform:** both.
 - **Acceptance:**
@@ -471,7 +474,8 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - Given the relay is reachable and nobody comes, then the text is "isn't available" or "expired" as before.
   - Given a friend on 2.10.1 and an open port 4001 on both sides, then files go in both directions.
   - Given a relay that drops the first connection, then the send still succeeds within the same wait.
-- **Old behaviour:** A blocked port looked like an absent partner: "Couldn't reach X right now", "The code expired", "No sender found".
+  - Given the sender of a code loses its network without a goodbye while it waits, when it is back and the receiver then uses the code, then the file arrives, and until then the sender's card never says that somebody is there. (Test relay that pairs like the published source.)
+- **Old behaviour:** A blocked port looked like an absent partner: "Couldn't reach X right now", "The code expired", "No sender found". Every try used a new `side` (read in the code; what follows from it after a change of network was not tried).
 - **Status:** `decide`
 - **Source:** `analysis/beam.md BEA-023`, contract sections 4 and 8, *Network endpoints* ("Restricted company network"), *Unknowns*; `P2C` C191; `P2S` T318; `RelayTests.A_file_travels_through_the_public_relay_with_only_the_code_shared`
 

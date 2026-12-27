@@ -101,7 +101,7 @@ def main():
             bid = "%s-%03d" % (pre, i)
             if bid not in alltext:
                 hard.append("second pass / delta block %s is named in no chapter" % bid)
-    tests = read("analysis", "second-pass-tests.md") or ""
+    tests = re.sub(r"(?m)^- `→.*$", "", read("analysis", "second-pass-tests.md") or "")  # without its legend
     for fid in sorted(set(re.findall(r"(?:PARTLY|CONTRADICTS)\s+`?([A-Z]{2,3}-\d{3})", tests))):
         stem = next((s for s, p, _ in AREAS if fid.startswith(p + "-")), None)
         chapter = read("features", stem + ".md") if stem else None

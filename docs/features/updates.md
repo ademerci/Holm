@@ -341,15 +341,15 @@ Owner requirement: the updater inside an installed Holm 1.5.1 to 2.10.1 must be 
 **C. The new updater: open points**
 
 ### UPD-031 Signed updates
-- **Behaviour:** From one Rust version to the next, Holm could demand a signature of the maintainers in addition to GitHub's checksum. The checksum protects against a damaged download, not against someone who takes over the GitHub account or the release job.
+- **Behaviour:** From one Rust version to the next, Holm installs an update only with a valid signature of the maintainers, in addition to GitHub's checksum (question 19 in `docs/open-decisions.md`, decided by the planner; `docs/architecture.md` 8.7). The checksum protects against a damaged download, not against someone who takes over the GitHub account or the release job.
 - **Edge cases:**
   - Old Holms look only at the checksum, so signing does not lock anyone out.
   - The signature must not be a file of an unknown kind inside the package (UPD-022); a separate file on the release does not disturb the old updater.
-  - A lost key means that no installed version accepts an update any more, so a second key or a plan is needed.
+  - A lost key would mean that no installed version accepts an update any more. So every version knows two public keys, and the second private key is kept offline.
 - **Platform:** Windows installs and checks. On Linux the signature could be offered for checking by hand.
-- **Acceptance:** Without signing: given a file with a wrong checksum, then it is not installed. With signing: given a missing or wrong signature, then the update is not installed and the user is told why.
+- **Acceptance:** Given a missing or wrong signature, then the update is not installed and the user is told why. Given a signature made with the second key, then it is installed. Given a wrong checksum with a valid signature, then it is not installed. Given an old Holm, then it installs the signed release as any other.
 - **Old behaviour:** No signature is checked. The changelog of 2.9.2 reads as if it were; only the installer of the dictation app Handy is checked that way.
-- **Status:** `decide` (security; same question as CRY-033)
+- **Status:** `decide` (decided by the planner: signed from the first Rust release on; same question as CRY-033)
 - **Source:** `analysis/updates.md` section C 8, *Verification* (e); CRY-033; P2C C361, *Contradictions*, *Removed or lost*; P2F *Dead code*; `ClientPlatformSecurityTests.UpdateService_VerifyDetachedSignature_accepts_valid_p256_and_rejects_tampering_or_other_curves`
 
 ### UPD-032 Updates in company networks

@@ -206,13 +206,13 @@ Words used below:
   - Messages: "No QR code found in the selected area.", "Couldn't read the screen right now.", and for any other content "Couldn't recognize a TOTP secret, otpauth:// link, or backup export."
   - The scan button is off during a scan. While the code is being read, Escape still cancels; a right-click or another window in front no longer does.
   - The picture stays in memory and is never saved by Holm.
-  - 2.10.1 freezes the display the notch is on. **Proposal, subject to the owner's decision:** the one the Holm window was on.
+  - 2.10.1 freezes the display the notch is on. **Proposal:** the one the Holm window was on.
 - **Platform:** both, within the limits of TLB-011.
 - **Acceptance:**
   - Given an `otpauth://totp/` code on the display, when a box is drawn around it, then the entry is added and the Holm window is back.
   - Given Escape, then nothing changes and the Holm window is back.
   - Given a QR code with `https://example.com`, `otpauth://hotp/…` or plain words, when it is scanned, then nothing is opened, requested or stored, and "Couldn't recognize a TOTP secret, otpauth:// link, or backup export." shows.
-  - If the proposal is accepted: given two displays with the Holm window and the code on the second, when the scan starts, then the second display is frozen.
+  - Given two displays with the Holm window and the code on the second, when the scan starts, then the second display is frozen.
 - **Old behaviour:** always the notch's display was frozen, without a hint, even if the code and the Holm window were on another one.
 - **Status:** decide (which display is scanned)
 - **Source:** `analysis/tools-b.md TLB-012`; `P2C` C324; `P2T` N-006; `P2S` T263, T264, T283, I101; `P2F` seam "QR scan hides the Holm window first".
@@ -231,20 +231,22 @@ Words used below:
   - Only a Handy found in the places under *Platform* is started, and the place is checked again right before the start. The Downloads folder is never searched. A link is refused on Windows and for an AppImage in the two folders; `handy` in `PATH` and the path in `HOLM_HANDY_PATH` may be links, and that path may point anywhere.
   - Windows: if Handy's bar is switched off in Handy, Holm cannot see it listening and says for 5 s "Turn Handy's overlay on" / "Handy › Settings".
   - The card comes back at every start while the switch is on and Handy is missing. It does not show while Holm is busy.
-  - If the switch arrives through the account sync, 2.10.1 acts as if it had been clicked here: it starts Handy or shows the card. **Proposal, subject to the owner's decision:** it starts no program and shows no card until the user confirms on this computer, also not after a restart (ACC-025). It follows Handy if Handy is running there.
+  - If the switch arrives through the account sync, 2.10.1 acts as if it had been clicked here: it starts Handy or shows the card. **Proposal:** it starts no program and shows no card until the user confirms on this computer, also not after a restart (ACC-025). It follows Handy if Handy is running there.
 - **Platform:** both. Windows: Handy's uninstall entry of this user, else `%LOCALAPPDATA%\Handy\handy.exe`. Linux: `HOLM_HANDY_PATH`, `handy` in `PATH`, or `Handy*.AppImage` in `~/Applications` and `~/.local/bin`.
 - **Acceptance:**
   - Given Handy is installed but not running, when the user turns the switch on, then Handy starts hidden.
   - Given an AppImage only in Downloads, then it is not used.
-  - If the proposal is accepted: given two signed-in computers, when `Dictation` is switched on at A, then B starts no program and shows no card.
+  - Given two signed-in computers, when `Dictation` is switched on at A, then B starts no program and shows no card.
 - **Old behaviour:** a synced switch started Handy on the other computer at once, or showed the card there.
 - **Status:** decide (security: may a synced setting start a program?)
 - **Source:** `analysis/tools-b.md TLB-014`; P2T-001 (the part about `Dictation`), `P2T` S-066, E-014; `P2C` C181; `P2S` T149, T150; WIN-042, LNX-031; `LinuxPlatformTests.Linux_handy_scan_never_includes_downloads`; `ClientPlatformSecurityTests.Windows_shell_and_dictation_enforce_uri_appid_and_install_path_guards`.
 
 ### TLB-015 Getting Handy
-- **Behaviour:** "Get Handy" on Windows downloads the installer of Handy's latest release (with Cancel), checks it and opens it; the user installs. On Linux it opens Handy's release page in the browser. **Proposal, subject to the owner's decision:** Windows opens the page too.
+- **Behaviour:** "Get Handy" opens the page of Handy's latest release (`https://github.com/cjpais/Handy/releases/latest`) in the browser, on both systems; the user downloads and installs it. The card then says "Handy's release page is open" / "Holm hooks in once it's installed", and that is meant literally: while `Dictation` is on, Holm watches for Handy also while it is missing, so its first recording shows without a restart of Holm. (Question 21 in `docs/open-decisions.md`, decided by the planner; in 2.10.1 only Linux opens the page.)
 - **Edge cases:**
-  - What 2.10.1 checks before it starts the installer, in this order; the first failure stops it:
+  - If the page cannot be opened, the user is told (LNX-031).
+  - Holm looks for Handy again, to start it, at its next start and when the switch is turned on (TLB-014).
+  - **Only if the owner brings the download back (answer 21a)**, on Windows. What 2.10.1 checks before it starts the installer, in this order; the first failure stops it:
     1. The latest release is asked for at `https://api.github.com/repos/cjpais/Handy/releases/latest` (30 s, at most 1 MiB). Here and for the download there are at most 5 redirects, each only to https on the standard port, without a user name, at `github.com`, `api.github.com` or `githubusercontent.com` with its subdomains.
     2. The release has a file whose name ends in `_x64-setup.exe` and whose address starts with `https://github.com/cjpais/Handy/releases/download/` and has the same ending.
     3. The release states `sha256:` and 64 hex digits for this file. Otherwise no installer is requested.
@@ -252,15 +254,15 @@ Words used below:
     5. Its SHA-256 equals the stated one.
     6. The signature check of Windows finds no fault.
     7. Points 5 and 6 are checked again right before the start.
-  - The installer starts with the user's rights, like a double-click. Holm waits until it closes, deletes it, and starts Handy if it is now installed. How the installation ended and the processor type are not checked: it is always the x64 installer.
-  - The card says "Getting Handy…" with Cancel until the installer has closed; only then comes "Handy's installer is open". Cancel in that time ends only the waiting, not the installer.
-  - Texts: "Getting Handy…" with "From github.com/cjpais/Handy", "Handy's installer is open" or "Handy's release page is open", each with "Holm hooks in once it's installed"; failure: "Couldn't get Handy" for 10 s; after Cancel "Cancelled".
-- **Platform:** Windows installs; Linux only opens the page.
+  - With 21a the installer starts with the user's rights, like a double-click. Holm waits until it closes, deletes it, and starts Handy if it is now installed. How the installation ended and the processor type are not checked: it is always the x64 installer.
+  - With 21a the card says "Getting Handy…" / "From github.com/cjpais/Handy" with Cancel until the installer has closed; only then comes "Handy's installer is open" / "Holm hooks in once it's installed". Cancel in that time ends only the waiting, not the installer. Failure: "Couldn't get Handy" for 10 s; after Cancel "Cancelled".
+- **Platform:** both alike.
 - **Acceptance:**
-  - Given a release without a checksum, then no installer is requested or started.
-  - Given a redirect to another host or to http, a sixth redirect, an empty file, one changed byte or an invalid signature, then the installer does not start.
-  - Given Linux, when Get Handy is clicked, then the release page opens.
-- **Status:** decide (keep the downloader, or open the page on both systems)
+  - Given Windows or Linux, when Get Handy is clicked, then the release page opens, and Holm itself downloads nothing and starts nothing.
+  - Given `Dictation` is on and Handy is missing, when the user installs and starts Handy, then its next recording shows "Listening" without a restart of Holm.
+  - Only with 21a: given a release without a checksum, then no installer is requested or started. Given a redirect to another host or to http, a sixth redirect, an empty file, one changed byte or an invalid signature, then the installer does not start.
+- **Old behaviour:** on Windows Holm downloaded the installer and opened it. While Handy was missing, Holm on Windows did not watch for it.
+- **Status:** decide (decided by the planner: the page on both systems)
 - **Source:** `analysis/tools-b.md TLB-015`; `P2C` C290; `P2T` N-031; `P2S` T150; WIN-042; `WindowsSecurityTests.Handy_release_requires_a_trusted_url_and_valid_digest_together`, `.Handy_installer_url_must_be_an_https_download_from_handys_own_release`, `.Handy_download_refuses_a_missing_digest_before_making_a_request`, `.Handy_verify_accepts_matching_unsigned_file_and_rejects_mismatch`; `ClientPlatformSecurityTests.HandyBridge_blocks_untrusted_redirects_on_release_and_download`.
 
 ### TLB-016 Two-factor codes in the notch
@@ -283,7 +285,7 @@ Words used below:
 - **Source:** `analysis/tools-b.md TLB-016`; P2S-014; `P2C` C323; `P2T` S-049, T-036; `P2S` T234, T235, I022; `TotpTests.Rfc6238_vectors_match`, `.Next_code_is_the_one_of_the_following_period_and_remaining_counts_down`, `.Base32_round_trips_and_ignores_spaces_hyphens_and_case`.
 
 ### TLB-017 Copied codes and the clipboard history
-- **Behaviour:** In 2.10.1 a code copied from Holm's authenticator is ordinary text: it goes into the clipboard history, if that is on, and stays on the clipboard. **Proposal, subject to the owner's decision:** a code copied from Holm's authenticator (notch or Authenticator page) is marked private. It can be pasted, but stays out of Holm's clipboard history and out of others that respect the mark, and is wiped after 30 s (TLB-022).
+- **Behaviour:** In 2.10.1 a code copied from Holm's authenticator is ordinary text: it goes into the clipboard history, if that is on, and stays on the clipboard. **Proposal:** a code copied from Holm's authenticator (notch or Authenticator page) is marked private. It can be pasted, but stays out of Holm's clipboard history and out of others that respect the mark, and is wiped after 30 s (TLB-022).
 - **Edge cases:** A setup key that the user copied from a website is an ordinary copy: in 2.10.1 it stays on the clipboard and in the history even after Holm added it (TLB-019). It is worth more than a code, because it makes all future codes. Once Holm has added it, it is removed from both, unless something else was copied meanwhile.
 - **Platform:** both; each system has its own mark.
 - **Acceptance:** Given the history is on, when a code is copied in Holm, then it can be pasted, it is not in the history, and 30 s later the clipboard is empty. Given a setup key was copied and then added through the offer, then it is neither in Holm's history nor on the clipboard.
@@ -337,7 +339,7 @@ Words used below:
 - **Source:** `analysis/tools-b.md TLB-019`; `P2C` C324; `P2T` S-049, T-043; `P2S` T236; `TotpTests.Clipboard_detection_catches_keys_without_false_positives`.
 
 ### TLB-020 Managing the stored codes
-- **Behaviour:** The Authenticator page lists all codes with title, account, current and next code, seconds left, Copy and Delete, under the heading "Your codes" with the note "Encrypted on this computer". In 2.10.1 Delete removes the code at once. **Proposal, subject to the owner's decision:** Delete asks first, because without the key the user may lose access to that service.
+- **Behaviour:** The Authenticator page lists all codes with title, account, current and next code, seconds left, Copy and Delete, under the heading "Your codes" with the note "Encrypted on this computer". In 2.10.1 Delete removes the code at once. **Proposal:** Delete asks first, because without the key the user may lose access to that service.
 - **Edge cases:**
   - Without codes: "No authenticator codes yet. Scan a QR code on your screen or paste a setup key above." If the store cannot be opened, the page shows only the warning of TLB-021, not this text.
   - Messages: "Copied code for X.", "Removed X.", "Clipboard busy, try again". If a deletion cannot be saved, the entry stays and the page says so.
@@ -347,7 +349,7 @@ Words used below:
   - The list follows changes made elsewhere, such as an accepted offer (TLB-019), while the page is open.
 - **Platform:** both.
 - **Acceptance:**
-  - Given an entry, when it is deleted, then it is gone from page, notch and file. If the proposal is accepted: given the question is declined, then it stays.
+  - Given an entry, when it is deleted, then it is gone from page, notch and file. Given the question is declined, then it stays.
   - Given an entry without an account, then its card has no second line on the left. Given 5 s left, then code and seconds are red.
   - Given the file cannot be written, when Delete is clicked, then the entry stays and "Couldn't save the code securely." shows.
   - Given a store that cannot be opened, then the page shows the warning and does not say that there are no codes.

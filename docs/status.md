@@ -6,6 +6,8 @@ working tree at version 2.9.2 (commit `859b8d8`); the released version is **2.10
 `MSYS_NO_PATHCONV=1 git show origin/main:<path>`, never check out). The rewrite targets 2.10.1;
 the difference is analysed in `docs/analysis/delta-2.10.1.md`.
 
+**Taking over Phase 2? Start with `ONBOARDING.md` in the main folder of this branch.**
+
 A new session: read this file and `git log` first, then go on with *Next step*. Do not repeat what is
 marked done.
 
@@ -36,7 +38,7 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 | Phase | State |
 | --- | --- |
 | 1 Understand (`docs/features.md`, `docs/open-decisions.md`) | **done** (2026-12-24) |
-| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **next**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/` is empty |
+| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **next**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/README.md` has the rules, the list of 41 documents and the owner of every feature; none of the 41 is written |
 | 3 Goldfish test | open |
 | STOP 1 (owner's yes) | open |
 | 4 Risk and foundation | open |
@@ -45,23 +47,57 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 
 ## Next step: Phase 2
 
-Begin only when the owner says so (his words of 2026-12-24: after Phase 1 and the push, stop).
+On 2026-12-27 the owner handed Phase 2 to a colleague; `ONBOARDING.md` says how it is done without the private notes.
+The work happens on `docs/rust-phase-2`, with pull requests into this branch.
 
-1. **Format contracts** `docs/design/formats-*.md`: every byte and text format shared with old Holm
-   (files on disk, relay notes, Beam, nearby, calls, account vault, updater package), written from
-   the private analysis by the rule in `docs/features/README.md`. Without them nothing that must be
-   compatible can be built, and a goldfish cannot judge those parts.
-2. **Design documents** `docs/design/<process>.md`, risky processes first (overlay, chat, Beam,
-   crypto, data takeover, updates): three independent Opus drafts for each risky one, one draft for
-   the others. They keep layouts, sizes, colours, texts and motion of 2.10.1.
-3. Phase 3: goldfish test (three fresh Opus agents per document and round, `docs/` only, private
-   folder removed), then STOP 1.
+Prepared on 2026-12-24, so that a new session can start at once:
+
+- `docs/design/README.md`: 11 format contracts, 30 design documents, writing rules, order, when one is finished.
+  `python tools/check_design.py` checks owners, headings, coverage and forbidden words.
+- `docs/analysis/PHASE2-FORMATS.md` (private): where the material of each contract is, how sure it is, what was
+  measured with .NET 10, what is open and what must not become public.
+- `docs/analysis/PHASE2-BRIEFS.md` (private): steps, ready briefs for every kind of agent, costs, how three
+  drafts are merged, checklist before the first agent.
+- `python docs/analysis/pack.py <document>.md` (private) prints everything the writer of one design document has to
+  read. All 30 packages were built; no reference in them is unresolved.
+- `docs/analysis/PHASE2-TIMERS.md` (private): the timers, waits and events of 2.10.1, each with its feature.
+- The chapters follow the decisions of `docs/open-decisions.md` in their own text, not only in the table. What is
+  decided against is under *Not carried over*.
+- `docs/architecture.md` 7.1 has the complete list of what the new app remembers in its own file `holm3.json`; 4.4 says
+  how a start notices that an old Holm has written last.
+
+Tried on the owner's computer, so the design may rely on it (programs and results: `docs/analysis/probes/`, private;
+only test data, no Holm code):
+
+| Tried | Result |
+| --- | --- |
+| Text rules (sorting, comparing, cutting, normal form) in .NET 10 and Rust | the same for all 57,267 texts |
+| Number, date, JSON and key formats with .NET 10 on Windows and on Linux (WSL, without ICU) | the same, except the normal form of accented letters and what else needs ICU |
+| Lock file between .NET and Rust | each refuses the other, on Windows and Linux |
+| Windows' protection of secrets (DPAPI) between .NET and Rust | readable both ways; a wrong purpose or a changed bit is refused |
+| Overlay window on Windows 11: transparent, not hit where it is see-through, left out of screenshots | works together, by the system's own answer, no real click sent; 0.2 to 2.1 ms per picture |
+| Overlay window on X11 (XWayland in WSL): transparent, not hit outside an input shape | works by the X server's own answer, no real click sent; 0.1 to 0.7 ms per picture |
+| Window events on Windows for staying on top | come from the system; not needed as long as the check every 1.5 s stays (next rows) |
+| Bare Rust program on Windows 11 with a window and all system parts Holm uses | 3.1 MiB private without any feature in it (the whole old Holm at rest: 38.5), 20 to 25 MiB working set, first picture after 0.06 to 0.11 s |
+| Folder event for new Windows notifications, 15 minutes | 28 changes, 21 events; every change had one between 1.0 s before and 1.8 s after it |
+| Position event of the front window, 13 minutes | 24 times as often as the old check: not used |
+| Windows' documented message for fullscreen programs, 23 minutes | missing for 1 of 12 changes: the old check every 1.5 s stays, so Windows has about 48 wake-ups a minute at rest (old: 76), not 8 |
+| Source of the public transit relay, version 0.5.0 | read; 8.1 of the architecture follows it |
+
+Not tried yet: real clicks through the overlay window; the fullscreen message together with the event for the front window;
+building `aws-lc-rs`; `winit`; Windows 10; the overlay window on the usual Linux desktops (GNOME, KDE); accented letters on
+Linux with ICU; which version the public transit relay runs; windows of programs started as administrator.
+This computer has no C compiler and no Windows SDK. The whole program therefore builds only in GitHub Actions until
+the owner decides otherwise; small probes with the GNU toolchain work here.
+
+First step then: the planner writes `formats-basics.md` himself (everything in it is measured), then the plan in
+`PHASE2-BRIEFS.md`. Phase 3 (goldfish) and STOP 1 follow.
 
 ## Phase 1: result
 
 - **Catalogue:** 671 features in 19 chapters, each written from the analysis, independently reviewed
   and corrected, then made consistent across chapters. `python tools/check_features.py --index`:
-  **HARD (0)**, SOFT (1) (TLA-007, a missing source mark, no missing content).
+  **HARD (0)**, SOFT (0).
 - **Decision list:** `docs/open-decisions.md` is generated from one private source plus the decision
   tables of the chapters (442 rows), so it cannot differ from them. Change a row in the chapter or the
   text in `docs/analysis/decisions-source.md`, then run `python docs/analysis/make_decisions.py`; never
@@ -90,9 +126,11 @@ force-push, after a passed leak check; no release, tag, prerelease or merge into
 history before that commit is the local branch `private/rust-rewrite-work`; the history before the
 analysis was split off is `private/rust-rewrite-full`.
 
-State on 2026-12-24: the branch on GitHub is one root commit with the tree of this file.
+On 2026-12-27 the owner had the branch pushed again, for the handover: one commit on top of `fa0ab75`, without force. The
+single steps before it are the local branch `private/rust-rewrite-work-2`.
 
-Later pushes: run `python docs/analysis/leak_check.py` first; it must find 0.
+The planner's own session pushes only on the owner's word. Before every push it runs
+`python docs/analysis/leak_check.py`, which must find 0, and reads the new lines once by meaning.
 
 ## Pacing by the usage limits (owner, 2026-12-24)
 
@@ -164,8 +202,8 @@ the code and appends a `## Verification` section to the area file.
 | FRD | Friends service, presence, own devices, waves | `friends.md` | verified (135 statements: 130 confirmed, 5 corrected, 35 rows added; 10 feature blocks not re-checked; see its Verification section) |
 | CHT | Chat, group chat, reactions, GIFs, send later | `chat.md` | verified (96 contract statements: 79 confirmed, 17 corrected, 16 added; some large files read only in part; see its Verification section) |
 | BEA | Beam: file transfer, nearby, relay link, phone share, beam text | `beam.md` | verified twice (2nd pass, code to document: 136 statements, 118 confirmed, 2 corrected, 16 completed, 14 added; 8 of 9 paths implementable without guessing, own-device path depends on live relay behaviour) |
-| CAL | Screen stream, video call, calls | `calls.md` | checked (3 of 3 samples match the code; its test vectors are self-computed, not from old Holm) |
-| ACC | Account, sync, vault, Firebase | `account.md` | checked (vault format matches the code line by line; JSON-text comparison claim not yet verified) |
+| CAL | Screen stream, video call, calls | `calls.md` | verified (2026-12-24: stream and call protocol read completely in the code, no difference; its test vectors are computed, not from old Holm) |
+| ACC | Account, sync, vault, Firebase | `account.md` | verified (2026-12-24: all account code read completely, no difference; the comparison by JSON text is confirmed and matters for `account.json`) |
 | UPD | Updates, release and CI workflows, autostart, footprint settings | `updates.md` | verified (75 contract statements: 64 confirmed, 11 corrected, 16 added; see its Verification section) |
 | WIN | Platform interfaces and Windows backend | `platform-windows.md` | checked (4 of 4 samples match the code) |
 | LNX | Platform interfaces and Linux backend | `platform-linux.md` | checked (3 of 3 samples match the code) |

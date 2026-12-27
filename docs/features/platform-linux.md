@@ -9,7 +9,7 @@ Words used below:
 - **X11**: a real X session. **XWayland**: the X server that a Wayland desktop runs for X programs. Holm has no Wayland window of its own: under Wayland it is always an X program inside XWayland.
 - **X11 windows only**: under Wayland, Holm sees or reacts to other X programs but not to native Wayland windows.
 - **(derived)**: follows from the mechanism, was never tried. No automatic test ever ran on a real desktop: the old CI used a bare X server without window manager or compositor. Such statements need a check on GNOME, KDE and a wlroots desktop before they are promised to users.
-- ***(proposal)***: the sentence before it differs from 2.10.1. What 2.10.1 does stands under *Old behaviour*, the question under *Owner decisions*; it applies only if the owner agrees. Acceptance criteria that test such a sentence depend on the same decision.
+- ***(proposal)***: the sentence before it differs from 2.10.1. What 2.10.1 does stands under *Old behaviour*, the question under *Owner decisions*; it is built unless the owner says otherwise (`docs/open-decisions.md`), and so are the acceptance criteria that test it.
 - **Event / poll**: whether the system tells Holm, or Holm asks again and again.
 
 What each session type means for the user:
@@ -327,10 +327,11 @@ What each session type means for the user:
 
 ### LNX-025 Logos of notifying apps
 - **Behaviour:** In this order: the picture file the notification names, a named icon, the `Icon=` line of the app's desktop file in `/usr/share/applications`, `/var/lib/flatpak/exports/share/applications` or `~/.local/share/applications`. Named icons are searched as in LNX-015.
-- **Edge cases:** PNG only, checked by content, at most 1 MiB; desktop files at most 64 KiB; 128 logos kept. File addresses with a host, query or fragment are refused, and names cannot leave the icon folders. Apps with only an SVG icon, and Snap apps without their own picture, have no logo. Links are refused for pictures and desktop files alike; Flatpak's exported files are links, so Flatpak apps have a logo only if the notification names a real picture file (derived).
+- **Edge cases:** PNG only, checked by content, at most 1 MiB; desktop files at most 64 KiB; 128 logos kept. File addresses with a host, query or fragment are refused, and names cannot leave the icon folders. Apps with only an SVG icon, and Snap apps without their own picture, have no logo. Links are refused for pictures and desktop files alike, with one exception (decided by the planner): Flatpak's exported files are links, and a link found in one of the folders above is followed if the file it finally leads to lies below `/usr/share`, `/var/lib/flatpak` or `~/.local/share`. The way to that file and the file itself are checked together, so that a link cannot be changed in between. Still to be tried on a real Flatpak system.
 - **Platform:** Linux part of NTF-009, every session type.
-- **Acceptance:** Given an app with a hicolor PNG, then its logo shows. Given `file://evil.host/x.png` or an icon name `../../outside`, then none, and nothing outside is read.
-- **Status:** `decide` (also SVG icons, Snap's folder and Flatpak's links?)
+- **Acceptance:** Given an app with a hicolor PNG, then its logo shows. Given `file://evil.host/x.png` or an icon name `../../outside`, then none, and nothing outside is read. Given a Flatpak app with a PNG icon, then its logo shows. Given a desktop file or icon that is a link to a file in `/etc` or in the user's documents, then it is not read.
+- **Old behaviour:** Every link was refused, so a Flatpak app had a logo only if the notification named a real picture file (derived).
+- **Status:** `decide` (decided by the planner: Flatpak's links yes, SVG icons and Snap's folder later)
 - **Source:** `analysis/platform-linux.md LNX-025`; `LinuxNotificationsTests.Desktop_entries_cannot_escape_the_application_folders`, `.Icon_reads_are_bounded_and_require_a_png`, `.File_uris_with_host_query_or_fragment_are_rejected`, `.An_icon_name_cannot_traverse_out_of_the_icon_theme`; `SecurityRemediationTests.LinuxNotifications_IsSafeDesktopEntry_blocks_path_traversal`
 
 ### LNX-026 Microphone and camera in use

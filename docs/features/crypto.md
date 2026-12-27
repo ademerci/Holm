@@ -290,15 +290,15 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 
 ### CRY-025 Block a person
 - **Behaviour:** *Block friend…* in the chat list removes the friend, their open requests and the local conversation after a confirmation. From then on everything they send is dropped, also after a restart. They are not told. Kept in `BlockedKeys` (default empty).
-- **Edge cases:** The own key cannot be blocked. The block is for the key: the same person with a new identity is not blocked. Invalid entries are removed at start. Blocks are not copied to the user's other computers. Only friends can be blocked, not a stranger who keeps sending requests. Unblocking would also clear the person's counters (CRY-022) but not make them a friend again.
+- **Edge cases:** The own key cannot be blocked. The block is for the key: the same person with a new identity is not blocked. Invalid entries are removed at start. Blocks are not copied to the user's other computers. Only friends can be blocked, not a stranger who keeps sending requests. The list of blocked people with *Unblock* is described in FRD-023; unblocking also clears the person's counters (CRY-022), but does not make them a friend again.
 - **Platform:** both.
 - **Acceptance:**
   - Given a blocked person, when they send a message or a request, then nothing shows and nothing is stored, also after a restart.
   - Given a block list of old Holm, when the new app starts, then the same people are blocked.
   - Given Holm in German, then *Block friend…*, the question and its explanation are German.
-  - If the owner chooses unblocking: given a blocked person, when the user unblocks them, then a new request from them shows again.
+  - Given a blocked person, when the user unblocks them, then a new request from them shows again.
 - **Old behaviour:** There was no way to unblock; the code for it existed without a button. Adding a blocked person by code sent a request, but their answer was dropped silently (read from code). All block texts were English in every language.
-- **Status:** decide (unblocking, and blocking strangers)
+- **Status:** decide (decided by the planner: a list with *Unblock* now, blocking strangers later)
 - **Source:** `analysis/crypto.md CRY-025`; `friends.md` FRD-023; P2C C357, *Unblocking a friend* and *Contradictions*; P2S T042 and *In no catalogue*; P2T S-117; P2F *Dead code*; `Holm.Core/FriendsService.cs:1011-1036, 1418`; `FriendsServiceSecurityHardeningTests.BlockedKeys_safety_verification_name_collision_and_request_cancel_scoping`
 
 ### CRY-026 Holm contacts only trusted inbox servers
@@ -340,14 +340,14 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 
 ### CRY-030 Password for the settings window
 - **Behaviour:** An optional password asked each time the Holm window opens (`SettingsLockEnabled`, default false; `SettingsLockHash`, default null). Only a salted, slow hash is stored. It guards the window only: `settings.json` is not encrypted by it.
-- **Edge cases:** From the 5th wrong try there is a wait: 5, 10, 20, 40, 80, 160, then 300 s. The same wait applies to the form that changes or disables the password. A restart clears it. Upper and lower case count. A damaged hash never fits, and neither does an empty password. Never copied to other computers. The bytes of the password are used as typed, so that stored hashes keep working.
+- **Edge cases:** From the 5th wrong try there is a wait: 5, 10, 20, 40, 80, 160, then 300 s. The same wait applies to the form that changes or disables the password. A restart does not clear it (HUB-010). Upper and lower case count. A damaged hash never fits, and neither does an empty password. Never copied to other computers. The bytes of the password are used as typed, so that stored hashes keep working.
 - **Platform:** both.
 - **Acceptance:**
   - Given a hash made by old Holm, then the same password unlocks, and the reverse.
   - Given 5 wrong tries, then the 6th is refused for 5 s, with a message in the user's language.
   - Given the same password set twice, then the two stored hashes differ and both work.
-- **Old behaviour:** the text "Too many attempts. Try again in {n}s." was always English.
-- **Status:** keep, fix (text translated, wait also on the change form)
+- **Old behaviour:** the text "Too many attempts. Try again in {n}s." was always English. A restart cleared the wait.
+- **Status:** keep, fix (text translated, wait also on the change form and after a restart)
 - **Source:** `analysis/crypto.md CRY-030`, contract 3 and 14; owned by `settings.md` SET-012; P2C C332, C362; P2S *In no catalogue*; `SettingsLockTests` (all); `ClientPlatformSecurityTests.ProgressiveLockoutDelay_escalates_after_5_failures_and_caps_at_300s`
 
 ### CRY-031 Holm account: the service cannot read the data
@@ -372,11 +372,11 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 - **Status:** keep, fix (a second unreadable file is kept too)
 - **Source:** `analysis/crypto.md CRY-032`, contract 14; owned by the account chapter and `tools-b.md` TLB-021; `settings.md` SET-017; `TotpTests.Store_never_writes_plain_text_when_it_cannot_seal`, `.Store_sealed_for_another_user_is_not_opened`
 
-### CRY-033 Updates are not signed
-- **Behaviour:** Before an update is installed, Holm compares its size and checksum with those GitHub publishes for the release file; a release without a published checksum is not installed. That protects against a damaged download, not against someone who can change the release itself. A signature of the maintainers would. Old Holm contains a check for such a signature, but nothing uses it and no release is signed.
-- **Edge cases:** Old Holm ignores further files of a release, so a signature can be added as a file of its own without locking out anyone, but not inside the update package (UPD-022). If signing is chosen, the new app must refuse an unsigned or wrongly signed update, and the private key needs a safe place and a plan for its loss.
+### CRY-033 Updates are signed
+- **Behaviour:** Before an update is installed, Holm compares its size and checksum with those GitHub publishes for the release file; a release without a published checksum is not installed. That protects against a damaged download, not against someone who can change the release itself. A signature of the maintainers does: from the first Rust release on, Holm also demands one (question 19, decided by the planner; UPD-031). Old Holm contains a check for such a signature, but nothing uses it and no release up to 2.10.1 is signed.
+- **Edge cases:** Old Holm ignores further files of a release, so a signature can be added as a file of its own without locking out anyone, but not inside the update package (UPD-022). The new app refuses an unsigned or wrongly signed update. It knows two public keys; the second private key is kept offline, for the loss of the first.
 - **Platform:** both (on Linux Holm only opens the release page).
-- **Acceptance:** Parity: given a file whose checksum or size differs, or a release without a checksum, then it is not installed. If the owner chooses signing: given an update with a missing or wrong signature, then it is not installed and the user is told.
+- **Acceptance:** Given a file whose checksum or size differs, or a release without a checksum, then it is not installed. Given an update with a missing or wrong signature, then it is not installed and the user is told.
 - **Status:** decide
 - **Source:** `analysis/crypto.md CRY-033`, contract 16; `updates.md` UPD-006, UPD-007; P2C C361, *Contradictions* and dead-code list; P2X (functions without a caller); P2F *Dead code*; `ClientPlatformSecurityTests.UpdateService_VerifyDetachedSignature_accepts_valid_p256_and_rejects_tampering_or_other_curves`
 

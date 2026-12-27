@@ -93,7 +93,7 @@ Everything here needs the **Beam** switch (default on, stored as `AirDrop`). "Bo
 
 ### FRD-006 "Added you" and add back
 - **Behaviour:** Old Holm sends an "added you" note in two cases only: when its inbox moves to the relay, and when it takes over an account's identity. *Add back* sends none. From a stranger it shows "{name} added you as a friend" with *Add back* and *Not now* for 30 s (a short line if the notch is busy) and stays on *Add a friend*. *Add back* adds the person at once, without another question. From a friend it silently refreshes that friend's saved card. The new app sends the note in the same two cases, to friends who may still hold an old card without a server (FRD-010), and after *Keep this computer's* friend code (ACC-017).
-- **Edge cases:** A card naming a server Holm doesn't trust, or the user's own inbox, is ignored. A friend's card can never move from the relay to another host this way. At most 32 offers wait. If another friend has the same name, the card says "Another friend already uses this name — verify before adding". The offer survives a restart.
+- **Edge cases:** A card naming a server Holm doesn't trust, or the user's own inbox, is ignored. A friend's card can never move from the relay to another host this way. At most 32 offers wait. If another friend has the same name, the card says "Another friend already uses this name — verify before adding". The offer survives a restart (kept in the new app's own file `holm3.json`).
 - **Platform:** both.
 - **Acceptance:**
   - Given friend B, when B's note names `https://evil.example` as server, then B's saved card is unchanged.
@@ -148,7 +148,7 @@ Everything here needs the **Beam** switch (default on, stored as `AirDrop`). "Bo
 
 ### FRD-011 Legacy ntfy.sh
 - **Behaviour:** `AllowLegacyNtfy` (default off, only by editing the settings file) makes Holm also listen on the public server ntfy.sh, send to friends there, and use it if the relay fails. It serves friends on Holm before 2.4.0: versions before 1.18 know only ntfy.sh, and 1.18 to 2.3 listen on both but are refused by the relay today, because they show no read token (FRD-032, SRV-031).
-- **Edge cases:** Requests, answers, files, streams and calls never fall back to ntfy.sh. It keeps notes about 12 hours and limits how many an address may send per day.
+- **Edge cases:** Requests, answers, files, streams and calls never fall back to ntfy.sh. It keeps notes about 12 hours and limits how many an address may send per day. The server sends a sign of life every 45 s; a connection that brings nothing for 100 s counts as dead and is made anew.
 - **Platform:** both.
 - **Acceptance:** Given the default, when Holm runs, then it never connects to ntfy.sh, also not on a fresh install.
 - **Old behaviour:** 2.10.1 also listened on ntfy.sh until its first connection to the relay; 1.18 to 2.9.1 always listened on both.
@@ -261,7 +261,7 @@ Everything here needs the **Beam** switch (default on, stored as `AirDrop`). "Bo
 
 ### FRD-020 Chats copied to the own other computers
 - **Behaviour:** What the user writes, reacts, edits or changes in a group on one computer also shows on the user's other computers. Incoming messages reach all of them anyway.
-- **Edge cases:** The copy is kept 7 days, so a computer that is off gets it later. It is sent only if the user is signed in to an account or another own computer was heard from. It is ignored if the partner isn't a friend there. A copy that couldn't be delivered is tried again later (CHT-011); it never affects the message itself. All copies go to the one own inbox and share its relay limits, 20 a minute and 100 an hour, over all chats together; what is over them waits.
+- **Edge cases:** The copy is kept 7 days, so a computer that is off gets it later. It is sent only if the user is signed in to an account or another own computer was heard from. It is ignored if the partner isn't a friend there. A copy that couldn't be delivered is tried again later, also after a restart (CHT-011); it never affects the message itself. All copies go to the one own inbox and share its relay limits, 20 a minute and 100 an hour, over all chats together; what is over them waits.
 - **Platform:** both.
 - **Acceptance:**
   - Given two computers on one account, when computer 1 writes to Lena, then computer 2 shows the message as the user's own and not as unread, also if computer 2 starts an hour later.
@@ -290,7 +290,7 @@ Everything here needs the **Beam** switch (default on, stored as `AirDrop`). "Bo
 
 ### FRD-023 Block a friend
 - **Behaviour:** *Block friend…* in the same menu, after a confirmation, removes the friend, their requests and the local conversation. From then on nothing from that person shows or is stored, group messages included. The other side isn't told. Stored in `BlockedKeys`. *Settings › Friends* lists blocked people with *Unblock*; unblocking doesn't make them a friend again.
-- **Edge cases:** The user can't block themselves. A person who makes a new identity is no longer blocked. Entries taken over from old Holm have no name and show a short form of the key. Blocks apply to this computer only: on the user's other computers the person can still send requests.
+- **Edge cases:** The user can't block themselves. A person who makes a new identity is no longer blocked. The name is kept beside the key in `holm3.json`; entries taken over from old Holm have none and show a short form of the key. Blocks apply to this computer only: on the user's other computers the person can still send requests.
 - **Platform:** both.
 - **Acceptance:**
   - Given B is blocked, when B writes or asks again, then nothing shows and nothing is written to disk, also after a restart.
@@ -422,6 +422,7 @@ Everything here needs the **Beam** switch (default on, stored as `AirDrop`). "Bo
   - Profile edits: only the newest version is sent; versions in between are skipped.
   - A second file send within the pause waits by itself and says so. For a stream or call the user is told when to try again.
   - An automatic "no" (friend busy or in full screen) starts no pause at the receiver (CRY-023). For files and streams the sender can't tell it from a real one, so the sender waits after every "no". A call answers "busy" differently from a refusal: after "busy" only the 15 s hold (CAL-031).
+  - The times of what was sent and the last "no" survive a restart (`holm3.json`, last 24 h), because the receiver goes on counting.
   - The user's other computers share the same key and so the same limits; each stays well below them.
   - Own computers have no such limits at the receiver; the relay's limits hold for the own inbox too.
 - **Platform:** both.

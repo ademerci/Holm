@@ -141,15 +141,15 @@ The full navigation tree, the list of every switch and the list of the 22 achiev
   - On: "Status: Locked with password", the fields "Current password", "New password" and "Confirm new password", the buttons "Change password" and "Disable lock" (both need the current password); then "Password updated." or "Settings lock disabled."
 - **Edge cases:**
   - At least 4 characters ("Use at least 4 characters."); different entries: "Passwords do not match.", when changing "New passwords do not match."; wrong on the lock screen: "Incorrect password.", when changing "Current password is incorrect.", when disabling "Enter your current password to disable the lock." Enter unlocks; on the page Enter in the last field enables or changes.
-  - After 5 wrong tries in a row there is a wait of 5, 10, 20, 40, 80, 160, then 300 s: "Too many attempts. Try again in {n}s." Closing the hub does not end it; the right password sets it back. **Proposal, question (1):** the wait also survives a restart and counts for those fields.
+  - After 5 wrong tries in a row there is a wait of 5, 10, 20, 40, 80, 160, then 300 s: "Too many attempts. Try again in {n}s." Closing the hub does not end it; the right password sets it back. **Proposal, question (1):** the wait also survives a restart (the end of the wait and the number of tries are kept in `holm3.json`) and counts for those fields.
   - Esc, *Close* and the cross close the locked window. Messages do not count as read while locked. Checking the password never freezes the window.
   - A hub that is already open or minimized does not ask again. The notch, its chat cards and its right-click menu stay usable without the password.
-  - Lock on without a stored password counts as off. Forgotten or damaged password: SET-012. Never synced.
+  - Lock on without a stored password counts as off. Forgotten or damaged password: SET-012, whose sentence stands at the end of the page. Never synced.
 - **Platform:** both.
 - **Acceptance:**
   - Given the lock is on and the hub closed, when "Reply" on a message is clicked, then the lock shows, and after the right password that chat opens.
-  - If (1)(a) is chosen: given 5 wrong tries, when Holm is restarted at once, then the rest of the wait still applies.
-  - If (1)(a) is chosen: given 5 wrong entries in "Current password", then the next one is refused with the waiting time.
+  - Given 5 wrong tries, when Holm is restarted at once, then the rest of the wait still applies.
+  - Given 5 wrong entries in "Current password", then the next one is refused with the waiting time.
   - Given 5 wrong tries, when the hub is closed and opened again at once, then the rest of the wait still applies.
   - Given a lock set in 2.10.1, then its password opens the new Holm.
 - **Old behaviour:** The check of the "current password" fields ran on the window's own thread, so the window could stop for a moment (read from code).
@@ -223,7 +223,7 @@ The full navigation tree, the list of every switch and the list of the 22 achiev
 - **Source:** `analysis/hub.md HUB-016`; `P2T-001`; `P2C` C250, C253; seam 5 of `P2F`; `P2S` T209
 
 ### HUB-017 Beam, Friends and Weather pages
-- **Behaviour:** Beam has 4 switches, Friends 4, Weather 2 (table *Switches*). "Beam (drop files on the notch)" starts or stops all sharing, friends and chat together.
+- **Behaviour:** Beam has 4 switches, Friends 5 (4 in 2.10.1, CHT-022), Weather 2 (table *Switches*). "Beam (drop files on the notch)" starts or stops all sharing, friends and chat together.
 - **Edge cases:** "Beam in the tool bar" and the Beam tool on the Start page change the same thing and always agree. With Beam off the friends pages stay in the sidebar and ask to turn Beam on. "Set up weather using approximate location" asks for the location once, only while no city is set; the rounded coordinates then go out with every forecast request, and the switch's help text must not say "once" (TLB-006).
 - **Platform:** both. Since 2.10.1 the location switch shows on Linux as well.
 - **Acceptance:**
@@ -463,6 +463,7 @@ Every switch of the settings pages, in order, as of 2.10.1. Setting names as in 
 | | Send later when a friend is offline | `SendLater` (on) | yes | | |
 | Friends | Share my activity | `ShareActivity` (on) | yes | Shares music, games, calls and timers with friends. | |
 | | Chat pop-outs | `ChatPopups` (on) | yes | | |
+| | Load GIFs by themselves (new, CHT-022) | in `holm3.json` (on) | no | Loading a friend's GIF shows your internet address to GIPHY or Tenor. Off, it loads when you click it. | |
 | | Waves from friends | `Waves` (on) | yes | | |
 | | Achievement pop-outs | `AchievementPopups` (on) | yes | | |
 | Weather | Set up weather using approximate location | `WeatherAutoLocation` (on) | yes | If no city is set, sends rounded coordinates to Open-Meteo once. (2.10.1; corrected with TLB-006) | the system offers no location service (neither Windows nor Linux in 2.10.1) |

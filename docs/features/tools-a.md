@@ -63,7 +63,7 @@ Features: 35 (2 from the delta or the second pass). Owner decisions: 27.
 - **Edge cases:**
   - While a timer runs, the submenu shows its controls (TLA-006) instead of lengths, so a second one cannot be started.
   - A length of zero or less is never accepted.
-  - Whether a running timer survives a restart of Holm is an owner decision; the last acceptance line states the planner's default. A paused timer then comes back paused with the same rest.
+  - Whether a running timer survives a restart of Holm is an owner decision; the last acceptance line states the planner's default. A paused timer then comes back paused with the same rest. It is kept in `holm3.json`, because old Holm has no place for it.
 - **Platform:** both.
 - **Acceptance:**
   - Given no timer, when "25 minutes" is chosen, then the notch shows 25:00 counting down.
@@ -676,12 +676,12 @@ Features: 35 (2 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/tools-a.md TLA-033`; overlaps with MED-026 and LNX-031; `LinuxSoundTests.The_fallback_beeps_are_a_playable_wav`.
 
 ### TLA-034 A reminder for today shows just the time
-- **Behaviour:** A reminder due today in an hour or more shows "14:30" instead of "today at 14:30", in the reminder list, in the live line under the field and on the today card.
+- **Behaviour:** **Not built** (decided by the planner): the wording stays "today at 14:30" (TLA-025). The idea was: a reminder due today in an hour or more shows "14:30" instead of "today at 14:30", in the reminder list, in the live line under the field and on the today card.
 - **Edge cases:** Below one hour it says "in 20 min" either way. Tomorrow and later days keep their wording (TLA-025).
 - **Platform:** both.
-- **Acceptance:** Given the owner wants it, when a reminder is due today in 3 hours, then only its time shows in all three places.
+- **Acceptance:** Given a reminder is due today in 3 hours, then all three places say "today at …". Only if the owner wants the idea: just the time shows in all three places.
 - **Old behaviour:** the changelog of 1.12.9 promised this, but neither the old Windows app nor 2.10.1 has code for it: both say "today at 14:30".
-- **Status:** restore? (promised by the changelog, never in the code)
+- **Status:** restore? (no, decided by the planner; promised by the changelog, never in the code)
 - **Source:** P2C-027, `P2C` C214 and its table of contradictions; the old wording is pinned by `ReminderParserTests.Says_when_in_short_words`.
 
 ### TLA-035 Copied 2FA codes in the clipboard history

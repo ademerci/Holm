@@ -109,6 +109,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
   - Old and new Holm see each other: they use the same lock file `holm-app.lock` and the same wake signal, so they never write the same files at once.
   - The lock file is there but nobody holds it: Holm starts.
   - The lock cannot be taken for another reason (disk full, no rights): this is not "another Holm". Holm starts and says that the data folder has a problem (SET-001).
+  - Linux, a data folder on a file system without locks (some network or FUSE folders): old Holm ran there without a lock. The new one then relies on the wake signal: if nobody answers it, Holm is alone and saves as usual.
   - The running Holm does not react to the wake signal: the second start says that Holm is already running.
   - Restart after choosing a design or language: the new process waits up to 10 s for the old one (OVL-043).
   - First start after an update by the old updater: ending at once would count as a failed update, so this start does not end within the first 6 s even if another Holm holds the lock; it writes nothing meanwhile (SET-034, UPD-027). The old updater passes no argument by which this start could be recognised.
@@ -159,7 +160,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
 
 ### SET-012 Settings lock
 - **Behaviour:** An optional password (at least 4 characters) is asked each time the Settings window opens. Off by default. Changing it or switching the lock off needs the current password. It stays on this computer and is never synced.
-- **Edge cases:** It protects the window, not the file: `settings.json` stays readable, and the page says so. Upper and lower case matter. From the 5th wrong try in a row there is a wait of 5, 10, 20, 40, 80, 160, then 300 s; the right password resets it. Whether the wait outlasts a restart of Holm and also counts for the "current password" fields is the owner decision of HUB-010. A page asked for while locked opens after unlocking. Lock on without a stored password counts as off. A damaged stored password matches nothing; Holm says that it is damaged. There is no way back in for a forgotten password inside Holm.
+- **Edge cases:** It protects the window, not the file: `settings.json` stays readable, and the page says so. Upper and lower case matter. From the 5th wrong try in a row there is a wait of 5, 10, 20, 40, 80, 160, then 300 s; the right password resets it. The wait outlasts a restart of Holm and also counts for the "current password" fields (HUB-010). A page asked for while locked opens after unlocking. Lock on without a stored password counts as off. A damaged stored password matches nothing; Holm says that it is damaged. There is no way back in for a forgotten password inside Holm; the lock's page says what helps: "Forgot it? Quit Holm and remove `SettingsLockEnabled` and `SettingsLockHash` from settings.json." (new)
 - **Platform:** both.
 - **Acceptance:** Given a lock set in 2.10.1, when the same password is typed in the new Holm, then it opens. Given 5 wrong tries, then the 6th is refused for 5 s. Given a signed-in second computer, when the lock is set on the first, then the second has none.
 - **Old behaviour:** With a damaged stored password every try ended in "Incorrect password." or a waiting time, without an explanation.
@@ -250,7 +251,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
 - **Source:** `analysis/settings.md` SET-019; P2T S-054, S-055, S-057; `SettingsTests.Expanded_width_defaults_to_520_and_clamps_to_valid_range`, `HotKeyComboTests` (all), `HomeLayoutTests.The_usual_layout_is_saved_as_nothing`, `.A_layout_survives_saving_and_reading`, `.A_saved_order_is_made_whole`, `.A_section_a_later_version_adds_shows_at_its_usual_place`, `.Restored_color_picker_joins_a_layout_saved_without_it`, `.Older_color_picker_position_and_visibility_are_kept`
 
 ### SET-020 Short-lived files are private
-- **Behaviour:** Short-lived files (folders packed as ZIP, clipboard pictures, screenshots, received text, update files, the copy of the Windows notification database, screen pictures of the color picker, sounds, the Handy installer) go to a temp folder of Holm's own that other users cannot read. Windows: `%TEMP%\Holm\<purpose>`. Linux: `$XDG_RUNTIME_DIR/holm/<purpose>` if that folder is real, the user's own and closed to others; else `tmp/<purpose>` in the data folder.
+- **Behaviour:** Short-lived files (folders packed as ZIP, clipboard pictures, screenshots, received text, update files, the copy of the Windows notification database, screen pictures of the color picker, sounds, with answer 21a also Handy's installer) go to a temp folder of Holm's own that other users cannot read. Windows: `%TEMP%\Holm\<purpose>`. Linux: `$XDG_RUNTIME_DIR/holm/<purpose>` if that folder is real, the user's own and closed to others; else `tmp/<purpose>` in the data folder.
 - **Edge cases:** Older versions left folders directly in `%TEMP%` (`Holm-badges-…` up to 2.9.1; `WinNotch-badges-…`, `WinNotch\Updates`, `WinNotch-update-…` up to 1.5.0), the badge ones with copies of the notification database; whether old left-overs are removed is decided with UPD-035. A link in place of the folder is not used. The Linux runtime folder is emptied by the system at log-out. Screenshots stay two days, and longer while they are on the shelf.
 - **Platform:** both.
 - **Acceptance:** Given `XDG_RUNTIME_DIR` with mode 0755, or a link, a file, a missing path or empty text in its place, then the data folder's `tmp` is used. Given a screenshot on the shelf, when three days pass, then it is still there.
@@ -372,6 +373,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
   - The copy cannot be made or does not match (disk full, no rights): Holm writes nothing to the old files, tells the user and tries again later.
   - The copy is as private as the original (0600 and 0700 on Linux); what is sealed stays sealed.
   - A second start never overwrites the first backup, also when the first start was stopped in the middle; an incomplete copy is never taken for a complete one.
+  - Whoever goes back to old Holm by hand and later comes to the new one again gets another complete copy beside the first, because old Holm has written meanwhile. If nothing has changed, the copy that is there counts.
   - A new user without data gets no backup.
 - **Platform:** both.
 - **Acceptance:**
@@ -379,6 +381,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
   - Given no space for the copy, when Holm runs and quits, then all data files are byte-identical and the user was told.
   - Given Holm is killed while copying, when it starts again, then a complete backup exists before the first write.
   - Given the backup is put back into the data folder, when 2.10.1 starts, then it shows the state from before the take-over.
+  - Given a take-over, then a week with 2.10.1 put back by hand, when the new Holm starts again, then a second backup holds the files of that week byte for byte before the first write, and the first backup is unchanged.
 - **Status:** `keep` (new requirement)
 - **Source:** owner requirement
 
@@ -414,7 +417,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
   - Everything that changes files by itself at a first start waits until then, and until the backup exists: tidying (SET-015), moving waiting files (SET-021), encrypting plain chats (SET-016), writing `Design` if so decided (DSN-003), removing helper files (SET-032).
   - Nothing is sent in that time that the user's other computers or friends with old Holm could not read, and nothing is deleted in the account.
   - The sign-in entry and the lock file stay usable for the old Holm.
-  - Later, by hand: if the user puts back 2.10.1 after days of use, the old files must still be readable for it (names, types and forms of the table below), or the backup of SET-031 must bring back the state from before. Members the old Holm does not know are lost there at its first save, so no data may depend on them.
+  - Later, by hand: if the user puts back 2.10.1 after days of use, the old files must still be readable for it (names, types and forms of the table below), or the backup of SET-031 must bring back the state from before. Members the old Holm does not know are lost there at its first save, so no data may depend on them. The new Holm adds just one to `settings.json`, `Holm3` with its version, for this very reason: if it is missing, an old Holm has written last, and the next start of the new one is a take-over again (SET-031).
 - **Platform:** Windows for the automatic rollback (Linux only opens the release page); going back by hand on both.
 - **Acceptance:**
   - Given a data folder of 2.10.1 and a new Holm that is made to end after 1, 3 and 4.9 s, when the old updater has put 2.10.1 back, then every old data file is byte-identical and 2.10.1 shows the same settings, friends, chats, codes and sign-in.
