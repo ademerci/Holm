@@ -1,0 +1,595 @@
+# Storage: every file Holm keeps, and how it reads, writes, keeps and logs them
+
+Design document, one draft (Phase 2, step 4). Binding: `docs/design/README.md` sections 3 and 5, `docs/architecture.md`
+chapters 3, 4.4, 7 and 9, `docs/open-decisions.md`, and the contracts `formats-basics.md` and `formats-files.md`. The bytes of
+every old file are laid down in `formats-files.md` and are not repeated here; this document says what the new Holm does with
+them, and lays down the files that only the new Holm writes.
+
+**Conflicts for the planner**
+
+1. **Names of the older log copies.** `architecture.md` 9.3 asks for "one older copy" of each log; `formats-files.md` 2 lists
+   every entry of the data folder and has no name for it. This document uses `error.log.1` and `diag.log.1` (section *Steps*,
+   S9). `formats-files.md` 2 and 10.7 need the two names.
+2. **User texts for a part that cannot be read.** SET-002, SET-017 and SET-033 say *that* the user is told and *what* the message
+   must say, but no chapter gives the words. The texts in S6 are proposals in the tone of 2.10.1; as they are new visible texts,
+   they need an entry in `open-decisions.md` and a place in the text catalogue (`widgets-and-text.md`).
+3. **Size limits.** `formats-files.md` 13 leaves the size limits of the data files to this document; 2.10.1 has none. The values
+   in *Limits* are proposals derived from the largest legal content; they are to be checked against the largest real files of
+   test users before release, as `formats-files.md` 13 asks.
+4. **GIF cache sealed.** `architecture.md` 7.1 says the content of `gifs/` is sealed with the key of the chats (CHT-023), while
+   `formats-files.md` 10.2 describes plain GIF bytes as 2.10.1 writes them. Both hold together (2.10.1 refetches a file it
+   cannot use, `formats-files.md` 10.2), but the label of that seal belongs to `crypto.md`, which does not exist yet. S8 fixes the
+   layout and leaves the label to `crypto.md`.
+5. **`HM-R03` after 30 s without data.** SET-023 keeps 2.10.1's `HM-R02` as the behaviour and `HM-R03` as a proposal;
+   `open-decisions.md` settles SET-023 with answer (a), which is `HM-R03`. This document follows `open-decisions.md`.
+6. **Log line time.** `formats-files.md` 10.5 says 2.10.1 wrote the time in the calendar of the user's language. Nothing reads the
+   logs back, so this document writes the Gregorian calendar always (S9). No user sees the difference except in a log they send in.
+
+## Purpose
+
+Holm remembers the user's setup, friends, chats, sign-in, codes and trophies on this computer, and an update never loses them.
+This document gives one set of rules for every file in the data folder: how it is found, read, checked, kept when it cannot be
+read, written all or nothing, and logged without names. It also fixes the stable error codes of transfers, streams and calls,
+the rules for opening files and links safely, and the file `holm3.json` that holds what old Holm has no place for.
+
+## Features
+
+| ID | Explained in |
+| --- | --- |
+| SET-001 | *Steps* S1 (data folder, rights, links) and *When something goes wrong* |
+| SET-002 | S3 (reading `settings.json`, wrong types, `null`, failed load) and S6 |
+| SET-003 | S4 (when a save starts, gathering bursts) and S5 (repeat after failure) |
+| SET-004 | S2 (self-test: no permit at all) |
+| SET-005 | S3, step 7 (old names, `Scale`, `InstrumentLook`, `Verity`, `phone`) |
+| SET-013 | S7 (sealing, `secret.key`, never plain) |
+| SET-014 | S7 (identity that cannot be opened) and S6 |
+| SET-015 | S3, step 9 (tidying the friends part) |
+| SET-016 | S3, step 10 (chat file) and S6 |
+| SET-017 | S3, step 11 (account, codes, trophies) and S6 |
+| SET-019 | S3, step 8 (values made safe on use) |
+| SET-020 | S8 (private temporary folders) |
+| SET-021 | S8 (`Later/`) |
+| SET-022 | S9 (logs) |
+| SET-023 | S10 (error codes) |
+| SET-024 | S11 (dangerous files and links) |
+| SET-025 | S12 (addresses from others, answer limits) |
+| SET-026 | S8 (`designs/`) |
+| SET-027 | S3, step 8 (language) |
+| SET-028 | S1 (developer switches) |
+| SET-029 | S2 and *Tests* (tests never touch real data) |
+| SET-032 | S5 (atomic write, helper files) |
+| SET-033 | S6 (one rule for every part that cannot be read) |
+| OVL-048 | S9 (what a log may hold, size limit) |
+
+## State
+
+All of it lives in the crate `holm-data` (`architecture.md` 2.1), owned by the **disk thread** (`architecture.md` 3.2). The core
+holds the typed values; the disk thread holds the files.
+
+**Words.** A **part** is one unit that is loaded and kept as a whole: `Settings`, `Identity` (the two members `FriendsKey` and
+`FriendsTopic` inside `settings.json`), `Chats`, `Account`, `Codes` (`totp.json`), `Trophies` (`achievements.json`), `Designs`,
+`Own` (`holm3.json`). A **set-aside copy** is a byte copy of a file that could not be read, under a name that is never reused.
+The **write permit** is the value of `architecture.md` 4.4 and 7.2; `first-start.md` owns when it becomes `Open`.
+
+| What | Owner | On disk | Lost at the end of the program |
+| --- | --- | --- | --- |
+| Per part: `Loaded<P>` or `Failed(reason)` | core (state), disk thread (file) | the part's file | yes; read again at every start |
+| Per file: the raw text as last read or written, as an ordered list of (member name, raw value text) for JSON files, and size, change time and SHA-256 of the file as last seen | disk thread | | yes |
+| The write permit: `Quiet`, `BackingUp`, `Open` | disk thread | `Holm3` member of `settings.json`, backup folders | yes |
+| Pending saves per file, with their due time | disk thread | | written before the end (S4) |
+| Failed saves and their next try | disk thread | | yes; the change itself is still in the core and is saved at the next start only if the user changes something again |
+| Messages about parts (one per cause) | core | | yes |
+| The last log size and whether `diag.log` is on | logger | `error.log`, `diag.log`, `.1` copies | no |
+| What is in `holm3.json` (table in S8) | core | `holm3.json` | no |
+
+## Inputs and outputs
+
+The types are those of `events-and-effects.md`; the names below are the ones this document needs from it, and that document
+must carry them.
+
+**Effects the core sends to the disk thread**
+
+| Effect | Carries | Answer |
+| --- | --- | --- |
+| `Disk::Load(part)` | the part | `DiskEvent::Loaded(part, value)` or `DiskEvent::LoadFailed(part, reason)` |
+| `Disk::Save(part, change, due)` | the complete new value, and the time it may wait (S4) | `DiskEvent::Written(part)` or `DiskEvent::SaveFailed(part, SaveError)` |
+| `Disk::SaveTogether(order)` | two or three saves in a fixed order (`architecture.md` 7.7) | one answer per file, in that order; a later one is not written if an earlier one failed |
+| `Disk::SetAside(part)` | user chose *Start fresh...* | `DiskEvent::SetAside(part, name)` or `DiskEvent::SetAsideFailed(part, SaveError)` |
+| `Disk::Retry(part)` | user chose *Try again*, or the retry time came | as `Load` |
+| `Disk::Flush` | Holm ends | `DiskEvent::Flushed` when the queue is empty |
+
+**Events the disk thread raises by itself:** `DiskEvent::FileChanged(part)` when a write finds the file changed by someone else
+(S5, step 5), and `DiskEvent::PermitChanged(state)`.
+
+**Effects to the logger:** `Log::Error(area, code, cause)` and `Log::Diag(area, what, number)`, where `area`, `what` and `cause`
+are `&'static str` (S9).
+
+**Other inputs:** the clock and random bytes, given to the core as in `architecture.md` 3.4; the environment variables of S1 and S2.
+
+## Steps
+
+### S1. Find the data folder
+
+1. Place: as `formats-files.md` 2. `XDG_CONFIG_HOME` counts only if it is an absolute path. A developer build first reads
+   `HOLM_DATA`: a non-empty absolute path is the data folder. A release build never reads `HOLM_DATA`, `HOLM_DEV_TOP`,
+   `HOLM_DEV_LAN`, `HOLM_DEV_WEATHER`, `HOLM_DEV_STREAM` or `HOLM_DEV_CALL` (SET-028); a value a developer build cannot use
+   (not a number, not absolute) is ignored. `HOLM_DEV_TOP` may be negative. Which build is which is a compile-time switch of the
+   program crate (`crates.md`). Of the developer switches the new Holm builds `HOLM_DATA` and `HOLM_DEV_TOP`, and
+   `HOLM_DEV_STREAM` and `HOLM_DEV_CALL` only if CAL-028 is kept (`open-decisions.md`, SET-028 answer (a)).
+2. Check each level from the user's home or application data folder down, without following links: if the data folder or
+   `settings.json` is a link (also one that points nowhere), Holm does not use the folder. It runs on defaults in memory with
+   every part `Failed(Link)`, creates nothing behind the link, changes no rights there, and shows the message of S6 that names
+   the path that is a link and says that nothing will be saved.
+3. Missing folders are created; on Linux also `~/.config`, each new folder 0700 at creation. A folder that cannot be created or
+   opened gives every part `Failed(NoFolder)`, and the message names the folder. There is never a fallback to a folder relative
+   to the working directory.
+4. Linux only: the data folder is set to 0700 through its open handle. Each **direct** entry that is not a link is set to 0600
+   (file) or 0700 (folder), through a handle opened with `O_NOFOLLOW`; subfolders are not entered. Windows changes no rights.
+5. The lock and the wake-up signal are taken now (`formats-files.md` 11; owned by `first-start.md`).
+
+### S2. Who may write at all
+
+1. The disk thread is the only writer in the data folder; the logger writes only its four log names (S9).
+2. `save` needs `&WritePermit`, `&Loaded<P>` and the change (`architecture.md` 7.2). A part that is `Failed` has no `Loaded`
+   value, so nothing can be written for it, synced from it or sent because of it.
+3. **Self-test** (`HOLM_SELFTEST=<folder>`, every build): no permit is ever made. The pictures use made-up data from the
+   self-test's own fixture, never the user's files. No `Disk::Save` reaches the disk, the account is not contacted, and "start at
+   sign-in" is not changed (SET-004). The self-test writes only into its own folder.
+4. **Tests:** every test that touches files gets its own temporary data folder through the same entry point as `HOLM_DATA`, set
+   before the first file call. The library has no way to find the real data folder by itself in a test build: the function that
+   does so is compiled out under `cfg(test)` and replaced by one that panics. An inbox server on this computer (`localhost`,
+   `127.0.0.0/8`, `::1`) is accepted only in test builds (SET-029, S12).
+
+### S3. Read the parts
+
+Order (`architecture.md` 3.7): `settings.json` first, the main thread waits for it; then, in parallel, chats, `holm3.json`,
+account, codes, trophies, designs. Every read follows these steps:
+
+1. Open without following links. The file is opened once; size and type are checked on the open handle, not by path.
+2. Missing file: a new user's missing file is a good read of "nothing" (`Loaded` with defaults). `settings.json` missing but
+   `chats.json` or `secret.key` present still counts as "nothing" for settings (2.10.1 can have this state).
+3. Size over the limit of *Limits*: `Failed(TooLarge)`, before any byte is held in memory.
+4. A passing error (sharing violation, `EAGAIN`, `EINTR`, a network folder that does not answer): `Failed(Busy)`; tried again
+   after 1, 5 and 30 s, then every 5 minutes, until it works (`architecture.md` 7.5). Missing rights: `Failed(NoRights)`, tried on
+   the same schedule, because rights can come back. Neither is ever "nothing".
+5. JSON by the strict reader of `formats-basics.md` 5, keeping each member's raw text in order (`architecture.md` 7.3). A byte
+   order mark is skipped. Comments, a trailing comma, an empty file and the document `null` make the file `Failed(Damaged)`.
+6. **One member of a wrong type** (for example `"Animations":"yes"` or `"Animations":null`): that member takes its default and
+   is marked "defaulted on read". A defaulted member is not a change by the user: the account sync never sends it (ACC-009), and
+   the first save keeps the member's old raw text instead of writing the default (`architecture.md` 7.3, step 3), so the file
+   keeps it for old Holm. Before the first save the original file gets a set-aside copy (S6, naming). `null` for a list is an empty
+   list and is not a wrong type. If a wrong type is in `Friends`, `FriendsKey`, `FriendsTopic`, `BlockedKeys`, `NoteText`,
+   `ReminderList` or `SendQueue`, the whole part is `Failed(Damaged)` (SET-002). `Shelf`: an item that is not a text is left out, a
+   `Shelf` that is not a list is empty, and the set-aside copy keeps the old paths (TLA-031).
+7. **Old names** (SET-005): `TeamsMessages` is *Messages*, `AirDrop` is *Beam*, and both stay the names in the file. `Scale`
+   fills `CollapsedScale` and `ExpandedScale` where they are missing, wherever it stands, `null` counting as 1; it is never
+   written (`formats-files.md` 5.5). `InstrumentLook` true selects the design `instrument` while `Design` is empty; its stored
+   value is kept. Whether `Design` is written once is DSN-003's decision; if so, only after a good load, the permit and the
+   first 6 s. The member `Verity` is an unknown member. A tool `phone` in `HomeTools` or `HomeHiddenTools` is dropped from the
+   value in memory; the next save that writes that list writes it without `phone`.
+8. **Values made safe on use** (SET-019), never by rewriting the file: `CollapsedScale` and `ExpandedScale` 0.7 to 1.5;
+   `ExpandedWidth` 420 to 820, with 0, negative, infinite or not a number giving 520; `BounceLevel` 0 to 1.5; `NotchPosition` 0
+   to 1, else centred; a `HotKeyCombo` that the rules of OVL-039 refuse gives `Ctrl+H`; an unknown `Design` gives Classic and keeps
+   the choice (DSN-003); an unknown `Monitor` the main display; an unknown `SearchEngine` Google; an unknown `Language`, or a system
+   language Holm does not have, English (SET-027). The start page lists are made whole as SET-019 says (unknown names dropped,
+   doubles counted once, missing ones at their usual place); the usual order is saved as empty lists. The clamped value is used;
+   the stored text stays until the user changes the setting.
+9. **Tidying the friends part** (SET-015) runs only when the part is `Loaded` and the permit is `Open`: unsafe or local
+   `FriendsServer` replaced by Holm's relay; `BlockedKeys` once each, invalid keys dropped; friend cards without a key, doubled
+   cards (the later one stays) and the user's own card dropped, a card with an invalid key kept as it is; the 32 newest received
+   requests kept; expired invites and requests dropped; `FriendsSeen` and `FriendsSeenTimes` paired, missing times set to now,
+   surplus times cut, empty ids and ids over 256 characters dropped, times of 0 or in the future set to now, doubled ids
+   dropped, ids older than 7 days and 10 minutes dropped, the newest 20,000 kept. If anything changed, the part is saved.
+10. **Chats** (SET-016): as `formats-files.md` 6.3. A sealed file without a storage key (no identity yet, or the identity is
+    `Failed`) is `Failed(Waiting)`: kept untouched, and opened again as soon as the identity is `Loaded`; what arrived meanwhile
+    is merged in. A wrong tag, bad Base64 or invalid JSON is `Failed(Damaged)`. A plain file is read; with an identity it is
+    sealed at the first save after the permit (`architecture.md` 4.4, step 7). Missing or `null` lists are empty.
+11. **Account, codes, trophies** (SET-017): as `formats-files.md` 7, 8 and 9. Codes: one invalid entry is not shown but kept
+    in memory and written back unchanged. Trophies: counters are signed 64-bit; a `StreakDay` that is not a Gregorian
+    `yyyy-MM-dd` is kept as its raw text and the streak counts as broken, and neither the file nor the counters are damaged by it.
+12. **Designs** (SET-026): as `formats-files.md` 10.1: every `.json` name in `designs/`, sorted ordinal ignoring case, at most
+    128 names looked at, links and files over 64 KiB skipped and left untouched, at most 64 good designs kept. The chosen design
+    missing: Classic shows, `Design` keeps its value, the Design page says so.
+13. **`holm3.json`**: as S8. Damaged, over its limit, or a `Format` higher than this version knows: set aside under a new name
+    and begun anew, without a message (`architecture.md` 7.5).
+14. A part that becomes `Loaded` after having been `Failed` is merged with what changed in memory meanwhile: chats by message id;
+    settings by asking the user, with the file's value and the value in memory side by side, per changed setting
+    (`architecture.md` 7.5); everything else takes the file's value.
+
+### S4. When a save is due
+
+1. Each change in the core produces at most one `Disk::Save` per file. The disk thread keeps one pending value per file; a newer
+   one replaces the older (the core always sends the complete value, so nothing is lost by replacing it).
+2. Waiting times (SET-003, `architecture.md` 7.1): `NoteText` 0.8 s after the last keystroke; `FriendsSince`,
+   `FriendsRelaySince`, `FriendsSeen` and `FriendsSeenTimes` 1.5 s; every other member of `settings.json` at once; `chats.json`
+   0.75 s; `achievements.json` 5 s; `holm3.json` 1 s; `account.json`, `totp.json` at once. A save that waits is written early when
+   another save of the same file is due at once, when Beam (sharing) is switched off, and at `Disk::Flush`.
+3. The core sends a list as a complete copy taken at the moment of the change, so a list that changes during the write is
+   written at the next save, never half (SET-003).
+4. A value that has no JSON form (not a number, infinite) is written as the member's default text and logged once; the other
+   members are written as usual (SET-003). This is the only case where the file gets a value the user did not choose.
+5. Nothing changed (S5, step 1): nothing is written. No timer writes a file for its own sake (the 4-minute rewrite of the own
+   message id in 2.10.1 is not carried over; FRD-019 keeps that id in memory and writes it with the next real change).
+
+### S5. One atomic write
+
+As `architecture.md` 7.4 and `formats-files.md` 3, in this order:
+
+1. Make the new text. JSON files: members whose value did not change keep their raw text and place; changed members get text
+   from the compact writer of `formats-basics.md` 3 with the encoder that file uses (default encoder for `settings.json`,
+   `chats.json`, `totp.json`'s list, `achievements.json`, `holm3.json`, `sync.journal`; relaxed encoder for `account.json`).
+   Unknown members stay. `settings.json` gets `Holm3` as its last member (`formats-files.md` 5.6). If the new text equals the
+   last known text byte for byte: stop, report `Written`.
+2. Refuse if the target or its folder is a link (`SaveError::Link`).
+3. Create `<name>.<12 hex>.tmp` (6 random bytes, lower case) in the same folder, new, never opened if it exists, private from the
+   first byte: 0600 on Linux, the folder's rights on Windows.
+4. Write all bytes, UTF-8 without byte order mark, then force them to the disk (`sync_all`).
+5. Look at the target: if its size, change time or, when those agree, its SHA-256 differ from what was last read or written,
+   somebody else wrote it. Delete the helper file, raise `DiskEvent::FileChanged`, read the file again (S3) and stop with
+   `SaveError::Changed`. The core merges as in S3, step 14, and saves again.
+6. Replace. Windows: `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`; a sharing violation or access denied
+   is tried again every 100 ms for 2 s (a virus scanner holding the file). Linux: `rename`, then `fsync` of the folder.
+7. Remember the new text, size, time and SHA-256. Report `Written`. On any error the helper file is deleted and the old file is
+   untouched.
+
+**Helper files from an earlier run** (SET-032) are deleted once per start, after the permit is `Open`, by exact pattern only:
+`<name>.<12 hex>.tmp` in the data folder, `designs/` and `gifs/`; `achievements.json.tmp`; `.secret-<16 hex>.tmp`;
+`holm3.json.<12 hex>.tmp` is covered by the first pattern; in the Linux autostart folder only `holm.desktop.<12 hex>.tmp`. Hex is
+`0-9a-f` in either case. A name that does not match exactly is never touched. Helper files are never read as data.
+
+**Files that belong together** are written in the order of `architecture.md` 7.7, through `Disk::SaveTogether`.
+`sync.journal` is laid down in S8.
+
+### S6. A part that cannot be read (SET-033)
+
+One rule for every part:
+
+1. The original file stays where it is, byte for byte. Nothing is written over it, nothing is synced from the gap, nothing is
+   sent to friends because of the gap.
+2. The other parts go on working.
+3. The user is told once per part and cause, in the notch as a card (owned by `notch-cards.md`) and as a line on the Holm
+   window's page of that part that stays until the cause is gone (`architecture.md` 9.2). Retries do not repeat the card.
+4. *Try again* reads the file again at once. *Start fresh...* (needs a click every time) first makes a set-aside copy; only if
+   that copy is complete and forced to the disk is the part begun anew as `Loaded` with defaults. If the copy cannot be made,
+   the part stays `Failed` and the user is told why.
+5. **Naming of set-aside copies:** `<file name>.unreadable-<yyyyMMdd-HHmmss>` in UTC, and if that name exists, `-2`, `-3` and
+   so on after it. A set-aside copy is created new (never overwrites), private, and is never deleted by Holm. Copies 2.10.1 made
+   (`formats-files.md` 10.6) are kept as they are. A set-aside copy is made by copying, not moving, except for *Start fresh...*,
+   which moves the original after the copy is complete.
+6. Proposed texts (conflict 2), each with *Try again* and, where a fresh start makes sense, *Start fresh...*:
+
+| Part and cause | Text |
+| --- | --- |
+| Settings, any `Failed` | "Holm can't read its settings file. Nothing is saved until this is solved." + the path |
+| Data folder or `settings.json` is a link | "Holm's data folder is a link, so Holm won't save anything." + the path that is a link |
+| Data folder cannot be made or used | "Holm can't use its data folder." + the path |
+| Identity cannot be opened | "Your friends and chats can't be opened on this computer right now." |
+| Chats | "Holm can't read your chats. The file is kept and nothing is written over it." |
+| Account | "Holm can't read your sign-in." (instead of showing "signed out") |
+| Codes | "Your authenticator codes couldn't be unlocked. They were kept aside." |
+| Trophies | "Holm can't read your trophies. The file is kept." |
+| A save keeps failing | "Holm couldn't save your changes. It keeps trying." + the reason (disk full, no rights) |
+
+7. **Identity** (SET-014): `FriendsKey` or `FriendsTopic` present but the seal does not open, or only one of the two present:
+   `Identity` is `Failed`, `Chats` stays untouched (S3, step 10), no new identity is made, and opening *Add a friend* asks
+   instead of making one. A new identity is made only after the user agrees to a question that says every friend must add the
+   user again and the old chats stay closed; even then the old sealed values are kept: the set-aside copy of `settings.json` made
+   before that save holds them. If the user is signed in, the account's identity is tried first (CRY-004, ACC-016; owned by
+   `account-sync.md`). A passing failure (S3, step 4) is tried again, not remembered for the run.
+
+### S7. Sealing (SET-013)
+
+1. Sealing is done only through `holm-crypto` with the purposes and the layout of `formats-files.md` 4; there is no
+   cryptography in `holm-data`.
+2. A value that must be sealed (`FriendsKey`, `RefreshToken`, `DataKey`, the list of `totp.json`) is never written in plain
+   text. If sealing fails, the change is refused with `SaveError::Seal`, the old file stays, and the user is told.
+3. Linux, `secret.key`: accepted only as `formats-files.md` 4.3 says. A refused key file is never replaced and never changed.
+   A new key is created only when there is no `secret.key` **and** no sealed value anywhere in the data folder (`FriendsKey`,
+   `account.json`'s two values, `totp.json`). If sealed data exists without the key, the parts that need it are `Failed(NoKey)`,
+   the user is told, and a new key is made only after the user agrees (`open-decisions.md`, SET-013). Opening never creates a
+   key. Several processes creating the key at once end with one key and no helper file (`formats-files.md` 4.3, `link(2)`).
+4. Not sealed, and readable to the user's own programs: friend list, notes, reminders, invite codes, `GifSearchKey`.
+
+### S8. The other entries
+
+**Private temporary folders** (SET-020): as `formats-files.md` 10.4. The path is built anew at each use. A link, a file or a
+folder of another user in place of any level is not used; on Linux the data folder's `tmp/<purpose>` is used instead. Screenshots
+there are deleted after two days unless they are on the shelf. The purpose `Handy` is used only if TLB-015 keeps the download
+(answer 21a). Left-overs of older versions directly in `%TEMP%` are UPD-035's.
+
+**`Later/`** (SET-021): as `formats-files.md` 10.3. Only ids of 32 hex digits are followed, never a link. Folders without a
+`SendQueue` entry are deleted at start, and only after `Settings` is `Loaded` and the permit is `Open`. Files an older version
+left in the temporary folder `Later` are moved into `Later/<id>/` once, the queue entry is changed to the new path, and the user's
+own files (paths outside Holm's folders) are never moved.
+
+**`designs/`** (SET-026): an import writes `designs/custom-<slug>.json` by S5 with the user's text byte for byte, at most 64 KiB.
+Whether a second import of the same id asks first is DSN-007's.
+
+**`gifs/`**: names as `formats-files.md` 10.2, at most 150 files, each at most 10 MiB. The new Holm writes each file as `HMG1`
++ LF (`48 4d 47 31 0a`) followed by nonce (12), tag (16) and ciphertext of the GIF bytes, sealed with a key that `crypto.md`
+derives from the chats' storage key (conflict 4). A file that does not start with `HMG1` + LF is read as a plain GIF, as 2.10.1
+wrote it. A file that cannot be opened is deleted and fetched again; it is only a cache. Without an identity nothing is cached.
+
+**`holm3.json`**: one JSON object, default encoder, written by S5 one second after a change, never synced, protected like
+`settings.json` (0600). Members in this order; every member is written, also when empty. A time is signed 64-bit Unix
+milliseconds; a time in the future counts as now. Keys are P-256 key texts (`formats-identity.md`). The meaning of each value
+belongs to the document named in the last column; this table is the complete list (`architecture.md` 7.1):
+
+| Member | Type | Holds | Default | Meaning owned by |
+| --- | --- | --- | --- | --- |
+| `Format` | whole number | 1 | 1 | this document |
+| `WrittenBy` | text | the version that wrote it, `MAJOR.MINOR.PATCH` | | this document |
+| `Waiting` | list of {`Chat` text, `Id` text} | ids of messages that wait to be sent (CHT-006, CHT-037) | [] | `chat.md` |
+| `Owed` | list of {`Kind` text, `To` key text or null, `Chat` text or null, `Item` text or null, `Since` time} | what still has to go out (CHT-010, CHT-011, CHT-013, CHT-015, CHT-016, CHT-018, CHT-038, FRD-010, FRD-020, FRD-031). `Kind` is one of `edit`, `reaction`, `group-message`, `group-list`, `group-left`, `own-copy`, `profile`, `inbox-move`; `To` null means the user's own computers | [] | `chat.md`, `friends.md` |
+| `Declined` | list of {`Send` 32 hex, `Friend` key text} | waiting files a friend declined (BEA-019, CHT-035) | [] | `transfer.md` |
+| `Pace` | list of {`Inbox` text, `Kind` text, `Sent` list of times} | what was sent when, last 24 h (FRD-031, BEA-026, CAL-031, CHT-034, CHT-037) | [] | `relay.md` |
+| `LastNo` | list of {`Friend` key text, `Kind` text, `At` time, `Step` whole number} | the last "no" of a friend and its step | [] | `relay.md` |
+| `RelayQuietUntil` | time or null | until when the relay wants to be left alone, also after its 401 (SRV-027) | null | `relay.md` |
+| `AddedYou` | list of {`Card` friend card as `formats-files.md` 5.3, `At` time}, at most 32 | "added you" offers nobody answered (FRD-006) | [] | `friends.md` |
+| `BlockedNames` | object: key text → name | names beside `BlockedKeys` (FRD-023) | {} | `friends.md` |
+| `Timer` | null or {`Length` ms, `EndsAt` time or null, `Rest` ms or null} | the running (`EndsAt`) or paused (`Rest`) timer (TLA-004) | null | `tools.md` |
+| `LockWait` | {`Until` time, `Tries` whole number} | the settings lock's wait (HUB-010, SET-012) | {0, 0} | `hub.md` |
+| `Answers` | object: name → {`Yes` bool, `At` time} | answers for this computer; names `ai-usage`, `handy` (AI-001, ACC-025, TLB-014) | {} | `ai-usage.md`, `tools-outside.md` |
+| `GifAutoLoad` | bool | the switch "Load GIFs by themselves" (CHT-022) | true | `chat.md` |
+| `AccountDeletion` | null or {`Uid` text, `Since` time} | a deletion of the account under way (ACC-007) | null | `account-sync.md` |
+| `SignOutLeft` | null or {`Sha256` 64 lower-case hex} | a sign-out that could not delete `account.json` (ACC-006) | null | `account-sync.md` |
+
+Reading `holm3.json`: strict reader; a member of a wrong type takes its default without a message; an unknown member is kept
+until the next save (a newer version of the same `Format` may add one). When `settings.json` has no `Holm3` member (an old Holm
+wrote last), the core applies the last column of the table in `architecture.md` 7.1 before it uses anything: `Waiting` and `Timer`
+are dropped, `LockWait.Until` is cut to at most 300 s from now, `BlockedNames` loses names whose key is not in `BlockedKeys`,
+`AddedYou` loses people who are friends or blocked, `Declined` keeps only sends still in `SendQueue`, `AccountDeletion` counts only
+for the same `Uid`, `SignOutLeft` only while `account.json` still has that SHA-256. Deleting `holm3.json` leaves a working Holm.
+
+**`sync.journal`** (`architecture.md` 7.7): one JSON object, default encoder, written by S5 before the pair. Members in this order:
+`Format` (1), `At` (time), `AccountBefore` and `AccountAfter` (SHA-256 of `account.json` before and after, 64 lower-case hex, or
+null if the file is missing), `Old` and `New` (objects: setting name → raw JSON text of the value before and after, only the
+changed settings), `Account` (text: the complete new `account.json`). At a start a journal that does not read is removed. One
+whose `AccountBefore` and `AccountAfter` both differ from the current `account.json` is removed. Otherwise the two writes are
+repeated, keeping any setting whose current value differs from both its `Old` and `New` text, and then the journal is removed.
+
+**Backup** (`architecture.md` 4.4, owned by `first-start.md`): the folder holds copies of the data files with their relative paths,
+plus `contents.txt`: one line per file, LF, `<64 lower-case hex SHA-256> <size in bytes> <relative path with />`, sorted by path
+ordinal. Included: `settings.json`, `chats.json`, `account.json`, `totp.json`, `achievements.json`, `secret.key`, `designs/`,
+`Later/`, and the set-aside copies of S6 and of 2.10.1. Not included: logs, `tmp/`, `gifs/`, the lock and the socket, helper
+files. Every file and folder in it is private.
+
+### S9. Logs (SET-022, OVL-048)
+
+1. `error.log` is always written; `diag.log` only with `--diag` or a file `diag.on` in the data folder (its content is not read).
+2. A line: local time `yyyy-MM-dd HH:mm:ss` in the Gregorian calendar, one blank, the area, one blank, the error code or `-`,
+   one blank, the cause; then CR LF on Windows, LF on Linux. UTF-8 without byte order mark, appended.
+3. The log function takes only `&'static str`, whole numbers and `ErrorCode`. So no friend name, device name, file name, path,
+   message text, note, code, password, key, inbox name or address with a query can reach a log. App names are `&'static str` from
+   the fixed list of messengers and AI tools. An operating system error is logged as its number.
+4. One logger behind one lock; each line is one write call, so lines of several threads never mix.
+5. Opened with `O_NOFOLLOW` and 0600 from the first byte on Linux; a link in place of a log is not written. Any failure of
+   logging is ignored; Holm goes on.
+6. When a line would take the file over 512 KiB, the file is renamed to `error.log.1` (or `diag.log.1`), replacing that one, and a
+   new file is begun. So each log takes at most 1 MiB on disk.
+7. `diag.log` gets: state changes of the notch and the parts, shortcut conflicts, permit changes, failed and repeated saves,
+   worker deaths. Never content.
+
+### S10. Error codes (SET-023)
+
+`ErrorCode` in `holm-base` has exactly the nine codes of SET-023; they never change meaning. One function in `holm-wire` turns
+the error of a transfer, stream or call into (code, reason), checking in this order, first match wins:
+
+| Order | Error | Code | Reason (English; translated by text id) |
+| --- | --- | --- | --- |
+| 1 | cancelled by the user | none | "Cancelled" |
+| 2 | no partner within the wait | `HM-R02` | "the other side didn't come to the relay in time" |
+| 3 | no data for 30 s after the partner had come | `HM-R03` | "the connection dropped" (conflict 5) |
+| 4 | time-out or refusal while connecting to the relay | `HM-R01` | "couldn't reach the relay (<system error name>)" |
+| 5 | connection reset or aborted | `HM-R03` | "the connection was reset" |
+| 6 | encryption check failed | `HM-C01` | "the encrypted data didn't check out" |
+| 7 | data not understood | `HM-P01` | "unexpected data from the other side" |
+| 8 | the other side closed the connection | `HM-R03` | "the connection was closed" |
+| 9 | the friend's inbox answered with a status | `HM-I01` | "the inbox answered <number>" |
+| 10 | the friend's inbox could not be reached | `HM-I01` | "couldn't reach their inbox" |
+| 11 | another server answered with a status, or could not be reached | `HM-I01` | "the server answered <number>" / "couldn't reach the server" |
+| 12 | no rights for a file on this computer | `HM-F01` | "no permission to write the file" |
+| 13 | disk full (Windows `ERROR_DISK_FULL`, `ERROR_HANDLE_DISK_FULL`; Linux `ENOSPC`, `EDQUOT`) | `HM-F01` | "the disk is full" |
+| 14 | screen could not be read | `HM-S01` | "the screen couldn't be captured" |
+| 15 | any other input or output error of the connection | `HM-R03` | "the connection dropped" |
+| 16 | anything else | `HM-X00` | the fixed short name of the error kind |
+
+The error kinds are typed (`architecture.md` 9.1), so the code never depends on the wording of a message. The line shown for
+10 s is `Error <code> · <reason>`; where it shows is BEA-023, CAL-005 and CAL-023.
+
+### S11. Dangerous files and links (SET-024)
+
+One check in `holm-base`, used by every way a file arrives (Beam, phone, download, shelf, chat).
+
+**A file is dangerous**, and gets only *Show in folder*, when any of these holds, checked in this order:
+
+1. The name, with white space at both ends and dots and spaces at the end removed, is empty.
+2. Its ending (from the last `.` of the last path part, ignoring case) is one of: `.exe .dll .bat .cmd .com .pif .scr .msi .msp
+   .msix .appx .ps1 .psm1 .psd1 .ps2 .ps1xml .vbs .vbe .vb .js .jse .wsf .wsh .ws .wsc .hta .lnk .url .reg .inf .cpl .msc .chm
+   .gadget .scf .settingcontent-ms .library-ms .application .jnlp .sct .shb .shs .appref-ms .psc1 .job .ins .isp .ocx .sys .drv
+   .ahk .au3 .website .desktop .sh .bash .zsh .csh .ksh .fish .appimage .jar .py .pyw .pyc .rb .pl .pm .lua .tcl .php .phtml
+   .command .app .apk .dmg .pkg .deb .rpm .run .bin .snap .flatpak .webloc .service .socket .timer .target .mount .automount
+   .swap .path .iso .img .vhd .vhdx .docm .xlsm .pptm .dotm .xltm .potm .xlam .ppam .xll .wll .rdp .search-ms
+   .searchconnector-ms .diagcab .theme .themepack .iqy .slk .appinstaller .msixbundle .appxbundle .msu .cab .wim .vsto .xbap
+   .cdxml .xaml .ade .adp .mdb .mde .accdb .hlp .cer .crt .pfx .p12 .pyz .pyzw .mht .mhtml .svg`.
+3. For a received file: it has no ending at all.
+4. It is a link (also a folder that is a link).
+5. Its first 256 bytes (read without following links) start with `MZ`, or with `7F 45 4C 46`; or, after an optional
+   `EF BB BF`, with `#!`; or, after leading blanks, tabs, line ends and whole `#` comment lines, with `[Desktop Entry]` compared
+   ignoring ASCII case. A file that cannot be read for this check is dangerous.
+
+**A link or path opens** only if, after trimming, it is at most 4096 characters, has no control character, does not start with
+`-`, and is one of: an `https://` address of at most 2048 characters without white space and with a host; `ms-settings:` plus 1
+to 64 of `a-z 0-9 -`; `whatsapp:`, `discord:`, `tg:` or `slack:` plus at most 200 of `A-Z a-z 0-9 / _ ? & = % . -`; or an
+absolute local path (no `\\` or `//` start, no other scheme than a drive letter) to a file or folder that exists and is not a link.
+
+**A path to show in its folder** must be absolute, at most 4096 characters, without `"` or control characters, not start with `-`,
+`\\` or `//`. **App ids**: Windows `[A-Za-z0-9][A-Za-z0-9._!-]{0,199}`, Linux `[A-Za-z0-9][A-Za-z0-9._@-]{0,127}`, both without
+`..`. The system calls that open are the platform documents'.
+
+### S12. Addresses from others (SET-025)
+
+The rules are fixed here; `dialler.md` builds the connection that applies them.
+
+1. An address that comes from another person or service (GIF link, cover, server in a friend card) is used only if it is 8 to
+   2048 characters, has no white space or control character, contains no `@`, `?` or `#`, uses `https`, and its host is not
+   `localhost`, has a dot, and does not end in `.local`, `.localhost`, `.lan`, `.internal`, `.home`, `.test` or `.invalid`
+   (ignoring case and a final dot). A host given as an address must be public by rule 2.
+2. Before connecting, all addresses of the host are looked up; if any one is not public, nothing is connected. Not public: IPv4
+   `0/8`, `10/8`, `100.64/10`, `127/8`, `169.254/16`, `172.16/12`, `192.0.0/24`, `192.0.2/24`, `192.168/16`, `198.18/15`,
+   `198.51.100/24`, `203.0.113/24`, `224/3` and above; IPv6 everything outside `2000::/3`, and inside it `2001:db8::/32`,
+   `2001::/32`, `2002::/16`; an IPv4-mapped IPv6 address is judged as IPv4. The connection goes to a checked address, never to a
+   new lookup.
+3. Updates come only from GitHub: at most 5 redirects, each to `github.com`, `api.github.com`, `githubusercontent.com` or one
+   of its subdomains, only `https`, only the default port.
+4. Every answer has a size limit set by the feature that asks. A declared length over the limit is refused before reading;
+   without one the bytes are counted while reading; exactly the limit is accepted, one byte more is refused. Text lines: the CR
+   of CR LF is removed, empty lines are kept, the last line needs no line end, a line over its limit fails.
+
+## When something goes wrong
+
+| Step | What can fail | What the user sees | What is kept | Tried again |
+| --- | --- | --- | --- | --- |
+| S1 | data folder or `settings.json` is a link | S6 text with the path | everything behind the link, unchanged | at the next start |
+| S1 | folder cannot be made or opened | S6 text with the path | nothing is written anywhere | at the next start |
+| S1 | lock cannot be taken for another reason than another Holm | the data folder message (SET-007, `first-start.md`) | | at the next start |
+| S3 | file busy or no rights | nothing at first; after the 30 s try still failing, the S6 text | the file; changes in memory | 1, 5, 30 s, then every 5 min |
+| S3 | damaged, too large, unknown format, newer `Format` | S6 text with *Try again* and *Start fresh...* | the file, byte for byte | on *Try again*; on each start |
+| S3 | one member of a wrong type | nothing | the file as a set-aside copy before the first save | |
+| S3 | `holm3.json` damaged | nothing | set aside under a new name | |
+| S5 | disk full, no rights, link | "Holm couldn't save your changes. It keeps trying." once, until it works | the old file; the change in memory | after 1, 5, 30 s, then every 5 min, and at the end |
+| S5 | file changed by someone else | the settings merge question (S3, step 14) when values differ | both versions until the user chose | after the merge |
+| S5 | replace held by a virus scanner | nothing | the old file | every 100 ms for 2 s, then as disk full |
+| S6 | set-aside copy cannot be made | "Holm couldn't keep a copy of the old file, so it didn't start fresh." | the original | on the next *Start fresh...* |
+| S7 | sealing fails | "Holm couldn't protect this on your computer, so it wasn't saved." | the old file | when the user tries again |
+| S7 | `secret.key` missing with sealed data, or refused | S6 text of the affected parts | the key file and all sealed data | on *Try again* |
+| S8 | `sync.journal` cannot be written | nothing; the sync waits | both files unchanged | at the next sync |
+| S9 | log cannot be written | nothing | | at the next line |
+| Holm ends | queue not empty after 10 s | nothing | complete files only | the timer ends the process (OVL-052) |
+
+A crash or kill at any point leaves each file complete, old or new (S5). Between two files the order of `architecture.md` 7.7
+holds. Sleep or a clock jump only moves due times; due times use the monotonic clock. A second Holm cannot write (lock). An old
+Holm on the same folder writes its own format; the next start of the new Holm sees no `Holm3` and takes over again.
+
+### State table of a part
+
+States: **Absent** (not read yet), **Loaded**, **Busy** (`Failed` with a passing cause: busy, no rights), **Bad** (`Failed`:
+damaged, too large, link, no key, unknown format), **Waiting** (chats only: sealed, no key yet).
+
+| Event | Absent | Loaded | Busy | Bad | Waiting |
+| --- | --- | --- | --- | --- | --- |
+| read gives content | Loaded | Loaded, merge (S3.14) | Loaded, merge | Loaded, merge, message gone | Loaded, merge |
+| read gives no file | Loaded (defaults) | Loaded; next save creates the file | Loaded, merge | Loaded, merge, message gone | Loaded (empty) |
+| read: passing error | Busy, timer | stays Loaded (only a re-read after `FileChanged` can fail); next save retries | Busy, next step of the timer | stays Bad | stays Waiting |
+| read: damaged | Bad, message | Bad, message; memory kept for the user's choice | Bad, message | stays Bad | Bad, message |
+| identity becomes Loaded | as read | no change | no change | no change | read again |
+| save asked | kept in memory | S5 | kept in memory, no write | kept in memory, no write | kept in memory, no write |
+| save failed | cannot happen: no permit for Absent | stays Loaded, retry timer, message once | cannot happen | cannot happen | cannot happen |
+| `FileChanged` | cannot happen | read again | read again | read again | read again |
+| *Try again* | read | read (button not shown) | read now | read now | read now |
+| *Start fresh...* | not offered | not offered | not offered | set aside, then Loaded with defaults | set aside, then Loaded (empty) |
+| Holm ends | nothing | flush | nothing written | nothing written | nothing written |
+
+The permit's own states and their events (`Quiet`, `BackingUp`, `Open`) are `first-start.md`'s table; for this document only
+"no permit means no write" counts.
+
+## Limits
+
+| Limit | Value | Reason |
+| --- | --- | --- |
+| `settings.json` read | 32 MiB (proposal) | 20,000 handled ids of up to 256 characters plus their times are at most about 6 MiB; friends with pictures, queue and reminders add little. Conflict 3 |
+| `chats.json` read | 128 MiB (proposal) | 300 messages per conversation (`formats-files.md` 6.3) and texts up to the chat limit of `chat.md`; the memory budget of `architecture.md` 11.1 is the real bound. Conflict 3 |
+| `account.json` | 16 MiB (proposal) | holds one copy of each synced setting value |
+| `totp.json` | 1 MiB (proposal) | 500 entries of at most about 700 bytes, sealed and in Base64 |
+| `achievements.json` | 1 MiB (proposal) | a few dozen counters and trophies |
+| `holm3.json` | 8 MiB (proposal) | the 24-hour sending record is its largest member |
+| `sync.journal` | 48 MiB (proposal) | the sum of `account.json` and the changed settings |
+| one design | 64 KiB, 64 designs, 128 names looked at | SET-026, `formats-files.md` 10.1 |
+| one GIF | 10 MiB, 150 files | CHT-023, `formats-files.md` 10.2 |
+| handled ids | 20,000, 256 characters, 7 days 10 minutes | SET-015 |
+| received requests | 32 | SET-015, FRD-005 |
+| "added you" offers | 32 | FRD-006 |
+| settings lock wait | 5, 10, 20, 40, 80, 160, 300 s from the 5th wrong try | SET-012 |
+| save waits | notes 0.8 s, inbox position 1.5 s, chats 0.75 s, trophies 5 s, `holm3.json` 1 s | SET-003, `architecture.md` 7.1 |
+| read and save retries | 1, 5, 30 s, then every 5 min | `architecture.md` 7.5 |
+| replace held by a scanner | every 100 ms for 2 s | `architecture.md` 7.4 |
+| helper file name | 12 hex (6 random bytes); key helper 16 hex | `formats-files.md` 3 |
+| log file | 512 KiB plus one older copy | `architecture.md` 9.3 (proposal), OVL-048 |
+| bytes read for the danger check | 256 | S11 |
+| link or path to open | 4096 characters; `https` 2048 | S11 |
+| address from others | 8 to 2048 characters | S12 |
+| update redirects | 5 | SET-025 |
+| end of program | 10 s for the disk queue | OVL-052 |
+| short-lived screenshots | 2 days, longer while on the shelf | SET-020 |
+
+## Windows and Linux
+
+| Point | Windows | Linux |
+| --- | --- | --- |
+| data folder | `%APPDATA%\Holm`; no rights changed | `$XDG_CONFIG_HOME/Holm` or `~/.config/Holm`; 0700, direct entries 0600/0700 at each start |
+| sealing | `CryptProtectData` for the current user | `secret.key` with AES-256-GCM (S7) |
+| replace | `MoveFileExW` write-through, 2 s retry | `rename` plus `fsync` of the folder |
+| private from the first byte | the folder's rights | created 0600 with `O_NOFOLLOW` |
+| temporary folders | `%TEMP%\Holm\<purpose>` | `$XDG_RUNTIME_DIR/holm/<purpose>` or `<data folder>/tmp/<purpose>` |
+| log line end | CR LF | LF |
+| disk full | `ERROR_DISK_FULL`, `ERROR_HANDLE_DISK_FULL` | `ENOSPC`, `EDQUOT` |
+| app ids | the Windows pattern of S11 | the Linux pattern of S11 |
+| `ms-settings:` links | opened | refused by the platform (no such page) |
+| Store data folder | SET-035, `first-start.md` | not present |
+
+Nothing in this document is hidden on one system; the platform documents own the system calls.
+
+## Tests
+
+All tests run in a temporary data folder of their own (S2); none touches the real one.
+
+| Acceptance line | Test | Needs a real system |
+| --- | --- | --- |
+| SET-001: 0644 `settings.json` becomes 0600, link target unchanged | unit test on a temporary folder | Linux file system |
+| SET-001: no `~/.config`, the folder is made and the notch shows | start with a fake home | Linux |
+| SET-001: data folder is a link, user told, files behind it byte-identical | start, quit, compare SHA-256 | both |
+| SET-001: folder cannot be made, message names it | home without write rights | both |
+| SET-002: locked 2 s, then the user's own data, nothing overwritten | hold the file with a sharing lock (Windows) or `chmod 000` (Linux), release | both |
+| SET-002: locked for 10 minutes, signed in, file identical, nothing sent | scripted clock, account fake records no call | no |
+| SET-002: damaged file, told, identical, nothing saved | fixture | no |
+| SET-002: fresh settings twice, both damaged files exist | S6 naming | no |
+| SET-002: unknown members, `"Friends": null`, `"Animations":"yes"`/`null` | fixtures; account fake shows no change for `Animations` | no |
+| SET-003: disk full then freed | write through a fake file system that returns `ENOSPC` | no; once on a small real partition in CI |
+| SET-003: note typed 1 s ago survives quit | `Disk::Flush` test | no |
+| SET-003: friends and a switch changed on both sides | one pending value per file, complete values | no |
+| SET-004: self-test leaves every file and the sign-in entry identical | self-test run on a full fixture folder | both |
+| SET-005: every `Scale`, `AirDrop`, `Verity`, `phone`, `InstrumentLook` line | fixtures of `formats-files.md` F4 and the chapter | no |
+| SET-013: 2.10.1 seals open in the new Holm and back | `formats-files.md` 12, CI job *reference data* | both |
+| SET-013: missing key with sealed data, no new key | fixture | Linux |
+| SET-013: link or 31-byte key refused, unchanged | fixture | Linux |
+| SET-013: 16 processes create one key | 16 child processes | Linux |
+| SET-014: three lines | fake seal that fails, then works | no |
+| SET-015: ids without times, doubled friend, `localhost` server | fixtures | no |
+| SET-016: four lines | fixtures, sharing lock, kill during the identity change (`architecture.md` 7.7) | both for the kill |
+| SET-017: five lines | fixtures, locks, counter 5,000,000,000 and `2569-12-21` | no |
+| SET-019: width, shortcut, section order, tool order | unit tests | no |
+| SET-020: runtime folder 0755, link, file, missing, empty; screenshot on the shelf after 3 days | unit tests, scripted clock | Linux |
+| SET-021: queue of 2.10.1 sent; old temp path moved, user files not; failed load keeps `Later` | fixtures | no |
+| SET-022 and OVL-048: no `diag.log` without the switch; 8 threads × 40 lines = 320 whole lines; no message text; no friend or file name; size never over 512 KiB plus one copy | logger tests; the name test is the type system plus one test that sends a file with the log on and searches the logs for the names | no |
+| SET-023: 429, disk full on both, decryption | unit tests of the mapping | disk full on both systems |
+| SET-024: `photo.jpg` with `MZ` from every way, `README`, `notes.txt`, `file://`, `javascript:`, `ms-msdt:`, network path | unit tests | both |
+| SET-025: public and private address, redirect to another host, `objects.githubusercontent.com`, 100/101 bytes | unit tests with a fake resolver | no |
+| SET-026: design of 2.10.1 looks the same; 75 files give 64, none deleted | fixture; picture comparison (`ci.md`) | both |
+| SET-027: `"xx"` gives English; `de` of 2.10.1 gives German | fixtures | no |
+| SET-028: release build ignores all; developer build with `HOLM_DATA` and `HOLM_DEV_TOP=300` | two builds in CI | both |
+| SET-029: full test run, real folder unchanged; `localhost` refused outside tests | CI compares a checksum list of a planted fake real folder before and after | both |
+| SET-032: kill at any point, power cut, full disk | kill test over every write step; power cut by a fault-injecting file system layer | Linux for the power cut |
+| SET-033: every file locked, unreadable, cut, empty, random; sync does not remove; readable during the run | matrix test with the account fake | no |
+
+## Not in this document
+
+- The write permit's states, the backup run, the quiet time, the lock and wake-up, the take-over of old data and the Store data
+  folder: `first-start.md` (SET-007, SET-030, SET-031, SET-034, SET-035).
+- Byte layouts of every old file: `formats-files.md`; JSON rules: `formats-basics.md`.
+- What the values in `holm3.json` mean and when they change: the documents in its last column.
+- Merging with the account and `sync.journal`'s place in the sync: `account-sync.md`.
+- The settings window, Apply, Reset and the lock screen: `hub.md` (SET-008 to SET-012).
+- Purposes, labels and the key of the GIF cache: `crypto.md`.
+- Proxies and the connection that applies S12: `dialler.md`.
+- Left open: the size limits (conflict 3), the user texts (conflict 2), the log copy names (conflict 1). SET-006 (take-over from
+  WinNotch) is not built (`open-decisions.md`); its owner is `first-start.md`.
