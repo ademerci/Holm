@@ -10,8 +10,9 @@ Values marked *proposal* are guesses that the planner or the owner confirms.
 1. **Key 1 stays outside GitHub.** Architecture 8.7 says only that key 2's private half stays offline. A key the release job
    can read is in the hands of whoever takes over the GitHub account, which is the attack UPD-031 is meant to stop. This
    document keeps **both** private keys outside GitHub: the release job stops after the draft, the maintainer signs the
-   draft's digest on their own computer, uploads the signature asset, and the job checks it with key 1's public half and
-   publishes (part E.7). This is a hand step inside every release (`ci.md`, UPD-017); the owner confirms it.
+   draft's digest on their own computer, uploads the signature asset, and the job checks it with the built-in public
+   keys (either one) and publishes (part E.7). The owner also makes both key pairs before the first release (S4). This is a
+   hand step inside every release (`ci.md`, UPD-017); the owner confirms it.
 2. **Algorithm.** Architecture 8.7 leaves the first algorithm open. This document chooses Ed25519 (established crates,
    simple offline tools; `crypto.md` picks the crate). The signature line begins with the algorithm's name, so a later
    algorithm can be added with a new key number without changing the format.
@@ -51,7 +52,7 @@ Five parts cover every feature. Every section below refers to them by these name
 
 | Part | Where | Does |
 | --- | --- | --- |
-| **Judge** | crate `holm-update`, no input or output of its own | turns GitHub's answer into *no update*, *limited*, *error* or an *offer*; checks a downloaded package, the program inside and the signature; checks the plan; decides each helper phase |
+| **Judge** | crate `holm-update`; opens no file or socket, reads and writes only through readers, writers and bytes handed to it | turns GitHub's answer into *no update*, *limited*, *error* or an *offer*; checks a downloaded package, the program inside and the signature; checks the plan; decides each helper phase |
 | **Update state** | area `Update` in `holm-core` | timers, the offer, the pop-out once per version, dismissal, buttons and texts, the sign-in switch |
 | **Update job** | program crate `holm`, run as a job | fetches the answer, downloads, stages the new file beside the program, writes the plan, starts the helper, opens the release page |
 | **Helper** | the same `Holm.exe`, copied to the private `Updates` folder and started with `--update-helper <plan>`, Windows only | after the old Holm has ended: backup, swap, start, 5 s watch, putting back |
@@ -72,7 +73,7 @@ this one helper).
 | UPD-008 | *Steps* D.8 to D.11 (5 s watch, putting back, message "Holm update") |
 | UPD-009 | *Steps* A.6, C.2 and C.7 (strictly higher, checked at the offer, before staging and in the helper) |
 | UPD-010 | *Steps* C.10 (Linux opens the release page; address shown if no browser) |
-| UPD-011 | *Steps* F (Windows Run entry) |
+| UPD-011 | *Steps* F (Windows Run entry; the switch itself is `hub.md` S5) |
 | UPD-012 | *Steps* F (Linux autostart file) |
 | UPD-013 | not built: the take-over of the `WinNotch` entry is dead since 1.13.0 (decided with SET-006) |
 | UPD-014 | *Steps* G (version and island label, one source for both) |
@@ -103,22 +104,23 @@ dismissal and the pop-out to come back after a restart):
 
 | Name | Type | Meaning |
 | --- | --- | --- |
-| `phase` | `Off`, `Idle`, `Checking { op, manual }`, `Downloading { op, offer, origin, percent }`, `Staging { op, offer, origin }`, `HandingOver { op }`, `Closing` | what runs now; exactly one. `Off`: a self-test; never changes in a run |
+| `phase` | `Off`, `Idle`, `Checking { op, manual }`, `Downloading { op, offer, percent }`, `Staging { op, offer, package }`, `HandingOver { op, plan }`, `Closing` | what runs now; exactly one. `Off`: a self-test; never changes in a run |
 | `last` | `Never`, `Ok`, `Limited`, `Failed`, `Unsigned` | result of the last finished check; drives the status line |
-| `last_install` | `None` or `Failed(row of T3)` | the last install failure in this run, for the status line |
+| `last_install` | `None` or `Failed(row of T3)` | the last refusal or failure of an install or of opening the page. Cleared by the next `UpdateClicked` and by the next finished check |
 | `offer` | `Option<Offer>` | the newest release that passed every check of A.6. Stays after a later failed check (UPD-001) |
-| `popped` | `Option<Version>` | the version whose pop-out was shown in this run |
+| `popped` | `Option<Version>` | the version whose pop-out was asked for and not refused in this run |
 | `dismissed` | `Option<Version>` | the version whose row the user dismissed in this run |
 | `next_check` | `Option<Mono>` | due time of the next automatic check; `None` while the switch is off |
 | `last_check_wall` | `Option<Wall>` | wall time the last check began (A.3) |
 | `self_update` | `Can` or `Cannot(reason)` | fixed at the start (A.7); on Linux always `Can` in the meaning "opens the page" |
-| `autostart` | `Unknown`, `On`, `Off`, `Busy` | the sign-in switch as the system has it (F) |
+| `opening` | `Option<(op, address)>` | the release page being opened (C.10, A.7) |
+| `clean_due` | `bool` | clean-up is due but `phase` was not `Idle` (H) |
 
-`Origin` is where the user clicked: `Popout`, `Row` or `Page`. It decides only where a failure is told (UPD-006).
-
-`Offer` is the value made by the one parser of `update::package` (architecture 8.5): version, tag text, package name, size,
-SHA-256, package address, signature asset name, size and address, release page address. Nothing else from GitHub's answer is
-kept; the release notes are dropped while reading.
+The types `Offer`, `CheckVerdict`, `CheckError`, `InstallError`, `VerifiedPackage` and `Plan` are defined in `holm-update`,
+and only its parsers and checks construct them (architecture 8.5); the core uses them, so `holm-core` depends on
+`holm-update` (`crates.md` E1). `Offer` holds: version, tag text, package name, size, SHA-256, package address, signature
+asset size and address, release page address. Nothing else from GitHub's answer is kept; the release notes are dropped while
+reading. `VerifiedPackage` holds: `<id>`, the path of the checked `Holm.exe` in `<temp>`, its size, SHA-256 and version.
 
 **S3. On disk, owned here, only while an update runs.** `<id>` is 32 lower-case hex digits from the system's random source,
 new for every update. `<prog>` is the folder of the running program. The names beside the program and in `<temp>` are the
@@ -127,35 +129,41 @@ The work folder is the private temporary folder of purpose `Updates` (`formats-f
 
 | File | Made in | Removed in | Holds |
 | --- | --- | --- | --- |
-| `<temp>/Holm-update-<id>/<id>/download.sig` | C.3 | C.9, or on any failure | the signature asset |
-| `<temp>/Holm-update-<id>/<id>/download.zip` | C.4 | C.9, or on any failure | the package as downloaded |
+| `<temp>/Holm-update-<id>/<id>/download.sig` | C.3 | C.4, or on any failure | the signature asset |
+| `<temp>/Holm-update-<id>/<id>/download.zip` | C.4 | C.4, or on any failure | the package as downloaded |
+| `<temp>/Holm-update-<id>/<id>/Holm.exe` | C.4 | C.8, or on any failure; then the two folders | the program unpacked from the package and checked |
 | `<prog>/.winnotch-write-<id>` | C.6 | C.6, at once | write probe, empty |
 | `<prog>/.winnotch-update-<id>.tmp` | C.6 | D.6 (renamed onto the program), or on any failure | the checked new program |
 | `<prog>/.winnotch-previous-<id>.exe` | D.5 | D.10 after a good start; kept when D.11 cannot put it back, or after a power cut | a complete copy of the old program |
 | `Updates/<id>/helper.exe` | C.8 | H, at a later start | a byte copy of the running program, which acts as helper |
 | `Updates/<id>/plan.json` | C.8 | H | the plan of S5 |
-| `Updates/<id>/ready`, `cancel`, `error.txt` | D.1, C.9 / state table, D.12 | H | empty marks; the reason of a failure |
+| `Updates/<id>/ready`, `cancel` | D.1; C.9 and table T5 | H | empty marks |
+| `Updates/<id>/error.txt` | D (any failure) | H | line 1 the row of T4 as a digit, line 2 the message shown or that would have been shown |
 
-**S4. Built into the program:** the running version, the island name, two Ed25519 public keys with the key numbers `1` and
-`2` (owned by `crypto.md`), the repository `ademerci/Holm`, and whether this is a release build. A program that knows key 2
-only as a reserve accepts it at once; there is no switch between them.
+The same `<id>` stands in both places of a path of one update of ours. The old updater uses two different ones (H).
+
+**S4. Built into the program:** the running version, the island name, the repository `ademerci/Holm`, whether this is a release
+build (`HOLM_BUILD`, `ci.md` B1; prereleases are release builds), and two Ed25519 public keys with the key numbers `1` and `2`,
+each a constant of 32 bytes in `holm-update`. Both are accepted at any time; there is no switch between them. The owner makes
+the two pairs once, on their own computer, before the first release (E.7); a release build fails while either constant is
+all zero.
 
 **S5. The plan** (`plan.json`), written by the running Holm and read only by a helper made from the same program file, so
 its form is private to one version and not a contract. Default encoder, at most 16 KiB. Members: `Id`, `Program` (full
 path), `Staged` (the `.tmp` path), `Backup` (the `.winnotch-previous-<id>.exe` path), `DownloadFolder`, `OldSha256` (the
 running program), `NewSha256`, `Version` (`X.Y.Z.0`), `ParentPid`, `ParentStart` (the process start time as the system
-reports it), and the texts of table T4 already in the user's language.
+reports it), and the texts of table T4 (rows 2 to 6) already in the user's language.
 
 **S6. The helper's phase**, in the helper process only, lost when it ends: `Plan`, `WaitOld`, `Recheck`, `Backup`, `Swap`,
 `Verify`, `Launch`, `Watch`, `Done`, `Restore`, `Report`. Table T6.
 
 **S7. Autostart:** the system entry is the only truth (`formats-files.md` 11.3). Nothing is kept in `settings.json`, nothing
-is synced; the switch reads the entry every time the *General* page is shown.
+is synced. The switch, its draft, its *Apply* and its messages belong to `hub.md` (S5); the Update area keeps nothing of it.
 
 ## Inputs and outputs
 
 All messages are variants of the area `Update` in the four top types of `events-and-effects.md`. Names are *proposal*
-where that document has not named them yet.
+where that document has not named them yet. The sign-in switch uses the messages of `hub.md`, none of its own.
 
 **Events into the core**
 
@@ -165,66 +173,81 @@ where that document has not named them yet.
 | `System(Timer(Update(Cleanup)))` | main loop | 60 s after the start (H) |
 | `System(Resumed { .. })` | platform backend | the computer woke |
 | `System(Ending { reason })` | program | quit, session end, a second start, or the answer to `RequestEnd` |
-| `Data(PermitChanged(Open))` | `first-start.md` | data may be written; clean-up may run |
+| `Data(PermitChanged(..))` | `storage.md` | whether data may be written; checks and clean-up wait for `Open` |
 | `Update(Fetched { op, verdict })` | update job | `NoUpdate`, `Limited`, `Error(CheckError)`, `Unsigned`, `Offer(Offer)` |
 | `Update(Progress { op, percent })` | update job | 0 to 100, at most one per whole percent |
 | `Update(Downloaded { op, result })` | update job | `Ok(VerifiedPackage)` or `Err(InstallError)` |
 | `Update(Staged { op, result })` | update job | `Ok(Plan)` or `Err(InstallError)` |
 | `Update(HelperReady { op, result })` | update job | `Ok` when `ready` appeared, else `Err(InstallError::Helper)` |
 | `Update(PageOpened { op, ok })` | update job | Linux and UPD-033 link: did the browser start |
-| `Update(Autostart { op, result })` | update job | `Ok(on)` or `Err(AutostartError)` |
-| `Ui(Update(CheckClicked))`, `Ui(Update(UpdateClicked { origin }))`, `Ui(Update(RowDismissed))`, `Ui(Update(AutoCheckSwitched(bool)))`, `Ui(Update(AutostartSwitched(bool)))`, `Ui(Update(LinkClicked))` | UI | |
+| `Update(Cleaned { failed_row })` | update job | the T4 row found in a left `error.txt`, if any (H) |
+| `Ui(Update(CheckClicked))`, `Ui(Update(UpdateClicked))`, `Ui(Update(RowDismissed))`, `Ui(Update(AutoCheckSwitched(bool)))`, `Ui(Update(LinkClicked))` | UI | pop-out, row and page button all send `UpdateClicked` |
+| fact `PopoutRefused(kind)` | `notch-cards.md` | a pop-out asked for was not shown |
 
-**Effects out of the core**
+**Effects and facts out of the core**
 
-| Effect | Target | Meaning |
+| Message | Target | Meaning |
 | --- | --- | --- |
 | `Fetch { op }` | `Job` | ask GitHub for the latest release (A.6) |
-| `Download { op, offer }` | `Job` | signature, then package, then checks (C.3, C.4) |
+| `Download { op, offer }` | `Job` | signature, package, unpack into `<temp>`, every check (C.3, C.4) |
 | `Stage { op, package }` | `Job` | put `Holm.exe` beside the program, check it, write the plan (C.6 to C.8) |
-| `StartHelper { op, plan }` | `Job` | copy is made; start it and wait for `ready` (C.9) |
-| `OpenPage { op, url }` | `Job` | Linux, and the link of UPD-033 |
-| `ReadAutostart { op }`, `SetAutostart { op, on }` | `Job` | F, through the backend trait `Autostart` |
+| `StartHelper { op, plan }` | `Job` | start the copy made in C.8 and wait for `ready` (C.9) |
+| `OpenPage { op, url }` | `Job` | Linux, and the link of UPD-033; the backend's "open address" |
 | `Clean` | `Job` | H |
-| `Cancel(op)` | `Job` | stop and delete what the operation made; after `StartHelper` also write `cancel` |
-| `Popout(UpdateAvailable { version })` | `Ui` | asks `notch-cards.md` for the 8 s pop-out |
-| `NotchMessage(text)` | `Ui` | the 8 s message of UPD-006 in the notch |
-| `Fact(UpdateInstalling(bool))` | core fact table | other areas pause sharing and refuse new activity (`transfer.md`) |
+| `Discard { id }` | `Job` | delete the files of a finished step of attempt `<id>`: the `.tmp` beside the program, the three files and two folders in `<temp>`, the files of `Updates/<id>/`. Never a backup |
+| `Cancel(op)` | `Job` | stop a running operation; the job deletes what it made; for `StartHelper` it first writes `cancel` |
+| fact `Popout(Request { kind, look, length: 8 s })` | `notch-cards.md` | kind *update offer* (B.1) or *update note* (a refusal or failure, C) |
+| fact `UpdateInstalling(bool)` | core fact table | `transfer.md` and `streams-and-calls.md` pause sharing and refuse new activity while `true` |
+| fact `SourceChanged(update_available)` | `notch-cards.md`, `notifications.md` | `offer` set and not dismissed |
+| view update `UpdateView` | `Ui` | below |
 | `RequestEnd(EndReason::Update)` | program | end as on *Quit* (open point 3) |
-| `Log { area: "update", code, number }` | `Log` | one line per failure; `number` is the row of the failure tables; never a path, a version text from GitHub or release notes (architecture 9.3) |
+| `Log { level, area: "update", code, number }` | `Log` | one line per row of T2 to T4 that has a code; `number` is 200, 300 or 400 plus the row; T2 goes to `diag.log`, T3 and T4 to `error.log`; never a path, a text from GitHub or release notes (architecture 9.3) |
 
-The core asks the fact table "is an activity running?" (a transfer, a stream or call, a shared view, a card). It reads it,
-it does not own it.
+`UpdateView` holds what the page, the row and the badge draw: the label of G, the status line (T1), the check button (text,
+enabled), the update button (absent, or text, enabled, tooltip), the reason with its link (absent or both), the row (absent, or
+text, clickable, percent for the ring) and the auto-check switch. `view-models.md` owns its shape.
+
+**Activity.** The core asks the fact table "is an activity running?". It is yes if any of these holds: a transfer runs
+(`Busy`); a call or a stream exists in any state, ringing and waiting included; the share view is open or a phone page is
+active; the card slot holds any task card, a finished one that still shows included (as 2.10.1). Media, timers and tools
+do not count. The area reads these facts; it does not own them.
 
 ## Steps
 
 ### A. Checking
 
 1. **Timers.** At `Started`, if the switch is on and `phase` is not `Off`, `next_check = start + 20 s`. When a check ends
-   (any verdict), `next_check = now + 2 h`. The scheduler entry is `Update(Check)` with the tolerance of
-   `events-and-effects.md` (a tenth of the period, at most 5 s). No check runs before the write permit is open
-   (`first-start.md` P2); a due check waits for it.
+   (any verdict), `next_check = now + 2 h` if the switch is on, else `None`. The scheduler entry is `Update(Check)` with the
+   tolerance of `events-and-effects.md` (a tenth of the period, at most 5 s). No check, automatic or manual, runs before the
+   write permit is `Open` (`first-start.md` P2); a due check waits for it, and while the permit is not `Open` both page
+   buttons are disabled.
 2. **Switch.** Turning it off sets `next_check = None` and cancels nothing that runs; the answer of a running check is still
    used. Turning it on sets `next_check = now + 20 s`. A change that arrives from the account acts the same way.
-3. **Sleep** (*proposal*, open point 7). On `Resumed`, if `last_check_wall` is more than 2 h ago, `next_check = now + 20 s`.
+3. **Sleep** (*proposal*, open point 7). On `Resumed`, if the switch is on and `last_check_wall` is more than 2 h ago,
+   `next_check = now + 20 s`, replacing the entry. A `Timer(Check)` that arrives while `now` is before `next_check` is
+   ignored; one handled before `Resumed` (the scheduler fires past entries after sleep) starts the check at once, and
+   `Resumed` then finds `Checking`.
 4. **Who may start a check.** A check starts only in `Idle`. A due timer in another phase is moved to `now + 2 h`. The
    request carries the headers of `formats-update.md` 2.2 and nothing else: no user id, no sign-in, no installed version.
-5. **Manual check.** `CheckClicked` in `Idle` starts a check with `manual = true`, also with the switch off. The button reads
-   "Checking…" and the status "Checking GitHub for a new release…". In any other phase the button is disabled (B.3).
-6. **The job.** `Fetch` goes through `dial` with the GitHub row of `dialler.md` (system proxy, certificate check, the
+5. **Manual check.** `CheckClicked` in `Idle` starts a check with `manual = true`, also with the switch off. While any check
+   runs, the button reads "Checking…" and the status "Checking GitHub for a new release…". In any phase but `Idle` the button
+   is disabled (B.3).
+6. **The job.** `Fetch` runs on a job thread (the *update worker* of `dialler.md`) and goes through `dial` with the GitHub row of `dialler.md` (system proxy, certificate check, the
    redirect rule of `formats-update.md` 2.3: at most 5, each to a GitHub host, HTTPS, default port; 1,048,576 bytes; 30 s).
    The Judge reads status and body in exactly the order of `formats-update.md` 4 *Check*, steps 1 to 11, against the running
-   version, and adds one check after step 10: exactly one asset named `Holm-X.Y.Z-win-x64.zip.sig` with state `uploaded`,
-   size 1 to 512, and address `https://github.com/ademerci/Holm/releases/download/vX.Y.Z/Holm-X.Y.Z-win-x64.zip.sig`;
-   otherwise `Unsigned`. The same rules hold on Linux, so both systems offer exactly the same releases and nobody is offered
+   version, and adds one check after step 10: exactly one asset named `Holm-<v>-win-x64.zip.sig` with state `uploaded`,
+   size 1 to 512, and address `https://github.com/ademerci/Holm/releases/download/<tag>/Holm-<v>-win-x64.zip.sig`;
+   otherwise `Unsigned`. Here and below `<tag>` is `tag_name` byte for byte and `<v>` is `<tag>` without a leading `v`; the
+   file version a package must have is the four numbers of the parsed tag (three parts completed with `.0`). The same rules hold on Linux, so both systems offer exactly the same releases and nobody is offered
    an update that can never install.
 7. **Can this copy update itself?** Fixed once at the start. Windows: if the process does not run as x64 natively, reason
    "Automatic updates are available for the Windows x64 version."; else if this is not a release build or the program
    file name does not end in `.exe` (any case), reason "Run the published Holm executable to install updates
    automatically."; else if the program file or its folder is a link, reason "Holm cannot update this folder. Move the app
    to a folder you can write to, then try again."; else `Can`. Linux: always the page (C.10). With a reason, the offer is
-   still found and shown, but the update button is disabled, the reason is its tooltip and the line under the status, with
-   the link "release page" that opens `https://github.com/ademerci/Holm/releases/tag/<tag>`.
+   still found and shown, but the page's update button is disabled, the reason is its tooltip and the line under the status,
+   with the link "release page" that opens `https://github.com/ademerci/Holm/releases/tag/<tag>`. The pop-out and the row
+   stay clickable and show the reason (C.1).
 8. **Verdict.**
    - `Offer`: `offer` is replaced; `last = Ok`. Then B.1.
    - `NoUpdate`: `offer = None`; `last = Ok`.
@@ -232,109 +255,115 @@ it does not own it.
    - `Unsigned`: `last = Unsigned`; `offer` stays.
    - `Error`: `last = Failed`; `offer` stays. Never a pop-out, also not for a manual check: the page says it.
 
+   Every verdict also clears `last_install`.
+
 ### B. Showing the offer
 
-1. **Pop-out.** After a check whose verdict is `Offer`, if `popped` is not this version and `phase = Idle`, the core sends
-   `Popout(UpdateAvailable)`. `notch-cards.md` shows it for 8 s ("Holm x.y.z is available", second line "Click to update
-   and restart Holm" on Windows, "Click to get it" on Linux) only if the notch is visible, not under the pointer, not
-   busy, not sharing, not showing a card or another pop-out. Quiet hours and *Mute pop-outs* do not stop it. Only when it
-   was really shown does it answer, and `popped` becomes this version; otherwise the next check tries again. A click on it
-   is `UpdateClicked { origin: Popout }`; once another message has taken the pop-out, a click on it is that message's.
+1. **Pop-out.** After a check whose verdict is `Offer`, if `popped` is not this version and `phase = Idle`, the core sets
+   `popped` to it and asks `notch-cards.md` with the fact `Popout(Request)` for the 8 s update message ("Holm x.y.z is
+   available", second line "Click to update and restart Holm" on Windows, "Click to get it" on Linux). `notch-cards.md` shows
+   it only if the notch is visible, not under the pointer, not busy, not sharing, not showing a card or another pop-out;
+   quiet hours and *Mute pop-outs* do not stop it. Otherwise it answers `PopoutRefused` and the core clears `popped`, so the
+   next check with the verdict `Offer` asks again. A check that fails never asks, also with a kept offer. A click on the
+   message is `UpdateClicked`; once another message has taken the pop-out, a click on it is that message's.
 2. **Row and badge.** While `offer` is set and `dismissed` is not its version, the offer counts as one notification
    (`notifications.md`, also with `ClosedNotchMessages` off): the blue round download icon in the closed notch and beside
    the music, and the row "Holm x.y.z is available" in the open notch. A click on the row closes the notch and is
-   `UpdateClicked { origin: Row }`. Dismissing sets `dismissed`; the *Updates* page still offers it; an install that starts
+   `UpdateClicked`. Dismissing sets `dismissed`; the *Updates* page still offers it; an install that starts
    clears it. In `Downloading`, `Staging` and `HandingOver` the row shows the progress text and cannot be clicked, the icon
    gets the green ring, and the badge shows also in the instrument layout.
 3. **The page.** *Settings › Updates* shows "Holm x.y.z" (running version), the switch with the tooltip "Checks at startup
    and every two hours. You choose when to install.", the status line of table T1, the button "Check for updates", and,
    while `offer` is set, the second button "Update to x.y.z and restart" (Windows) or "Get x.y.z" (Linux, tooltip "Opens
-   the release page to download it."). Both buttons are disabled unless `phase = Idle`. Every text is in the user's
-   language.
+   the release page to download it."). Both buttons are disabled unless `phase = Idle` and the permit is `Open`. Every text is
+   in the user's language.
 
 Table T1, status line:
 
-| State | Text |
+| State (the first row that matches) | Text |
 | --- | --- |
 | `Checking` | "Checking GitHub for a new release…" |
 | `Downloading` | "Downloading update… N%" |
 | `Staging`, `HandingOver`, `Closing` | "Preparing to restart…" |
-| `Idle`, `last_install` set | the failure text of table T3 |
-| `Idle`, `offer` set | "Version x.y.z is ready to download" |
+| `Idle`, `last_install` set | the text of that row of table T3 |
 | `Idle`, `last = Limited` | "GitHub is limiting update checks. Try again later." |
 | `Idle`, `last = Unsigned` | "This update isn't signed by the Holm team, so it can't be installed." (*proposal*) |
 | `Idle`, `last = Failed` | "Couldn't check for updates. Please try again." |
+| `Idle`, `offer` set | "Version x.y.z is ready to download" (after a failed check the update button stays beside the failure text) |
 | `Idle`, `last = Ok`, no offer | "You're up to date · x.y.z" |
 | `Idle`, `last = Never` | empty (*proposal*: as 2.10.1 before the first check) |
 
 ### C. Installing
 
-1. **Click.** `UpdateClicked` in `Idle` with an `offer`: on Linux go to C.10. On Windows with `Cannot(reason)`: the reason
-   shows in the notch for 8 s if the origin was the pop-out or the row, else on the page; stop. If an activity runs:
-   "Finish or dismiss the current activity, then try again." where the user clicked; stop. Otherwise `dismissed = None`,
+**Telling a refusal or failure** (UPD-006, UPD-033): wherever C says *tell row n*, the core sets `last_install = Failed(n)`
+(the page shows the text) and asks `notch-cards.md` for the 8 s *update note* with the same text, wherever the click came
+from. If the notch cannot show it, it is dropped; the page keeps it.
+
+1. **Click.** `UpdateClicked` with an `offer` and the permit `Open`: on Linux go to C.10. On Windows it acts only in `Idle`.
+   With `Cannot(reason)`: tell row 11; stop. If an activity runs: tell row 1; stop. Otherwise `dismissed = None`,
    `last_install = None`, fact `UpdateInstalling(true)`, `phase = Downloading`, effect `Download`.
 2. **Version again.** The job compares the offer with the running version once more (strictly higher, `formats-update.md`
    2.1); else `Err(NotNewer)`.
-3. **Signature first.** The job creates `<temp>/Holm-update-<id>/<id>/` (private, no link at any level) and downloads the
-   signature asset to `download.sig` (at most 512 bytes, 30 s, same redirect rule, `User-Agent` of `formats-update.md` 2.2).
-   The Judge checks it (E.7) against the tag, the package name, the size and the digest of the offer. A missing, unreadable
-   or wrong signature is `Err(Signature)`; nothing else is downloaded, so a package that GitHub's digest does not match the
-   signature is never written to disk.
-4. **Package.** Download into `download.zip`, created new (never opened if it exists), and the Judge's checks in the order
-   of `formats-update.md` 4 *Download and unpack*, steps 1 to 9: `Content-Length` if present equals the size, more bytes
-   than the size end the download at once, fewer at the end are an error, digest over exactly the bytes read, archive,
-   program header, file version `X.Y.Z.0`, product name. The worker writes bytes and computes no hash (`crates.md`:
-   `holm-net` does not call `holm-crypto`); the stage job hashes. A progress event at each new whole percent of `size`. Both
-   files together have 15 minutes, with no resume and no automatic retry. The result is `VerifiedPackage` (architecture
-   8.5): the path of `download.zip`, the place of `Holm.exe` in it, its size and the version.
-5. **Activity again.** At `Downloaded(Ok)` the core asks again; if an activity started meanwhile: "Finish or dismiss the
-   current activity, then try updating again.", `Cancel`, the download folder is deleted, `phase = Idle`, fact
-   `UpdateInstalling(false)`.
-6. **Stage.** `phase = Staging`, effect `Stage`. The program path is the running process's own path. Refuse if the program
-   or its folder is a link (any reparse point, as `symlink_metadata` and the file attributes show it). Refuse if any of
+3. **Signature first.** The job draws `<id>`, creates `<temp>/Holm-update-<id>/<id>/` (private, no link at any level) and
+   downloads the signature asset to `download.sig` (at most 512 bytes, 30 s, same redirect rule, `User-Agent` of
+   `formats-update.md` 2.2). The Judge checks it (E.7) against the tag, the package name, the size and the digest of the
+   offer. A missing, unreadable or wrong signature is `Err(Signature)`; the package is then not downloaded.
+4. **Package.** The same job downloads into `download.zip`, created new (never opened if it exists), and applies the checks
+   of `formats-update.md` 4 *Download and unpack*, steps 1 to 9, in that order: `Content-Length` if present equals the size,
+   more bytes than the size end the download at once, fewer at the end are an error, SHA-256 over exactly the bytes received
+   (computed with `holm-crypto` by the job itself; `holm-net` only moves bytes), archive rules, `Holm.exe` unpacked into the
+   same folder (created new, within the size limits), program header, file version, product name. A progress event at each
+   new whole percent of `size`. Both downloads together have 15 minutes, timed by the job, with no resume and no automatic
+   retry. On success it deletes `download.zip` and `download.sig` and answers `VerifiedPackage`; on any failure it deletes
+   what it made and answers `Err`.
+5. **Activity again.** At `Downloaded(Ok)` the core asks again; if an activity started meanwhile: tell row 2, `Discard { id }`,
+   `phase = Idle`, fact `UpdateInstalling(false)`.
+6. **Stage.** Otherwise `phase = Staging`, effect `Stage`. The program path is the running process's own path. Refuse if the
+   program or its folder is a link (any reparse point, as `symlink_metadata` and the file attributes show it). Refuse if any of
    `.winnotch-write-<id>`, `.winnotch-update-<id>.tmp`, `.winnotch-previous-<id>.exe`, `.winnotch-failed-<id>.exe` exists;
    then nothing is overwritten or deleted and a new `<id>` is **not** tried: the user tries again. Probe the folder: create
-   `.winnotch-write-<id>` with "create new" and delete it; access denied means the folder is not writable (T3 row 7). Create
-   `.winnotch-update-<id>.tmp` with "create new", unpack only `Holm.exe` into it, writing at most its stated size and never
-   beyond 536,870,912 bytes, flush it to the disk, close it. Administrator rights are never asked for.
-7. **Check the copy.** Read the staged file again: SHA-256 equal to the unpacked bytes, size equal, the PE rules of
-   `formats-update.md` 2.5 (machine, not a DLL, GUI subsystem, `VS_FIXEDFILEINFO` equal to `X.Y.Z.0` of the offer,
+   `.winnotch-write-<id>` with "create new" and delete it; access denied means the folder is not writable (T3 row 7). Copy the
+   checked `Holm.exe` from `<temp>` into `.winnotch-update-<id>.tmp`, created new, flush it to the disk, close it.
+   Administrator rights are never asked for.
+7. **Check the copy.** Read the staged file again: SHA-256 and size equal to the `VerifiedPackage`, the PE rules of
+   `formats-update.md` 2.5 (machine, not a DLL, GUI subsystem, `VS_FIXEDFILEINFO` equal to the version of the offer,
    `ProductName` exactly `Holm` and a non-empty `FileVersion` in the same block), version strictly higher than the running
    one, not the running program (not the same path, not the same file id).
 8. **Plan.** Create `Updates/<id>/`, copy the running program to `Updates/<id>/helper.exe` and compare its SHA-256 with the
-   running program's. Write `plan.json` (S5). Delete `download.zip` and `download.sig`. Answer `Staged(Ok(plan))`. On any
-   failure in C.6 to C.8 delete exactly the names this `<id>` made.
-9. **Hand-over.** At `Staged(Ok)`: `phase = HandingOver`, the status reads "Preparing to restart…". Check the activity
-   again (row 2 of T3 if one runs; the staged file and the work folder are deleted). Effect `StartHelper`: the job starts
-   `helper.exe --update-helper <plan>` without a console and not through the shell, and waits at most 30 s for `ready`.
-   No `ready` in time, or the helper ended: `HelperReady(Err)`, row 9 of T3, the staged file is deleted, Holm keeps
-   running and nothing was replaced. On `HelperReady(Ok)`: `phase = Closing`, effect `RequestEnd(Update)`. The ending is
-   that of *Quit* (architecture 3.7, `first-start.md` P3): the disk thread finishes its queue, sockets close, the lock is
-   released when the process ends; the 10 s latest end of UPD-034 holds. Until the process has ended, the installed
+   running program's. Write `plan.json` (S5). Delete the `Holm.exe` in `<temp>` and its two folders. Answer `Staged(Ok(plan))`.
+   On any failure in C.6 to C.8 delete exactly the names this `<id>` made.
+9. **Hand-over.** At `Staged(Ok)`: check the activity again (if one runs: tell row 2, `Discard { id }`, `Idle`, fact
+   `UpdateInstalling(false)`). Else `phase = HandingOver`, effect `StartHelper`: the job starts `helper.exe --update-helper
+   <plan>` without a console and not through the shell, and waits at most 30 s for `ready`. No `ready` in time, or the helper
+   ended: it ends the helper process it started, writes `cancel` and answers `HelperReady(Err)`; tell row 9, `Discard { id }`,
+   Holm keeps running and nothing was replaced. On `HelperReady(Ok)`: `phase = Closing`, effect `RequestEnd(Update)`. The
+   ending is that of *Quit* (architecture 3.7, `first-start.md` P3): the disk thread finishes its queue, sockets close, the
+   lock is released when the process ends; the 10 s latest end of UPD-034 holds. Until the process has ended, the installed
    program is untouched.
-10. **Linux.** `OpenPage` with `https://github.com/ademerci/Holm/releases/tag/<tag>` through the backend's "open address"
-    call; `phase` stays. If it fails: the notch (from pop-out or row) or the page shows "Couldn't open the browser. The
-    release is at <address>" (*proposal*) with the address selectable. Nothing is downloaded or replaced.
-11. **Store version running** (Windows, UPD-019). At the start, after the lock (`first-start.md`), the backend reports
-    whether a process named `Holm` in this session belongs to the package family `HolmTeam.HolmforWindows_2jmhnt2pkv2gj`
-    (`platform-windows.md`). If yes: the notch is not shown, the message "The Microsoft Store version of Holm is already
-    running." (*proposal*) is shown, and the process ends by the rule of "At least 6 s". Skipped with a developer data
-    folder.
+10. **Linux.** `UpdateClicked` in any phase but `Closing` (the page button is enabled only in `Idle`): `OpenPage` with
+    `https://github.com/ademerci/Holm/releases/tag/<tag>`; `phase` stays. If it fails: tell row 12, "Couldn't open the
+    browser. The release is at <address>" (*proposal*); on the page the address can be selected. Nothing is downloaded or
+    replaced. The link of A.7 behaves the same way.
+11. **Store version running** (Windows, UPD-019). The check, its moment, its message and the end of the process are
+    `first-start.md` P1 (steps 3 and 6) and `platform-windows.md`; nothing of the Update area runs in that process.
 
 During `Downloading` or `Staging`, `Ending` (the user quits) sends `Cancel(op)`; the job deletes what this `<id>` made, and
-Holm ends normally with the old program. During `HandingOver` before `ready`, `Cancel` also writes `cancel`; the helper then
-ends and touches nothing. A failure in C.2 to C.9 shows the text of table T3 for 8 s in the notch when the origin was the
-pop-out or the row, and on the page in any case; then `phase = Idle`, fact `UpdateInstalling(false)`, so sharing starts
-again. No automatic retry.
+Holm ends normally with the old program; if the process exits before the job is done, H removes the rest later. During
+`HandingOver` before `ready`, `Cancel` also writes `cancel`; the helper then ends and touches nothing. After a failure in
+C.2 to C.9: tell the row of T3, `phase = Idle`, fact `UpdateInstalling(false)`, so sharing starts again. No automatic retry.
 
 ### D. The helper (Windows)
 
 `helper.exe --update-helper <plan>`. In this mode the program opens no notch or window, takes no lock, reads and writes no
-data file and has no core: it runs the phases of S6 with `holm-update` deciding and the Windows backend acting, and ends.
+data file (no log either) and has no core: it runs the phases of S6 with `holm-update` deciding and the program crate `holm`
+acting, and ends. The Windows-only file and process calls (here and in C) are in a module of `holm` built only for Windows:
+the standard library where it can, else the `windows` crate (`crates.md` O1): process handle, start time and wait, the
+replacing rename with write-through, free space, file id, native-x64 test, message box.
 `P` is `Program`, `T` `Staged`, `B` `Backup`. Each step names the row of table T4 it ends in.
 
 1. **Plan.** Read and check `plan.json`: size, every path of the exact form of S3 with the plan's `Id`, `T` and `B` in the
-   folder of `P`, the work folder is the helper's own folder. Else T4 row 1, nothing touched. Create `ready`.
+   folder of `P`, the work folder is the helper's own folder. Else T4 row 1: nothing touched, no message box (the old Holm
+   still runs and tells T3 row 9). Else create `ready`.
 2. **WaitOld.** Open the old Holm's process by `ParentPid` and compare its start time with `ParentStart`; a process with that
    number and another start time counts as ended and is never waited for or touched. Wait on its handle at most 90 s. Not
    ended in time: T4 row 2. `cancel` present: end without a message, delete `T`, touch nothing else.
@@ -343,9 +372,9 @@ data file and has no core: it runs the phases of S6 with `holm-update` deciding 
 4. **Room.** The volume of `P` has free space for `B` (the size of `P` plus 1 MiB, *proposal*). Else T4 row 3 (disk full).
 5. **Backup.** Copy `P` to `B` with "create new", flush it to the disk, compare its SHA-256 with `OldSha256`. Else delete
    `B`, T4 row 3. `P` is not changed by this step.
-6. **Swap.** Rename `T` onto `P`, replacing it, in one rename on the same volume with write-through (`MoveFileEx` with
-   replace and write-through, `platform-windows.md`). A sharing violation (a scanner holds a file) is retried every 250 ms
-   for 10 s. The rename never succeeded: `P` is still the old program; T4 row 4.
+6. **Swap.** Rename `T` onto `P`, replacing it, in one rename on the same volume with write-through (`MoveFileExW` with
+   replace and write-through). A sharing violation or access denied (a scanner holds a file, or the user has started Holm
+   again) is retried every 250 ms for 10 s. The rename never succeeded: `P` is still the old program; T4 row 4.
 7. **Verify.** SHA-256 of `P` equals `NewSha256`. Else D.11.
 8. **Launch.** Start `P` (the user's own file name is kept) without arguments, working folder = its folder, not through the
    shell. A program that cannot be started counts as ended: D.11.
@@ -355,8 +384,11 @@ data file and has no core: it runs the phases of S6 with `holm-update` deciding 
     another version, architecture 4.4) and keeps its first process alive 6 s.
 11. **Restore** (UPD-008). Rename `B` onto `P`, replacing the new program (retries as in D.6), compare `P` with `OldSha256`,
     start `P` as in D.8, then T4 row 5. No failed copy is made or kept.
-12. **Report.** Write the message to `error.txt` and show a system message box titled "Holm update". If putting back failed,
+12. **Report.** Write `error.txt` (S3) and show a system message box titled "Holm update". If putting back failed,
     the message ends with " The previous version is available at: <path of B>" and `B` is not deleted (T4 row 6).
+
+Before the old program is started again (rows 3 and 4), `P` must be a regular file, no link, with SHA-256 `OldSha256`;
+otherwise nothing is started and the message says only what failed.
 
 Every replacement is one rename and the backup is complete on the disk before it, so the user's path always holds a whole
 program, old or new, also after a power cut between any two steps. The helper never renames a running program, so the
@@ -397,25 +429,33 @@ The jobs are `ci.md`'s; what they must produce is laid down here and byte for by
 
    with single spaces, `<key>` `1` or `2`, and `<signature>` the 64 signature bytes in padded standard Base64 (88
    characters). The signed message is the ASCII text of these five lines, each ending in LF:
-   `Holm update` / `vX.Y.Z` / `Holm-X.Y.Z-win-x64.zip` / `<size in decimal, no leading zeros>` / `<SHA-256 in lower-case hex>`.
+   `Holm update` / `<tag>` / `Holm-<v>-win-x64.zip` / `<size in decimal, no leading zeros>` / `<SHA-256 in lower-case hex>`
+   (A.6; a release of ours always has `<tag>` = `vX.Y.Z`).
    The first line keeps an update key from signing anything else by mistake. The Judge refuses: another first word (also
-   `Ed25519`), another key number, other white space or a second line, a Base64 that `formats-basics.md` refuses, a wrong
-   length, and a signature that `holm-crypto` does not verify with the named key. The maintainer signs with key 1, held
-   outside GitHub (open point 1); key 2's private half is kept offline and used only if key 1 is lost. Old Holm ignores
-   this asset (`formats-update.md` 2.1, "Other files").
+   `Ed25519`), another key number, other white space or a second line, anything but exactly 88 characters that the strict
+   reading of `formats-basics.md` 6.3 turns into 64 bytes, and a signature that `holm-crypto` does not verify with the named
+   key. The maintainer signs with key 1, held outside GitHub (open point 1); key 2's private half is kept offline and used
+   only if key 1 is lost. Old Holm ignores this asset (`formats-update.md` 2.1, "Other files").
+
+   **Keys and signing** use the OpenSSL command line, version 3, on the maintainer's computer; Holm has no signing code.
+   Once per key: `openssl genpkey -algorithm ed25519 -aes-256-cbc -out key1.pem`; the built-in constant is the last 32 bytes
+   of `openssl pkey -in key1.pem -pubout -outform DER`. Per release: the five lines go into `message.txt` (LF, no BOM), then
+   `openssl pkeyutl -sign -rawin -inkey key1.pem -in message.txt -out sig.bin` and `openssl base64 -A -in sig.bin` give the
+   signature of the line.
 8. The Linux archive and the separate `Holm.exe` as `formats-update.md` 2.8 and UPD-017 (`ci.md`).
 
 ### F. Start at sign-in (UPD-011, UPD-012)
 
-1. When the *General* page is shown, `ReadAutostart`; the switch shows `On` only if the system entry names this very program
-   (`formats-files.md` 11.3; Windows: the value contains the full path, case ignored; Linux: the file contains
-   `Exec=<command>` and LF). A moved program reads `Off`. An entry written by 2.10.1 for the same path reads `On`.
-2. A click sends `SetAutostart`; the switch shows the new value and is `Busy` until the answer. Windows writes or deletes
-   the value `Holm` in the current user's Run key: the full path in double quotes, no arguments. Linux writes
-   `holm.desktop` completely or not at all, mode 0600, creating the folder; refuses a path with CR, LF or NUL; neither
-   writes nor deletes a link; off twice is fine. The system calls are WIN-024's and LNX-020's.
-3. On failure the switch goes back to the value read before, the page says "Couldn't change the start at sign-in."
-   (*proposal*), and `ReadAutostart` runs again. During a self-test the switch is disabled and no effect is sent.
+The switch on the *General* page, its draft, *Apply*, the failure text "Holm could not change the start at sign-in.", the
+reading when a window opens and the self-test rule are `hub.md` S5. This document lays down the entry:
+
+1. *On* means that the system entry names this very program (`formats-files.md` 11.3; Windows: the value contains the full
+   path, case ignored; Linux: the file contains `Exec=<command>` and LF). A moved program reads *off*. An entry written by
+   2.10.1 for the same path reads *on*.
+2. Windows writes or deletes the value `Holm` in the current user's Run key: the full path in double quotes, no arguments
+   (WIN-024). Linux writes `holm.desktop` completely or not at all, mode 0600, creating the folder; refuses a path with CR,
+   LF or NUL; neither writes nor deletes a link; off twice is fine (`platform-linux.md` F.1, LNX-020).
+3. A refused change is reported to the hub, which turns the switch back and reads the entry again.
 4. An update keeps the program's path, so an entry made by old Holm stays valid; an update never writes the entry.
 
 ### G. Version and island
@@ -429,12 +469,13 @@ The version is `version` in the program crate's `Cargo.toml` (`X.Y.Z`); the isla
 ### H. Left-overs (UPD-035)
 
 When both have happened, `Data(PermitChanged(Open))` and `Update(Cleanup)` (once, 60 s after `Started`, tolerance 5 s), and
-only if `phase = Idle`, the core sends `Clean` once per run. The job deletes regular files and then folders that are empty
+only if `phase = Idle` (else `clean_due` is set and it happens at the next return to `Idle`), the core sends `Clean` once per
+run. The job first reads a left `error.txt` (its row becomes one `Log` line through `Cleaned`), then deletes regular files and then folders that are empty
 (never links, never anything modified in the last 60 s) of exactly these forms, `<id>` being 32 lower-case hex digits:
 
 - beside the running program: `.winnotch-write-<id>`, `.winnotch-update-<id>.tmp`, `.winnotch-failed-<id>.exe`;
-- in `<temp>`: `Holm-update-<id>/<id>/` with `Holm.exe`, `download.zip`, `download.sig`, then the two folders;
-  `WinNotch-update-<id>/<id>/Holm.exe` the same way;
+- in `<temp>`: `Holm-update-<id>/<id2>/` with `Holm.exe`, `download.zip`, `download.sig`, then the two folders (the two ids
+  are any two of the form; the old updater's differ); `WinNotch-update-<id>/<id2>/Holm.exe` the same way;
 - `<temp>/Holm/Updates/<id>/` and `<temp>/WinNotch/Updates/<id>/` with only `install.ps1`, `helper.exe`, `plan.json`,
   `ready`, `cancel`, `error.txt`; a folder with any other entry keeps that entry and the folder;
 - `Holm-badges-<number>-<id>` and `WinNotch-badges-<number>-<id>` directly in `<temp>`, where `<number>` is not a running
@@ -452,32 +493,35 @@ before they reach this table. `Off` answers every event with "ignore" and is not
 
 | Event \ phase | `Idle` | `Checking` | `Downloading` | `Staging` | `HandingOver` | `Closing` |
 | --- | --- | --- | --- | --- | --- | --- |
-| Timer `Check` | start check (A.4) | move to now + 2 h | move to now + 2 h | move to now + 2 h | move to now + 2 h | ignore |
+| Timer `Check` | start check (A.3, A.4) | move to now + 2 h | move to now + 2 h | move to now + 2 h | move to now + 2 h | ignore |
 | `CheckClicked` | start check, manual | ignore (button disabled) | ignore | ignore | ignore | ignore |
 | `AutoCheckSwitched` | set or clear `next_check` (A.2) | same; the running check ends normally | same | same | same | ignore |
 | `Fetched` (own op) | dropped | verdict (A.8), `Idle`, B.1 | dropped | dropped | dropped | dropped |
-| `UpdateClicked` Windows | C.1 | ignore (disabled) | ignore | ignore | ignore | ignore |
-| `UpdateClicked` Linux | C.10, stays `Idle` | C.10, stays `Checking` | not reached | not reached | not reached | ignore |
+| `UpdateClicked` Windows | C.1 | ignore | ignore | ignore | ignore | ignore |
+| `UpdateClicked` Linux, `LinkClicked` | C.10 | C.10 | not reached on Linux; link: C.10 | link: C.10 | link: C.10 | ignore |
 | `Progress` | dropped | dropped | `percent`, status, ring | dropped | dropped | dropped |
 | `Downloaded Ok` | dropped | dropped | C.5, then `Staging` | dropped | dropped | dropped |
-| `Downloaded Err` | dropped | dropped | T3 text, `Idle` | dropped | dropped | dropped |
-| `Staged Ok` | dropped | dropped | dropped | C.9, `HandingOver` (or activity: T3 row 2, `Idle`) | dropped | dropped |
-| `Staged Err` | dropped | dropped | dropped | T3 text, `Idle` | dropped | dropped |
+| `Downloaded Err` | dropped | dropped | tell, `Idle` | dropped | dropped | dropped |
+| `Staged Ok` | dropped | dropped | dropped | C.9 | dropped | dropped |
+| `Staged Err` | dropped | dropped | dropped | tell, `Idle` | dropped | dropped |
 | `HelperReady Ok` | dropped | dropped | dropped | dropped | `RequestEnd`, `Closing` | dropped |
-| `HelperReady Err` | dropped | dropped | dropped | dropped | T3 row 9, `Idle` | dropped |
+| `HelperReady Err` | dropped | dropped | dropped | dropped | T3 row 9, `Discard`, `Idle` | dropped |
+| `PopoutRefused` (update offer) | clear `popped` | same | same | same | same | ignore |
 | `RowDismissed` | set `dismissed` | set `dismissed` | ignore (row not clickable) | ignore | ignore | ignore |
-| `PageOpened` false | C.10 text | C.10 text | ignore | ignore | ignore | ignore |
-| `Autostart` result | F.3 | F.3 | F.3 | F.3 | F.3 | ignore |
-| `Resumed` | A.3 | ignore (the request fails or ends by itself) | ignore (the 15 min limit counts on) | ignore | ignore | ignore |
-| `Cleanup` timer | H | wait for `Idle`, then H | wait | wait | wait | ignore |
-| `WorkerDied` with our op | ignore | `last = Failed`, `Idle` | T3 row 10, `Idle` | T3 row 10, `Idle` | T3 row 10, `Idle` | ignore |
-| `Ending` (user, system, second start) | disarm, end | `Cancel`, end | `Cancel`, download folder deleted, end | `Cancel`, staged file and work folder deleted, end | `Cancel`, `cancel` written, staged file deleted, end | expected end: the helper takes over |
+| `PageOpened` false | tell row 12 | tell row 12 | tell row 12 | tell row 12 | tell row 12 | ignore |
+| `Resumed` | A.3 | ignore (the request fails or ends by itself) | ignore (the download fails only if its connection breaks or its 15 min pass) | ignore | ignore | ignore |
+| `Cleanup` timer | H | set `clean_due` | set `clean_due` | set `clean_due` | set `clean_due` | ignore |
+| `WorkerDied` with our op | ignore | `last = Failed`, `Idle` | tell row 10, `Idle` | tell row 10, `Idle` | tell row 10, `Idle` | ignore |
+| `Ending` (user, system, second start) | disarm, end | `Cancel`, end | `Cancel`, end | `Cancel`, `Discard`, end | `Cancel` (writes `cancel`), `Discard`, end | expected end: the helper takes over |
+
+Every step from `Downloading`, `Staging` or `HandingOver` to `Idle` also sends the fact `UpdateInstalling(false)`. A
+`PageOpened` of a link is handled in every phase but `Closing`.
 
 ### Table T6: helper phase against outcome
 
 | Phase | Passes | Fails | `cancel` seen | Time limit |
 | --- | --- | --- | --- | --- |
-| `Plan` | `WaitOld` | T4 row 1, nothing touched | end, nothing touched | none |
+| `Plan` | `WaitOld` | T4 row 1, nothing touched, no message box | end, nothing touched | none |
 | `WaitOld` | `Recheck` | process unreadable: T4 row 2 | end, `T` deleted | 90 s: T4 row 2 |
 | `Recheck` | `Backup` | T4 row 3 | not read any more | none |
 | `Backup` | `Swap` | `B` deleted, T4 row 3 | not read | none |
@@ -487,7 +531,7 @@ before they reach this table. `Off` answers every event with "ignore" and is not
 | `Watch` | `Done` | process ended: `Restore` ("The new version closed during startup.") | not read | 5 s, then passes |
 | `Done` | end | a delete fails: end; H removes it later, `B` stays | not read | none |
 | `Restore` | `Report` with "restored" | `Report` naming `B`; `B` kept | not read | 10 s of retries |
-| `Report` | end | message box cannot show: `error.txt` stays for the next start's log line | not read | none |
+| `Report` | end | message box cannot show: `error.txt` stays; H logs its row | not read | none |
 
 ### Table T7: clean-up against what it finds
 
@@ -503,8 +547,8 @@ before they reach this table. `Off` answers every event with "ignore" and is not
 
 ## When something goes wrong
 
-The user never sees an error code here (architecture 9.2: codes only for transfers, streams and calls). Each row logs one
-line with area `update`, the code given and the row number.
+The user never sees an error code here (architecture 9.2: codes only for transfers, streams and calls). Each row with a
+code logs one line (*Effects*).
 
 Table T2, check (A.6). The offer found before stays in every row.
 
@@ -519,21 +563,21 @@ Table T2, check (A.6). The offer found before stays in every row.
 | 7 | no valid signature asset | page: the `Unsigned` text of T1; no pop-out, no row | `HM-C01` | same |
 | 8 | 404, draft, prerelease, tag not a version, not higher | nothing; "You're up to date · x.y.z" | none | same |
 | 9 | a check comes due while another check or an install runs, or while ending | nothing | none | next period |
-| 10 | pop-out not allowed now | nothing; the badge and row count it | none | next check (up to 2 h) |
+| 10 | pop-out not allowed now | nothing; the badge and row count it | none | next check with an offer (up to 2 h) |
 
-Table T3, install (C.1 to C.9). Shown on the page, and in the notch for 8 s when the click came from the pop-out or row.
-After each row: the files of this `<id>` deleted, the installed program byte-identical, `phase = Idle`, sharing starts
-again, the offer kept. No automatic retry; the user clicks again.
+Table T3, install (C.1 to C.10). Shown on the page and, for 8 s, in the notch (*Telling*, part C). After each row of C.2 to
+C.9: the files of this `<id>` deleted, the installed program byte-identical, `phase = Idle`, sharing starts again, the offer
+kept. No automatic retry; the user clicks again.
 
 | Row | What | User sees | Code |
 | --- | --- | --- | --- |
 | 1 | activity at the click | "Finish or dismiss the current activity, then try again." | none |
 | 2 | activity after the download or after staging | "Finish or dismiss the current activity, then try updating again." | none |
-| 3 | network breaks, sleep, redirect, status, 15 minutes over, wrong length, download folder a link or cannot be made | "Update couldn't finish. Your current version is unchanged; try again." | `HM-I01` |
+| 3 | network breaks (also by sleep), redirect, status, 15 minutes over, wrong length, download folder a link or cannot be made | "Update couldn't finish. Your current version is unchanged; try again." | `HM-I01` |
 | 4 | digest, archive rule, `Holm.exe` too large or not its stated size, header, version, product name (`formats-update.md` 4) | same as row 3 | `HM-C01` (digest), `HM-P01` (others) |
 | 5 | signature asset malformed, unknown algorithm or key, other name, size or digest, signature refused | the `Unsigned` text of T1 (*proposal*); it fails again until a new release | `HM-C01` |
 | 6 | not newer than the running version (C.2, C.7) | same as row 3 | `HM-P01` |
-| 7 | folder not writable; program or folder a link | "Holm cannot update this folder. Move the app to a folder you can write to, then try again." for the first; row 3 for links. Never a request for administrator rights | `HM-F01` |
+| 7 | folder not writable; program or program folder a link | "Holm cannot update this folder. Move the app to a folder you can write to, then try again." Never a request for administrator rights | `HM-F01` |
 | 8 | a name of C.6 already exists (that file untouched); disk full; write error; read-back digest differs; staged file is the program; helper copy differs; plan cannot be written | row 3 | `HM-F01` |
 | 9 | helper not started or no `ready` within 30 s (blocked by a scanner or Smart App Control) | row 3; Holm keeps running, nothing replaced | `HM-F01` |
 | 10 | the job's worker died | row 3 | `HM-X00` |
@@ -541,23 +585,23 @@ again, the offer kept. No automatic retry; the user clicks again.
 | 12 | Linux: no browser | "Couldn't open the browser. The release is at <address>" (*proposal*) | none |
 | 13 | old Holm crashes during C | nothing | partial files of `<id>` stay; H removes them at a later start |
 
-Table T4, helper (part D). The core is gone; the only way to speak is the message box titled "Holm update".
+Table T4, helper (part D). The core is gone; the only way to speak is the message box titled "Holm update". The texts of
+rows 2, 3 (first), 5 and 6 are 2.10.1's; the others are *proposals*.
 
 | Row | What failed | What happens | User sees |
 | --- | --- | --- | --- |
-| 1 | the plan (D.1) | nothing touched, `T` stays for H | "Holm update": the reason and "Holm was not changed." (*proposal*) |
+| 1 | the plan (D.1) | nothing touched, `T` stays for H | no box; the old Holm still runs and shows T3 row 9 |
 | 2 | old Holm not gone after 90 s, or its process unreadable (D.2) | `T` deleted; old Holm keeps or ends by itself (its 10 s latest end) | "Holm did not close in time. The original app was kept." |
-| 3 | a file changed between staging and swap or became a link; backup cannot be made (D.3, D.5) | `T` and `B` deleted; `P` (the old program) started | the reason and "Holm was not changed." (*proposal*) |
-| 4 | the swap rename failed for 10 s (D.6) | `T` and `B` deleted; `P` started | same as row 3 |
-| 5 | verify, start or the 5 s watch of the new program (D.7 to D.9) | D.11 | the reason and "The previous version was restored." |
-| 6 | putting back fails (D.11) | `B` kept, nothing deleted | the reason and "The previous version is available at: <path of `B`>" |
+| 3 | a file changed between staging and swap or became a link (D.3); no room or backup cannot be made (D.4, D.5) | `T` and `B` deleted; `P` started if it passes the test under D.12 | changed or link: "An update file changed unexpectedly. Nothing else will be replaced." Room or backup: "Holm could not make a backup of the program. The original app was kept." |
+| 4 | the swap rename failed for 10 s (D.6) | as row 3 | "Holm could not replace the program. The original app was kept." |
+| 5 | verify, start or the 5 s watch of the new program (D.7 to D.9) | D.11 | "An update file changed unexpectedly. Nothing else will be replaced.", "The new version could not be started." or "The new version closed during startup.", then " The previous version was restored." |
+| 6 | putting back fails (D.11) | `B` kept, nothing deleted | the first sentence of row 5, then " The previous version is available at: <path of `B`>" |
 | 7 | power cut or crash between two steps of D | at the next sign-in either version starts from `P`, because `P` is always whole | nothing; `B` may stay beside the program, never removed by H; `T` and the work folder are removed by H |
 
-The helper writes its log line to `error.log` itself, after the core is gone, with the same restrictions (architecture 9.3),
-or leaves `error.txt` for the next start.
+The helper writes no log; `error.txt` carries the row to the next start, where H logs it.
 
-Sign-in switch (F): the Run value or the file cannot be written, or the path holds a line break: the switch goes back, F.3
-text, the entry as before. Left-overs (H): a file in use is left and tried at the next start.
+Sign-in switch (F): the Run value or the file cannot be written, or the path holds a line break: the switch goes back,
+`hub.md`'s text, the entry as before. Left-overs (H): a file in use is left and tried at the next start.
 
 ## Limits
 
@@ -569,7 +613,7 @@ text, the entry as before. Left-overs (H): a file in use is left and tried at th
 | redirects | 5, GitHub's hosts, HTTPS, default port | UPD-003, `formats-update.md` 2.3 |
 | package | 1 to 268,435,456 bytes; package and signature together 15 minutes, no resume | UPD-021, UPD-006 |
 | ZIP | 20 entries; `Holm.exe` 1 to 536,870,912 bytes unpacked; others 16,777,216 | UPD-022 |
-| signature asset | 1 to 512 bytes, 30 s | *proposal*: the line is 101 bytes |
+| signature asset | 1 to 512 bytes, 30 s | *proposal*: the line is 100 to 101 bytes |
 | plan | 16 KiB | *proposal* |
 | pop-out and notch message | 8 s | UPD-004, UPD-006 |
 | helper ready | 30 s | *proposal* |
@@ -606,25 +650,29 @@ root (`dialler.md` T7). No test reaches GitHub, the relay or any live service. T
 | U3 | Signature: a good line with key 1 and key 2 passes; each refusal of E.7 refuses; a good signature with a changed digest, size, tag or name refuses (UPD-031, CRY-033). Vectors made with test keys by the vector job of `crypto.md` |
 | U4 | Core with a fake clock: one `Fetch` at 20 s, the next 2 h later; none with the switch off; on again gives one at +20 s; none before the permit; no pop-out after a failed check, and the page says so (UPD-001) |
 | U5 | Core: the status texts of T1 for each verdict; 403 and 429 give the limiting text, never "up to date"; the German catalogue has every text (UPD-002) |
-| U6 | Core: pop-out once per version per run; refused by `notch-cards` gives a retry after the next check; fullscreen still counts the badge (UPD-004, UPD-005) |
+| U6 | Core: pop-out once per version per run; `PopoutRefused` gives a retry after the next check with an offer; fullscreen still counts the badge (UPD-004, UPD-005) |
 | U7 | Core: dismissal holds within the run, is gone with a new core (restart), ends when an install starts (UPD-005) |
 | U8 | Job with the double: one changed byte, a shorter and a longer body, a body over `size` without `Content-Length`: error, download folder gone, program byte-identical (UPD-006) |
-| U9 | Core: activity at the click, after the download and after staging give rows 1 and 2 of T3; failure from the pop-out shows in the notch (UPD-006) |
+| U9 | Core: activity at the click, after the download and after staging give rows 1 and 2 of T3 and a `Discard`; every refusal and failure asks for the update note and stands on the page (UPD-006) |
 | U10 | Stage: an existing `.winnotch-previous-<id>.exe` stops it and stays byte-identical; read-only folder gives the folder text; a link as program or folder is refused (UPD-007) |
 | U11 | Stage and helper `Recheck`: a staged file whose version equals the running one is refused (UPD-009) |
 | U12 | Linux core: a click opens `https://github.com/ademerci/Holm/releases/tag/<tag>`; a failing opener shows the address (UPD-010) |
-| U13 | Autostart: Windows value is the quoted path; Linux `/opt/100% safe/Holm` gives `Exec="/opt/100%% safe/Holm"`; an entry of 2.10.1 reads on; a write failure puts the switch back (UPD-011, UPD-012) |
+| U13 | Autostart: Windows value is the quoted path; Linux `/opt/100% safe/Holm` gives `Exec="/opt/100%% safe/Holm"`; an entry of 2.10.1 reads on; a write failure is reported (UPD-011, UPD-012) |
 | U14 | Label reads `3.0.0 • Grassholm`; without island `3.0.0`; resource reads 3, 0, 0, 0 (UPD-014, UPD-024) |
 | U15 | Left-overs: each name of H is removed after 60 s; a foreign `.winnotch-update-x.tmp`, a backup, a link and a fresh file stay; a folder with an unknown file keeps it (UPD-035) |
 | U16 | 6 s: started without arguments, with an empty and a made-up 2.10.1 data folder, with *Quit* at 1 s, with another Holm holding the lock: the process lives at least 6 s (UPD-027, UPD-019) |
 | U17 | Helper phases as pure functions: every row of T6, including `cancel` in `WaitOld`, a reused process number with another start time, a plan with a path outside its forms |
 
-**Need a real Windows system** (CI runner, `windows-latest`):
+**Need a real Windows system** (CI runner, `windows-latest`). W1 and W2 use a build of the program crate with the cargo
+feature `update-test`: the two built-in keys are replaced by test keys, the "release build" condition of A.7 is off, and the
+helper shows no message box (`error.txt` records the message). The program crate fails to compile with this feature and
+`HOLM_BUILD=release`, so it cannot be released. GitHub is played as in `dialler.md` T7 (local proxy, test root installed on
+the runner).
 
 | Test | Proves |
 | --- | --- |
 | W1 | Full update by our own updater, from a build `3.0.0` to `3.0.1`, in a folder with a space, an apostrophe, `&` and `[ ]`, named `My Holm.exe`: the path holds the new file, it runs, no `.winnotch-*` and no download folder left (UPD-007) |
-| W2 | The same with a `3.0.1` that ends after 1 s: the old file is back with the same checksum, it runs, the message showed (by a test hook that records instead of showing), no backup or failed copy left (UPD-008) |
+| W2 | The same with a `3.0.1` that ends after 1 s: the old file is back with the same checksum, it runs, `error.txt` holds row 5 and the message, no backup or failed copy left (UPD-008) |
 | W3 | Power cut simulated by killing the helper after each step of D (and a forced dirty unmount of an exFAT test volume after D.6): `P` always starts and has the old or the new checksum (Purpose) |
 | W4 | A scanner double holds `P` for 3 s and for 12 s during D.6: the first swaps, the second ends in T4 row 4 with `P` unchanged |
 | U29 | The old helper of 2.10.1 prepares the swap from the real 2.10.1 `Holm.exe` (checksum compared) to the new one in under 15 s (UPD-029) |
@@ -642,7 +690,8 @@ root (`dialler.md` T7). No test reaches GitHub, the relay or any live service. T
 - What the first seconds may change in data, the backup, the write permit, the 6 s and 10 s timers: `first-start.md`
   (UPD-028, UPD-034, SET-034).
 - Proxies, certificates, the GitHub row: `dialler.md` (UPD-032).
-- Ed25519 verification, the crate and the two built-in keys: `crypto.md`. This document only names the key numbers.
+- Ed25519 verification and the crate behind it: `crypto.md`. The keys, the signed message and the signing are E.7 and S4.
+- The sign-in switch on the *General* page: `hub.md`.
 - Pop-out arbitration: `notch-cards.md`. Notification count: `notifications.md`. The page shell: `hub.md`.
 - Pausing sharing: `transfer.md`, by the fact `UpdateInstalling`.
 - Memory hand-back, efficiency mode: UPD-015, UPD-041, `platform-windows.md`, only if measured.

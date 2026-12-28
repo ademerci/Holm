@@ -11,10 +11,8 @@ which order the checks run, what state is kept and what happens when a step fail
 
 1. **Identity messages are not in `events-and-effects.md`.** The identity is the part `Identity` of `storage.md` (area
    `Data`), so loading and retrying use `Disk::Load(Identity)`, `Disk::Retry(Identity)`, `DiskEvent::Loaded` and
-   `DiskEvent::LoadFailed` as `storage.md` names them. The jobs of this document need answer events that no document lays
-   down yet: `Friends::Event::IdentityMade`, `Friends::Event::InviteDerived`, `Friends::Event::CardOpened`,
-   `Account::Event::KeysDerived`, `Hub::Event::LockChecked` (*proposal*, section *Inputs and outputs*). The planner adds them
-   to the owning areas.
+   `DiskEvent::LoadFailed`. The job answers are named by the owning documents (`friends.md`, `account-sync.md`, `hub.md`,
+   section *Inputs and outputs*); `events-and-effects.md` is to list them.
 2. **Who owns the replacement of an identity.** `formats-identity.md` 9.1 points to `first-start.md`; the table of
    `README.md` section 3 gives CRY-004 to this document; `storage.md` S6/S7 gives the file side to SET-014. This document
    designs the decision and the order of writes (step A.7) and leaves the byte copy and set-aside names to `storage.md` S6.
@@ -33,9 +31,8 @@ which order the checks run, what state is kept and what happens when a step fail
    (`tools-outside.md`, TLB-021, HMAC-SHA-1), the Cursor sign-in (`ai-usage.md`, AES-128-CBC), the settings password hash
    (`hub.md`, CRY-030) and the update signature (`update.md`, CRY-033) are functions here, while their features and every
    rule around them (lockout, consent, algorithm choice) belong to those documents.
-7. **Pruning of handled note ids** (CRY-013): 20,000 in all and 1,500 per sender, but which ids go first is not in the
-   chapter and was not read from 2.10.1. It belongs to `relay.md`; the order in C.4 is a *proposal* until the CI job
-   *reference data* feeds 2.10.1 a list over both limits.
+7. **Calls across the crate edges.** Several callers have no direct edge to `holm-crypto` (`architecture.md` 2.1). *The
+   parts*, **Who calls across the crate edges**, settles it without a new edge; `crates.md` (its conflict 2) is to record it.
 8. **`aws-lc-rs` has not been built yet** (`architecture.md` 10: the GNU toolchain fails at `getrandom`), and whether it
    checks a present `[1]` public key of PKCS#8 against D is not known. B.2 compares the two itself; the first vector run
    decides the library (*Tests*, library results).
@@ -118,28 +115,34 @@ nothing calls it another way.
 | # | Function | In | Out | Errors | Caller, thread |
 | --- | --- | --- | --- | --- | --- |
 | F1 | `Identity::generate()` | — | new `Identity`: D, inbox name of the v2 token | `Random` | a `Job` (A.3) |
-| F2 | `Identity::from_pkcs8(bytes, inbox)` / `to_pkcs8()` | 138-byte form or a wider DER; inbox text | `Identity` / `Secret<[u8;138]>` | `Refused` | disk thread (A.1); `to_pkcs8` only to seal or upload |
+| F2 | `Identity::from_pkcs8(bytes, inbox)` / `to_pkcs8()` | 138-byte form or a wider DER; inbox text | `Identity` / `Secret<[u8;138]>` | `Refused` | disk thread (A.1), account job (A.6); `to_pkcs8` only to seal or upload |
 | F3 | `KeyText::parse(text)`; `Identity::public_text()` | any key text | canonical 122-character `KeyText` | `Refused` | `holm-wire`, anyone |
 | F4 | `Identity::read_token()`; `inbox_of(token)` | — | 43-character token; inbox name | — | handed once to the relay gatekeeper |
 | F5 | note key (inside F6) | `Suite`, friend `KeyText` | 32 bytes, one call | `Refused` | inside F6 |
-| F6 | `seal_note(suite, identity, to, to_inbox, json)` / `open_note(suite, identity, text)` | | outer text / `(KeyText, json bytes)` | `TooLarge` / `NotForUs` (one kind only) | `holm-wire`: relay thread on receive, `Job` on send |
+| F6 | `seal_note(suite, identity, to, to_inbox, json)` / `open_note(suite, identity, text)` | | outer text / `(KeyText, json bytes)` | `TooLarge` / `NotForUs` (one kind only) | `holm-wire`, inside the core's call (`architecture.md` 4.2 steps 2 and 7) |
 | F7 | `replay_id(outer text, J)` | | `n:` or `h:` id | — | `holm-wire` |
-| F8 | `Identity::chat_file_key()`; `gif_key(&ChatFileKey)` | | `ChatFileKey`; `GifKey` | — | disk thread |
-| F9 | `seal_chats`/`open_chats`, `seal_gif(name, bytes)`/`open_gif(name, bytes)` | | file bytes / plain bytes | `Damaged`, `WrongKey` | disk thread |
-| F10 | `seal_local(purpose, plain)` / `open_local(purpose, sealed)` | purpose from a fixed enum; Linux `LocalKey` | sealed bytes / plain | `NoSeal`, `Refused` | disk thread; on Windows through `Secrets` |
-| F11 | `new_invite_code()`, `find_invite_code(text, copied)`, `InviteKeys::derive(code)` | | code; invite inbox, proof, card key | — | `Job` (600,000 rounds) |
-| F12 | `seal_card(keys, card)` / `open_card(keys, text, now)` | | `hinv1 ` text / `FriendCard` | `NoCard` | `holm-wire` |
-| F13 | `proof_matches(keys, given)` | two 32-character texts | bool, constant time | — | `holm-social` |
-| F14 | `safety_number(own, friend)`; `group_safety_number(id, keys)` | key texts | 71-character text | — | a `Job` for the core |
-| F15 | `ChannelSecret::random()` / `from_bytes`; `channel_keys(secret)`; `reconnect_secret(secret, Stream or Call, n)`; `new_beam_code`, `find_beam_code(text)` | | key + meeting token; 32 bytes | `Random`, `BadAttempt` for n = 0 | session threads |
-| F16 | `Channel::new(keys, Initiator or Responder)` with `send`, `receive` | | frames / messages | `TooLarge`, `Broken`, `Closed` | one session thread |
-| F17 | `Nearby::start()` / `finish(their 2 + L bytes)` | | `(ChannelKeys, CheckCode)` | `BadKey` | session thread |
+| F8 | `Identity::chat_file_key()`; `gif_key(&ChatFileKey)` | | `ChatFileKey`; `GifKey` | — | `holm-data`, wherever it seals or opens |
+| F9 | `seal_chats`/`open_chats`, `seal_gif(name, bytes)`/`open_gif(name, bytes)` | | file bytes / plain bytes | `Damaged`, `WrongKey` | `holm-data`: chats in a `Job`, a GIF where it is cached |
+| F10 | `seal_local(purpose, plain)` / `open_local(purpose, sealed)` | purpose from a fixed enum; Linux `LocalKey` | sealed bytes / plain | `NoSeal`, `Refused` | `holm-data`; Linux only (on Windows the system seal, D.1) |
+| F11 | `new_invite_code()`, `find_invite_code(text, copied)`, `InviteKeys::derive(code)` | | code; invite inbox, proof, card key | — | `holm-wire`; `derive` in a `Job` (600,000 rounds) |
+| F12 | `seal_card(keys, json)` / `open_card(keys, text)` | the card JSON, written and judged by `holm-wire` | `hinv1 ` text / JSON bytes | `NoCard` | `holm-wire` |
+| F13 | `proof_matches(keys, given)` | two 32-character texts | bool, constant time | — | `holm-social` through `holm-wire` |
+| F14 | `safety_number(own, friend)`; `group_safety_number(id, keys)` | key texts | 71-character text | — | a `Job`, through `holm-wire` |
+| F15 | `ChannelSecret::random()` / `from_bytes`; `channel_keys(secret)` (consumes it); `reconnect_secret(secret, Stream or Call, n)`; `new_beam_code`, `find_beam_code(text)` | | key + meeting token; 32 bytes | `Random`, `BadAttempt` for n = 0 | session threads |
+| F16 | `Channel::new(keys, Initiator or Responder)` with `send`, `receive` | | frames / messages | `TooLarge`, `BadFrame`, `Io`, `Closed` | one session thread |
+| F17 | `Nearby::start(Initiator or Responder)` / `finish(their 2 + L bytes)` | | `(ChannelKeys, CheckCode)` | `BadKey` | session thread |
 | F18 | `AccountKeys::derive(email, password)`; `vault_seal/open`; `section_seal/open` | | sign-in secret, vault key; `v1.` texts | `UnknownFormat`, `Damaged`, `TooShort`, `WrongKey` | jobs of `holm-account` |
-| F19 | `lock_hash(password)` / `lock_matches(stored, password)`; `totp(secret, time, alg, digits)`; `cursor_open(blob, system key)`; `verify_release(...)` | | as their contracts say | `CannotOpen` (Cursor) | `Job` (lock, Cursor, update); core (TOTP) |
+| F19 | `lock_hash(password)` / `lock_matches(stored, password)`; `totp(secret, unix_seconds, period, alg, digits)` (`formats-neighbours.md` 5.2); `cursor_open(blob, key)` (the Windows key is already opened by the foreign-seal call of `Secrets`); `verify_release(...)` | | as their contracts say | `CannotOpen` (Cursor) | `Job` (lock, Cursor, update); `holm-tools` through `holm-data` (TOTP) |
 
 Random-only makers (`new_beam_secret`, `new_device_id`, `new_invite_code`, `new_note_nonce`, `new_data_key`,
 `new_secret_key_file_bytes`, the 8-byte meeting side) are thin wrappers of P7 and count as part of the function that uses
-them.
+them. `new_data_key` is called by `holm-account`.
+
+**Who calls across the crate edges.** No edge is added to `architecture.md` 2.1. A crate without a direct edge to
+`holm-crypto` uses what a direct dependency re-exports or wraps: `holm-social` and `holm-net` through `holm-wire`;
+`holm-core` and `holm-tools` through `holm-data` (the `Identity` type, `totp`). The jobs that call the functions run in the
+program crate `holm`. `holm-data` has no edge to `holm-platform`: the program hands it the system seal as a function (on
+Windows `Secrets`, on Linux none, so `holm-data` uses F10 with `secret.key`).
 
 ## State
 
@@ -152,16 +155,16 @@ Every key, secret and counter of Holm. *Wiped* means its bytes are overwritten w
 
 | No. | Value | Size and form | On disk | In memory, held by | Life | Wiped |
 | --- | --- | --- | --- | --- | --- | --- |
-| D1 | Identity private key D | 32-byte P-256 scalar; on disk the 138-byte PKCS#8 (`formats-identity.md` 2.1), sealed | `FriendsKey` in `settings.json` | `Identity`, one per run, owned by the core, not `Clone` | from A.1 or A.3 until the end or a replacement (A.7) | yes |
+| D1 | Identity private key D | 32-byte P-256 scalar; on disk the 138-byte PKCS#8 (`formats-identity.md` 2.1), sealed | `FriendsKey` in `settings.json` | one `Identity` per run in an `Arc`, held by the core | from A.1 or A.3 until the end or a replacement (A.7) | yes |
 | D2 | Own inbox name | `wnf-` + 26 letters, or an older name (`formats-identity.md` 4.2) | `FriendsTopic` | `Identity` | with D1; never renamed | no (not secret) |
 | D3 | Linux seal key | 32 bytes (`formats-files.md` 4.3) | `secret.key` | read for each seal or open, not kept | while sealed values exist | yes, after each use |
-| D4 | Read token | 43 characters (`formats-identity.md` 4.1) | never | the relay gatekeeper in `holm-net` | computed when D1 opens; dropped with D1 | yes |
+| D4 | Read token | 43 characters (`formats-identity.md` 4.1) | never | the relay gatekeeper in `holm-net` | computed when D1 opens; dropped by `Unfollow` when the identity changes (`relay.md`) | yes |
 | D5 | Note key with one friend | 32 bytes (`formats-notes.md` 3.1) | never | made for one seal or open, then dropped | one call | yes |
 | D6 | Replay id of a note | `n:` + J, or `h:` + hash (`formats-notes.md` 6.8) | `FriendsSeen`, `FriendsSeenTimes` | core (`relay.md` owns the list) | as long as `relay.md` keeps it | no (not secret) |
 | D7 | Chat file key | 32 bytes (`formats-identity.md` 5.2) | never | `Identity` (derived once when D1 opens) | with D1 | yes |
 | D8 | GIF cache key | 32 bytes (D.4) | never | the chat store in `holm-data` | with D7 | yes |
 | D9 | Nonces of notes, cards and sealed values | 12 bytes random | inside the sealed value | the sealing call | one call | no |
-| D10 | Live invite code and what comes from it | code (24 characters), stretched key, invite inbox, proof, card key (`formats-identity.md` 7) | the code only, in `FriendInvites`, plain as 2.10.1 | `InviteKeys` per live code in `holm-social` | from making the code until 24 hours after its expiry, or until renewed | yes |
+| D10 | Live invite code and what comes from it | code (24 characters), stretched key, invite inbox, proof, card key (`formats-identity.md` 7) | the code only, in `FriendInvites`, plain as 2.10.1 | `InviteKeys` per live code in `holm-social` | from making the code until 24 hours after its expiry, also when renewed away (a revoked code's proof is in memory only, `friends.md` T3) | yes |
 | D11 | Beam secret | 16 bytes; the Beam code is its text (`formats-channel.md` 4) | never | the session thread of that transfer | until the transfer or its wait ends | yes |
 | D12 | Channel key and counters | key 32 bytes; per direction a counter, 0 to 2^48 | never | `Channel` in one session thread | one connection | key yes |
 | D13 | Stream or call secret and attempt number n | 32 bytes; n from 1, never set back (`formats-channel.md` 3.4, `formats-streams.md` 5) | never | the session (`streams-and-calls.md`) | the whole stream or call | yes |
@@ -174,9 +177,11 @@ Every key, secret and counter of Holm. *Wiped* means its bytes are overwritten w
 | D20 | Side of a meeting | 8 random bytes (`formats-channel.md` 5.1) | never | session thread | one meeting, all its tries | no |
 | D21 | Suite number | 1 in the first release | never | argument of each friend function | constant | no |
 
-D1, D2, D7 and D8 change together; nothing else in Holm may hold a copy of D1 or D7. D4 is the only derived value that
-leaves `holm-crypto`, and it goes to one place (the relay gatekeeper, `architecture.md` 8.2). No event, effect, log line
-or view model carries key bytes, codes, proofs, tokens or plain note text (I.2).
+D1, D2, D7 and D8 change together and their bytes exist once, inside the `Identity`: a job or thread that needs them gets
+a clone of the `Arc`, never a copy, so a replaced identity is wiped when its last job ends. D4 is the only derived value
+that leaves `holm-crypto`, and it goes to one place (the relay gatekeeper, `architecture.md` 8.2). Events and effects carry
+secrets only in types that wipe on drop and cannot be formatted; no log line carries a secret or plain note text (I.2); a
+view model carries only what the user is meant to see (the invite code, the long friend code, safety numbers, messages).
 
 **Lost at the end of the program:** everything in memory (D1 open form, D4, D5, D7, D8, D10 derived values, D11 to D15,
 D20) and the identity state below. On disk stay only the sealed D1, D2, the plain invite codes, the sealed D16, D17,
@@ -189,11 +194,11 @@ the two members; nothing of the state is written to disk, so a restart starts fr
 
 | State | Meaning | On disk | Who may use the identity |
 | --- | --- | --- | --- |
-| `Absent` | both `FriendsKey` and `FriendsTopic` are null or missing, in `settings.json` and in its set-aside `.corrupt` copy | nothing | nobody; the first user need makes one (A.3) |
-| `Opening` | the members are there and the disk thread is opening them | both members | nobody yet; a need waits for the answer |
+| `Absent` | both `FriendsKey` and `FriendsTopic` are null or missing, in `settings.json` and in every set-aside copy of it | nothing | nobody; the first user need makes one (A.3) |
+| `Opening` | the members are there and the disk thread is opening them; it remembers the state it came from and the retry step | both members | nobody yet; a need waits for the answer |
 | `Loaded` | D1 opened, is a valid P-256 key, and D2 passes the inbox name check | both members | everybody (friends, chat, Beam, streams, calls, account) |
 | `Busy` | a passing failure: the system seal not ready (profile not loaded, service not started), the file busy or a read interrupted (`storage.md` `Failed(Busy)`) | unchanged | nobody; pages say "not ready, trying again" |
-| `Unopenable(why)` | `why` is `Seal` (other user, other computer, other purpose, failed tag, bad Base64), `NoKeyFile` (Linux `secret.key` missing), `KeyFileRefused`, `NotAKey`, `BadInbox`, `HalfMissing`, `InCorruptCopy` (the members are only in the `.corrupt` copy of a damaged `settings.json`) | unchanged, never written | nobody; friends, chat, calls and sending to friends say why (CRY-004) |
+| `Unopenable(why)` | `why` is `Seal` (other user, other computer, other purpose, failed tag, bad Base64), `NoKeyFile` (Linux `secret.key` missing), `KeyFileRefused`, `NotAKey`, `BadInbox`, `HalfMissing`, `InCopy` (the members are only in a set-aside copy), `SettingsUnreadable` | unchanged, never written | nobody; friends, chat, calls and sending to friends say why (CRY-004) |
 | `Replacing(new or account)` | the user chose a new identity or the account's, or the same-inbox rule of A.6 applies; the backup and writes of A.7 run | old members until A.7 step 4 is written | nobody until A.7 ends |
 
 ### The Linux seal key
@@ -216,48 +221,56 @@ Each `Channel` (D12) has two halves, *send* and *receive*, each `Open` or `Close
 ## Inputs and outputs
 
 `holm-crypto` is a library: it receives no events and sends no effects. Its functions are pure except P7 and are called
-from the places in the parts table. Every call that may take longer than 5 ms (P4, P6 `generate`, a whole file seal) runs
-in a `Job` (`events-and-effects.md`, target `Job`), never in the core's call.
+from the places in the parts table. Every call that may take longer than 5 ms (P4, P6 `generate`, a whole file seal or
+open) runs in a `Job` (`events-and-effects.md`, target `Job`), never in the core's call. The disk thread only moves the
+bytes of `chats.json`.
 
 The identity uses the messages of `storage.md` (area `Data`):
 
 | Message | Kind | Meaning here |
 | --- | --- | --- |
 | `Disk::Load(Identity)` | effect | A.1 runs on the disk thread |
-| `DiskEvent::Loaded(Identity, value)` | event | value is `Absent` or the opened `Identity` (moved to the core once; it carries D1, so it is not `Clone` and has no `Debug`) |
+| `DiskEvent::Loaded(Identity, value)` | event | value is `Absent` or the opened `Identity` in an `Arc` (no `Debug`) |
 | `DiskEvent::LoadFailed(Identity, reason)` | event | reason is `Busy` or `Unopenable(why)` |
 | `Disk::Retry(Identity)` | effect | *Try again*, a retry timer of A.5, a user need in `Unopenable`, or `Resumed` |
-| `Disk::SaveTogether(order)` | effect | the writes of A.3 and A.7 in the order of `architecture.md` 7.7 |
-| `Disk::SetAside(part)` | effect | the backup of A.7 step 1 |
+| `Disk::SaveTogether(order)` | effect | the writes of A.3 and A.7 in the order of `architecture.md` 7.7; in A.7 the first items are the backup copies |
 | `Resumed { slept }` (`System`) | event | a try in `Busy` or `Unopenable` (A.5) |
 | `Cancel(OpId)` (`System`) | effect | *Cancel* of an invite lookup (F.3); a job told to stop |
 | `Log { level, area, code, number }` (`System`) | effect | only a code and a number, never text (I.2) |
 
-Job answers (*proposal*, conflict 1; each carries its `OpId` first):
+Job answers (conflict 1; each carries its `OpId` first):
 
 | Event | Area | Answer to |
 | --- | --- | --- |
-| `IdentityMade(OpId, Identity, SealedKey)` / `IdentityFailed(OpId, cause)` | `Friends` | F1 then F10 |
+| `IdentityMade(OpId, Identity, SealedKey)` / `IdentityFailed(OpId, cause)` | `Friends` | F1, or F2 for the account's, then F10 |
 | `InviteDerived(OpId, InviteKeys)` | `Friends` | F11 |
 | `CardOpened(OpId, FriendCard)` / `CardRefused(OpId)` | `Friends` | F12 open |
 | `SafetyNumber(OpId, text)` | `Chat` | F14 |
 | `KeysDerived(OpId, AccountKeys)` | `Account` | F18 |
 | `LockChecked(OpId, bool)` | `Hub` | F19 `lock_matches` |
 
+The vault and section functions of F18 run inside the account jobs of `account-sync.md`, which names their answers and
+failures.
+
 Intents: `Friends::Intent::IdentityChoice(TryAgain | FromAccount | MakeNew)` from the CRY-004 page (*proposal*).
 
-Errors: one enum `CryptoError` with `Refused` (outside input did not pass; no detail, so no oracle), `Random` (no random
-bytes) and `Library` (the library failed on valid input), plus the per-function kinds of the parts table. None carries
-input bytes. Callers turn them into their codes: a channel `Refused` becomes `HM-C01`, anything else `HM-X00`
-(`storage.md` S10).
+Errors: one enum `CryptoError` holds every kind: `Refused` (outside input did not pass; no detail, so no oracle), `Random`
+(no random bytes), `Library` (the library failed on valid input) and the kinds of the parts table. None carries input
+bytes. For a channel `holm-wire` maps them by `storage.md` S10: `BadFrame` (length or tag) is `HM-C01`, `Io` (end or failed
+read or write) takes the `HM-R` row that fits, anything else is `HM-X00`.
 
 ## Steps
 
 ### A. Identity: opening, making, replacing (CRY-001, CRY-004, CRY-005)
 
 1. **Opening** (at start and at every retry), on the disk thread, in this order; the first that fails decides:
-   1. Both `FriendsKey` and `FriendsTopic` null or missing, and the `.corrupt` copy (if any) holds neither: `Absent`. Stop.
-   2. Only one of the two: `Unopenable(HalfMissing)`. Only in the `.corrupt` copy: `Unopenable(InCorruptCopy)`.
+   1. The part `Settings` itself `Failed`: `Busy` gives `Busy`, any other cause `Unopenable(SettingsUnreadable)`, whose only
+      choice is *Try again* (nothing can be saved). Both `FriendsKey` and `FriendsTopic` null or missing, and no set-aside
+      copy of `settings.json` (`.corrupt` or `.unreadable-*`) holds one: `Absent`. A copy holds one when its bytes contain
+      `"FriendsKey"` or `"FriendsTopic"`, then `:`, then a non-empty string (white space allowed around the colon); it is
+      searched, not parsed. On Linux, `MissingWithData` turns this `Absent` into `Unopenable(NoKeyFile)`, so a new
+      `secret.key` is made only after a yes. Stop.
+   2. Only one of the two: `Unopenable(HalfMissing)`. Only in a copy: `Unopenable(InCopy)`.
    3. `FriendsTopic` must pass the inbox check of `formats-identity.md` 4.2 *Reading*: else `Unopenable(BadInbox)`.
    4. `FriendsKey` is read as standard Base64 by the tolerant rule of `formats-basics.md` (a trailing newline or white space
       is no fault, CRY-035); bad Base64 is `Unopenable(Seal)`.
@@ -277,18 +290,21 @@ input bytes. Callers turn them into their codes: a channel `Refused` becomes `HM
 3. **Making one** (only in `Absent`): the core goes to `Replacing(new)` and starts a `Job`: F1 (P6 `generate()`, D from P7,
    inbox name = `inbox_of(v2)`), then F10 seals D1 (D.1 or D.2; on Linux in `NoKeyNoData` this creates `secret.key` first).
    `Disk::SaveTogether` writes both members in one atomic write of `settings.json`, with `FriendsSince` and
-   `FriendsRelaySince` set to now and `FriendsSeen`, `FriendsSeenTimes` and incoming requests cleared; the friend list
-   stays. If a plain `chats.json` exists, it is sealed with the new D7 at the next save (D.3 step 3). Only after `Written` is
+   `FriendsRelaySince` set to now and `FriendsSeen`, `FriendsSeenTimes`, `FriendInvites` (their cards hold another friend
+   code) and incoming requests cleared; the friend list stays. If a plain `chats.json` exists, it is sealed with the new D7 at the next save (D.3 step 3). Only after `Written` is
    the state `Loaded`. A failure leaves `Absent` and nothing stored (W3). The first friend code of this identity names the
    relay (F.1).
 4. **In `Unopenable`** no identity is ever made. A need does not start F1; the page that raised it shows what is wrong, why
    (the cause in words), and the three choices of CRY-004: *Try again*, *Take the identity from my Holm account* (only when
-   signed in and the account has one), *Make a new identity...*. The text says that every friend must add the user again and
+   signed in and the last fetch of `account-sync.md` found an identity section), *Make a new identity...*. With
+   `KeyFileRefused` only *Try again* is offered, because nothing can be sealed until the file is put right. The text says that every friend must add the user again and
    that old chats cannot be read without the old key (`open-decisions.md` question 17; words by conflict 9). `FriendsKey`,
    `FriendsTopic` and `chats.json` stay byte for byte; `Chats` is `Failed(Waiting)` (`storage.md` S3 step 10). Friends,
    chat, calls and sending to friends say why they do not work; the rest of Holm works.
-5. **Trying again.** In `Busy`: `Disk::Retry(Identity)` after 1, 5 and 30 s, then every 5 minutes, until it opens or the
-   program ends: the schedule of `architecture.md` 7.5 and `storage.md` S3 step 4. In `Unopenable`: on *Try again*, at each
+5. **Trying again.** Every retry goes through `Opening`. While it runs, the page keeps what it showed, and a choice made
+   there counts as made in the earlier state (the open's late answer is dropped by its `OpId`). An action that waited for
+   the open is dropped if the open fails. In `Busy`: `Disk::Retry(Identity)` after 1, 5 and 30 s, then every 5 minutes (the
+   step carries over from try to try), until it opens or the program ends: the schedule of `architecture.md` 7.5 and `storage.md` S3 step 4. In `Unopenable`: on *Try again*, at each
    user need (at most once per 10 s, *proposal*) and at every `Resumed` (*proposal*). An open that works gives `Loaded`
    without a restart. Neither failure is remembered across a restart (CRY-004).
 6. **From the account** (CRY-005): the account's identity section (`formats-account.md` 5.5) is opened with the data key (E);
@@ -298,40 +314,46 @@ input bytes. Callers turn them into their codes: a channel `Refused` becomes `HM
    identity with friends: the user is asked (`account-sync.md`, ACC-016, ACC-017); a new identity never replaces the
    account's without a question. Uploading the own identity writes `Key` as the 138-byte form in standard Base64.
 7. **Replacing** (`Replacing(new)` after *Make a new identity...* and its confirm, or `Replacing(account)`):
-   1. Backup: `storage.md` S6 makes set-aside copies of `settings.json` (with the old sealed `FriendsKey` and `FriendsTopic`)
-      and `chats.json`, forced to the disk and read back. If either fails, nothing is replaced and the state goes back to
-      the one before (W4).
+   1. Backup: the first items of the `Disk::SaveTogether` order are set-aside copies (`storage.md` S6 rule 5 names) of
+      `settings.json` (with the old sealed `FriendsKey` and `FriendsTopic`) and of `chats.json`. Each is forced to the disk,
+      read again and compared byte for byte. If one fails, nothing is replaced and the state goes back to the one before
+      (W4).
    2. Linux in `NoKeyFile` / `MissingWithData`: a new `secret.key` is made (D.2) only now, after the copy and the user's yes.
-   3. The new `Identity`: F1 (new), or the account's (step 6).
+   3. The new `Identity`, in one job: F1 (new) or F2 on the account's key (step 6), then F10 seals D1; the job answers
+      `IdentityMade`.
    4. Writes in the order of `architecture.md` 7.7: `secret.key` (only if made in step 2), then `settings.json` with the new
-      members (and the catch-up times: as step 3 for a new one; as CRY-005 for the account's, 12 hours ntfy, 7 days relay,
-      handled ids kept), then `chats.json` sealed with the new D7.
-   5. Chats: when the old key opened the file, the history is sealed again with the new key; the old file stays until the
-      new one has been read back (D.3 step 6). When the old key could not open it, the old file stays as its set-aside copy
-      and an empty history is begun; Holm never deletes it (CRY-021, conflict 3).
-   6. Wipe the old D1, D4, D7, D8; drop the GIF cache. State `Loaded`.
+      members (the catch-up times as step 3 for a new one; as CRY-005 for the account's, 12 hours ntfy, 7 days relay, handled
+      ids kept; `FriendInvites` cleared unless the key and inbox are the same as before), then `chats.json` sealed with the
+      new D7.
+   5. Chats: the history is read with the old key if it is held, else with the new one (the account may bring back the same
+      identity), else by D.3 step 4, and sealed with the new key. Only if none opens it does the old file stay as its
+      set-aside copy while an empty history is begun; Holm never deletes it (CRY-021, conflict 3).
+   6. `Relay::Unfollow` (the gatekeeper drops D4), drop the old `Identity` (D1, D7 and D8 are wiped with it) and the GIF
+      cache. State `Loaded`.
    7. A stop between any two writes loses nothing: before `settings.json` is written the old values are on disk; after it,
-      the copies of step 1 hold them, and D.3 step 4 finishes the chat file at the next start.
+      the copies of step 1 hold them, and D.3 step 4 finishes the chat file at the next start. If a write fails after
+      `settings.json` is written, the state is `Loaded` with the new identity and the chat save is retried by `storage.md`
+      S6.
 
 **Identity state table** (every state against every event):
 
 | Event \ State | `Absent` | `Opening` | `Loaded` | `Busy` | `Unopenable(why)` | `Replacing` |
 | --- | --- | --- | --- | --- | --- | --- |
 | Start, settings read | members null: stays; else `Opening` | cannot happen (start comes first); open again | cannot happen; ignored | cannot happen; ignored | cannot happen; ignored | cannot happen; ignored |
-| `Loaded(Identity)` | ignored (no open was asked) | `Loaded`; derive D4, D7, D8 | ignored (old `OpId`) | `Loaded` | `Loaded` (a later try worked, CRY-004 third line) | ignored; A.7 runs on |
-| `LoadFailed(Busy)` | ignored | `Busy`, retry timer | ignored | `Busy`, next timer step | stays (only *Try again* opened it; the timer is not started) | ignored |
-| `LoadFailed(Unopenable)` | ignored | `Unopenable(why)`, message once | ignored | `Unopenable(why)`, message once, timer stopped | stays; message not repeated | ignored |
-| User need (A.2) | `Replacing(new)`, A.3 | waits for the answer; the action runs after it | the action runs | page says "not ready, trying again" | page shows the choices; a retry (A.5) | waits; the action runs after A.7 |
+| `Loaded(Identity)` | ignored (no open was asked) | `Loaded`; derive D4, D7, D8 | ignored (old `OpId`) | ignored (old `OpId`) | ignored (old `OpId`) | ignored; A.7 runs on |
+| `LoadFailed(Busy)` | ignored | `Busy`, next timer step | ignored | ignored (old `OpId`) | ignored (old `OpId`) | ignored |
+| `LoadFailed(Unopenable)` | ignored | `Unopenable(why)`; message once per cause | ignored | ignored (old `OpId`) | ignored (old `OpId`) | ignored |
+| User need (A.2) | `Replacing(new)`, A.3 | waits for the answer; the action runs after it | the action runs | page says "not ready, trying again" | page shows the choices; `Opening` (A.5) | waits; the action runs after A.7 |
 | Background need | nothing | nothing | runs | nothing | nothing | nothing |
 | Retry timer | cannot happen | cannot happen | cannot happen | `Opening` | cannot happen | cannot happen |
 | `Resumed` | nothing | nothing | nothing | `Opening` at once | `Opening` at once | nothing |
-| *Try again* | not offered | not offered | not offered | `Opening` now | `Opening` | not offered |
-| *Take from my account* | not offered (A.6 takes it without asking) | not offered | owned by `account-sync.md` | `Replacing(account)` | `Replacing(account)` | ignored |
-| *Make a new identity...* confirmed | not offered | not offered | not offered (*Make a new one* exists only here and in `account-sync.md`'s question) | not offered | `Replacing(new)`, A.7 | ignored |
-| Account identity, same inbox | taken: `Replacing(account)` | waits | nothing (same identity) | `Replacing(account)` without a question | `Replacing(account)` without a question | ignored |
-| Account identity, other inbox | taken: `Replacing(account)` (no identity here) | waits | `account-sync.md` asks; if taken, `Replacing(account)` | the user is asked | the user is asked | ignored |
+| *Try again* | not offered | ignored | not offered | `Opening` now | `Opening` | not offered |
+| *Take from my account* | not offered (A.6 takes it without asking) | as the state it came from | owned by `account-sync.md` | `Replacing(account)` | `Replacing(account)` | ignored |
+| *Make a new identity...* confirmed | not offered | as the state it came from | not offered (*Make a new one* exists only here and in `account-sync.md`'s question) | not offered | `Replacing(new)`, A.7 | ignored |
+| Account identity, same inbox | `Replacing(account)` | waits | nothing (same identity) | waits for the next sync round | `Replacing(account)` without a question | ignored |
+| Account identity, other inbox | `Replacing(account)` (no identity here) | waits | `account-sync.md` I2 decides (takes or asks) | waits for the next sync round | `account-sync.md` I2 decides; if taken, `Replacing(account)` | ignored |
 | `IdentityMade` and `Written` | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | `Loaded`; chats begin (D.3) |
-| F1, seal, backup or a write failed | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | back to the state before (`Absent` or `Unopenable(why)`); nothing replaced; message (W3, W4) |
+| F1, seal, backup or a write failed | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | before `settings.json` is written: back to the state before (`Absent` or `Unopenable(why)`), nothing replaced, message (W3, W4); after it: `Loaded` (A.7 step 7) |
 | Program ends | nothing | the open is dropped, nothing written | D1, D4, D7, D8 wiped | nothing | nothing; files unchanged | the write either happened or not (A.7 step 7) |
 
 "Cannot happen" cells are events only sent by A.3 or A.7, which run only in `Replacing`; a test checks that the core ignores
@@ -347,7 +369,7 @@ them in every other state.
    with the same canonical key are merged, the last one staying; a friend whose key is refused stays in the list as it is,
    is not used for sealing, and Holm starts.
 2. **F2 private key.** Writing: always the 138 bytes of `formats-identity.md` 2.1, built from D, X, Y by the fixed template
-   (encoding, not cryptography). Reading: at most 512 bytes, one DER value; the wider forms of 2.1 go to the library's PKCS#8
+   (encoding, not cryptography; X and Y are computed from D when the key was read without them). Reading: at most 512 bytes, one DER value; the wider forms of 2.1 go to the library's PKCS#8
    reader; we then require curve P-256, 1 ≤ D < n, no bytes after the end, and, if a `[1]` public key is present, that it
    equals `public_point(from_scalar(D))` (conflict 8). Anything else: `Refused`.
 3. **F4 read token and inbox** (CRY-007). `token(label) = base64url(P2(SHA-256, D, label))`. If `inbox_of(v2)` equals the
@@ -361,27 +383,28 @@ them in every other state.
    3.1. The argument `suite` has one value, `Suite1` (`architecture.md` 8.6); any other number is refused. Notes to own
    computers use the own key as friend. The key is made per call and wiped; it is not cached (one ECDH per note costs
    little; a cache only if a measurement asks for one, rule R9).
-2. **Sealing.** The friend's `KeyText` and inbox; nonce = P7(12), fresh for every note and every retry; P5 with AAD = UTF-8 of
+2. **Sealing.** `holm-wire` writes the card JSON and the note JSON; F6 takes bytes. The friend's `KeyText` and inbox; nonce = P7(12), fresh for every note and every retry; P5 with AAD = UTF-8 of
    the receiver's inbox name; tag before text; outer text `wnf1 ` + own key text + space + base64url (`formats-notes.md` 2,
    3.2). The JSON, written by `holm-wire` by `formats-notes.md` 5, always carries `J` (12 random bytes, base64url) and
    `B` = `holm`. A result over 4,096 units is `TooLarge` before anything is sent; `holm-wire` splits long texts first.
 3. **Opening, in this order** (`architecture.md` 4.2 places it in the whole chain):
    1. Prefix `wnf1 ` and at most 4,096 units. 2. Exactly two parts. 3. Sealed part as base64url, at least 30 bytes.
    4. Sender key by F3. 5. Note key from the own key and the sender key; for an own note the own key twice.
-   6. AES-256-GCM with the own inbox as AAD. 7. JSON by `formats-basics.md` 5; a member of the wrong type refuses.
-   8. `formats-notes.md` 6.3: marker present and not `holm`, a `response` with `C`, a `device` of kind `phone`: refused; a
-      missing marker is accepted. 9. Members of 6.2 read. 10. A kind this version does not know: opened, returned as
-      `Unknown`, ignored by the caller without an error.
+   6. AES-256-GCM with the own inbox as AAD. F6 ends here; `holm-wire` does the rest. 7. JSON by `formats-basics.md` 5; a
+      member of the wrong type refuses. 8. `formats-notes.md` 6.3: marker present and not `holm`, a `response` with `C`, a
+      `device` of kind `phone`: refused; a missing marker is accepted. 9. Members of 6.2 read. 10. The kind's condition of
+      `formats-notes.md` 6.5; a kind not in that table, or none, is refused (vector R12), which is how it is ignored without
+      an error (CRY-014).
    Any refusal is the one error `NotForUs`: the note is skipped, nothing is stored, its id does not enter the replay list,
    the next note is handled (CRY-012). Only the count goes to the log.
 4. **Time and replay** (CRY-013) are checked after opening by `holm-social` and `relay.md`, by `formats-notes.md` 6.4 and 6.8:
    drop unless `now − 605,100 ≤ T ≤ now + 300` (seconds). Id = F7: `n:` + `J`, or `h:` + base64url(P1(`wnf1 ` ‖ sender
-   part ‖ blank ‖ sealed text)) when `J` is missing or invalid, so ids of old Holm match. An id already in the list: drop.
+   part ‖ blank ‖ sealed text)), both parts first decoded and written again as base64url without padding, when `J` is
+   missing or invalid (`formats-notes.md` 6.8), so ids of old Holm match. An id already in the list: drop.
    A text that did not open, a refused kind from a stranger and a note of a quarantined person never enter the list. Ids
    are written only after the message is stored (`architecture.md` 7.7); stored ids without a time count as now. At most
-   20,000 ids, 1,500 per sender, kept across restarts. Pruning when the list is saved (*proposal*, conflict 7): first every
-   id older than 605,100 s, then per sender the oldest beyond 1,500, then the oldest beyond 20,000. For file, stream and call
-   offers the freshness rule of FRD-012 applies (`friends.md`).
+   20,000 ids, 1,500 per sender, kept across restarts; how long an id stays and which goes first is `relay.md` R9. For file,
+   stream and call offers the freshness rule of FRD-012 applies (`friends.md`).
 5. **Marker and kinds** (CRY-014): every note new Holm writes carries `holm`; new Holm sends only the present formats to
    everyone (CRY-038).
 
@@ -415,24 +438,26 @@ creates a key.
    `secret.key` that was only too widely readable opens then.
 3. **Chat file** (CRY-021): D7 = P3 `hkdf(IKM = D, salt = "Holm-ChatStore-v1", info = own KeyText, 32)`
    (`formats-identity.md` 5.2). F9 writes `HMC1` LF + base64(nonce ‖ tag ‖ ciphertext), AAD `Holm-ChatStore-v1`, a new
-   nonce at every save (`formats-files.md` 6.1). Reading by `formats-files.md` 6.3 on the disk thread, as a job on a copy;
-   the core never waits:
+   nonce at every save (`formats-files.md` 6.1). Reading by `formats-files.md` 6.3 and sealing run in a `Job` on a copy of
+   the bytes; the core never waits:
    1. Sealed, identity `Loaded`: open with D7.
    2. Sealed, identity not `Loaded`: the file is not touched (`Failed(Waiting)`); new messages stay in memory and are merged
       when it opens (`storage.md` S3 step 14).
-   3. Plain (an older version) with `Loaded`: read; the next save writes it sealed, and the plain file stays until the new
-      one is read back. Without an identity it stays plain and is written plain only in `Absent`.
-   4. Wrong tag: if the backup of A.7 step 1 holds an older identity whose D7 opens it, open with that and seal with the
-      current D7 (finishing an interrupted A.7). Otherwise, and for bad Base64 or invalid JSON: `Failed(Damaged)`, the file is
-      set aside under a name never used before and the user is told. A second fault makes a second copy; no copy overwrites
-      another.
+   3. Plain (an older version): read and shown (`storage.md` S3 step 10). With `Loaded` the next save writes it sealed; it is
+      written plain only in `Absent`, and not written in `Opening`, `Busy`, `Unopenable` or `Replacing`.
+   4. Wrong tag: open the `settings.json` set-aside copies, newest first; for each whose `FriendsKey` opens (A.1 steps 4 to
+      7), try its D7 on the file. The first that works is used and the file is sealed with the current D7 (finishing an
+      interrupted A.7); a `Busy` seal makes the chats `Busy`. If none works, and for bad Base64 or invalid JSON:
+      `Failed(Damaged)` by `storage.md` S6: the file stays byte for byte, nothing is written over it, the user is told, new
+      messages stay in memory (the inbox position does not move, `architecture.md` 4.2), and only *Start fresh...* sets it
+      aside, under a new name each time.
    5. Busy or no rights: `storage.md` S6 retries.
-   6. Identity changes while running (A.7): the store writes the file sealed with the new key by the atomic write of
-      `storage.md`, so that at every instant the file on disk opens with either the old or the new key; the old key is
-      dropped only after `Written`.
+   6. Every sealed write of this file, also the first over a plain one and the one of A.7: the helper file of the atomic
+      write is read again and opened with the new key **before** it is renamed over the old file, so at every instant the
+      file on disk is the old one or a new one that opens.
 4. **GIF cache** (new; conflict 4): D8 = P3 `hkdf_expand(PRK = D7, info = ASCII "Holm-GifCache-v1", 32)`. File = `HMG1` LF
-   (`48 4d 47 31 0a`) ‖ nonce(12) ‖ tag(16) ‖ ciphertext of the GIF bytes, AAD = the ASCII bytes of the file's name
-   (`formats-files.md` 10.2), so two files cannot be swapped; a fresh nonce per file. A file that does not start with `HMG1`
+   (`48 4d 47 31 0a`) ‖ nonce(12) ‖ tag(16) ‖ ciphertext of the GIF bytes, AAD = the ASCII bytes of the file's full name as on disk,
+   `.gif` included (`formats-files.md` 10.2), so two files cannot be swapped; a fresh nonce per file. A file that does not start with `HMG1`
    LF is read as a plain GIF, as 2.10.1 wrote it. A file that does not open is deleted and fetched again (`storage.md` S8).
    Without a `Loaded` identity nothing is cached; a new identity empties the cache.
 5. **Authenticator and account** (CRY-032): each sealed under its own purpose. For the authenticator a failed seal means the
@@ -455,29 +480,29 @@ creates a key.
 
 ### F. Codes and numbers (CRY-008 to CRY-011, CRY-019, CRY-020)
 
-1. **Long friend code** (CRY-008): layout and reading in `formats-identity.md` 6, in its order: texts over 10,000 units hold
+1. **Long friend code** (CRY-008): layout and reading in `formats-identity.md` 6 (done by `holm-wire`, keys by F3), in its order: texts over 10,000 units hold
    no code; key via F3; server check of 6.4; name cleaned by H and cut to 40 UTF-16 units without splitting a grapheme
    cluster (6.3 step 8). A bad inbox, key or server means "no code"; nothing is saved or contacted. New Holm's own code always
-   writes `s` and names `https://relay.holmnotch.ch`, also before the first connection and in the first invite of a new
-   identity.
-2. **Making an invite** (CRY-009): code = 16 characters from P7 over the Crockford alphabet (each from one random byte with
-   rejection of bytes ≥ 224, so every character is equally likely), written `HOLM-XXXX-XXXX-XXXX-XXXX`. F11 in a `Job`:
+   writes `s` (`formats-identity.md` 6.2): `FriendsServer` when set, else `https://relay.holmnotch.ch`, also before the first
+   connection and in the first invite of a new identity.
+2. **Making an invite** (CRY-009): code = 16 random bytes from P7, character i = `alphabet[byte i & 31]`, written
+   `HOLM-XXXX-XXXX-XXXX-XXXX` (`formats-identity.md` 7.1). F11 in a `Job`:
    stretched = P4(code, `Holm friend invite v2`, 600,000, 32); invite inbox, proof and card key by P3 expand with `topic`,
    `proof`, `key` (`formats-identity.md` 7.2). F12 seals the card (`C` = own friend code of F.1, `E` = now + 43,080 s) with a
-   fresh nonce and AAD = invite inbox (7.3). The card goes to the relay only (`relay.md`); the code is shown only after the
+   fresh nonce and AAD = invite inbox (7.3); `holm-wire` writes the JSON. The card goes to the relay only (`relay.md`); the code is shown only after the
    relay accepted the card, and shown again while valid for more than 1 hour. `InviteKeys` are kept per live code while it is
    live or remembered, so a request is checked without deriving again; after a restart they are derived again from
-   `FriendInvites` in a job before requests from the relay are handled. *Revoke and renew* drops all earlier codes from
-   `FriendInvites` before the new one is added; dropped and expired codes are kept 24 h for late requests and are then only
-   "a normal question".
+   `FriendInvites` in a job before requests from the relay are handled. *Revoke and renew* makes and posts the new code
+   first; only after the relay accepted it are the older ones removed from `FriendInvites` (`friends.md` C4). Revoked and
+   expired codes are remembered 24 h for late requests (`friends.md` C7, T3).
 3. **Using a code** (CRY-010): normalising and finding by `formats-identity.md` 7.1 (`O`→`0`, `I`/`L`→`1`, `U` refused, case
    and separators free; copied text only with the `HOLM` prefix). F11 in a `Job`, then the card is fetched at most twice, 2 s
-   apart, and F12 opens it with checks 1 to 7 of 7.3 (refused when expired or more than 43,500 s ahead); a refused card is
+   apart, and F12 opens it (checks 1 to 4 of 7.3; `holm-wire` does checks 5 to 7: refused when expired or more than 43,500 s ahead); a refused card is
    "not found" and the next card in the inbox, if any, is tried. *Cancel* sends `Cancel(OpId)` and marks the attempt
    cancelled in the core before the job answers; a late `InviteDerived` or `CardOpened` is dropped and its keys wiped, so no
    request leaves after it; a request already sent is withdrawn by `friends.md`.
 4. **Proof** (CRY-011): after both texts passed the form check (32 characters `0`-`9`, `a`-`f`), F13 compares the request's
-   proof with the proof of **every** live code by P7 `ct_eq`, so the time does not tell which one matched. The time rules (at
+   proof with the proof of **every** live, and every revoked or expired code of the last 24 h, by P7 `ct_eq`, so the time does not tell which one matched. The time rules (at
    most 5 min after expiry, at most 10 min apart), the one-use rule and the limits on wrong proofs are `friends.md`'s.
 5. **Safety numbers** (CRY-019, CRY-020): F14 exactly as `formats-identity.md` 8.1 and 8.2 (P1 twice, twelve groups of five
    digits, LF between line 1 and 2; for a group duplicates removed and keys sorted). The stored `VerifiedSafetyNumber` counts
@@ -499,12 +524,12 @@ creates a key.
    responder with 2) and two counters. Nonce = direction (u32 BE) ‖ counter (u64 BE), no AAD; frame = length ‖ ciphertext ‖
    tag (`formats-channel.md` 7.2, 7.3). One lock per half around "encrypt with the next counter and write the whole frame":
    two sends never interleave or share a counter, two receives never interleave, a send and a receive run at once. Reading
-   checks the length before reserving memory. `Channel::new` consumes the `ChannelSecret`, so one secret serves one
+   checks the length before reserving memory. `channel_keys` consumes the `ChannelSecret` and `Channel::new` consumes the `ChannelKeys`, so one secret serves one
    connection; a reconnect uses G.2.
 4. **Nearby** (CRY-018): F17 makes a fresh P6 key pair per connection; both sides write their 2 + 91 bytes first; the peer's
    length must be 32..512 before its key is read, and its bytes exactly the 27 fixed bytes and 64 bytes of point
    (`formats-channel.md` 6.2 step 4, our byte check) before the library checks the point. Z = ecdh; T = P1(initiator 91 ‖
-   responder 91); key = P1(`WinNotch LAN v1` ‖ Z ‖ T); check code = first 4 bytes of P1(T ‖ `Holm LAN SAS v1`) as u32 BE mod
+   responder 91), the order taken from the role given to `start`; key = P1(`WinNotch LAN v1` ‖ Z ‖ T); check code = first 4 bytes of P1(T ‖ `Holm LAN SAS v1`) as u32 BE mod
    1,000,000, always six digits (6.2 steps 5 to 8). The private key is wiped at once; Z and T after the key is made. The
    channel counts as not authenticated; the 6 digits are shown (BEA-009). A refused key or 20 s without a valid offer ends
    that connection only.
@@ -521,7 +546,7 @@ creates a key.
 | frame in, length and tag fit | message out, counter + 1 | message out, counter + 1 | fail at once | fail at once |
 | length < 16 or > 1,048,592 | `Closed` | `Closed` | cannot happen | cannot happen |
 | tag does not fit (changed, repeated, reordered, reflected) | `Closed` | `Closed` | cannot happen | cannot happen |
-| connection ends or read cancelled inside a frame | `RecvClosed` | `Closed` | cannot happen | cannot happen |
+| connection ends or a running read is cancelled (waiting for a header or inside a frame) | `RecvClosed` | `Closed` | cannot happen | cannot happen |
 | 2^48 frames received | `Closed` | `Closed` | cannot happen | cannot happen |
 
 "Cannot happen" means the half the event needs is already closed and every call on it returns `Closed` at once.
@@ -529,16 +554,18 @@ creates a key.
 ### H. Text that cannot fake the interface (CRY-027)
 
 Names, statuses and messages from outside become `CleanText` by `formats-basics.md` 7.2, once, in their parser in
-`holm-wire` (`architecture.md` 8.5), before any view sees them: control characters (except line breaks in chat text, at most
-40), the direction marks and overrides U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069, invisible characters (U+200B to
-U+200D outside a joined emoji, U+2060, U+FEFF) and tag characters U+E0000 to U+E007F are removed; joined emoji stay whole.
-Two names are "the same" when they are equal after trimming and without regard to case; then the request shows "Another
-friend already uses this name — verify before accepting" and the chat "Duplicate name — check safety number", translated
-(texts owned by `friends.md` and `chat.md`). `U+202E` + `Alice` + `U+200B` shows `Alice`. Conflict 5.
+`holm-wire` (`architecture.md` 8.5), before any view sees them. What is removed is exactly `formats-basics.md` 7.2 (control
+characters, direction marks, invisible characters, tag characters; joined emoji stay whole). Line breaks are not counted
+here: a message with more than 40 is refused by `formats-notes.md` 6.5, and a writer splits it (5 step 7).
+Two names are "the same" when they are equal after trimming, ignoring case as .NET's ordinal comparison does (each UTF-16
+unit by its invariant simple upper case); then the request shows "Another friend already uses this name — verify before
+accepting" and the chat "Duplicate name — check safety number", translated (texts owned by `friends.md` and `chat.md`).
+`U+202E` + `Alice` + `U+200B` shows `Alice`. Conflict 5.
 
 ### I. Rules for every part (CRY-034, CRY-035)
 
-1. Every key, nonce, code, id, side and salt comes from P7. If P7 fails, the action fails with `Random`; nothing falls back
+1. Every key, nonce, code, id, side and salt comes from P7 (P-256 keys from the library's own key generation, which uses
+   the same secure source). If P7 fails, the action fails with `Random`; nothing falls back
    to a weaker source; the core's `Seed` (`events-and-effects.md`) is never used for anything secret.
 2. Secrets, proofs, tags, tokens and hashes are compared only by `ct_eq`. Every value of the *Wiped* column is held in a type
    that wipes on drop; a copy made because the library needs a slice is wiped too. Key types implement neither `Debug` nor
@@ -567,7 +594,7 @@ friend already uses this name — verify before accepting" and the chat "Duplica
 | ID | Step | What fails | What the user sees | What is kept | Tried again |
 | --- | --- | --- | --- | --- | --- |
 | W1 | A.1 | system seal not ready, file busy, read interrupted (`Busy`) | nothing at first; after the first failed try friends pages say "not ready, trying again" | everything | 1, 5, 30 s, then every 5 min, and at `Resumed`; not remembered for the next start |
-| W2 | A.1 | seal does not open, key invalid, bad inbox, half missing, only in the `.corrupt` copy, `secret.key` missing or refused | on the page that needs the identity: the `storage.md` S6 line "Your friends and chats can't be opened on this computer right now." with the facts and choices of A.4; friends, chat and calls say they do not work; `HM-X00` in the log | `FriendsKey`, `FriendsTopic`, `chats.json`, `secret.key` byte for byte | on *Try again*, at each user need (at most once per 10 s), at `Resumed`, at the next start |
+| W2 | A.1 | seal does not open, key invalid, bad inbox, half missing, only in a set-aside copy, settings unreadable, `secret.key` missing or refused | the card and page line of `storage.md` S6 ("Your friends and chats can't be opened on this computer right now."); on the friends page the choice page of `friends.md` I3 with its own line and the choices of A.4; friends, chat and calls say they do not work; `HM-X00` in the log | `FriendsKey`, `FriendsTopic`, `chats.json`, `secret.key` byte for byte | on *Try again*, at each user need (at most once per 10 s), at `Resumed`, at the next start |
 | W3 | A.3 | P7 fails, sealing fails (Linux: `secret.key` refused, disk full), or the save fails | "Holm couldn't create your friend identity." (*proposal*); for a save failure the S7 text "Holm couldn't protect this on your computer, so it wasn't saved." | nothing written; state `Absent` | at the next user need |
 | W4 | A.7 | set-aside copy cannot be made, forced to disk or read back, or a write of step 4 fails before `settings.json` | "Holm couldn't make a backup, so nothing was changed." (*proposal*) | the old identity and files | when the user chooses again |
 | W5 | A.7 | Holm stops between two writes | nothing beyond the normal state at the next start | the old files, or the new `settings.json` plus the copies | the next start reads what is there; D.3 step 4 finishes the chat file |
@@ -578,7 +605,7 @@ friend already uses this name — verify before accepting" and the chat "Duplica
 | W10 | C.3 | any check of a note fails | nothing; the note is skipped | all other notes; the replay list unchanged | never |
 | W11 | C.4 | settings with new ids cannot be saved | the save text of `storage.md` S6 | ids in memory; the relay position does not move | with the next save |
 | W12 | D.1 | the Windows seal call fails | as W2 when opening, W3 when making, W14 for the account and codes | the sealed value | as W2 or W3 |
-| W13 | D.3 | chat file busy, damaged, wrong tag, or cannot be read now | the chats text of `storage.md` S6 (SET-016) | the file, set aside under a new name each time; an earlier set-aside copy is never overwritten | busy: `storage.md` S6 schedule; waiting: when the key arrives; damaged: the next start |
+| W13 | D.3 | chat file busy, damaged, wrong tag, or cannot be read now | the chats text of `storage.md` S6 (SET-016) | the file byte for byte; *Start fresh...* sets it aside under a new name, never over an earlier copy | busy: `storage.md` S6 schedule; waiting: when the key arrives; damaged: *Try again*, the next start |
 | W14 | D.5 | `account.json` or `totp.json` sealing fails, or `secret.key` refused for them | `storage.md` S7 text; for the authenticator the entry is not added | the old file | on the user's next try |
 | W15 | D.5 | `totp.json` does not open | the TLB-021 message | the file set aside, also when an earlier copy exists | never by itself |
 | W16 | D.4 | a GIF file does not open | nothing | nothing (deleted, it is a cache) | fetched again |
@@ -654,7 +681,7 @@ throwaway keys only. A vector that is *missing* keeps its feature open; the list
 | F2 | identity K1; reading with and without `[0]`/`[1]` (fixture of `formats-identity.md` 10); a `[1]` of another key refused |
 | F3 | identity P1 to P9 |
 | F4 | identity R1 to R6 |
-| F5, F6, F7 | identity N1; notes V1 to V3, every refusal of notes 7.5, all 22 kinds; replay ids of 6.8 |
+| F5, F6, F7 | identity N1; notes V1 to V3 and R1 to R12; one note of each of the 22 kinds, the other refusals and the padded replay id (*missing* until the job runs) |
 | F8, F9 | identity H1; files chat vector; GIF: a computed vector made once D.4's label is accepted (*missing*) |
 | F10 | identity S1; files S1, S2, T1 and their refusals |
 | D.1 | files S3 Windows seal, both ways, every purpose (*missing* until the job runs) |
@@ -687,7 +714,7 @@ throwaway keys only. A vector that is *missing* keeps its feature open; the list
 | CRY-013 replay, offer age, 25 bad, window edges | F7 tests: +300 s and −605,100 s accepted, one second more refused; 25 unopenable notes among good ones leave the list unchanged; a replay under another relay id after restart dropped | no |
 | CRY-014 markers and kinds | marker `other` dropped, none accepted, kind `future` ignored; every note we write carries `holm` | no |
 | CRY-015 old ↔ new, lower case, wrong code | channel 4 vectors; local transit relay | no |
-| CRY-016 two drops; attempts 1, 2, 4, 10; n = 0 | S5 to S9 plus computed for 4 and 10; n = 0 refused | no |
+| CRY-016 two drops; attempts 1, 2, 4, 10; n = 0 | S5 to S9; attempts 4 and 10 (*missing* until the job runs); n = 0 refused | no |
 | CRY-017 changed byte, twice, back, 2 GB length, 64 sends, too large then normal, both roles | F1 to F10; a 64-thread send test; a length `7FFFFFFF` test with an allocation counter; every cell of the channel table | no |
 | CRY-018 same digits; forwarder gives different digits; invalid key then real sender | nearby vectors; two loopback connections | no |
 | CRY-015 to CRY-018 against old Holm | Beam with code, nearby, stream and call reconnect twice, in both directions | two real computers, once before release |
@@ -720,8 +747,8 @@ the 138-byte key read and written, a compressed point and a point off the curve 
   stronger nearby handshake (CRY-040). Only the `Suite` argument is built; a second suite would add P-256 plus a published
   post-quantum agreement from an established library (`architecture.md` 8.6).
 - **Not chosen:** a cache of note keys (rule R9); a keyring on Linux (CRY-003 says none is used).
-- **Left open:** the event names of conflict 1; the GIF vector (computed once D.4 is accepted); the per-unit lower-case table
-  of E.1 needs the measured list of `formats-account.md` 10; the pruning order of C.4; the 10 s and `Resumed` retries of A.5;
+- **Left open:** the GIF vector (computed once D.4 is accepted); the per-unit lower-case table
+  of E.1 needs the measured list of `formats-account.md` 10; the 10 s and `Resumed` retries of A.5;
   the texts of W3 and W4; whether `aws-lc-rs` reads every PKCS#8 shape of `formats-identity.md` 2.1; the Windows seal vector.
 
 **How the three drafts were merged** (ONBOARDING section 5; order: no data lost, works with 2.10.1, looks as 2.10.1, fewest
@@ -739,4 +766,4 @@ parts, cost at rest, easiest to test):
 | Chats after a new identity without the old key | a: set aside, empty history; b: finish from the backup key | both, by case (A.7 step 5, D.3 step 4) | no data lost in either case |
 | Cursor on Linux | b: PBKDF2-SHA1 at run time; c: fixed key constant | c | fewer parts; same bytes |
 | Error code of an unopenable identity | a: `HM-I01`; c: `HM-X00` | `HM-X00` | `HM-I01` means an inbox answer in `storage.md` S10 |
-| Handled-ids pruning | a: an order; b, c: owned elsewhere | owned by `relay.md`, a's order as *proposal* | not read from 2.10.1 |
+| Handled-ids pruning | a: an order; b, c: owned elsewhere | owned by `relay.md` R9 | it gives the order read from 2.10.1 |

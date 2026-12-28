@@ -34,6 +34,11 @@ confirm.
 6. **Capture protection has no owner feature here.** README section 3 gives this document "capture protection", but CAL-004
    belongs to `streams-and-calls` and WIN-028 to `platform-windows`. This document lays down only the window side: which
    windows, when exclusion is switched on and off, and the black rectangles handed to the stream when it fails.
+7. **Meaning of the stored position.** OVL-004 says the fraction places the notch between the leftmost and rightmost possible
+   position. 2.10.1 uses it as the place of the box's centre across the whole display, clamped so that the box stays on it, and
+   stored values are synced and kept. This document follows 2.10.1 (part 1 steps 5 and 6), so every stored value keeps its
+   place; the drawn notch therefore stops short of the screen edge by the box's side margin, as today. The chapter wording
+   needs the change.
 
 ## Purpose
 
@@ -84,6 +89,8 @@ handles to the program `holm`. Nothing is written to disk except `Monitor`, `Not
 | Window life | `WindowLife` (S1) | `Shell` | no | window destroyed |
 | Frame box | `FrameBox` (S2) in device px | `Shell` | no | lost |
 | Hit rectangle | last sent and last confirmed, device px relative to the box | `Shell` | no | lost |
+| Shape | the shape at rest and, during a move, the old and new shape, from the facts of `motion.md` | `Shell` | no | lost |
+| Facts kept | menu open, share running, last notch visibility, `swallow_click: bool` (step 7) | `Shell` | no | lost |
 | Drag | `Drag` (S3) | `Shell` | no | lost; a running drag is not saved |
 | Keyboard | `KeyboardHold` (S4) | `Shell` | no | given back |
 | Click watch | `ClickWatch` (S5) | `Shell`; the backend owns hook or listener | no | removed |
@@ -95,25 +102,33 @@ handles to the program `holm`. Nothing is written to disk except `Monitor`, `Not
 The core never holds a window handle; it sends effects naming a `WindowId`, and the program maps the id to the handle.
 
 **S1 `WindowLife`:** `Absent` (before `Started`, after `Exit`), `Creating`, `Shown`, `HiddenFullscreen` (a fullscreen app is in
-front on its display, OVL-011), `HiddenByChoice` (`HideNotch` on and notch closed, OVL-040), `Recreating` (the system destroyed
-the window from outside), `Failed`.
+front on its display, OVL-011), `HiddenByChoice` (`HideNotch` on and notch closed, OVL-040), `Recreating` (the window is being made
+again), `Failed`. Which of the three shown or hidden states applies is decided by `notch-cards.md`, which sends the fact
+`NotchVisibility(Shown, HiddenFullscreen or HiddenByChoice)` on every change; this document only carries it out. `Creating` and
+`Recreating` keep the `OpId` of their `Create` and ignore an answer with any other.
 
 **S2 `FrameBox`:** `Rest(box)`, the box of the current shape; `Moving(box)`, the union of the boxes of the shape at the start of
 a move and of its target, made before the first frame. A frame that overshoots grows the box for that frame and it stays grown;
-at rest the box is **not** shrunk (OVL-001). It shrinks only as part of the union at the next move, or when placement changes.
+at rest the box is **not** shrunk (OVL-001). It is computed anew, and so may shrink, only at the next move, when a shape is set
+without a move (animations off, a jump) or when placement changes.
 
-**S3 `Drag`:** `Idle`; `Pressed { at_x, start_fraction }` (left press in the top 8 px with `Draggable` on);
-`Dragging { start_x, start_fraction, fraction }` (moved at least `4 * scaling` device px).
+**S3 `Drag`:** `Idle`; `Pressed { start_x, start_fraction, stored }` (left press in the top 8 px with `Draggable` on);
+`Dragging { start_x, start_box_x, start_fraction, stored, fraction }` (moved at least `4 * scaling` device px horizontally).
+`start_x` is the desktop x of the press, `stored` the value of `NotchPosition` before it (possibly null), `start_fraction` that
+value made safe (part 1 step 5), `start_box_x` the box x that part 1 gives for `start_fraction`.
 
-**S4 `KeyboardHold`:** `Free` (another program has the keyboard); `Offered` (a tool page focused its own field: typed keys reach
-Holm, the notch is not held open); `Asked` (`TakeKeyboard` sent after a user action, answer not yet back); `Held { typed }` (the
-user clicked the field or typed). `Offered`, `Asked` and `Held` keep, on Linux only, the id of the window that had the keyboard.
+**S4 `KeyboardHold`:** `Free` (another program has the keyboard); `Offered { granted }` (a tool page focused its own field:
+typed keys reach Holm, the notch is not held open); `Asked` (`TakeKeyboard` sent after a click or a typed key, answer not yet
+back); `Held` (the user clicked the field or typed, and Holm has the keyboard). `Asked` and `Held` count as typing: the notch
+stays open when the pointer leaves. `Offered`, `Asked` and `Held` keep, on Linux only, the id of the window that had the keyboard.
 
-**S5 `ClickWatch`:** `Off` (no hook, listener or timer); `Armed { ignore_before: Instant }` (something closable is open; presses
-older than the moment of arming are dropped, so the press that opened the notch does not close it).
+**S5 `ClickWatch`:** `Off` (no hook, listener or timer); `Armed` (something closable is open). The backend reports only presses
+that happen after it armed: a button already down at that moment is read once and not reported, so the press that opened the
+notch cannot close it.
 
-**S6 `Shortcut`:** `Off`; `Asking(combo)`; `Registered(combo)`; `Taken(combo)`; `Recording { previous }` (the dialog "Keyboard
-shortcut" is open and nothing is registered, so its keys reach the dialog).
+**S6 `Shortcut`:** `Off`; `Asking { combo, previous }` (`previous` is set only while a newly chosen combination is being tried);
+`Registered(combo)`; `Taken(combo)`; `Recording { previous }` (the dialog "Keyboard shortcut" is open and nothing is
+registered, so its keys reach the dialog).
 
 **S7 `Capture`**, per Holm window: `Open`, `Asked`, `Excluded`, `Refused`.
 
@@ -129,41 +144,59 @@ Device px are integers; positions are in the coordinates of the whole desktop as
 | `System(Started)`, `System(Resumed)`, `System(Ending)` | program | as in `events-and-effects.md` |
 | `WindowCreated(OpId, WindowId, Ok or Err(reason))` | `OverlayWindow` | the window exists with its kinds, or why not |
 | `WindowLost(WindowId)` | `OverlayWindow` | the system destroyed or unmapped the window from outside (desktop shell restart, window manager restart) |
-| `ScreensChanged(Vec<Screen>)` | `Screens` | at start, after any change of screens, their place or scaling, and after `Resumed` |
-| `FrontWindow { fullscreen: bool, covers_notch: bool }` | `Screens` | on each change of the front window; on Windows also on the timer `Overlay(FrontWindow)` |
+| `WindowBounds(WindowId, Option<Rect>)` | `OverlayWindow` | where a Holm window other than the notch is on the desktop, at show and at every move or size change; `None` when hidden |
+| `ScreensChanged(Vec<Screen>)` | `Screens` | at start, after any change of screens, their place or scaling, and after `Resumed` (the backend does this by itself) |
+| `FrontWindow { fullscreen, covers_notch, program, maximized }` | `Screens` | on each change of the front window and after `CheckFront`, only if a field changed |
 | `HitAreaSet(OpId, ok)` | `OverlayWindow` | region or input shape applied, or refused |
-| `Presented(OpId, ok)` | presenter | a picture reached the window, or failed |
-| `PointerPressed { button, x, y, at, in_holm: bool }` | `OverlayWindow` (in the notch) or the click watch (elsewhere) | a press; `in_holm` is true for any Holm window |
-| `PointerMoved { x }`, `PointerReleased`, `PointerLost` | `OverlayWindow` | only while a press in the notch holds the pointer |
+| `PresentFailed(WindowId)` | program | three presents of this window failed in a row (step 3); it answers no effect and carries no `OpId` |
+| `PointerPressed { button, x, y, in_holm: bool }` | the click watch | a press; `in_holm` is true if the window under the pointer is one of Holm's |
 | `KeyboardGranted(OpId, ok)`, `KeyboardGone` | `OverlayWindow` | the keyboard came, or another window took it |
 | `EscapePressed` | `Keyboard` (grab during a drag) or the notch's own text field | Escape |
 | `HotKeyPressed` | `Keyboard` | the shortcut, once per press, never repeated while held |
 | `HotKeyResult(OpId, Registered or Taken)` | `Keyboard` | answer to `RegisterHotKey` |
+| `HotKeyLost` | `Keyboard` | a registered shortcut could not be kept, for example after a keyboard layout change; no `OpId` |
 | `CaptureResult(OpId, WindowId, Excluded or Refused)` | `OverlayWindow` | answer to `ExcludeFromCapture` |
-| Intents `Notch::FieldFocused { by_user }`, `Notch::Typed`, `Notch::FieldLeft`, `Notch::ChooseScreen(index)`, `Settings::ResetPosition`, `Shortcut::StartRecording`, `Shortcut::KeyRecorded(keys)`, `Shortcut::CancelRecording` | UI | what the user did |
-| `Overlay(Frame)`, `Overlay(FrontWindow)` | scheduler | see `motion.md` and *Limits* |
+| Intents `Notch::Pressed { x, y }` (left button, in the notch's own device-independent px from the shape's top left), `Notch::DragMoved { x }` (device px from the window's left edge), `Notch::Released { button_down: false }`, `Notch::PointerLost`, `Notch::FieldFocused { by_user }`, `Notch::Typed`, `Notch::FieldLeft`, `Notch::ChooseScreen(index)`, `Menu::Opened`, `Menu::Closed`, `Settings::ResetPosition`, `Shortcut::StartRecording`, `Shortcut::KeyRecorded(keys)`, `Shortcut::CancelRecording` | UI (the notch window's events come from the toolkit, `winit`, through the UI) | what the user did. A move without the left button held is sent as `Notch::PointerLost`. `Released` is sent before the `Notch::Clicked` of `notch-cards.md` |
+| Fact `ShapeMoving { from, to }`, `ShapeAtRest(shape)` | `motion.md` | the shapes of a move, before its first frame; the shape once settled |
+| Facts `NotchVisibility(..)`, `ClosableOpen(bool)`, `Closed(how)` | `notch-cards.md` | S1; the click watch; end of typing |
+| Fact `SettingsChanged(set)` | `storage.md`, account sync | any setting of the *State* table changed, here or by sync: run step 4; for `HotKey`, `HideNotch` or `HotKeyCombo` also step 10 |
+| Facts `ShareStarted`, `ShareEnded` | `streams-and-calls.md` | step 12 |
+| `Overlay(Frame)`, `Overlay(FrontWindow)`, `Overlay(CreateRetry)`, `Overlay(FadeOut)` | scheduler | see `motion.md`, steps 2 and 6 |
 
 **Effects out** (target `Platform` unless said otherwise)
 
 | Effect | Meaning |
 | --- | --- |
-| `Create(OpId, WindowId, WindowKind)` | once per window and run, again only after `WindowLost` |
-| `Show(WindowId)`, `Hide(WindowId)` | showing sets all window kinds again |
+| `Create(OpId, WindowId, WindowKind)` | once per window and run, again only after `WindowLost` or `Destroy` |
+| `Destroy(WindowId)` | before a window is made again |
+| `Show(WindowId)`, `Hide(WindowId)` | showing sets all window kinds again; a shown window without a picture yet is fully see-through |
 | `ReassertKinds(WindowId)` | the kinds again without showing (after `Resumed`, after a desktop shell restart) |
 | `Place(WindowId, Rect)` | window box on the desktop |
 | `SetHitRect(OpId, WindowId, Rect)` | the only area that takes the mouse; never empty |
 | `TakeKeyboard(OpId, WindowId)`, `GiveKeyboard(WindowId)` | typing in a text field |
 | `Raise(WindowId)` | topmost again (Windows only) |
+| `CheckFront` | Windows only: look at the front window and the covering windows now |
 | `WatchClicks(bool)` | start or stop the click watch |
 | `GrabEscape(bool)` | Escape alone, while a drag runs |
 | `RegisterHotKey(OpId, HotKeyCombo)`, `UnregisterHotKey` | the global shortcut |
 | `ExcludeFromCapture(OpId, WindowId, bool)` | capture exclusion on or off |
 | `Setting::Set(name, value)` to target `Disk` | `NotchPosition`, `Monitor`, `HotKeyCombo` |
-| `Log { code, number }` to target `Log` | codes and numbers only, at most once per run and kind |
-| view updates `NotchView.peek`, `MenuView.screens`, `ShortcutDialogView` | texts the UI shows; `view-models.md` owns their shape |
+| `Log { level, area: "overlay", code: HM-X00, number }` to target `Log` | numbers in *When something goes wrong*; at most once per number and run |
+| fact `Popout(Request)` | the shortcut peeks of steps 10 and 11; `notch-cards.md` applies its silence rules |
+| fact `ShortcutTaken(bool)` | heard by `notch-cards.md` (OVL-040 fallback); sent before the peek |
+| fact `ScreenMenu(Vec<{ label, ticked }>)` | heard by `notch-cards.md` for the right-click menu |
+| facts `SourceChanged(DraggingPosition(bool))`, `DragStarted`, `Lean { target_px }` | step 7 |
+| fact `BlackRects(Vec<Rect>)` | heard by `streams-and-calls.md`: what to paint black in the shared picture (step 12) |
+| view updates `NotchView.frame { box_w, box_h, scaling, fit_scale }`, `NotchView.fade { to, ms }`, `ShortcutDialogView { open, now_text, hint_shown }` | what the UI needs to size its buffer, fade the whole picture and draw the dialog |
 
-The presenter is not an effect: `holm-ui` hands pixels and changed rectangles straight to the window handle on the main thread
-(architecture 5.2). It answers with `Presented`.
+**The presenter is not an effect.** The window handle of the notch keeps the last `Place` and hit rectangle and offers
+`present(buffer, offset, changed rectangles)`, called by the program on the main thread with the pixels of `holm-ui`. It returns
+at once `Done`, `NotYet` (X11: the window does not have the new size yet; the program presents the same buffer again at the
+toolkit's resize event) or `Failed`. The program counts `Failed` results in a row and sends `PresentFailed` at three; a `Done`
+sets the count to zero. **Order:** the program carries out the window effects of a batch on the main thread, in list order,
+before it hands that batch's view updates to the UI. So the area, the place and the capture exclusion are always in force when
+the picture that needs them is drawn, and nothing waits. On Windows a `Place` that keeps the size moves the window at once; a
+`Place` that changes the size takes effect in the next `present`, in the same system call as the picture.
 
 ## Steps
 
@@ -202,19 +235,22 @@ function has no state. Steps in this order:
    the primary screen; no primary: the first. This step never changes the setting, so the notch returns when the display returns.
    Choosing a screen in the menu stores its name, or its `X,Y` if it has no name or its name is not unique (conflict 4).
 2. **Usable width** `A = max(3, floor(width / scaling))`, in device-independent px.
-3. **Fit the scale.** Scales from settings are first clamped to 0.7 to 1.5 (`storage.md`). For a shape of width `w` and ear `e`
-   (from `motion.md`), `frame = w + 2 * e` and `scale = min(scale, max(1, A - 2) / frame)`.
+3. **Fit the scale.** Scales from settings are first clamped to 0.7 to 1.5 (`storage.md`). For a shape of width `w` (from
+   `motion.md`), `frame = w + 2 * (10 + |lean|)` and `scale = min(scale, max(1, A - 2) / frame)`, where `scale` is the scale of
+   the shape being placed or drawn (the animated value). `Shell` puts the result into `NotchView.frame.fit_scale` for every
+   frame, and the UI draws with it.
 4. **Window box.** Width in device-independent px: `W = min(A, max(ceil(max(560, (ExpandedWidth + 20) * 1.12) *
    max(CollapsedScale, ExpandedScale)), ceil(frame * scale) + 2))`, then times `scaling`, rounded to the nearest whole device px.
-   Height: `ceil(max(h, 1) * scale) + 2`, grown, never shrunk, while a move needs more (S2).
+   Height: `ceil(max(h, 1) * scale) + 2` device-independent px, then times `scaling`, rounded in the same way (S2). A glow of the
+   design is drawn inside the box and cut at its edges, as in 2.10.1; no extra room is added for it.
 5. **Place along the edge.** With `left = screen.x`, `right = screen.x + screen.width`, `Wd` the box width in device px and `f`
    the fraction (`NotchPosition` if finite, clamped to 0..1, else 0.5): `x = round_half_even(left + (right - left) * f - Wd / 2)`,
    clamped to `[left, max(left, right - Wd)]`. `y = screen.y`, the top of the full area, not the work area. The notch is centred
    in the box.
 6. **Fraction from a position** (for a drag): `f = clamp((x + Wd / 2 - left) / max(1, right - left), 0, 1)`.
 7. **Hit rectangle:** width `(w + 20) * 1.12 * scale`, height `h * scale * 1.15 + 2`, centred in the box, from its top edge;
-   converted to device px with `floor` for the left and top edge and `ceil` for the right and bottom edge. `w + 20` covers both
-   ears. While a move runs it is the union of the rectangles of the old and the new shape; at rest the current one.
+   converted to device px with `floor` for the left and top edge and `ceil` for the right and bottom edge, then cut to the
+   box (it can be a few pixels taller or, on a narrow display, wider than the box). `w + 20` covers both ears. While a move runs it is the union of the rectangles of the old and the new shape; at rest the current one.
 8. **Screen menu labels** (OVL-005): two or more screens, ordered by `x`, then `y`: two give "Left screen", "Right screen";
    three give "Left screen", "Middle screen", "Right screen"; four and more give "Screen 1" … "Screen n". The primary adds
    " (main display)". Exactly the entry of the chosen screen is ticked, found by index, never by key. One screen: no entries.
@@ -222,65 +258,83 @@ function has no state. Steps in this order:
 
 ### Part 2: `Shell`, steps in time
 
-1. **Start.** On `System(Started)`, in this order: `Create(Notch, Overlay)`; on `WindowCreated` ok, part 1 with the screens,
-   `Place`, `SetHitRect`, the first picture; `Show(Notch)` unless `HideNotch` is on or a fullscreen app is in front
-   (`notch-cards.md`); register the shortcut (step 10). Start-up work runs once per run; a later hide and show repeats only the
+1. **Start.** On `System(Started)`: `Create(Notch, Overlay)` and, on Windows, arm `Overlay(FrontWindow)` `Every(1.5 s)`,
+   tolerance 0 (its firing sends `CheckFront`). Register the shortcut (step 10). When the window answered ok **and** a non-empty
+   screen list is there, whichever comes last: part 1, `Place`, `SetHitRect`, then `Show(Notch)` if the notch visibility is
+   `Shown`; the first picture follows from the view. Start-up work runs once per run; a later hide and show repeats only the
    kinds, never the start-up work (OVL-001).
 2. **Window kinds** (F1, F3). Title "Holm", borderless, transparent, not resizable, no taskbar, Alt+Tab or pager entry, no tray
    icon, never activated by being shown or clicked. Windows: tool window, no activate, topmost, layered. Linux: X11 or XWayland
    only, a 32-bit visual with alpha, type dock set before the first map, then `_ABOVE`, `_STICKY`, `_SKIP_TASKBAR`,
    `_SKIP_PAGER`; no strut. Every `Show` sets the kinds again (WIN-003, LNX-003), because systems drop them on hide. Linux without
    a compositor: the backend reports `Limited("no compositor")`; Holm runs and the area beside the notch is opaque. If
-   `WindowCreated` fails, `Shell` tries once more after 1 s (*proposal*); a second failure goes to `Failed`.
-3. **A move, pixels and the hit area** (F4 to F7). When `motion.md` starts a move it gives the old and the new shape. `Shell`
-   runs part 1 for both, S2 becomes `Moving(union)`, sends `Place` only if the box changed and `SetHitRect` with the union of the
-   two hit rectangles. The first frame of the move is presented after `HitAreaSet` came back, or after 50 ms (*proposal*),
-   whichever is first, so the area never lags behind a growing notch. On each `Overlay(Frame)`: if the frame's shape does not fit
-   the box or the hit rectangle (overshoot), both grow for that frame with 16 px of extra width and are not shrunk until the next
-   move. At rest S2 becomes `Rest` (the box keeps its size) and `SetHitRect` sends the current rectangle.
-   - The painter fills a buffer the size of the larger of the two shapes of a running move plus the shadow, and shrinks it to the
-     current shape at rest (architecture 5.7). Only changed rectangles are drawn and sent. The picture sent covers the whole box;
-     pixels outside the buffer are fully see-through (conflict 1). On Windows place, size and picture change in one call, so a
-     frame never shows a new size with an old picture; the picture also carries alpha 1 inside the hit rectangle (conflict 2). On
-     X11 the window keeps its box size and only the picture changes.
-   - On X11 a frame is drawn for the size the window really has, read from the last configure notice; a frame drawn for a size
-     not yet applied is dropped and drawn again after the notice (F7).
-   - A failed `Presented` keeps the last picture on screen; the next frame is tried normally. After 3 failures in a row
-     (*proposal*) `Shell` logs once and goes to `Recreating` (step 6).
+   `WindowCreated` fails, `Shell` arms `Overlay(CreateRetry)` `Once` 1 s (*proposal*) and tries once more; a second failure
+   goes to `Failed`. At the start of a run that is a start failure and `first-start.md` tells the user and ends Holm; later in a
+   run Holm keeps running without a notch and tries once at each `Resumed` and `ScreensChanged`. Other Holm windows (Holm
+   window, badge, pickers, stream and call windows) use the same trait; their kind, place and hit area belong to the document
+   that owns them. S1 to S3 are about the notch only; step 12 is about every Holm window.
+3. **A move, pixels and the hit area** (F4 to F7). On the fact `ShapeMoving` `Shell` runs part 1 for both shapes, S2 becomes
+   `Moving(union)`, and it sends `Place` only if the box changed and `SetHitRect` with the union of the two hit rectangles. By the
+   order rule above both are in force before the first frame of the move is presented, so the area never lags behind a growing
+   notch. On each `Overlay(Frame)`: if the frame's shape (overshoot, hover swell, pulse, jiggle) does not fit the box, the box
+   width grows to the frame plus 16 device-independent px and the height to the frame; if it does not fit the hit rectangle,
+   that grows to the frame. Neither shrinks until the next move. On `ShapeAtRest` S2 becomes `Rest` (the box keeps its size) and
+   `SetHitRect` sends the current rectangle.
+   - The painter fills a buffer the size of the larger of the two shapes of a running move, and shrinks it to the current shape
+     at rest (architecture 5.7). Only changed rectangles are drawn and sent. The picture sent covers the whole box; pixels
+     outside the buffer are fully see-through (conflict 1). On Windows place, size and picture change in one call, so a frame
+     never shows a new size with an old picture; the picture also carries alpha 1 inside the hit rectangle (conflict 2). On X11
+     the window keeps its box size and only the picture changes.
+   - On X11 a frame is drawn for the size the window really has; a frame for a size not yet applied is answered `NotYet` and
+     presented again at the resize event (F7).
+   - A failed present keeps the last picture on screen; the next frame is tried normally. On `PresentFailed` (three in a row,
+     *proposal*) `Shell` logs once and goes to `Recreating`: `Destroy`, then `Create`.
    - An empty rectangle is never sent, and a rectangle equal to the last one sent is not sent again. If `HitAreaSet` says no, the
      last confirmed one stays and is sent again at the next change.
    - No frame is drawn unless a spring moves, a visible animation runs or a view changed (architecture 3.5).
-4. **Screens change** (F5, F8). On `ScreensChanged` run part 1 again; if screen, place and scaling are as before, nothing is
-   sent. Otherwise, in this order: `SetHitRect` with the union of old and new place, `Place`, the new picture at the new scaling,
-   then `SetHitRect` with the new rectangle. If the chosen screen or its scaling changed, the springs jump to their targets
-   without motion (*proposal*: a move across displays is not described). An empty list keeps the last placement. A move in
-   progress keeps its union rectangle.
-5. **Choose a screen.** On `Notch::ChooseScreen(index)`: store the key by part 1 step 1 in `Monitor`, then step 4.
+4. **Screens or settings change** (F5, F8). On `ScreensChanged` and `SettingsChanged` run part 1 again; if screen, place and
+   scaling are as before, nothing is sent. Otherwise: `Place`, `SetHitRect` with the rectangle relative to the new box, and the
+   view with the new scaling, which makes the new picture. If the chosen screen, its scaling or `A` changed, the springs jump
+   to their targets without motion (`motion.md`). An empty list keeps the last placement; before the first non-empty list
+   nothing is placed. A move in progress keeps its union rectangle.
+5. **Choose a screen.** On `Notch::ChooseScreen(index)`: store the key by part 1 step 1 in `Monitor`, then step 4. The list of
+   part 1 step 8 is sent as `ScreenMenu` when the screens or `Monitor` change, but not while a Holm menu is open.
 6. **Staying on top and surviving the system** (F2, F12, F13).
-   - Windows: on `FrontWindow { covers_notch: true }`, if no Holm menu is open and the notch is not hidden, send `Raise(Notch)`.
+   - Windows: on `FrontWindow { covers_notch: true }`, if no Holm menu is open and S1 is `Shown`, send `Raise(Notch)`.
      The backend reports `covers_notch` true only if a visible, not cloaked window of another program above the notch overlaps
      the box, looking at no more than 1000 windows. Uncovered, nothing is sent. A restarted desktop shell sends the
      taskbar-created message, which the backend turns into `ReassertKinds`.
    - Linux: Holm never raises; the window manager keeps a dock above.
-   - `WindowLost`: go to `Recreating`, send `Create`, and when it is back set, in this order, the kinds, the hit area, the picture
-     and the capture exclusion if a share runs. The shortcut and the click watch are not touched; they do not belong to the window.
-   - `Resumed`: ask `Screens` for the list (step 4 follows) and send `ReassertKinds`.
-7. **Drag** (OVL-006, F11; drag state table). Only with `Draggable` on and never while the notch is hidden for a fullscreen app.
-   A press with the left button in the top 8 px of the notch enters `Pressed`. Movement of at least `4 * scaling` device px enters
-   `Dragging`: opening, closing and hover growth are suspended (`notch-cards.md`, `motion.md`), a task card that shows no running
-   work is put away, and `GrabEscape(true)` is sent. The grab does not take the focus. Each move computes
-   `x = clamp(start_box_x + delta, left, max(left, right - Wd))` and its fraction (part 1 step 6) and sends `Place`; the hit area
-   follows by step 3. With Jelly the notch leans `clamp((last_x - x) / scaling * 3, -18, 18)` px (`motion.md` draws it).
-   Release, `PointerLost`, a missing button state or a fullscreen app: save the fraction to `NotchPosition`. Escape: put back
-   the start fraction and save nothing. Every end sends `GrabEscape(false)`. A press and release without the movement is a click
-   (`notch-cards.md`). *Settings > Reset* stores null and runs step 4 at once.
+   - `WindowLost`: go to `Recreating` and send `Destroy`, `Create`. When the answer is ok, send in this order `Place`,
+     `SetHitRect`, `ExcludeFromCapture` if a share runs, and `Show` if the visibility is `Shown`; the view follows and makes
+     the picture. A second `WindowLost` while creating does the same again. The shortcut and the click watch are not touched;
+     they do not belong to the window.
+   - `Resumed`: send `ReassertKinds`; the backend sends the screen list by itself (step 4 follows).
+   - Visibility: `HiddenFullscreen` sends `Hide` at once and ends a drag. `HiddenByChoice` sends `NotchView.fade { to: 0,
+     ms: 220 }` and arms `Overlay(FadeOut)` `Once` 220 ms, whose firing sends `Hide`. `Shown` disarms it, sends `Show` if the
+     window was hidden, and after a hidden-by-choice state `fade { to: 1, ms: 160 }`. Both fades are cubic ease-out and at once
+     with animations off (OVL-040).
+7. **Drag** (OVL-006, F11; drag state table). Only with `Draggable` on, while S1 is `Shown` and no Holm menu is open. A
+   `Notch::Pressed` with `0 <= y <= 8` enters `Pressed` and sends `SourceChanged(DraggingPosition(true))`: opening, closing and
+   hover growth are suspended. A horizontal movement of at least `4 * scaling` device px from `start_x` enters `Dragging`, sends
+   `DragStarted` (`notch-cards.md` puts away a task card that shows no running work) and `GrabEscape(true)`. The grab does not
+   take the focus. Desktop x of the pointer is the box x last sent plus `DragMoved.x`. Each move computes
+   `x = clamp(start_box_x + (pointer_x - start_x), left, max(left, right - Wd))` and its fraction (part 1 step 6) and sends
+   `Place`; the hit area follows by step 3. With Jelly and animations on, and `x` changed, send `Lean` with
+   `clamp((last_x - x) / scaling * 3, -18, 18)`; every end sends `Lean { 0 }` if one was sent. `Released`, `PointerLost` or a
+   visibility of `HiddenFullscreen`: save the fraction to `NotchPosition`. Escape: put back `stored`, send `Place` and save
+   nothing. Every end of `Pressed` or `Dragging` sends `DraggingPosition(false)`, and of `Dragging` also `GrabEscape(false)`.
+   An end of `Dragging` sets `swallow_click`, so that the `Notch::Clicked` that follows does nothing; a press and release
+   without the movement stays a click (`notch-cards.md`). *Settings > Reset* ends a drag without saving its fraction, stores
+   null and runs step 4 at once.
 8. **Keyboard** (OVL-033, F16; keyboard state table). The notch takes the keyboard only for a text field.
-   `Notch::FieldFocused { by_user: false }` (a tool page focusing its own field) gives `Offered` only when the page was opened
-   by a click on Holm, and sends `TakeKeyboard`; otherwise the field shows without a caret. `by_user: true` or the first
-   `Notch::Typed` sends `TakeKeyboard` and enters `Asked`; `KeyboardGranted` ok gives `Held`. While `Held { typed: true }` the
-   notch stays open when the pointer leaves. Typing ends on Escape (the notch closes, the text is kept and notes are saved at
-   once), on `KeyboardGone` (the notch closes if the pointer is outside; nothing is given back), on `Notch::FieldLeft`, and
-   whenever the notch closes. On every end except `KeyboardGone` send `GiveKeyboard(Notch)`.
+   `Notch::FieldFocused { by_user: false }` (a tool page focusing its own field) enters `Offered` and sends `TakeKeyboard`. Such
+   a page is reached only by a click on its tool button (`notch-cards.md` step 11), so no origin is stored; if the system
+   refuses, the field shows without a caret. `by_user: true` or the first `Notch::Typed` sends `TakeKeyboard` and enters `Asked`
+   (from a granted `Offered` it goes straight to `Held`); `KeyboardGranted` ok gives `Held`. Typing ends on Escape (the notch
+   closes, the text is kept and notes are saved at once), on `KeyboardGone` (the notch closes if the pointer is outside; nothing
+   is given back), on `Notch::FieldLeft`, and whenever the notch closes. On every end except `KeyboardGone` send
+   `GiveKeyboard(Notch)`. A drag does not end typing (as 2.10.1).
    - Windows: the backend lifts no-activate, brings the window to the front, puts the style back. Windows allows this only
      right after a click on Holm; a refused request is the rule, not an error. `GiveKeyboard` only restores no-activate.
    - Linux: the backend remembers the focused window, asks with `_NET_ACTIVE_WINDOW` as source 2 (pager) and sets the focus.
@@ -288,119 +342,131 @@ function has no state. Steps in this order:
 9. **Click watch** (OVL-016, F14, F15). "Something closable is open" means the open notch, a peek or message, the volume view,
    a task card whose auto-hide runs, or the shown notch with `HideNotch` on; `notch-cards.md` owns that list and gives one
    boolean. When it turns true, `WatchClicks(true)` and `Armed`; when false, `WatchClicks(false)` and `Off`: no hook, listener or
-   timer remains. The backend reports each left or right press as an event (also with swapped buttons), never the middle button
-   or a wheel step, and drops presses on any Holm window (notch, menus, Holm window, stream and picker windows) by comparing the
-   window under the pointer with Holm's own list. If the position or the window below cannot be read, it reports nothing. On
-   `PointerPressed` from the watch, in this order: drop it if older than `ignore_before`; ignore it if `in_holm`, if a Holm menu
-   is open, or if the pointer is over the notch; otherwise tell `notch-cards.md` "click outside", which decides what closes (a
-   card waiting for a decision and a pinned large clock stay).
+   timer remains. The backend reports each left or right press as `PointerPressed` (also with swapped buttons), never the middle
+   button or a wheel step, and sets `in_holm` for any Holm window (notch, menus, Holm window, stream and picker windows) by
+   comparing the window under the pointer with Holm's own list. A pointer over the notch's hit rectangle is over a Holm window.
+   If the position or the window below cannot be read, it reports nothing. `Shell` ignores the press if `in_holm` or if a Holm
+   menu is open; otherwise it tells `notch-cards.md` "click outside", which decides what closes (a card waiting for a decision
+   and a pinned large clock stay).
 10. **Shortcut** (OVL-038, F17, F18; shortcut state table). It is wanted if `HotKey` is on or `HideNotch` is on. At start and
-    when this changes, send `RegisterHotKey` or `UnregisterHotKey`. Answer `Taken`: Holm runs on; the first time in this run the
-    user is told: with `HideNotch` on, the 8 s peek of OVL-040 and the notch stays visible (`notch-cards.md`); otherwise the 6 s
-    peek of conflict 3. On `HotKeyPressed`: nothing while a fullscreen app, the phone view or the colour picker shows; otherwise
-    toggle the notch (`notch-cards.md` owns what opens and how it stays).
+    when this changes, send `RegisterHotKey` or `UnregisterHotKey`. Answer `Taken` or `HotKeyLost`: Holm runs on; send
+    `ShortcutTaken(true)` and, the first time in this run, the peek: with `HideNotch` on the 8 s peek of OVL-040 (the notch then
+    stays visible, `notch-cards.md`), otherwise the 6 s peek of conflict 3. A successful registration sends
+    `ShortcutTaken(false)`. `HotKeyPressed` is handed to `notch-cards.md`, which toggles the notch and refuses to open while a
+    fullscreen app, the phone view or the colour picker shows.
 11. **Change the shortcut** (OVL-039). `StartRecording`: `UnregisterHotKey` first, state `Recording`, the dialog shows its texts
     and "Now: {0}". Each `KeyRecorded(keys)` runs part 3: refused gives the red hint "Add Ctrl, Alt or Win (or use an F-key)" and
-    the dialog waits; the same combination ends recording and registers it again with no change; a new one sends
-    `RegisterHotKey(new)`. `Registered`: store `HotKeyCombo` in its written form, close the dialog, peek "Shortcut: {0}" /
-    "Opens and closes the notch from anywhere" for 4 s unless the notch is hidden by choice. `Taken`: register the old one again,
-    keep the setting, peek "{0} is taken by another app" / "The shortcut stays {0}" for 6 s. Escape or `CancelRecording`:
-    register the old one again if wanted. If the old one also comes back `Taken` (another program took it while the dialog was
-    open), the state is `Taken` and step 10 applies; the stored text is unchanged.
-12. **Capture** (window side of CAL-004 and WIN-028, F19). `streams-and-calls.md` decides when a share starts and ends. At
-    start `Shell` sends `ExcludeFromCapture(id, true)` for the notch, the sharing badge and the Holm window, and for each such
-    window shown while the share runs, before its first picture. All `Excluded`: nothing more. Any `Refused`, a Windows older than
-    10 version 2004, or Linux (no exclusion; nothing is asked): every one of these windows is painted black in every frame, and
-    `Shell` hands the stream one rectangle per window: its bounds, and for the notch the box of the visible shape plus a rim of
-    8 device-independent px. A window shown again or recreated during a share asks again. At the end of the share:
-    `ExcludeFromCapture(id, false)` for all, every window `Open`. Whether all other Holm windows are left out too is decided with
-    CAL-004.
+    the dialog waits. An accepted one closes the dialog at once, as in 2.10.1. The same combination: register it again, no
+    peek. A new one while wanted: `RegisterHotKey(new)`, state `Asking { new, previous }`. On `Registered`: store
+    `HotKeyCombo` in its written form and peek "Shortcut: {0}" / "Opens and closes the notch from anywhere" for 4 s unless the
+    notch is hidden by choice. On `Taken`: `RegisterHotKey(previous)`, state `Asking { previous, none }`, keep the setting, peek
+    "{0} is taken by another app" / "The shortcut stays {0}" for 6 s. A new one while not wanted: store it, the 4 s peek, state
+    `Off` (it is neither tried nor active). Escape or `CancelRecording`: close the dialog and register the old one again if
+    wanted. If the old one also comes back `Taken` (another program took it while the dialog was open), the state is `Taken` and
+    step 10 applies; the stored text is unchanged.
+12. **Capture** (window side of CAL-004 and WIN-028, F19). "Black" below means black in the shared picture, never on the
+    screen. On `ShareStarted`, `Shell` sends `ExcludeFromCapture(id, true)` for every Holm window that exists (CAL-004), and for
+    each window shown later during the share, before its `Show` for the notch and as soon as its first `WindowBounds` arrives
+    for the others. While a window is `Asked` or `Refused`, and always on Linux (nothing is asked) or a Windows older than 10
+    version 2004, its rectangle is in `BlackRects`; after any `Refused` every Holm window's rectangle is. A rectangle is the
+    window's bounds, and for the notch the box of the visible shape plus a rim of 8 device-independent px. `BlackRects` is sent
+    in the same batch as `ShareStarted`, so before the first picture, and again whenever a rectangle changes. A window shown
+    again or recreated during a share asks again. At `ShareEnded`: `ExcludeFromCapture(id, false)` for all, every window
+    `Open`, `BlackRects` empty.
 13. **End** (F20). On `Ending`: `UnregisterHotKey`, `WatchClicks(false)`, `GrabEscape(false)` if a drag runs (the drag is not
-    saved), `GiveKeyboard` if held, then the program destroys the windows. A crash frees hot keys, hooks, grabs and windows with
-    the process.
+    saved), `GiveKeyboard` if held, disarm the timers of this document, then the program destroys the windows. A crash frees hot
+    keys, hooks, grabs and windows with the process.
 
 ### Part 3: `HotKeyCombo`
 
 Reading stored text: split at `+`, trim, ignore case and order. Aliases: `control` = Ctrl; `super`, `meta`, `cmd` = Win. Keys:
-A-Z, 0-9, F1-F12, Space. Exactly one key. At least one of Ctrl, Alt, Win, except for an F key; Shift alone is not enough.
+A-Z, 0-9, F1-F12, Space. Empty parts are skipped, a repeated modifier counts once, and of several other words the last one is
+the key (as 2.10.1 reads them). At least one of Ctrl, Alt, Win, except for an F key; Shift alone is not enough.
 Anything else (`H`, `Shift+H`, `Ctrl+Escape`, `Ctrl+F13`, `Ctrl+Alt`) reads as Ctrl+H and the stored text is not rewritten
 (`storage.md`, values made safe on use). Written form: Ctrl, Alt, Shift, Win in this order, then the key, joined with `+`. The
 recorder applies the same rule to the pressed keys.
 
 ### Window state table
 
-Events: St = `Started`, Ok / Fail = `WindowCreated`, Sc = `ScreensChanged`, Lo = `WindowLost`, Re = `Resumed`, Fs+ / Fs- =
-fullscreen app comes / goes, Hb = `HideNotch` on and notch closed, Op = notch opened while hidden by choice (shortcut), En =
-`Ending`.
+Events: St = `Started`, Ok / Fail = `WindowCreated`, Sc = `ScreensChanged` or `SettingsChanged`, Lo = `WindowLost` or
+`PresentFailed`, Re = `Resumed`, V+ / Vf / Vh = visibility `Shown` / `HiddenFullscreen` / `HiddenByChoice`, T = `CreateRetry`,
+En = `Ending`. "Kept" means the value is remembered and used when the window is there.
 
-| State | St | Ok | Fail | Sc | Lo | Re | Fs+ | Fs- | Hb | Op | En |
+| State | St | Ok | Fail | T | Sc | Lo | Re | V+ | Vf | Vh | En |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Absent` | `Create`; `Creating` | ignored | ignored | stored | ignored | ignored | remembered | remembered | remembered | ignored | nothing |
-| `Creating` | ignored | place, hit area, picture; `Shown` or the remembered hidden state | first: retry in 1 s; second: `Failed` | stored, used when created | ignored | ignored | remembered | remembered | remembered | ignored | `Absent` |
-| `Shown` | ignored | ignored | ignored | step 4 | `Recreating` | list asked, kinds again | `Hide`; a drag ends and saves; `HiddenFullscreen` | nothing | `Hide` after the fade of OVL-040; `HiddenByChoice` | stays | step 13; `Absent` |
-| `HiddenFullscreen` | ignored | ignored | ignored | step 4, shown at show | `Recreating` | list asked | stays | `Show`; `Shown`, or `HiddenByChoice` if `HideNotch` | stays; `HiddenByChoice` once fullscreen goes | ignored (OVL-038) | step 13; `Absent` |
-| `HiddenByChoice` | ignored | ignored | ignored | step 4, shown at show | `Recreating` | list asked | `HiddenFullscreen` | stays | stays | `Show` with the fade of OVL-040; `Shown` | step 13; `Absent` |
-| `Recreating` | ignored | as `Creating`, then capture again if a share runs | as `Creating` | stored | ignored | stored | remembered | remembered | remembered | remembered | `Absent` |
-| `Failed` | ignored | ignored | ignored | ignored | ignored | ignored | ignored | ignored | ignored | ignored | `Absent` |
+| `Absent` | `Create`; `Creating` | ignored | ignored | ignored | kept | ignored | ignored | kept | kept | kept | nothing |
+| `Creating` | ignored | place and area (once a screen list is there), then `Shown` or the kept hidden state | first: arm retry; second: `Failed` | `Create` | kept | `Destroy`, `Create`; stays | ignored | kept | kept | kept | `Absent` |
+| `Shown` | ignored | ignored | ignored | ignored | step 4 | `Destroy`, `Create`; `Recreating` | kinds again | nothing; disarms a running fade and fades back in | `Hide`; a drag ends and saves; `HiddenFullscreen` | fade out, then `Hide`; `HiddenByChoice` | step 13; `Absent` |
+| `HiddenFullscreen` | ignored | ignored | ignored | ignored | step 4, shown at show | `Destroy`, `Create`; `Recreating` | nothing | `Show`; `Shown` | stays | `HiddenByChoice` | step 13; `Absent` |
+| `HiddenByChoice` | ignored | ignored | ignored | ignored | step 4, shown at show | `Destroy`, `Create`; `Recreating` | nothing | `Show`, fade in; `Shown` | `HiddenFullscreen` | stays | step 13; `Absent` |
+| `Recreating` | ignored | step 6 order; `Shown` or the kept hidden state | as `Creating` | `Create` | kept | `Destroy`, `Create`; stays | ignored | kept | kept | kept | `Absent` |
+| `Failed` | ignored | ignored | ignored | ignored | `Create`; `Recreating` | ignored | `Create`; `Recreating` | kept | kept | kept | `Absent` |
+
+In `Recreating` one retry follows a first failure, as in `Creating`.
 
 ### Drag state table
 
-Events: P = left press in the top 8 px (`Draggable` on), M = move of `4 * scaling` px or more, m = smaller move, R = release,
-E = Escape, L = pointer lost or button state missing, F = fullscreen app, X = notch closes, S = screens change, Z = reset.
+Events: P = `Notch::Pressed` with y at most 8 (`Draggable` on), M = `DragMoved` by `4 * scaling` px or more, m = smaller move,
+R = `Released`, E = Escape, L = `PointerLost`, F = visibility `HiddenFullscreen`, X = notch closes, S = screens change,
+Z = reset.
 
 | State | P | M | m | R | E | L | F | X | S | Z |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Idle` | `Pressed` | nothing | nothing | nothing | to the keyboard table | nothing | nothing | nothing | re-place | `NotchPosition` null; step 4 |
-| `Pressed` | stays | `Dragging`; card put away; `GrabEscape(true)` | stays | click; `Idle` | `Idle`, nothing saved | `Idle` | `Idle` | `Idle` | re-place; stays | ignored |
-| `Dragging` | stays | move | move | save; `GrabEscape(false)`; `Idle` | start fraction back; `GrabEscape(false)`; `Idle` | save; `GrabEscape(false)`; `Idle` | save; `GrabEscape(false)`; `Idle` | not possible: closing is suspended | re-place with the current fraction; stays | ignored |
+| `Pressed` | stays | `Dragging`; `DragStarted`; `GrabEscape(true)` | stays | `Idle` (a click) | `Idle`, nothing saved | `Idle`, nothing saved | `Idle` | `Idle` | `Idle` | null; step 4; `Idle` |
+| `Dragging` | stays | move | move | save; `Idle` | `stored` back; `Idle` | save; `Idle` | save; `Idle` | not possible: closing is suspended | re-place with the current fraction; stays | null; step 4; `Idle` |
 
 ### Keyboard state table
 
-| State | Page focuses its field | Field clicked or typed | `KeyboardGranted` ok | `KeyboardGranted` no | Pointer leaves | Escape | `KeyboardGone` | Notch closes | Drag starts |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Free` | after a click on Holm: `TakeKeyboard`; `Offered`; else field without caret | `TakeKeyboard`; `Asked` | ignored | ignored | nothing | closes the notch if open | nothing | nothing | nothing (the grab is separate) |
-| `Offered` | stays | `Asked` (already taken: `Held`) | stays | `Free`; one `Log` line | notch closes by OVL-014 | closes; `GiveKeyboard`; `Free` | `Free`; close if pointer gone | `GiveKeyboard`; `Free` | `GiveKeyboard`; `Free` |
-| `Asked` | stays | stays | `Held { typed }` | `Free`; field without caret; one `Log` line | as `Held` once granted, else notch closes | closes; `GiveKeyboard`; `Free` | `Free` | `GiveKeyboard`; `Free` | `GiveKeyboard`; `Free` |
-| `Held` | stays | `typed = true` | ignored | ignored | `typed`: notch stays open; else notch closes | closes, text kept, notes saved; `GiveKeyboard`; `Free` | `Free`; close if pointer gone | ends typing, notes saved; `GiveKeyboard`; `Free` | `GiveKeyboard`; `Free` (*proposal*) |
+| State | Page focuses its field | Field clicked or typed | `KeyboardGranted` ok | `KeyboardGranted` no | Pointer leaves | Escape | `KeyboardGone` | `Notch::FieldLeft` | Notch closes | Drag starts |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `Free` | `TakeKeyboard`; `Offered` | `TakeKeyboard`; `Asked` | ignored | ignored | nothing | closes the notch if open | nothing | nothing | nothing | nothing |
+| `Offered` | stays | granted: `Held`; else `Asked` | granted = true | `Free`; field without caret; log 4 | notch closes by OVL-014 | closes; `GiveKeyboard`; `Free` | `Free`; close if pointer gone | `GiveKeyboard`; `Free` | `GiveKeyboard`; `Free` | stays |
+| `Asked` | stays | stays | `Held` | `Free`; field without caret; log 4; close if pointer gone | stays (counts as typing) | closes; `GiveKeyboard`; `Free` | `Free` | `GiveKeyboard`; `Free` | `GiveKeyboard`; `Free` | stays |
+| `Held` | stays | stays | ignored | ignored | notch stays open | closes, text kept, notes saved; `GiveKeyboard`; `Free` | `Free`; close if pointer gone | `GiveKeyboard`; `Free` | ends typing, notes saved; `GiveKeyboard`; `Free` | stays |
 
 ### Click watch state table
 
-| State | Closable opens | Last closable goes | Press elsewhere | Press on Holm, menu open or over the notch | `Ending` |
+| State | Closable opens | Last closable goes | Press with `in_holm` false, no menu | Other press | `Ending` |
 | --- | --- | --- | --- | --- | --- |
-| `Off` | `WatchClicks(true)`; `Armed { ignore_before: now }` | nothing | not reported | not reported | nothing |
-| `Armed` | stays | `WatchClicks(false)`; `Off` | older than `ignore_before`: dropped; else "click outside" to `notch-cards.md` | ignored | `WatchClicks(false)`; `Off` |
+| `Off` | `WatchClicks(true)`; `Armed` | nothing | ignored | ignored | nothing |
+| `Armed` | stays | `WatchClicks(false)`; `Off` | "click outside" to `notch-cards.md` | ignored | `WatchClicks(false)`; `Off` |
 
 ### Shortcut state table
 
 "Wanted" is `HotKey` on or `HideNotch` on.
 
-| State | Wanted turns on | Wanted turns off | `Registered` | `Taken` | `HotKeyPressed` | `StartRecording` | `KeyRecorded` valid | `KeyRecorded` refused | `CancelRecording` or Escape |
+| State | Wanted turns on | Wanted turns off | `Registered` | `Taken` or `HotKeyLost` | `HotKeyPressed` | `StartRecording` | `KeyRecorded` valid | `KeyRecorded` refused | `CancelRecording` or Escape |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Off` | `RegisterHotKey`; `Asking` | nothing | ignored | ignored | ignored | `Recording { previous: none }` | ignored | ignored | ignored |
-| `Asking` | nothing | `UnregisterHotKey`; `Off` | `Registered` | `Taken`; tell once (step 10) | ignored | `UnregisterHotKey`; `Recording` | ignored | ignored | ignored |
-| `Registered` | nothing | `UnregisterHotKey`; `Off` | ignored | ignored | toggle (step 10) | `UnregisterHotKey`; `Recording` | ignored | ignored | ignored |
-| `Taken` | `RegisterHotKey` again; `Asking` | `Off` | `Registered` | stays; not told again | ignored | `Recording` | ignored | ignored | ignored |
-| `Recording` | stays | stays; on leaving `Off` | ignored | ignored | ignored (keys go to the dialog) | stays | same as previous: register it; new: `RegisterHotKey(new)`; `Asking`, with the peeks of step 11 | red hint; stays | register previous if wanted; `Asking` or `Off` |
+| `Off` | `RegisterHotKey`; `Asking` | nothing | ignored | ignored | ignored | `Recording { previous: stored }` | ignored | ignored | ignored |
+| `Asking` | nothing | `UnregisterHotKey`; `Off` | `Registered`; if `previous` set, store and 4 s peek | `previous` set: register it, 6 s peek; else `Taken`, step 10 | ignored | `UnregisterHotKey`; `Recording` | ignored | ignored | ignored |
+| `Registered` | nothing | `UnregisterHotKey`; `Off` | ignored | `HotKeyLost`: `Taken`, step 10 | hand to `notch-cards.md` | `UnregisterHotKey`; `Recording` | ignored | ignored | ignored |
+| `Taken` | `RegisterHotKey` again; `Asking` | `Off` | ignored | stays; not told again | ignored | `Recording` | ignored | ignored | ignored |
+| `Recording` | stays | stays; on leaving `Off` | ignored | ignored | ignored (keys go to the dialog) | stays | step 11 | red hint; stays | register previous if wanted: `Asking`; else `Off` |
+
+A `StartRecording` while `Asking` with `previous` set keeps that `previous` as the old combination.
 
 ### Capture state table (per window)
 
 | State | Share starts or window shown during a share | `Excluded` | `Refused` | Share ends |
 | --- | --- | --- | --- | --- |
-| `Open` | Linux: `Refused` without asking; else `ExcludeFromCapture(true)`; `Asked` | ignored | ignored | nothing |
-| `Asked` | stays | `Excluded` | `Refused`; all windows black (step 12) | `ExcludeFromCapture(false)`; `Open` |
-| `Excluded` | ask again; `Asked` | stays | `Refused`; all black | `ExcludeFromCapture(false)`; `Open` |
+| `Open` | Linux or old Windows: `Refused` without asking; else `ExcludeFromCapture(true)`, black; `Asked` | ignored | ignored | nothing |
+| `Asked` | stays | `Excluded`; black ends unless another window is `Refused` | `Refused`; all windows black | `ExcludeFromCapture(false)`; `Open` |
+| `Excluded` | ask again, black; `Asked` | stays | `Refused`; all black | `ExcludeFromCapture(false)`; `Open` |
 | `Refused` | stays | ignored | stays | `Open` (Windows: `ExcludeFromCapture(false)`) |
 
 ## When something goes wrong
 
 No step here shows an error code: none of these failures lose data, and the codes of SET-023 belong to transfers, streams and
-calls. Each failure writes one `Log` line with its `ErrorCode` and a number, at most once per run and kind (*proposal*). A failed
+calls. A logged failure writes one `Log` line with code `HM-X00`, area `overlay` and a number, at most once per number and run
+(*proposal*): 1 window not created, 2 window made again after failed presents, 3 hit area refused, 4 keyboard refused, 5 click
+hook not installed, 6 shortcut refused by the system for another reason than "taken", 7 capture exclusion refused. A failed
 backend call never ends the app (architecture 9.4); a panic in a backend worker is caught at its edge and reported as
 `WorkerDied` (`events-and-effects.md`).
 
 | Step | What can fail | What the user sees | What is kept | Tried again |
 | --- | --- | --- | --- | --- |
-| 2 | The window cannot be made (no X server, no `libX11`) | after the retry, the start failure message of `first-start.md` (OVL-041: never silence); `error.log` code `OverlayCreate` | settings untouched | at the next start |
+| 2 | The window cannot be made (a missing X server is caught earlier, `platform-linux.md` S.1) | at start, after the retry, a start failure message of `first-start.md` and Holm ends (OVL-041: never silence); later in a run no notch | settings untouched | at the next start, `Resumed` or screen change |
 | 2 | No compositor on X11 | opaque area around the notch, as in 2.10.1 | everything | never; capability `Limited` |
 | 2, 6 | A window manager drops the kinds | the notch may sink below others on Linux | — | at the next show or `Resumed` |
 | 3 | Hit area refused | the last area stays; a click beside a grown notch may pass for one move | last confirmed area | at the next change |
@@ -419,10 +485,10 @@ backend call never ends the app (architecture 9.4); a panic in a backend worker 
 | 9 | Windows: hook cannot be installed | very short clicks may be missed; the backend polls the button state every 35 ms instead and reports `Limited` | everything | at the next `WatchClicks(true)` |
 | 9 | Linux without XInput 2 | the notch closes only when the pointer leaves | everything | never; capability `Limited` |
 | 9 | Pointer position unreadable | nothing closes | — | next press |
-| 10 | Shortcut taken | one peek per run (step 10) | `HotKeyCombo` unchanged | at the next start or setting change |
+| 10 | Shortcut taken, or lost after a layout change | one peek per run (step 10) | `HotKeyCombo` unchanged | at the next start or setting change |
 | 10 | Linux: one lock state refused | all four grabs are released, then `Taken` | Holm runs on | as above |
 | 11 | New shortcut taken | 6 s peek; old one active | old text | when the user chooses again |
-| 12 | Exclusion refused | the shared picture shows black areas | the share runs | at the next show of that window or the next share |
+| 12 | Exclusion refused or not yet answered | the shared picture shows black areas | the share runs | at the next show of that window or the next share |
 | 13 | Ending takes longer than 10 s | nothing; the process is ended (OVL-052) | files | never |
 
 ## Limits
@@ -433,21 +499,21 @@ backend call never ends the app (architecture 9.4); a panic in a backend worker 
 | Ear | 10 px, 0 in the slim shape | OVL-002 |
 | Hit rectangle | `(w + 20) * 1.12 * scale` by `h * scale * 1.15 + 2`, floor and ceil | OVL-003, WIN-004, LNX-004 |
 | Alpha inside the hit rectangle | 1 of 255 (Windows) | conflict 2, *proposal* |
-| Wait for the hit area before a move | 50 ms | *proposal* |
 | Usable display width | `max(3, floor(width / scaling))` | OVL-004 |
 | Scale fit margin | 2 px | OVL-004 |
 | Settings scales | 0.7 to 1.5 | `storage.md` |
-| Overshoot reserve | 16 px extra width when the box grows | *proposal*, kept from 2.10.1 |
+| Overshoot reserve | 16 device-independent px extra width when the box grows | as 2.10.1 |
+| Fade of the hidden notch | in 160 ms, out 220 ms | OVL-040 |
 | Drag grip, threshold | top 8 px; 4 px times scaling | OVL-006 |
 | Jelly lean | at most 18 px, 3 times the movement | OVL-006 |
-| Raise check (Windows) | every 1.5 s, tolerance 0.15 s, plus each front-window event; at most 1000 windows | OVL-001, WIN-005, `events-and-effects.md` |
+| Raise check (Windows) | every 1.5 s, tolerance 0 so that the 1.5 s of OVL-001 holds, plus each front-window event; at most 1000 windows | OVL-001, WIN-005 |
 | Click watch | one event per press; poll fallback 35 ms only while armed and the hook failed (Windows) | OVL-016, WIN-012 |
 | Window creation retry | once, after 1 s | *proposal* |
 | Present failures before recreating | 3 in a row | *proposal* |
 | Shortcut peeks | 4 s success, 6 s taken, 8 s taken while hidden | OVL-039, OVL-040 |
 | Linux grabs per shortcut | 4 (Caps Lock and Num Lock states) | LNX-008 |
 | Black rim around the notch | 8 device-independent px | CAL-004, WIN-028 |
-| Notch buffer | the larger of the two shapes of a running move plus shadow; shrunk at rest | architecture 5.7 |
+| Notch buffer | the larger of the two shapes of a running move; shrunk at rest | architecture 5.7 |
 | Wake-ups at rest from this document | Linux none; Windows only the 1.5 s check that `notch-cards.md` already counts | architecture 3.5 |
 | Screens | no limit of our own; menu labels change form at 4 | OVL-005 |
 
@@ -480,12 +546,12 @@ the dock type and the input shape is not tested.
 | OVL-001 window not shrunk at the end of a move | unit on S2; self-test check (OVL-046) | no |
 | OVL-001 start-up work once | core: hide and show send only kinds, no second `RegisterHotKey` | no |
 | OVL-003 click 120 px left goes through | `Placement`: the point is outside `hit` for scale 1, 1.5, 2; real test asks the system which window is at that point (architecture 5.4) | both |
-| OVL-003 area before the move | core: no frame presented before `HitAreaSet` or 50 ms; refused area keeps the last one | no |
+| OVL-003 area before the move | program with the scripted platform: `SetHitRect` is carried out before the first present of the move; core: a refused area keeps the last one | no |
 | OVL-004 400 px display | `Placement` with width 400: box and shape inside the display | no |
 | OVL-004 `NotchPosition` NaN, -1, 2 | `Placement`: centre, 0, 1 | no |
 | OVL-005 unplug and replug | core: `ScreensChanged` without B places on the primary, with B again on B; `Monitor` never written | no |
 | OVL-005 same names | `Placement` and menu: the chosen one is ticked alone; `X,Y` stored and found after restart | no |
-| OVL-006 drag survives restart | core: drag to the right end, release, `Setting::Set(NotchPosition, 1.0)`; restart places at the right end | no |
+| OVL-006 drag survives restart | core: drag to the right end, release, `Setting::Set(NotchPosition, 1 - Wd / (2 * screen width))`; restart places the box at the right end | no |
 | OVL-006 Escape puts back | core: drag then `EscapePressed`: start place, no `Setting::Set`; real test that the grab delivers Escape | both for the grab |
 | OVL-006 3 px move | core: a click, nothing saved | no |
 | OVL-016 desktop click closes | core with the watch event | no |
@@ -497,14 +563,15 @@ the dock type and the input shape is not tested.
 | OVL-033 opened page does not hold | core: no `by_user`, pointer leaves, notch closes | no |
 | OVL-038 Ctrl+H toggles | core with `HotKeyPressed`; real registration in another app | both for the key |
 | OVL-038 taken is told | core: `Taken` gives one peek per run | no |
-| OVL-038 blocked while picking colour, fullscreen, phone view | core | no |
+| OVL-038 blocked while picking colour, fullscreen, phone view; opens over a task card | core, with `notch-cards.md` | no |
 | OVL-039 `"shift+control+k"` | `HotKeyCombo` reads `Ctrl+Shift+K`; unreadable texts give `Ctrl+H` | no |
 | OVL-039 only K | recorder refuses, state stays `Recording`, hint shown | no |
-| Window lost | core: `WindowLost` gives `Create`, then kinds and hit area before the first picture | core; a desktop shell restart by hand on Windows |
+| Window lost or presents fail | core: `WindowLost` and `PresentFailed` give `Destroy`, `Create`, then place, hit area, exclusion and `Show` in that order | core; a desktop shell restart by hand on Windows |
+| New shortcut taken | core: `Taken` with `previous` registers the old one and peeks; `HotKeyLost` tells once | no |
 | Capture black areas | core: a `Refused` gives all windows black with the 8 px rim; real: viewer never sees an open chat | Windows for exclusion |
 | Linux without compositor | Holm starts, `Limited` reported | Xvfb without compositor in CI |
 | No timers at rest | scheduler count with the notch closed: Linux none, Windows only `FrontWindow` | no |
-| Every cell of the five state tables | one core test per cell, generated from the table | no |
+| Every cell of the six state tables | one core test per cell, generated from the table | no |
 
 ## Not in this document
 

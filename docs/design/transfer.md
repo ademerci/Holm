@@ -9,41 +9,17 @@ here; a section sign like "transfer 4.4" means that section of `formats-transfer
 
 **Open for the planner**
 
-1. **Clean-up of helper files in Downloads after a crash.** Architecture 4.3 step 7 (binding) writes `<safe name>.<12 hex>.tmp`
-   in the target folder and gives the free name after the last byte; transfer 4.5 creates the file "with a free name". The
-   bytes on the wire are the same, so this document follows the architecture (R.6, R.7): a crash then leaves a helper file,
-   never a half file under a real name. BEA-031 wants left-overs Holm made deleted at the next start, but Downloads is the
-   user's folder and deleting by name pattern could hit a user's file. *Proposal:* a new `holm3.json` member `Partial`
-   (list of `{ Path, Since }`), written before the first helper file of a batch is created and cleared when the batch
-   ends; the next start deletes exactly those paths if they still match the pattern (R.9). Needs a row in `storage.md` S8
-   and architecture 7.1; transfer 4.5 needs to say "helper file, free name at the end".
-2. **`HM-R01` against `HM-R02`.** BEA-028 wants `HM-R01` on the side where the relay was never reached. `storage.md` S10 checks
-   "no partner within the wait" (order 2, `HM-R02`) before "could not connect to the relay" (order 4, `HM-R01`). This
-   document keeps S10's order and makes the Session hand over a typed end (M.6): a wait in which no try reached the relay
-   ends as the error kind of order 4, never as order 2. S10 row 2 needs to read "no partner within the wait, the relay was
-   reached" so nobody reorders it later.
-3. **Nearby receiver busy.** transfer 2.6 closes a valid nearby connection without an Answer "if another transfer is already
-   running"; BEA-009 and BEA-011 close it only when the running transfer is a nearby one and answer no (`02 00`) for every
-   other busy state. Both are accepted by a 2.10.1 sender. The chapter wins (R.2 step 4); transfer 2.6 needs rewording.
-4. **Offer above 1 MiB.** transfer 4.3 writes the Offer with the default encoder, which writes every code point from 7F up as
-   a 6-byte `\u` escape; 1000 names of 250 Chinese characters then make about 1.5 MB, over the 1 MiB limit, but BEA-023
-   wants that send to reach 2.10.1. *Proposal* (P.4): write the default form; only if it exceeds 1,048,576 bytes write the
-   same object with non-ASCII as plain UTF-8 (about 0.78 MB in that example). That 2.10.1 reads the plain form follows from
-   `formats-basics.md` section 5 (strict reader of any valid JSON) but is not recorded: the reference job of `ci.md` must
-   send exactly that Offer to 2.10.1 before this is built; if it fails, the send is refused with the limit text.
-5. **The 90 s of BEA-004** (sender ends a met transfer with no Answer after 90 s) is a chapter *proposal*, not in 2.10.1.
-   Built (S.6), because a dead connection after `ok` would otherwise hold the one slot for ever. An old receiver sees
-   nothing different.
-6. **Own computer, repeated offer** (BEA-005): the chapter does not say how the receiver knows a repetition. *Proposal:* the
-   repeated `files` note carries the same secret `S`, so the secret identifies the offer (R.2 step 2). Not checked against
-   2.10.1; the BEA-005 test settles it. If 2.10.1 makes a new secret, the rule becomes "same device within 45 s".
-7. **First silence after the yes.** BEA-023 says 2.10.1 shows `HM-R02` there; BEA-013 and S10 order 3 give `HM-R03`. S10 wins.
-8. **Area names.** Architecture 4.3 uses `Beam::Drop` and `Transfer::Phase`; `events-and-effects.md` has one area `Beam` and
-   no `Transfer`. Everything here is in `Beam` (`Beam::Event::Phase`).
-9. **Places for automatic noes** (BEA-011, CAL-014) are shared with streams and calls; this document owns the counter
-   `declines` and `streams-and-calls.md` uses it. If the planner moves it, only the owner changes.
-10. **A waiting text** is deleted only after a confirmed send or when its row is removed, never after a try that got a no
-    (BEA-017 "after sending" read together with BEA-019 and BEA-031).
+1. **Texts with no wording in a chapter or in 2.10.1** (owner): the spacing wait (S.2; `friends.md` P4 proposes "Sending in
+   {n} s"), the file that shrank or vanished (S.7, *proposal* "“{name}” changed while it was being sent"), the missing files
+   of a waiting send (L.6, *proposal* "Not sent, the files are gone: {names}"), the count of files left out of a ZIP (P.2,
+   *proposal* "{n} files were left out"), the blocked relay (M.6, *proposal* "This network blocks the connection that
+   transfers need – try another network, or send to someone nearby"), the profile name suggestion on the Beam page (N.6).
+2. **The 90 s of BEA-004** (the sender ends a met transfer with no Answer) is a chapter *proposal*, not in 2.10.1. Built (S.6),
+   because a dead connection after `ok` would otherwise hold the one slot for ever. An old receiver sees nothing different.
+3. **Sender hung up on right after `ok`** (S.6): taken as the receiver's lost connection and tried again (*proposal*,
+   from BEA-028 "both try again").
+4. **Nearby receiver busy.** The chapter wins over `formats-transfer.md` 2.6 (R.2) until that section is reworded; both are
+   accepted by a 2.10.1 sender.
 
 ## Purpose
 
@@ -66,8 +42,8 @@ and goes by itself later.
 | BEA-008 | Steps N.1 to N.6 |
 | BEA-009 | Steps S.3 (path *LAN*), S.4 (fallback); N.7 |
 | BEA-010 | Steps R.1 to R.5 |
-| BEA-011 | Step R.3 (cannot ask), A.1 to A.3 (automatic no, missed line) |
-| BEA-012 | Steps R.2 (pause), N.7 (LAN gate) |
+| BEA-011 | Step R.2 (cannot ask), A.1 to A.3 (automatic no, missed line) |
+| BEA-012 | Steps R.2 (pause), R.3 (what counts as a no), N.7 (LAN gate) |
 | BEA-013 | Steps S.7, S.8, R.6, C.1 to C.3 |
 | BEA-014 | Steps R.5, R.6, R.7 |
 | BEA-015 | Step R.8 |
@@ -82,7 +58,7 @@ and goes by itself later.
 | BEA-024 | Step M.1 |
 | BEA-025 | Step S.8 |
 | BEA-026 | Step S.2 |
-| BEA-027 | Steps L.9, L.10 |
+| BEA-027 | Steps L.9, L.10 (`here` is sent by `friends.md` O3) |
 | BEA-028 | Steps M.1 to M.7 |
 | BEA-029 | Steps H.2, H.3, H.12 |
 | BEA-030 | Step R.3 (warning lines) |
@@ -121,12 +97,11 @@ conversation (transfer 4) identically.
 | `nearby` | list of `Peer { id, name, address, port, seen: Mono }` | copy of Nearby's table, sent on change |
 | `own_codes` | set of code texts | codes made in this run, never offered back (BEA-007) |
 | `last_code_offered` | text or none | the last code the notch offered to receive |
-| `repeats` | map secret → `Mono` | own `files` secrets seen in the last 45 s (open point 6) |
+| `repeats` | map secret → `Mono` | own `files` secrets seen in the last 45 s (BEA-005: a repetition carries the same secret, as 2.10.1 sends it) |
 | `declines` | count 0 to 2 | automatic noes running, shared with streams and calls (BEA-011) |
 | `missed` | ordered map sender → name, "(LAN)" flag | missed offers to show once the notch can show (BEA-011) |
 | `queue` | list of `WaitingSend` | memory copy of `SendQueue` plus the `Declined` marks |
-| `phone` | `Option<PhoneLink>` | the open link, its files or its batches |
-| `answered` | map friend key → `Mono` | last `here` sent per friend (BEA-027) |
+| `phone` | `Option<PhoneLink>` | the open link, its files or its batches; it does **not** take the slot |
 
 ### On disk
 
@@ -139,7 +114,7 @@ conversation (transfer 4) identically.
 | Pace of offers per friend, last "no" per friend | `holm3.json` `Pace`, `LastNo` | `relay.md` | by the pacer of `relay.md`; read here |
 | ZIPs and texts being sent now | private temporary folder, purpose `Beam` or `Text` (`formats-files.md` 10.4) | this document | by the Packer; deleted when the send ends |
 | Received files | Downloads (BEA-014 *Platform*) | transfer 3 | by the Session, step R.7 |
-| Helper files of the running receive | `holm3.json` `Partial` (*proposal*, open point 1) | `storage.md` (row to add) | before each helper file is created; cleared when the batch ends; read at start (R.9) |
+| Running receives and phone links, for clean-up | `holm3.json` `Partial`: list of `{ Folder, Token, Since }`, `Token` 12 random hex digits | `storage.md` S8 | entry written before the yes goes out; removed when the batch or link ends; read at start (R.9) |
 
 Lost at the end of the program: the slot, the share view, the nearby table, the phone link, missed lines, own codes,
 repetition secrets. A running transfer ends with the program; its receiver keeps nothing (step R.6). A running send to a
@@ -149,90 +124,126 @@ friend that was in the queue stays in the queue (BEA-019).
 
 All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answer to its effect.
 
-**Intents** (from the UI): `Drop { paths }`, `DragOver { point }`, `DragLeft`, `PickFiles`, `ChipChosen(Chip)`,
-`BeamText(Source)` where `Source` is the clipboard or a clipboard-history entry, `Accept`, `Decline`, `Cancel`,
-`ReceiveWithCode`, `ReceiveFromPhone`, `PhoneDone`, `PhoneCopyLink`, `PhoneAnswer(bool)`, `Open`, `Show`, `DontSend(Id)`,
-`TryAgain(Id)`, `CodeOfferAnswer(bool)`.
+**Intents** (from the UI): `Drop { paths, chip or none }`, `DragOver { point }`, `DragLeft`, `PickFiles`, `Picked { paths }`,
+`ChipChosen(Chip)`, `BeamText(Source)` where `Source` is the clipboard or a clipboard-history entry, `ReceiveWithCode`,
+`ReceiveFromPhone`, `PhoneDone`, `PhoneCopyLink`, `DontSend(Id)`, `TryAgain(Id)`. The buttons of a card (*Accept*, *Copy*,
+*Decline*, *Cancel*, *Receive*, *Not now*, *Open*, *Show*, *Don't send*) arrive as `CardAnswered(kind, n)`.
 
 **Events** (from workers and other areas):
 
 | Event | From | Meaning |
 | --- | --- | --- |
 | `Prepared { op, items, left_out, refusal }` | Packer | listed and packed items, or why nothing can go |
+| `Kept { op, ok }` | Packer | files were moved into `Later/<id>/`, or could not be |
 | `Checked { op, dangerous: bool }` | Packer | dangerous-file check of a received batch |
 | `Phase { op, phase }` | Session | `Connecting`, `RelayReached`, `Met { check_code }`, `Offered`, `Asked(Offer)`, `Answer(bool)`, `Moving`, `Finished` |
 | `Progress { op, bytes, total }` | Session | at most 10 a second |
 | `Received { op, saved: Vec<path>, text }` | Session | receiver: batch complete; `text` when it was a text kept in memory |
-| `Ended { op, end }` | Session | final: `Sent`, `Declined`, `SenderCancelled`, `Cancelled`, `Failed(TransferError)`, `NobodyCame { reached_relay }` |
+| `Ended { op, end }` | Session | final: `Sent`, `Declined`, `SenderCancelled`, `Cancelled`, `Failed(TransferError)`, `NobodyCame { reached_relay, net_error }`; `TransferError` includes `FileChanged(name)` and `Folder` (Downloads is a link or not writable) |
 | `Peers(Vec<Peer>)` | Nearby | the table changed |
-| `LanOffer { socket_op, address, name, check_code }` | Nearby | a nearby connection passed the gate and the key exchange; its Session now waits for the Offer |
+| `LanOffer { conn, address, name, check_code, offer }` | Nearby | a nearby connection passed the gate, agreed the key and sent a valid Offer; `conn` is Nearby's own number for the waiting connection |
 | `NearbyDown` | Nearby | UDP 47811 could not be bound; nearby is off |
 | `PhoneEvent { op, kind }` | Phone link | `Visited`, `FileProgress`, `FileDelivered(i)`, `AskBatch(Batch)`, `UploadProgress`, `Uploaded(path)`, `UploadFailed`, `Left` |
-| `Note { from, kind, secret, device, sent_at }` | `relay.md` | an opened `files`, `ping` or `waiting` note (formats-notes 4.1) |
-| `FriendOnline(key)` | `friends.md` | presence or `here` from a friend |
+| `NoteForArea { note: files, sender, secret, device, sent_at, ticket, waited }` | `friends.md`, `relay.md` R6 | an opened `files` note; `ping` and `waiting` are answered by `friends.md` |
+| `Posted`, `Later { at, status }`, `PostFailed(Network / Status(n) / Bug)` | `relay.md` | answer to `Relay::Post`; `status` is set when the inbox itself answered so |
+| `Written`, `SaveFailed` | Disk | answer to the save of `Partial` |
+| `ClipboardFormats`, `ClipboardRead`, `ClipboardWritten`, `PathExists`, `FreeSpace(Option<bytes>)` | Platform | answers to the Platform effects (`tools.md` names the clipboard and path ones) |
+| `FriendHeard(key)` | `friends.md` | any sign of life from a friend |
 | `FriendRemoved(key)`, `FriendsChanged` | `friends.md` | |
+| `DeclineGranted(bool)` / `TakeDecline` | core fact table | streams and calls ask for a place of `declines`; Beam grants or not |
 | `ClipboardCode(text)` | `tools.md` | a copied text held a Beam code, first in the order of FRD-030 |
-| `NotchCanShow(bool)` | `notch-cards.md` | busy, fullscreen, hidden |
-| `NetworkChanged` | platform | IP addresses changed |
+| `NotchCanShow(bool)`, `ShareEnded`, `CardRefused(kind)`, `CardAnswered(kind, n)`, `CardTimedOut(kind)` | `notch-cards.md` | busy, fullscreen, hidden; the share view ended; the card's answer |
+| `NetworkChanged`, `Resumed` | platform | IP addresses changed; the computer woke |
 | `SwitchChanged`, `ProfileNameChanged` | Hub, `friends.md` | |
-| `Timer(Beam(key))` | scheduler | keys: `DragGone`, `PickWait`, `Wait(op)`, `NoAnswer(op)`, `QuestionEnd`, `CardEnd`, `CodeOffer`, `Pace(op)`, `QueueAsk(friend)`, `QueueNote(friend)`, `QueueNext`, `QueueExpiry`, `PhoneSoft`, `PhoneHard`, `PhoneDelivered`, `PhoneQuestion` |
+| `Timer(Beam(key))` | scheduler | keys: `NoAnswer(op)`, `QuestionEnd`, `Pace(op)`, `QueueAsk(friend)`, `QueueNote(friend)`, `QueueNext`, `QueueExpiry`, `PhoneSoft`, `PhoneHard`, `PhoneDelivered`, `PhoneQuestion` |
 | `Ending` | system | |
+
+Meeting waits are timed by the Session's own clock; the share view's 250 ms, 3 s, 900 ms and 12 s and the hiding of cards by
+`notch-cards.md`.
+
+**Relay tickets.** A `files` note changes nothing on disk, so the Desk answers `Relay::Done(ticket)` in the same call that
+handles it, whatever it decides (also ignored or automatic no). It never uses `Hold`: a note older than 45 s is worthless, and a
+send that was lost this way is repeated by its sender.
 
 **Effects:**
 
 | Effect | Target | Meaning |
 | --- | --- | --- |
-| `Prepare { op, paths, folders_as_zip }`, `PrepareText { op, text }`, `Check { op, paths }` | Job | Packer work |
-| `Start { op, role, meeter, offer_or_limits, target_folder }` | Session | start one transfer |
-| `Answer { op, yes }` | Session | the person's answer, sent as `02 01` or `02 00` |
+| `Prepare { op, paths, folders_as_zip }`, `PrepareText { op, text }`, `Keep { op, id, files }`, `Discard { paths }`, `Check { op, paths }` | Job | Packer work |
+| `Start { op, role, meeter, offer_or_limits, target_folder, token }` | Session | start one transfer |
+| `Answer { op, yes }` | Session | `02 01` or `02 00`; a no may be given before the Offer is read and is sent once it is |
+| `Stop(op)` | Session | say goodbye and close: a sender sends `06`, a receiver that has not said yes sends `02 00`, if the channel is up |
 | `Cancel(op)` | Session, Job, Phone | shut the socket or stop the job |
-| `Nearby(Start { name } / Stop / Query)` | Nearby | |
+| `Nudge(op)` | Session | the network changed: drop the open try and start a new one now |
+| `Nearby(Start { name } / Stop / Query / Declined { address } / Drop { conn })` | Nearby | |
 | `Phone(Open { files } / OpenReceive / Answer { batch, yes } / Close)` | Phone link | |
-| `Relay::Post(note)` | relay gatekeeper | `files`, `ping`, `waiting`, `here` notes |
-| `Pace::Ask { friend, kind: files }` | `relay.md` pacer | when the next offer may go; answers as `Timer(Pace(op))` |
+| `Relay::Post(note)` | relay gatekeeper | the `files` note, class `offer` |
 | `Disk::Save(settings)`, `Disk::Save(holm3)` | Disk | |
-| `Platform::SetClipboard(text)`, `OpenFile`, `ShowInFolder`, `FreeSpace(path)` | Platform | |
+| `ReadClipboardFormats`, `ReadClipboard`, `WriteClipboard(.., None)`, `Open(path)`, `ShowInFolder(path)`, `CheckPaths(paths)`, `FreeSpace(folder)` | Platform | |
+| `PickFiles(op)` | UI | the system's file dialog; its result is the intent `Picked` |
 | `Sound::Chime` | Sound | BEA-022 |
-| facts `BeamOff`, `BeamOn`, `SentForAchievements { files, mib }`, `Busy(bool)` | core fact table | heard by relay, friends, chat, calls, hub, notch-cards |
+| facts `Card(Request)`, `CardDone(kind)`, `Popout(Request)`, `PhoneLink(..)` | `notch-cards.md` | task cards, quiet lines and short messages, the phone view |
+| facts `BeamOff`, `BeamOn`, `SentForAchievements { files, mib }`, `Busy(bool)`, `OfferDeclined(key)`, `AskFriend(key)`, `TellWaiting(key)`, `DevicesWanted`, `DeclineGranted(bool)` | core fact table | heard by relay, friends, chat, calls, streams, hub, notch-cards |
+
+The pacer is asked inside the core (`Relay::Ask { to, class } -> Go | Wait(at)`, `relay.md` P2); a friend's no is told with
+`Relay::No { friend, kind }` (P4). `Busy(true)` means the slot is not Free.
+
+**Views** (shape rules in `view-models.md`; every row and chip carries its id, never its position):
+
+| View | Holds |
+| --- | --- |
+| Share view | title, hint line, chips `{ id, kind, label, tooltip, initials or picture, online dot, highlighted }` |
+| Card | kind (`FileOffer`, `Transfer`, `CodeOffer`, `PhoneQuestion`), title, second line, percent or none, buttons |
+| Waiting rows | `{ send id, title "For X: name", second line, buttons }` |
+| Phone view | the link for the QR code, line beside it, *Done*, *Copy link* (receive: the same) |
 
 ## Steps
 
 ### D. The share view (BEA-002, BEA-003)
 
-1. **Open.** `Drop` or `DragOver` with files opens the share view unless refused: a drag off the shelf runs, `slot` is
+1. **Open.** `Drop` or `DragOver` with files opens the share view (title `Send “name”` or `Send N files`; with Beam off only the
+   name) unless refused: a drag off the shelf runs, `slot` is
    not Free, the notch is hidden for fullscreen, a phone link shows, or the drag holds no files (BEA-002). With Beam off
-   only the Shelf chip exists and the title is the name alone.
+   only the Shelf chip exists.
 2. **Chips**, in this order: every friend (star badge, green dot when online), own computers (FRD-019), the first 6
    nearby peers as `Name (LAN)`, Phone, Shelf, Code. A peer whose name equals an own computer's name, blanks and case
    ignored, is left out. A peer never gets a friend's picture or colour, only initials (FRD-028).
+   Tooltips: a friend's status text; "Your device, signed in to your Holm account"; "Unverified device on this local network
+   — check the 6-digit code when sending".
 3. **Ask again.** Opening sends `Nearby(Query)` and asks friends `friends.md`'s presence question for the first 8 friends
    (FRD-013 limits it to once a minute per friend).
 4. **Hint line**: the first that matches of BEA-002's five lines, texts as there; the friend count changes live.
 5. **Stable chips.** A new chip list replaces the old one only if the set differs by BEA-002's "same" rule; otherwise only
    dots and the count change, so the highlighted chip stays under a still pointer.
-6. **Close.** 250 ms after `DragLeft` (timer `DragGone`), or 3 s without any drag sign; moving between chips is not
-   leaving. A drop beside the chips: "Drop it on a person or on “Code”". Nothing usable: "Nothing to send".
+6. **Close.** `notch-cards.md` ends the view 250 ms after `DragLeft`, or after 3 s without any drag sign (moving between
+   chips is not leaving), and reports `ShareEnded`. A drop beside the chips closes the view and shows "Drop it on a person or
+   on “Code”". Nothing usable: "Nothing to send". Nothing is sent in either case.
 7. **Click mode.** `PickFiles` opens the system's file dialog (files only, several). Entries without a local path are
-   skipped. Then the view opens in click mode with hint 1; it waits 12 s for the pointer (`PickWait`); once the pointer
-   was inside, leaving closes it after 900 ms.
+   skipped. Then the view opens in click mode with hint 1. It closes when no pointer came within 12 s, or 900 ms after a
+   pointer that was inside left (both timed by `notch-cards.md`).
 8. The same view opens for a screenshot card's *Send* (TLB-008), for `BeamText` (P.5) and for the chat's "+" which skips
    the view and sends to that friend (CHT-032).
 
 ### P. Preparing what is sent (BEA-016, BEA-017, BEA-031, BEA-032)
 
-1. A chosen chip sends `Prepare` to the Packer with the dropped paths. Files first, then folders. With `SendFolders` off,
+1. A chosen chip claims the slot (only from Free; a second send is refused, the chat's "+" with "Wait until the current task
+   finishes") and sends `Prepare` to the Packer with the dropped paths. Files first, then folders. A dropped link to a file is
+   followed; a dropped linked folder is refused and counted as left out. With `SendFolders` off,
    folders are left out: only folders gives "Folders can't be sent – zip them first"; mixed sends the files and says the
    folders were left out.
 2. **Packing a folder** into the private temporary folder `Beam`: entry names `<folder>/<relative path>` cleaned of
-   invisible and direction characters and of any `..`; links skipped, a linked folder refused; empty folders kept; dates
+   invisible and direction characters and of any `..` (two names that become equal: the later one gets ` (1)` before the
+   ending); links skipped, a linked folder refused; empty folders kept; dates
    before 1980 or after 2107 become now. Limits per folder: 32 levels, 10,000 files, 10 GiB, each still allowed exactly;
-   over any, also while packing, nothing is sent and the card names the limit. A file that cannot be read, or fails
-   halfway, is left out whole; the Packer counts what was left out. Card "Packing X… / As a ZIP, to send" with percent
+   over any, also while packing, nothing is sent and the card names the limit. A file or folder that cannot be read, or a
+   file that fails halfway, is left out whole; the Packer counts them and the sender is told the count (open point 1). Card "Packing X… / As a ZIP, to send" with percent
    and *Cancel*; *Cancel* deletes the partial ZIP.
-3. **ZIP names**: `<folder>.zip`; a second of the same name `<folder> (2).zip`, then `(3)`; a drive root `E.zip`; an
+3. **ZIP names**: `<folder>.zip`; a second of the same name in one send `<folder> (2).zip`, then `(3)`; a drive root `E.zip`; an
    unusable name `Folder.zip`.
-4. **Send limits** (transfer 4.3): 1 to 1000 items (a ZIP is one), total at most 100 GiB, Offer at most 1 MiB (written as open point 4: default
-   form, plain UTF-8 only when the default form is over 1,048,576 bytes; over 1 MiB in both forms is over the limit). Over one:
+4. **Send limits** (transfer 4.3): 1 to 1000 items (a ZIP is one), total at most 100 GiB, Offer at most 1 MiB. The Offer is
+   written with the default encoder (every code point from 7F up escaped); only if that exceeds 1,048,576 bytes the same
+   object is written with plain UTF-8 (about 0.78 MB for 1000 names of 250 Chinese characters), which the standard JSON
+   reader of 2.10.1 reads; over 1 MiB in both forms is over the limit. Over one:
    a plain message naming the limit (BEA-023), no connection is made. `Prepared` lists name and size of each item, sizes
    taken now.
 5. **Beam text** (BEA-017): the text from the clipboard or a clipboard-history entry (BEA-032; the history page shows the
@@ -244,19 +255,22 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
    never logged; this computer's clipboard is not touched.
 7. **Cleaning up** (BEA-031): a ZIP or text the Packer made is deleted when its send ends in any way, unless the send was
    queued (L.2). At start, the folders `Beam` and `Text` of the private temporary folder are emptied (links not followed).
-   A path outside these folders and `Later/` is never deleted.
+   A path outside these folders and `Later/` is never deleted. In `Later/` only folders named by a
+   32-hex id that no queue entry names are deleted, after the settings loaded (`storage.md` S8); any other folder stays.
 
 ### S. Sending (BEA-004, BEA-005, BEA-006, BEA-009, BEA-013, BEA-025, BEA-026)
 
-1. **Claim the slot.** Only from Free. The Desk takes a new `op` and shows "Asking X…" (friend), the code card (code), or
-   the LAN card.
-2. **Spacing** (BEA-026, friend only, also queued tries and a LAN send that fell back to a friend): `Pace::Ask`. If the
-   pacer names a later time, the card says the send waits, with *Cancel*; `Timer(Pace(op))` continues. Own computers and
+1. **Start.** The slot is already claimed (P.1). The Desk takes a new `op` and shows "Asking X…" (friend and own computer),
+   the code card (code), or the LAN card.
+2. **Spacing** (BEA-026, friend only, also queued tries and a LAN send that fell back to a friend): `Relay::Ask` with class
+   `offer`. On `Wait(at)` the card says the send waits, with *Cancel*; `Timer(Pace(op))` asks again. A `Later` without a status
+   from `Relay::Post` waits the same way. Own computers and
    LAN peers skip this.
 3. **Meet**, by path:
-   - *friend*: 16 random secret bytes from `holm-crypto`; note `files` with `S` posted through the gatekeeper. Inbox
-     refused or unreachable: "Couldn't send" with `HM-I01` and the inbox's number; **not** queued. Then
-     `Start { meeter: Transit { wait: 40 s } }`. "Checking if X is available…".
+   - *friend*: 16 random secret bytes from `holm-crypto`; note `files` with `S` posted through the gatekeeper.
+     `PostFailed`, or `Later` with a status: "Couldn't send" with `HM-I01` (S10 orders 9 and 10, with the inbox's number where
+     there is one); **not** queued. On `Posted`: `Start { meeter: Transit { wait: 40 s } }`, "Checking if X is available…"; the
+     40 s count from here.
    - *own*: the same note with `D` and `N` for the chosen device. If not met after 10 s, the same note is posted once
      more (same secret). Wait 40 s.
    - *code*: 16 random bytes made into a Beam code (channel 4); `Platform::SetClipboard("Holm Beam code: <code>")`; card
@@ -265,28 +279,32 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
    - *LAN*: `Start { meeter: LanDial }`; the Session connects and runs the key exchange of channel 6 within 8 s together.
 4. **LAN fallback** (BEA-009): if the LAN dial fails, takes 8 s, or the receiver hangs up before the key is agreed, and
    exactly one friend has the peer's name (blanks around it and case ignored; an empty name matches nobody), the send
-   starts again as path *friend* to that friend, from step 2. A wrong key from the peer (`HM-P01`) does not fall back.
+   starts again as path *friend* to that friend, from step 2. A wrong key from the peer (`HM-P01`) does not fall back. A peer that hangs up after the key is
+   agreed (busy with another nearby transfer) ends as `HM-R03`.
    No match: "X isn't available / Offline, Holm closed, or the offer didn't reach them" with `HM-R02`.
 5. **Offer.** On `Met` the Session sends the Offer at once (transfer 4.2 step 1). Card "X's notch is open / Waiting for
-   them to accept…"; LAN adds "Check code 123456 ·" with the six digits; code "Your friend is connected / Waiting…".
-6. **Answer.** No: "X declined" (5 s); a friend's no is told to the pacer (`relay.md` `LastNo`). *Proposal of BEA-004*:
-   no Answer 90 s after `Met` ends as `NobodyCame { reached_relay: true }`.
+   them to accept…"; LAN "X's notch is open / Check code 123456 · waiting for them to accept…"; code "Your friend is
+   connected / Waiting for them to accept…".
+6. **Answer.** No: "X declined" (code: "Your friend declined"), 5 s; a friend's no is told with `Relay::No`. If the relay
+   path closes within 10 s of `ok` before any message of the partner, it was a lost connection of theirs: try again inside
+   the same wait (open point 3). *Proposal of BEA-004*: no Answer 90 s after `Met` (`NoAnswer(op)`) ends as nobody came for
+   friend (queued) and own computer, and as `HM-R03` for code and LAN.
 7. **Data** after a yes: each item in offer order, exactly its offered bytes in pieces of at most 65,536 bytes, never 30
-   s between two messages; a file that ends early fails ("which file" in plain words, BEA-023); bytes it gained are left
-   out. Then `04`, then wait for `05` without a time limit (the relay may hold 10 MB, so 100 % can stand a while).
+   s between two messages; a file that ends early fails: the sender closes without a message (the receiver reads `HM-R03`; `06` would claim a person
+   cancelled) and is told which file (open point 1); bytes it gained are left out. Then `04`, then wait for `05` without a time limit (the relay may hold 10 MB, so 100 % can stand a while).
    Card "Sending to X · n%" with *Cancel*.
-8. **End.** `05`: "Sent to X" (5 s); fact `SentForAchievements` with the item count and whole MiB of all bytes (only files
-   below 1 MiB; not for the phone). The side that sent the last message closes at once; the other reads what has come
+8. **End.** `05`: "Sent to X" (5 s); fact `SentForAchievements` with the number of items (a ZIP is one) and the bytes of
+   all of them divided by 1,048,576, rounded down (so a send under 1 MiB adds files only). The phone never counts. The side that sent the last message closes at once; the other reads what has come
    first (transfer 4.2 step 4).
 9. **Nobody came** within the wait: friend with `SendLater` on → queued (L.2), card "Couldn't reach X right now / It
    goes once you're both online" with *Don't send*; friend with it off → "X isn't available / They're offline or Holm is
-   closed"; own computer → "X isn't available / Holm isn't open there right now" with `HM-R02` and the own computers are
-   asked to report again; code → "The code expired / No one used it within 15 minutes". If no try ever reached the relay,
+   closed"; own computer → "X isn't available / Holm isn't open there right now" with `HM-R02` and the fact
+   `DevicesWanted` asks the own computers to report again; code → "The code expired / No one used it within 15 minutes". If no try ever reached the relay,
    the text says the network blocks the connection (M.6) with `HM-R01`; a friend's send is still queued.
 
 ### M. Meeting on the transit relay (BEA-024, BEA-028, SRV-030)
 
-1. **Address.** `Relay` if set and readable as `host:port`, else `transit.magic-wormhole.io:4001`. `Relay` is a *named*
+1. **Address.** `Relay` if set and readable as `host:port` (split at the last `:`, port 1 to 65535, host not empty), else `transit.magic-wormhole.io:4001`. `Relay` is a *named*
    host for `dialler.md` (public addresses only); a refused one ends the meeting at once with "this relay address is not
    allowed", not retried. The default is *fixed*. No proxy, no TLS, for either.
 2. **Side.** 8 random bytes made once per meeting, kept for every try (channel 5.1 step 3).
@@ -294,12 +312,14 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
    answer (channel 5.2). `ok` is `Met`. Anything else, a hang-up, or a closed connection is a failed try.
 4. **Retry** 3 s after any failed try, until the wait (40 s friend or own sender, 25 s friend or own receiver, 15 minutes
    code sender, 3 minutes code receiver) is over. The wait covers everything until `Met`, never the transfer.
-5. `NetworkChanged` or `Resumed` (after sleep) while waiting: the open try is shut and a new one starts at once, same side.
+5. `NetworkChanged` or `Resumed` (after sleep) while waiting: the Desk sends `Nudge(op)`; the Session shuts the open try and
+   starts a new one at once, same side.
 6. **Classifying the end.** The Session records whether any try got a TCP connection to the relay (a try that failed in
    connecting does not count; one that connected and then waited does). At the end of the wait it sends
-   `NobodyCame { reached_relay }`. `false` is handed to S10 as the error kind "could not connect to the relay" (order 4,
-   `HM-R01`) with BEA-028's text on this side; `true` is "no partner within the wait" (order 2): the path's "not available"
-   or "expired" text, `HM-R02` where the chapter shows one (open point 2). A friend's send is queued either way; the text
+   `NobodyCame { reached_relay, net_error }` (`net_error`: the system name of the last connect error, for the S10 reason).
+   `false` is handed to S10 as the error kind "could not connect to the relay" (order 4, `HM-R01`), shown as "Couldn't send"
+   or "Couldn't receive" with the BEA-028 sentence (open point 1); it is never order 2. `true` is "no partner within the
+   wait" (order 2): the path's "not available" or "expired" text, `HM-R02` where the chapter shows one. A friend's send is queued either way; the text
    never blames the friend.
 7. **After `ok`, receiver:** no first message within 10 s → close and try again inside the same wait (a lost connection
    of ours may have met the partner); only when the wait is over is it `NobodyCame`.
@@ -308,59 +328,73 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
 
 ### R. Receiving (BEA-005, BEA-010, BEA-011, BEA-012, BEA-014, BEA-015, BEA-018, BEA-022, BEA-030)
 
-1. **Trigger.** A friend's `files` note (formats-notes: younger than 45 s, not from a stranger, clock at most 5 minutes
+1. **Trigger.** A friend's `files` note (formats-notes; younger than 45 s, not from a stranger, clock at most 5 minutes
    ahead; otherwise ignored, no answer), an own `files` note naming this device, a `LanOffer`, or a code to receive (K).
-2. **Gate, in this order** (first that matches wins):
+2. **Gate, in this order** (first that matches wins). A friend's offer in the pause after a no or over the offer rate never
+   arrives: `friends.md` G1 to G3 drop it, so it gets no answer and no missed line. A LAN address declined in the last 60 s is
+   closed by Nearby (N.7).
    1. Beam off: nothing listens; nothing happens.
    2. Own `files` note whose secret is in `repeats`: ignored (BEA-005). Otherwise the secret is remembered 45 s.
-   3. Friend in the pause after a no (`relay.md` `LastNo`: 30, 60, 120, 240, then 300 s; restart at 30 s after 10
-      minutes) or over the offer rate (FRD-031): held back, no answer, the pacer counts it against the friend
-      (CRY-022). LAN address declined in the last 60 s: closed by Nearby before this point (N.7).
-   4. The notch cannot ask (slot not Free, fullscreen, hidden by the user): automatic no (A.1); a LAN connection while
-      the slot holds a LAN receive is closed instead (open point 3).
-   5. Otherwise the slot is claimed for receiving.
+   3. The notch cannot ask (slot not Free, fullscreen, hidden by the user): automatic no (A.1); a LAN connection while the
+      slot holds a LAN receive is closed instead (open point 4).
+   4. Otherwise the slot is claimed for receiving and the card is asked for. `CardRefused` (another card waits, such as a
+      ringing call or a finished timer) turns this into an automatic no: `Answer { no }`, slot free, a missed line (A.3).
+   A phone view or an open phone link does not count: the offer's card covers it. An open phone question is put away with its
+   remaining time and comes back when the slot is free again (H.8).
 3. **Question.** Friend or own: "X is sending you something / Connecting…" while meeting (25 s; not met: "X is gone /
    They cancelled or went offline"). Code: "Connecting… / Waiting for the sender". When the checked Offer arrives:
    "X wants to send you", `name · size` or `name +n more · size` with safe names (transfer 3), *Accept*, *Decline*,
-   `Sound::Chime` once (also in quiet hours). Lines added before *Accept* (BEA-030): "includes a program" naming the first
-   dangerous name (by `storage.md` S11 rules on names) wherever it is in the list; for LAN "nearby, not verified" and
+   `Sound::Chime` once (also in quiet hours). Sizes are written as 2.10.1 does: `B` below 1024, `KB` and `MB` with at most one
+   decimal, `GB` with at most two, in steps of 1024. LAN: "Code 123456 · name · size". Lines added before *Accept* (BEA-030):
+   "includes a program" naming the first dangerous name (by `storage.md` S11 rules 1 to 3 on the safe name) wherever it is in the list; for LAN "nearby, not verified" and
    the check code. The name is the friend's or computer's name known here; LAN and code use the cleaned `Sender`
    (`Someone` if empty). A second click within 600 ms after *Accept* is ignored. 60 s without an answer (`QuestionEnd`)
-   is a no. A `06` or a hang-up closes the question: "Sender cancelled / They cancelled before you responded".
+   is a no. A `06` or a hang-up closes the question: "Sender cancelled / They cancelled before you responded". A no by the
+   person or by the 60 s starts the pause of BEA-012: fact `OfferDeclined(key)` for a friend, `Nearby(Declined { address })`
+   for LAN. An automatic no starts none.
 4. **Own computer** accepts by itself, without question or chime, unless a name is dangerous or has no extension. A text
-   from an own computer goes to the clipboard without asking. **Text offers** (exactly 1 file of at most 1 MiB with
+   from an own computer goes to the clipboard without asking (with `BeamText` off it is saved as a file, R.7). **Text offers** (exactly 1 file of at most 1 MiB with
    `Text`): with `BeamText` on the question is "Text from X / Copy it to your clipboard?" with *Copy* and *Decline*.
-5. **Before a yes** the Desk asks `Platform::FreeSpace` for the drive of Downloads, and the Session checks that Downloads
-   is not a link and that a helper file can be created and deleted there. Space not more than total + 50 MiB: "Not
-   enough space" with the size needed, Answer no. Not writable or a link: told, Answer no. Space that cannot be read
-   counts as enough. Then `Answer { yes }`; a no gives "Declined / Nothing was saved from X".
+5. **Before a yes**, in this order: the Desk asks `FreeSpace` for Downloads; space not more than total + 50 MiB: "Not enough
+   space" with the size needed, `Answer { no }`. Space that cannot be read counts as enough. Then it adds `{ Folder, Token,
+   Since }` to `Partial`, saves `holm3.json` at once and waits for `Written` (on `SaveFailed` it goes on: only the clean-up
+   after a crash is lost), then `Answer { yes }`. Before it writes `02 01` the Session checks that Downloads is not a link and
+   that a helper file can be created and deleted there; if not it sends `02 00` and ends `Failed(Folder)`, and the user is told.
+   A no gives "Declined / Nothing was saved from X". These rows apply to an own computer's automatic yes too.
 6. **Data.** Each message completely within 30 s; `06` → "Sender cancelled"; any other wrong message or extra byte →
-   error. File content goes to a helper file `<safe name>.<12 hex>.tmp` in Downloads, created when its first byte is due
-   (size 0 at once), never through a link; before the first helper file of a batch its path is added to `holm3.json`
-   `Partial` through `Disk::Save` (*proposal*, open point 1), and every later one is added before it is created; on Windows its `:Zone.Identifier` mark is written at creation. A text with
+   error. File content goes to a helper file `<index>-<safe name>.<Token>.tmp` in Downloads (the form of architecture 4.3
+   step 7; `<index>` is the place in the offer, so equal names differ; the name part is cut at a character boundary so the
+   whole is at most 255 bytes of UTF-8), created new when its first byte is due (size 0 at once), never through a link; on
+   Windows its `:Zone.Identifier` mark is written at creation. A text with
    `BeamText` on is kept in memory, never on disk. Card "Receiving X · n%" with *Cancel*. Any failure, cancel or end of
    the program deletes every helper file of the batch: nothing of the batch stays.
-7. **Complete.** After `04`: each helper file gets its free name (transfer 3.3) in offer order and is renamed; a rename
+7. **Complete.** After `04`: each helper file gets its free name (transfer 3.3; on Linux the stem is cut further, at a
+   character boundary, so that the name with its ` (n)` is at most 255 bytes) in offer order and is renamed. A `06` read
+   before `05` is written is "Sender cancelled" and deletes the batch. A rename
    that fails deletes the files of the batch already renamed and fails the batch (`HM-F01`). A free name taken between
    choice and rename gives the next number (transfer 3.3), never a replacement. When the batch ends in any way, its
-   entries leave `Partial`. Then `05` is sent. A text
+   entry leaves `Partial`. Then `05` is sent. Once every file is renamed the batch is received: a `05` that cannot be sent, or
+   a closed connection, changes nothing (the card shows the saved files). `05` does not wait for the clipboard. A text
    in memory: decoded as UTF-8, a leading byte order mark dropped, bad bytes replaced; set on the clipboard ("Text from
    X copied / Paste it with Ctrl+V"); if the clipboard fails it is saved as `.txt` by transfer 3.2 and 3.3 ("From X
-   (clipboard busy) · in Downloads"). With `BeamText` off a text is saved as such a file from the start.
+   (clipboard busy) · in Downloads"). If that file cannot be written either: "Couldn't receive" with `HM-F01`.
+   With `BeamText` off a text is saved as such a file from the start. The switch *Beamed text goes to the clipboard* is on
+   the Beam settings page and in the right-click menu under *Beam text* (BEA-018).
 8. **Open or show** (BEA-015): `Check` runs the one dangerous-file check of `storage.md` S11 on every saved file; a file
    that cannot be read counts as dangerous. Card "Saved X (+n more) / From S · in Downloads" for 8 s with *Show*, and
-   *Open* only if no file is dangerous. Both act on the first file; a missing file gives a short message.
-9. **At start** (*proposal*, open point 1), after the storage permit is open: every path in `Partial` that still exists and
-   still matches `<name>.<12 hex>.tmp` is deleted, links not followed; then `Partial` is emptied. No other file in
-   Downloads is ever deleted.
+   *Open* only if no file is dangerous. Both act on the first file; a missing file gives a short message. Holm never unpacks a
+   received ZIP, also not on *Open*.
+9. **At start**, after the storage permit is open: for every entry of `Partial`, the files in its `Folder` whose name ends in
+   `.<Token>.tmp` are deleted, links not followed; then `Partial` is emptied. The token is random, so no file of the user
+   matches. No other file in Downloads is ever deleted.
 
 ### A. Automatic no and missed lines (BEA-011)
 
-1. If `declines` is 2, nothing is answered. Otherwise `declines` +1 and a Session starts in role receiver with the flag
+1. If `declines` is 2, nothing is answered (a LAN connection is closed; the missed line of step 3 still counts). Otherwise `declines` +1 and a Session starts in role receiver with the flag
    `auto_no`: one try only, all of meeting, reading the Offer and sending `02 00` within 5 s together; then it ends.
    Streams and calls take from the same `declines` (`streams-and-calls.md`).
 2. An automatic no does not start the pause of R.2 and sends no chime.
-3. The sender is added to `missed` (friends by key; LAN by name with "(LAN)"; not if in the pause). When
+3. The sender is added to `missed` (friends by key; LAN by name with "(LAN)"; an offer in the pause never arrives, R.2). When
    `NotchCanShow(true)` comes, one quiet line per sender: "X wanted to send you something"; then `missed` is cleared.
 
 ### K. Codes (BEA-006, BEA-007)
@@ -368,7 +402,7 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
 1. A made code goes into `own_codes`.
 2. `ClipboardCode(text)` while Beam is on, the slot is Free, no card shows and the notch is visible, for a code not in
    `own_codes` and not `last_code_offered`: card "Holm code copied / Get the file your friend is sending?" with
-   *Receive* and *Not now* for 20 s (`CodeOffer`). Not made up later. Private clipboard content is never read by the
+   *Receive* and *Not now* as a card of 20 s (`CodeOffer`). Not made up later. Private clipboard content is never read by the
    automatic way (TLA-017).
 3. `ReceiveWithCode` reads the clipboard and searches only for a code (channel 4.3): none (an invite or friend code counts
    as none) → "Copy your friend's Holm code first"; own code → "That's your own code – send it to a friend"; slot not Free
@@ -383,15 +417,16 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
 3. `NetworkChanged`: adapter list read again, `query` at once. Share view opening: `query`.
 4. A changed profile name (a different text, not the same saved again): `bye`, new `Id`, `query`.
 5. Nearby sends `Peers` to the Desk when the table changes; entries older than 3 minutes drop.
-6. Without a profile name the Beam settings page suggests setting one (text owned by `hub.md`).
+6. Without a profile name the Beam settings page suggests setting one (text: open point 1; page owned by `hub.md`).
 7. **TCP gate** (transfer 2.6), checked by Nearby before any key exchange: source address local; not declined in the
    last 60 s; at most 4 connections before their Offer; at most 1 per address (4 for loopback). A passing connection
-   runs the key exchange and then waits for the Offer within 20 s of connecting; then `LanOffer` to the Desk, which
-   applies R.2. A Desk no by the person or by the 60 s starts the 60 s for that address; an automatic no does not.
+   runs the key exchange and reads the Offer within 20 s of connecting (an invalid one closes it); then `LanOffer` to the
+   Desk, which applies R.2 and either starts a Session on the connection (`Start { meeter: LanAccepted { conn } }`) or sends
+   `Drop { conn }`. `Nearby(Declined { address })` starts the 60 s for that address.
 
 ### C. Cancel (BEA-013)
 
-1. Sender *Cancel* before `05`: the Session sends `06` if the channel is up, then closes. Card "Cancelled", no code.
+1. Sender *Cancel* before `05`: `Stop(op)`; the Session sends `06` if the channel is up, then closes. Card "Cancelled", no code.
 2. Receiver *Cancel*: the Session shuts the socket (no message exists); helper files deleted; the sender sees `HM-R03`.
 3. Cancel during packing or spacing: the job or wait ends, nothing was sent. Cancel while a queued send runs keeps it
    queued (BEA-019).
@@ -400,32 +435,37 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
 
 1. Only sends to friends (also a LAN send that fell back). Not after `HM-I01`.
 2. **Queue.** A new entry `Id` (32 lower-case hex), friend key and name, paths, `Text`, `QueuedUtc` = `AskedUtc` = now.
-   A ZIP or text is moved into `Later/<Id>/` first; if that fails the user reads that it could not be kept and no row
+   A ZIP or text is moved into `Later/<Id>/` first (`Keep`); if that fails the user reads that it could not be kept and no row
    appears. `Disk::Save(settings)`.
 3. **Asking.** Per friend with waiting sends: a `ping` every 15 minutes for the first 2 hours after `QueuedUtc` of the
    oldest, then hourly (`QueueAsk`); a `waiting` note about 5 s after the first queueing and then every 6 hours, one per
-   friend however many sends wait (`QueueNote`). Both obey the gatekeeper and FRD-031.
-4. **Due.** `FriendOnline(key)` makes the friend's sends due; they start one at a time, 30 s apart (`QueueNext`), each
-   as an ordinary new send from S.2 with a new secret, text still as text. Slot taken or notch hidden: again 30 s later.
+   friend however many sends wait (`QueueNote`). This document only sets the times (facts `AskFriend`, `TellWaiting`);
+   `friends.md` builds and posts the notes, under the gatekeeper and FRD-031.
+4. **Due.** `FriendHeard(key)` makes the friend's waiting sends due; they start one at a time, 30 s apart (`QueueNext`),
+   each as an ordinary new send from P.1 with a new secret, text still as text. Slot taken or notch hidden: again 30 s later.
+   After a failed try the next one waits for the next `FriendHeard`.
 5. **Results.** Sent: removed. A no (any no, also automatic): kept, marked in `holm3.json` `Declined`, row "X declined"
    with *Try again* and *Don't send*; never tried by itself again, also not after a restart. Failed without a no, or
-   cancelled by the user: stays, unchanged.
-6. **Files.** Paths are read when the try starts. Some missing: the rest go and the user is told which are missing. All
+   cancelled by the user: stays, unchanged. A try shows the ordinary cards, except that nobody coming closes the card without
+   a word, as 2.10.1 does. *Try again* makes the send due at once.
+6. **Files.** Paths are read when the try starts. Some missing: the rest go and the user is told which are missing (open point 1). All
    missing: "Not sent to X: the files are gone", removed.
 7. **Removal**: *Don't send*, sent, friend removed ("Not sent: X is no longer a friend"), 7 days after `QueuedUtc`
    ("Couldn't reach X within a week"), checked at start and hourly (`QueueExpiry`). Removal deletes `Later/<Id>/`
    (only for a 32-hex id, links not followed) and its `Declined` mark.
 8. **Switch off**: rows show "Paused (Send later is off)"; no ask, note or try; a try already due is not started.
-9. **Answering** (BEA-027): a friend's `ping` younger than 30 s or `waiting` younger than 24 hours is answered with
-   `here`, at most once per friend every 10 s; strangers and Beam off get nothing.
-10. Rows in the open notch: "For X: name / Goes when their Holm is back" with *Don't send* (view owned by `notch-cards.md`).
+9. **Answering** (BEA-027, sent by `friends.md` O3): a friend's `ping` younger than 30 s or `waiting` younger than 24 hours
+   is answered with `here`, at most once per friend every 10 s; strangers and Beam off get nothing.
+10. Rows in the open notch: "For X: name / Goes when their Holm is back" with *Don't send* (placed by `notch-cards.md`).
+    Beam off does not change the rows; nothing is sent until it is on again.
 
 ### H. Phone link (BEA-020, BEA-021, BEA-029)
 
 1. **Open.** Drop on *Phone* or `ReceiveFromPhone`. Pick the address of the first adapter that is up, not loopback, not
    virtual or VPN, with a private IPv4 address; none: "Connect to Wi-Fi first / Your phone needs the same network" (a ZIP
    made for it is deleted). Listen on that address, a port the system picks; failure: "Couldn't open a link for your
-   phone". A new link closes the old one. The QR view holds the notch (OVL-027).
+   phone". A new link closes the old one. The QR view holds the notch (OVL-027). The link does not take the slot:
+   sends from the share view are refused while it shows (D.1), other transfers run as usual.
 2. **Address** `http://<ip>:<port>/<token>/`, `token` 16 random bytes as base64url without padding. A request whose path
    does not start with `/<token>/` gets 404 and nothing else; whose `Host` is not exactly `<ip>:<port>` gets 400; a
    `POST` whose `Origin` is present and not `http://<ip>:<port>` gets 403.
@@ -441,9 +481,12 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
    download finishes; 30 minutes after opening (`PhoneHard`) everything ends. Not all delivered: "The link for your
    phone expired". *Copy link*: "Link copied – it works on this Wi-Fi only" or "Clipboard busy, try again".
 7. **Receive page** ("Send to your computer"): one button to pick photos and files. The page first posts the batch
-   (count, total size, names) to `/<token>/ask`; the request stays open until the answer.
+   (`{ count, total, names }`) to `/<token>/ask`; the request stays open until the answer: 200 `{ batch }`, 403 declined, 507
+   no space, 429 refused. A batch of more than 1000 files or 100 GiB is refused without a question. Each file is then `POST`ed
+   to `/<token>/up/<batch>/<index>?name=` with the bytes as the body; a sent file is `GET /<token>/f/<index>` (`?open` for
+   inline). Page and server are both ours, so only this behaviour binds.
 8. **Question** (one at a time in the whole app, one open per device): "<device> wants to send <first> +n more · <size>.
-   Accept only if it's yours.", chime, 60 s counted only while visible; covered by another card it comes back after;
+   Accept only if it's yours.", chime, 60 s counted only while visible; covered by another card (R.2) it comes back after;
    the phone leaving the page withdraws it. Device name by BEA-021's list from `User-Agent`. Over 10 batches per device
    or 32 per link (open or declined), or a repeated batch already declined: refused without a question.
 9. **A yes** holds for that device's address and that batch: count, total, first name and, up to 32 files, every name
@@ -451,17 +494,18 @@ All types are in area `Beam` of `events-and-effects.md`. `OpId` ties every answe
    exact `Content-Length`; more bytes, another name, or more files are refused; a later dangerous or extensionless file
    is refused unless the first had the same ending ("Not accepted on the computer"). If the first file fails, the rest
    are refused. The yes is used up when the announced files are there.
-10. **Saving** as in R.6 and R.7, but each file on its own: a failed upload leaves nothing of itself and can be tried
+10. **Saving** as in R.6 and R.7 (one `Partial` entry per link, written before the first yes), but each file on its own: a failed upload leaves nothing of itself and can be tried
     again; others stay. Free space checked before the yes as R.5. Upload idle 60 s ends it. Lines "Receiving X · n%",
     "Received X · in Downloads"; at the close "Saved X (+n more) / From your phone · in Downloads" with R.8's buttons.
 11. Answers to the phone: "Declined on the computer", "Not enough space on the computer", "Not sent. Still on the same
-    Wi-Fi?". The link's ends are those of H.6 with "accepted batch" in place of "download".
+    Wi-Fi?". The link's ends are those of H.6 with "accepted batch" in place of "download", except that a receive link on which nothing
+    arrived closes without a message.
 12. **Connection limits:** 16 at once; per address 4 before the token was seen and 6 after; request head 16 KiB within
     5 s; a write that stands 10 s ends the connection. Over a limit the connection is closed.
 
 ### O. The switch (BEA-001)
 
-1. *Beam* off: `Cancel` the slot's op, `Nearby(Stop)` (with `bye`), `Phone(Close)`, fact `BeamOff` (heard by relay,
+1. *Beam* off: `Stop` the slot's op (goodbye first), `Nearby(Stop)` (with `bye`), `Phone(Close)`, fact `BeamOff` (heard by relay,
    friends, chat, calls, which end their part). The Beam tool, *Beam text*, *Receive with copied code* and *Receive from
    phone…* are hidden; Shelf stays.
 2. *Beam* on: `Nearby(Start)`, fact `BeamOn`, queue resumes.
@@ -478,8 +522,8 @@ wait for `05`); **Completing** (receiver: renaming and `05`).
 | Free | → Preparing | R.2; → Meeting or auto no | late, dropped | late, dropped | late, dropped | late, dropped | late, dropped | late, dropped | late, dropped | nothing | nothing | nothing more | Exit |
 | Preparing | refused (busy) | auto no (A) | ok → Spacing or Meeting; refusal → Free + message | n/a, dropped | n/a | n/a | packing % | n/a | Free + message | job cancelled, ZIP deleted → Free | n/a | job cancelled → Free | job cancelled |
 | Spacing | refused | auto no | n/a | n/a | n/a | n/a | n/a | n/a | n/a | → Free, items deleted unless queued | `Pace` due → Meeting | → Free | → Free |
-| Meeting | refused | auto no (LAN: closed if slot is a LAN receive) | n/a | sender → Deciding (Offer sent); receiver → Deciding (question) or Moving (own auto-accept) | n/a | n/a | n/a | n/a | S.4 fallback or S.9 / M.6 → Free | `Cancel` → Free, "Cancelled" | `NobodyCame` → S.9 or R.3 text → Free | `Cancel` → Free | `Cancel` |
-| Deciding | refused | auto no | n/a | n/a | sender → Moving; receiver: R.5 then → Moving | sender: "X declined" → Free; receiver: Answer no → Free | n/a | n/a | → Free + error (receiver: "Sender cancelled" if `06`) | sender `06` → Free; receiver Answer no → Free | sender 90 s (S.6) → S.9 | `Cancel` → Free | `Cancel` |
+| Meeting | refused | auto no (LAN: closed if slot is a LAN receive) | n/a | sender → Deciding (Offer sent); receiver → Deciding (question) or Moving (own auto-accept) | n/a | n/a | n/a | n/a | S.4 fallback or S.9 / M.6 → Free | `Stop` → Free, "Cancelled" | `NobodyCame` → S.9 or R.3 text → Free | `Stop` → Free | `Cancel` |
+| Deciding | refused | auto no | n/a | n/a | sender → Moving; receiver: R.5 then → Moving | sender: "X declined" → Free; receiver: Answer no → Free | n/a | n/a | → Free + error (receiver: "Sender cancelled" if `06`) | sender `06` → Free; receiver Answer no → Free | sender 90 s (S.6) → S.9 | `Stop` → Free | `Cancel` |
 | Moving | refused | auto no | n/a | n/a | n/a | n/a | card % | sender: `05` → "Sent" → Free; receiver: `04` → Completing | → Free + error, helper files deleted | C.1 or C.2 → Free | n/a | `Cancel` → Free | `Cancel`, helper files deleted |
 | Completing | refused | auto no | `Checked` → card → Free | n/a | n/a | n/a | n/a | `05` sent → R.8 | rename failed → batch deleted → Free + `HM-F01` | ignored (renaming is short) | n/a | finishes, then Free | finishes the renames, then ends |
 
@@ -495,12 +539,12 @@ order of the protocol cannot produce that event there; if it comes anyway it is 
 `ShareView { items, mode: Drag | Click, chips, highlighted, opened_at, pointer_seen }`; a chip is `Friend(key)`,
 `OwnComputer(device)`, `Lan(peer)`, `Phone`, `Shelf` or `Code`.
 
-| State \ Event | drag enters / files chosen | pointer over chip | drop or click on chip | drop beside chips | pointer leaves | no drag sign 3 s | `DragGone` / `PickWait` timer | presence or peer change | Beam off | incoming question takes the slot |
+| State \ Event | drag enters / files chosen | pointer over chip | drop or click on chip | drop beside chips | pointer leaves | no drag sign 3 s | `ShareEnded` | presence or peer change | Beam off | incoming question takes the slot |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Closed | refused by D.1, else Open | nothing | nothing | nothing | nothing | nothing | nothing | nothing | nothing | nothing |
-| Open | stays Open, items replaced | highlight that chip | Closed; S.1 | "Drop it on a person or on “Code”"; stays Open | arm 250 ms (drag) or 900 ms (click, after the pointer was inside) | Closed, nothing sent | Closed, nothing sent | chips updated in place by D.5 | chips reduced to Shelf | Closed, nothing sent |
+| Open | stays Open, items replaced | highlight that chip | Closed; P.1 | Closed, "Drop it on a person or on “Code”" | `notch-cards.md` arms 250 ms (drag) or 900 ms (click) | Closed, nothing sent | Closed, nothing sent | chips updated in place by D.5 | chips reduced to Shelf | Closed, nothing sent |
 
-In click mode `PickWait` is armed with 12 s at opening and re-armed with 900 ms after the first entry and leave (D.7).
+The timers of the columns *pointer leaves* to *timer* are those of `notch-cards.md` (D.6, D.7).
 
 ### State table: Prepared batch
 
@@ -525,7 +569,7 @@ The batch holds the slot from Packing on.
 | --- | --- | --- |
 | Spacing `{ until }` | the BEA-026 wait text with *Cancel* | the pacer names a later time (S.2) |
 | Asking | "Asking X…" | the `files` note goes to the gatekeeper |
-| Checking | "Checking if X is available…" | the gatekeeper took the note; the Session meets (M) |
+| Checking | "Checking if X is available…" | `Posted`; the Session meets (M) |
 | CodeShown | "Code copied – paste it to your friend" or "Send this code to your friend" | kind `Code`: code made, meeting started |
 | Connecting | as Checking | nearby: TCP connect and key exchange |
 | WaitAnswer | "X's notch is open / Waiting for them to accept…"; nearby adds "Check code 123456 ·"; code "Your friend is connected / Waiting…" | met and the Offer written |
@@ -536,10 +580,10 @@ The batch holds the slot from Packing on.
 | Phase \ Event | met (`ok`) | try failed | wait over | Answer yes | Answer no | `05` | closed / error | user *Cancel* | Beam off | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Spacing | n/a | n/a | n/a | n/a | n/a | n/a | n/a | Ended(cancelled), nothing sent | Ended(cancelled) | Ended; not queued unless it came from the queue |
-| Asking | n/a | n/a | n/a | n/a | n/a | n/a | inbox refused: Ended(`HM-I01`), not queued | Ended(cancelled) | Ended(cancelled) | Ended |
+| Asking | n/a | n/a | n/a | n/a | n/a | n/a | `PostFailed` or `Later` with status: Ended(`HM-I01`), not queued | Ended(cancelled) | Ended(cancelled) | Ended |
 | Checking, CodeShown, Connecting | WaitAnswer, Offer written at once | new try after 3 s, same side (M.4) | S.9 by M.6; nearby: S.4 fallback | n/a | n/a | n/a | as try failed | Ended(cancelled); a queue row stays | Ended(cancelled) | Ended |
-| WaitAnswer | n/a | n/a | 90 s after met: as wait over (S.6) | Sending | Ended "X declined"; queue row Declined | `HM-P01` | `HM-R03` by S10 | `06`, Ended(cancelled) | `06`, Ended | `06`, Ended |
-| Sending | n/a | n/a | n/a | `HM-P01` | `HM-P01` | `HM-P01` | S10 code; shrunk file: plain text | `06`, close, Ended(cancelled) | as cancel | as cancel |
+| WaitAnswer | n/a | n/a | 90 s after met: S.6 | Sending | Ended "X declined"; queue row Declined | `HM-P01` | relay path within 10 s of `ok`: Checking again (S.6); else `HM-R03` by S10 | `06`, Ended(cancelled) | `06`, Ended | `06`, Ended |
+| Sending | n/a | n/a | n/a | `HM-P01` | `HM-P01` | `HM-P01` | S10 code; shrunk file: close, plain text | `06`, close, Ended(cancelled) | as cancel | as cancel |
 | WaitReceived | n/a | n/a | n/a (no limit) | `HM-P01` | `HM-P01` | Ended(sent), S.8 | read what has come first; `05` among it is sent, else `HM-R03` | `06`, Ended(cancelled) | as cancel | as cancel |
 | Ended | dropped | dropped | dropped | dropped | dropped | dropped | dropped | nothing | nothing | nothing |
 
@@ -562,16 +606,16 @@ cleaned `Sender`.
 | Phase \ Event | met / keys agreed | Offer valid | Offer invalid, or none in 10 s (LAN 20 s from connect) | *Accept* | *Decline* or 60 s | `06` | other message while asking | data | `04` | closed / error | own *Cancel* | Beam off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Meeting | WaitOffer | n/a | n/a | n/a | n/a | n/a | n/a | n/a | n/a | new try within the wait (M.4); wait over: "X is gone…" (friend) or "No sender found…" (code), `HM-R01` text if never reached | Ended(cancelled) | Ended, no card |
-| WaitOffer | n/a | own and no danger: Checking (no question); else Asking, chime | closed without Answer, nothing shown; within the wait: new try (M.7) | n/a | n/a | n/a | n/a | n/a | n/a | M.7 retry within the wait, else as Meeting | Ended(cancelled) | Ended |
-| Asking | n/a | n/a | n/a | Checking | `02 00`, "Declined / Nothing was saved from X"; pause starts | "Sender cancelled / They cancelled before you responded" | `HM-P01` | `HM-P01` | `HM-P01` | question closes, no error card | as *Decline* | `02 00`, Ended |
-| Checking | n/a | n/a | n/a | ignored (600 ms) | 60 s still counts: no | "Sender cancelled" | `HM-P01` | `HM-P01` | `HM-P01` | Ended, no error card | `02 00`, Ended | `02 00` |
+| WaitOffer | n/a | own and no danger: Checking (no question); else Asking, chime | invalid: closed without Answer, card removed, slot free; none in 10 s: connection closed, new try within the wait (M.7) | n/a | n/a | n/a | n/a | n/a | n/a | M.7 retry within the wait, else as Meeting | Ended(cancelled) | Ended |
+| Asking | n/a | n/a | n/a | Checking | `02 00`, "Declined / Nothing was saved from X"; pause starts | "Sender cancelled / They cancelled before you responded" | `HM-P01` | `HM-P01` | `HM-P01` | as `06` | as *Decline* | `02 00`, Ended |
+| Checking | n/a | n/a | n/a | ignored (600 ms) | 60 s still counts: no | "Sender cancelled" | `HM-P01` | `HM-P01` | `HM-P01` | "Sender cancelled" | `02 00`, Ended | `02 00` |
 | Receiving | n/a | n/a | n/a | n/a | n/a | "Sender cancelled", batch deleted | `HM-P01`, batch deleted | written; beyond the offered size: `HM-P01`, batch deleted | Finishing if every file is complete, else `HM-P01` | S10 code, batch deleted | close, "Cancelled", batch deleted | as own cancel |
-| Finishing | n/a | n/a | n/a | n/a | n/a | `HM-P01` | `HM-P01` | `HM-P01` | `HM-P01` | rename failed: `HM-F01`, batch deleted; after `05` went out: not an error | button gone | finishes R.7 (under 1 s), then stops |
+| Finishing | n/a | n/a | n/a | n/a | n/a | before `05`: "Sender cancelled", batch deleted | `HM-P01` | `HM-P01` | `HM-P01` | renamed batch is kept (R.7) | button gone | finishes R.7 (under 1 s), then stops |
 | Ended | dropped | dropped | dropped | dropped | dropped | dropped | dropped | dropped | dropped | dropped | nothing | nothing |
 
 In Receiving, "no message complete within 30 s" is an error of the Session (`HM-R03`, S10 order 3). Each file of the batch
 goes Pending → Writing (helper file open) → Complete → Placed (free name); any failure deletes every helper file and every
-placed file of the batch, in that order, and clears its `Partial` entries.
+placed file of the batch, in that order, and clears its `Partial` entry.
 
 ### State table: Code offer from the clipboard
 
@@ -596,14 +640,14 @@ Row state is derived; only `Declined` is stored.
 | State | Condition | Row |
 | --- | --- | --- |
 | Waiting | in `SendQueue`, not declined, `SendLater` on | "For X: name / Goes when their Holm is back" with *Don't send* |
-| Due | Waiting and the friend was seen online | as Waiting |
+| Due | Waiting and the friend was heard | as Waiting |
 | Running | a send was started from it | the transfer card |
 | Declined | `Id` in `holm3.json` `Declined` | "X declined" with *Try again* and *Don't send* |
 | Paused | `SendLater` off | "Paused (Send later is off)" |
 
-| State \ Event | `FriendOnline` | `QueueAsk` / `QueueNote` | try sent | try no | try failed or cancelled | *Don't send* | *Try again* | friend removed | 7 days | `SendLater` off | `SendLater` on | all files gone | restart |
+| State \ Event | `FriendHeard` | `QueueAsk` / `QueueNote` | try sent | try no | try failed or cancelled | *Don't send* | *Try again* | friend removed | 7 days | `SendLater` off | `SendLater` on | all files gone | restart |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Waiting | Due | `ping` / `waiting` sent (L.3) | n/a | n/a | n/a | removed (L.7) | n/a | removed, "Not sent: X is no longer a friend" | removed, "Couldn't reach X within a week" | Paused | stays | checked when due | Waiting |
+| Waiting | Due (on `FriendHeard`) | `ping` / `waiting` sent (L.3) | n/a | n/a | n/a | removed (L.7) | n/a | removed, "Not sent: X is no longer a friend" | removed, "Couldn't reach X within a week" | Paused | stays | checked when due | Waiting |
 | Due | stays | as Waiting | n/a | n/a | n/a | removed | n/a | removed + message | removed + message | Paused, not started | stays | removed, "the files are gone" | Waiting |
 | Running | stays | as Waiting | removed; files Holm made deleted | Declined (saved) | Waiting | try cancelled, removed | n/a | try cancelled, removed | runs to its end, then removed | runs to its end, then Paused | stays | not checked during a try | Waiting (the try did not finish) |
 | Declined | nothing | nothing sent | n/a | n/a | n/a | removed | Due, mark cleared | removed + message | removed + message | Paused, mark kept | stays | removed when due | Declined |
@@ -656,12 +700,12 @@ Every failure case this design is built around (F1 to F40 from draft a, F41 to F
 | F9 | M.6 | port 4001 blocked here | `HM-R01`, this network blocks transfers | the queue entry | queue rules, from another network |
 | F10 | M.4 | the relay hangs up while waiting or answers something else | nothing | the wait | after 3 s, same side |
 | F11 | M.5 | network change or sleep while waiting | nothing | the wait | at once, same side |
-| F12 | M.7 | our own lost connection was met | nothing; never "X's notch is open" for the receiver without an Offer | the wait | at once |
+| F12 | M.7, S.6 | our own lost connection was met | nothing; never "X's notch is open" for the receiver without an Offer | the wait | at once |
 | F13 | S.6 | met, then no Answer for 90 s | as F8 | the queue entry | queue rules |
 | F14 | S.6, A.1 | a no, also an automatic one | "X declined" | queue entry marked Declined | only by *Try again* |
 | F15 | C.2 | the receiver cancels or drops | `HM-R03` | nothing on either side | no |
 | F16 | S.7 | a file grows while sent | nothing; the offered size arrives | — | — |
-| F17 | S.7 | a file shrinks or vanishes | which file, in plain words | nothing at the receiver | by the user |
+| F17 | S.7 | a file shrinks or vanishes | which file, in plain words; the receiver `HM-R03` | nothing at the receiver | by the user |
 | F18 | S.7 | a slow line (10 KB/s) | a slow bar | — | pieces of at most 64 KiB keep each under 30 s |
 | F19 | S.7 | the relay holds up to 10 MB, the bar stands at 100 % | nothing | — | no time limit |
 | F20 | C.1 | own *Cancel* while sending | "Cancelled"; the receiver reads "Sender cancelled" | nothing at the receiver | no |
@@ -677,7 +721,7 @@ Every failure case this design is built around (F1 to F40 from draft a, F41 to F
 | F30 | R.6 | more bytes than offered, a wrong message, 30 s without a message | `HM-P01` or `HM-R03` | no file of the batch | no |
 | F31 | any | the Session worker dies | `HM-X00` | friend: the queue entry; receiver: nothing (R.9 at the next start) | queue rules |
 | F32 | R.7 | the free name is taken between choice and rename | nothing; the next number | — | at once, within transfer 3.3 |
-| F33 | R.6 | Holm is killed or the power fails while receiving | nothing | no file under a real name; helper files listed in `Partial` | deleted at the next start (R.9, *proposal*) |
+| F33 | R.6 | Holm is killed or the power fails while receiving | nothing | no file under a real name; helper files with the token of a `Partial` entry | deleted at the next start (R.9) |
 | F34 | R.8 | a saved file is moved or deleted before *Open* | a short line; Holm runs on | — | — |
 | F35 | R.7 | clipboard busy for a received text | "From X (clipboard busy) · in Downloads" | the text as `.txt` | no |
 | F36 | L.2 | the queue cannot be saved | the row, and a line that it may be lost at a restart | in memory | at the next save |
@@ -694,7 +738,7 @@ Every failure case this design is built around (F1 to F40 from draft a, F41 to F
 | F47 | any | old Holm on the other side | same codes; it sees `06` or a hang-up as before | — | — |
 
 The code table (BEA-023) is `storage.md` S10; this document adds only plain texts for causes the user can solve (F3, F4,
-F17, F27) and hands M.6's typed end to S10 (open point 2).
+F17, F27) and hands M.6's typed end to S10.
 
 ## Limits
 
@@ -707,6 +751,8 @@ F17, F27) and hands M.6's typed end to S10 (open point 2).
 | Question | 60 s; double click guard 600 ms | BEA-010 |
 | Receiver waits for the Offer | 10 s after `ok`; LAN 20 s from connecting | BEA-010 |
 | Sender waits for an Answer after `Met` | 90 s (*chapter proposal*) | BEA-004 |
+| Phone batch | 1000 files, 100 GiB | BEA-021 |
+| File name on Linux | 255 bytes of UTF-8, also the helper file | file system |
 | Meeting waits | friend/own sender 40 s, receiver 25 s, code sender 15 min, code receiver 3 min | BEA-028 |
 | Retry, per address, keep-alive | 3 s, 5 s, 60 s | BEA-028 |
 | LAN connect + key | 8 s | BEA-009 |
@@ -783,6 +829,9 @@ local test relay that pairs like the published source (architecture 8.1). Never 
 | Folder `notes` in `Later` stays, unused 32-hex folder goes; killed while beaming text → no copy left in `Text` | BEA-031 |
 | Clipboard history Beam button → friend offered that text, local clipboard unchanged | BEA-032 |
 | Beam off during a transfer: transfer ends, no Holm port open, phone link stops loading; UDP 47811 taken → friend and code work | BEA-001 |
+| 200-character Chinese name on Linux: received, saved under a cut name | R.6, R.7 |
+| `files` note: ticket done at once, the inbox position moves | `relay.md` R6 |
+| Kill during a receive: next start deletes only files with the token | R.9 |
 | Every path against 2.10.1 in both directions (friend, own, code, LAN, text, cancel) | BEA-004..010, 013, 017 compatibility lines, **two real systems** with the reference job of `ci.md` |
 
 ## Not in this document
@@ -794,13 +843,14 @@ local test relay that pairs like the published source (architecture 8.1). Never 
 - Streams and calls, which share the transit relay, the automatic-no places and spacing: `streams-and-calls.md`.
 - The dangerous-file list, error code table, private temporary folders, `Later` start-up clean-up order: `storage.md`.
 - Dialling, address rules: `dialler.md`. Card layout, which card wins: `notch-cards.md`. The Beam settings page: `hub.md`.
-- Left open: the exact random part of a beamed text's file name (vector M2 shows one form; not checked against 2.10.1);
-  the `Partial` member (open point 1); the plain UTF-8 Offer (open point 4); the margin of the spacing (*proposal* 2 s); a way over port 443
+- Left open: the exact random part of a beamed text's file name (vector M2 shows one form; the receiver does not care);
+  the margin of the spacing (*proposal* 2 s, the pacer's); a way over port 443
   (BEA-028 option b, a later project; the meeter is the one place it would be added).
 - **Why this merge.** Draft c is the base: five parts and one slot cover every feature with the fewest pieces. Draft a
   brought the failure list (F1 to F40), the `Resumed` retry, the relay log rule and the plain UTF-8 Offer; draft b the state
-  table of every part, the `Partial` member and the shared `declines` owner. Not taken: a's own `ReceivingIn` member
-  (one folder only, so it cannot clean a batch that spans folders; b's path list can); b's 120 s memory of seen secrets
+  table of every part, the `Partial` member and the shared `declines` owner. Not taken: a's own `ReceivingIn` member and b's list of helper paths (one `{ Folder, Token }` per batch cleans up the same
+  files with one save and no save per file);
+  b's 120 s memory of seen secrets
   (a note older than 45 s is ignored anyway, so c's 45 s is enough); a's separate outgoing and incoming tables (b's cover
   the same cells with the card texts). Order of choice by ONBOARDING section 5: no data lost, works with 2.10.1, looks as
   2.10.1, fewest parts.
