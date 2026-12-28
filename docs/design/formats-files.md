@@ -6,7 +6,7 @@ two starts. Text, JSON, numbers, times and Base64 follow `formats-basics.md`; th
 file uses. **State:** not finished. Every vector below is *computed*: made on 2026-12-27 by a throwaway .NET 10 program
 (SDK 10.0.402, Windows) that uses the same library calls and the same classes as 2.10.1, and checked a second time with
 Python (`cryptography` package) from the text of this contract. Two vectors are *missing*: a Windows seal (section 4.2,
-DPAPI output is random and bound to one user) and every *recorded* vector; section 12 names the jobs.
+DPAPI output is random and bound to one user) and every *recorded* vector; section 12 names the jobs. Read a second time against the code of 2.10.1, field by field, on 2026-12-28.
 
 Words used below, beyond those of `formats-basics.md`:
 
@@ -156,7 +156,7 @@ in the order of vector F1. Old Holm writes the whole file at every change.
 ### 5.2 Members
 
 Vector F1 is the complete file as 2.10.1 writes it with every default: it fixes the name, the order and the default of
-each of the 130 members. Their types:
+each of the 128 members. Their types:
 
 | Type | Members |
 | --- | --- |
@@ -200,7 +200,8 @@ queued send means and what `Later/` holds is in `formats-transfer`.
   together; one without the other is an unreadable identity (SET-014).
 - `SettingsLockHash`: `v1:` + Base64 of 16 random salt bytes + `:` + Base64 of PBKDF2-HMAC-SHA256 over the UTF-8 bytes of
   the password with that salt, 600,000 rounds, 32 bytes. A value that does not start with `v1:`, does not split into exactly
-  two parts at `:`, whose parts are not Base64, or whose lengths are not 16 and 32, matches no password.
+  two parts at `:`, whose parts are not Base64, or whose lengths are not 16 and 32, matches no password. An empty password
+  matches nothing and is never hashed.
 - `ProfilePicture`: Base64 of the picture bytes that go to friends (`formats-notes`). Not sealed.
 - `GifSearchKey`: the user's own GIPHY key, plain text, not sealed.
 
@@ -311,8 +312,9 @@ What the values mean and how they arrive is `formats-notes`; this contract fixes
    until one exists (SET-016). Otherwise the rest, with white space at both ends removed, is decoded as standard Base64
    (`formats-basics` 6.2); fewer than 28 bytes, bad Base64 or a wrong tag is refused.
 3. Otherwise the whole text is the plain JSON.
-4. JSON as in 5.7, items 2 and 3. Enum names are also accepted in other upper and lower case and as their numbers 0 to 3
-   (the reader 2.10.1 uses for this file); new Holm writes only the four names.
+4. JSON as in 5.7, items 2 and 3. Enum names are also accepted in other upper and lower case and as whole numbers, 0 to 3 being
+   the four states in their order (the reader 2.10.1 uses for this file also takes other numbers); new Holm writes only the
+   four names.
 5. After reading, 2.10.1 keeps only the first 64 groups and the last 500 left groups, and writes each member key and
    each `Gone` key in its canonical form (`formats-identity`). It keeps at most 300 messages per conversation when one is
    added.
@@ -346,16 +348,20 @@ The list is written by the **default encoder**, not indented. Entry, members in 
 | Member | Type and rule |
 | --- | --- |
 | `Id` | text, 32 lower-case hex when made by Holm |
-| `Title` | text, at most 80 units |
-| `Account` | text or null, at most 120 units |
+| `Title` | text, trimmed, at most 80 units; written as the shown title (an empty title takes the trimmed `Account`, else `Authenticator`) |
+| `Account` | text or null (empty or white space only is null), trimmed, at most 120 units |
 | `Secret` | Base32 (`formats-basics` 6.5), upper case, no padding, 8 to 256 characters |
 | `Digits` | signed 32-bit: 6, 7 or 8 |
 | `Period` | signed 32-bit: 5 to 300 seconds |
 | `Algorithm` | `"SHA1"`, `"SHA256"` or `"SHA512"` |
 
 At most 500 entries. **Reading:** the file text with white space at both ends removed must start with `HOLMTOTP1.`, the rest
-is Base64, the opened bytes are the JSON list. Any failure makes the whole file unreadable; it is kept (SET-017). One entry
-that breaks a rule above is not shown, but new Holm keeps it in the file (SET-017; 2.10.1 dropped it at its next save).
+is Base64, the opened bytes are the JSON list. Any failure makes the whole file unreadable; it is kept (SET-017). Each entry
+is then tidied as 2.10.1 does: `Secret` loses white space, `-` and `=` and is turned to upper case; `Algorithm` is trimmed
+and turned to upper case; an `Id` that is empty or white space gets a new one, any other is trimmed; `Title` and `Account`
+are trimmed and cut to their lengths. Two entries with the same `Id`: the later one counts. An entry that still breaks a
+rule of `Secret`, `Digits`, `Period` or `Algorithm` is not shown, but new Holm keeps it in the file (SET-017; 2.10.1
+dropped it at its next save).
 New Holm never writes the list unsealed.
 
 ## 9. `achievements.json`
@@ -377,14 +383,16 @@ does not understand makes neither the file refused nor the counters zero (SET-01
 ### 10.1 `designs/`
 
 One file per imported design, named `custom-<slug>.json`, holding the user's design text byte for byte as it was imported.
-The slug and the text are laid down in `formats-neighbours`. 2.10.1 reads at most 64 files of at most 64 KiB, in ordinal
-order of the name ignoring case, skips links, and looks at no more than 128 names. New Holm writes the file as in section 3.
+The slug and the text are laid down in `formats-neighbours`. 2.10.1 reads every name ending in `.json` in this folder (not only
+`custom-*`), in ordinal order of the full path ignoring case; it skips links and files over 64 KiB, keeps at most 64
+designs that read, and looks at no more than 128 names. The id of a design comes from its text, not from the file name. New Holm writes the file as in section 3.
 
 ### 10.2 `gifs/`
 
 A cache. One file per GIF link, named by the first 32 characters of the upper-case hex SHA-256 of the UTF-8 link text
 (after the link cleaning of `formats-notes`), plus `.gif`. 2.10.1 stores the downloaded bytes as they are, keeps the 150
-files written last and deletes the rest, uses a file only if it is not a link, at most 10 MiB, and starts with `GIF87a` or
+`*.gif` files with the newest change time and deletes the rest (a GIF taken from the cache gets the current time as its
+change time), uses a file only if it is not a link, at most 10 MiB, and starts with `GIF87a` or
 `GIF89a`, and otherwise deletes it and fetches the link again. So 2.10.1 does no harm to a file of another content under
 these names: it fetches again. What new Holm keeps here is `storage.md` (`architecture.md` 7.1).
 
@@ -400,12 +408,13 @@ Not in the data folder on Windows: `%TEMP%\Holm\<purpose>`. On Linux `$XDG_RUNTI
 `XDG_RUNTIME_DIR` is an absolute path to a real directory (not a link) owned by the effective user without group or other
 mode bits; else `<data folder>/tmp/<purpose>`. Each level is private. Purposes in 2.10.1: `Beam`, `Text`, `Clipboard`,
 `Screenshots`, `Badges`, `Later` (the place of the waiting files before they moved to `Later/`), `Updates`, `Screen`,
-`Sound`, `handy`, `Wake`. A purpose with `..`, `/` or `\` is refused.
+`Sound`, `handy`, `Wake`. A purpose that is empty or white space, or contains `..`, `/` or `\`, is refused.
 
 ### 10.5 Logs and `diag.on`
 
 `error.log` gets every unexpected error; `diag.log` is written only when Holm runs with `--diag` or a file named `diag.on`
-exists in the data folder (its content is not read). Each entry is one line: local time `yyyy-MM-dd HH:mm:ss`, one blank,
+exists in the data folder (its content is not read). Each entry is one line: local time `yyyy-MM-dd HH:mm:ss` (in 2.10.1 formatted with the calendar and time separator of
+the user's language, as `StreakDay` in 9), one blank,
 the message, then the system's line end (CR LF on Windows, LF on Linux). UTF-8 without a byte order mark, appended,
 created private, never written through a link. A message can itself contain line ends (a stack trace). 2.10.1 sets no size
 limit; the limit of new Holm and what it may log are OVL-048 and SET-022.
@@ -527,7 +536,7 @@ New Holm writes the same and then `,"Holm3":"3.0.0"}` in place of the closing br
 
 ```text
 "WinterSleighSeen":"2026-12-24"
-"VerityFedAt":"2026-12-27T08:00:00"            (a time without zone; a local time read with its zone ends in +hh:mm)
+"VerityFedAt":"2026-12-27T08:00:00.1234567+01:00"   (2.10.1 stores the local clock time of the feeding with its offset; trailing zero digits of the fraction are left out, a time without fraction has no dot)
 "NotchPosition":0.25
 "ReadToasts":[{"Id":42,"App":"whatsapp","UtcTicks":639025920000000000}]
 "ReminderList":[{"Id":"0123456789abcdef0123456789abcdef","Text":"laundry","Due":"2026-12-27T14:30:00Z"}]

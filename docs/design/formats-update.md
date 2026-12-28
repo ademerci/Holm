@@ -89,7 +89,7 @@ only when the host is `api.github.com`, 2.9.1 adds them always. The body is the 
 - The SHA-256 of the bytes must equal the digest of 2.2.
 - The whole download has 15 minutes. No resume.
 
-Redirects, 2.9.2 to 2.10.1: at most 5, each target absolute or resolved against the current address, `https`, the
+Redirects, 2.10.0 and 2.10.1 (there is no 2.9.2): at most 5, each target absolute or resolved against the current address, `https`, the
 default port, no user part, a DNS name (not an IP address) equal to `api.github.com`, `github.com`,
 `githubusercontent.com` or ending in `.githubusercontent.com` (case ignored, one trailing dot ignored). These
 versions also connect only to public IP addresses (UPD-032). Up to 2.9.1 the runtime follows redirects by itself.
@@ -108,7 +108,7 @@ A ZIP file as read by the .NET `ZipArchive` (central directory; ZIP64 is readabl
 | `Holm.exe` | exactly once, this spelling (ordinal); stated uncompressed size 1 to 536,870,912 bytes |
 | Other entries | name exactly `LICENSE` (ordinal), or ending in `.txt`, `.md` or `.pdb` (the ending in any case); stated uncompressed size at most 16,777,216 bytes |
 | Content of `Holm.exe` | when unpacked, exactly its stated size, and at most 536,870,912 bytes |
-| Compression | Stored (method 0) or Deflate (method 8); no encryption |
+| Compression | Stored (method 0) or Deflate (method 8) in a release; the reader also opens Deflate64 (method 9); no encryption |
 
 The ending is the text from the last `.` of the name. Any entry that breaks a rule refuses the whole package. Other
 entries are never unpacked; only `Holm.exe` is copied, everything else is thrown away (UPD-026).
@@ -142,9 +142,9 @@ The old updater's helper (Windows PowerShell 5.1) does this, in this order, afte
 2. Checks the SHA-256 of the old program and of the new copy, then replaces the program with the new copy, keeping
    a backup, retrying for 10 s while the file is locked.
 3. Checks that the program now has the new SHA-256.
-4. Starts the program: no arguments, working folder = the program's folder, no window flags of its own.
+4. Starts the program: no arguments, working folder = the program's folder, not through the shell, with the "no console window" flag (which has no effect on a GUI program).
 5. Waits 5 s. If **that** process has ended by then, for any reason and with any exit code, it puts the backup
-   back, starts the old program and shows a message titled `Holm update`.
+   back, starts the old program and shows a message titled `Holm update` (unless errors are hidden for that update). The failed new program is kept as `.winnotch-failed-<id>.exe` (2.7).
 6. Otherwise deletes the backup.
 
 Before step 1 the old Holm waits at most 30 s for the helper to copy and check the new file (UPD-029). The helper
@@ -163,7 +163,7 @@ and never a backup, is UPD-035 and `update.md`.
 
 ### 2.8 The Linux archive
 
-`Holm-X.Y.Z-linux-x64.tar.gz`: a gzip tar of `Holm`, `LICENSE`, `README.txt` at the top. No updater reads it; old
+`Holm-X.Y.Z-linux-x64.tar.gz`: a gzip tar of `Holm`, `LICENSE`, `README.txt` at the top (the release job writes them as `./Holm`, `./LICENSE`, `./README.txt` with a `./` folder entry; README with LF line ends). No updater reads it; old
 Holm on Linux only announces the release (after the checks of 2.2, so the Windows package must exist) and opens
 `https://github.com/ademerci/Holm/releases/tag/vX.Y.Z`. The other rules of a release for both systems are in `ci.md`.
 
@@ -197,7 +197,7 @@ checks in the same order (`update.md`); the signature comes on top.
 
 **Check** (on both systems, every 2 hours and by hand):
 
-1. Every address must pass the redirect rule of 2.3 (2.9.2 and later); else error.
+1. Every address must pass the redirect rule of 2.3 (2.10.0 and later); else error.
 2. Status 404: no update. 403 or 429: error "limiting". Other non-2xx: error.
 3. Body larger than 1,048,576 bytes: error, read stops at the limit. Not JSON, or not an object: error.
 4. `draft` or `prerelease` is `true`: no update.

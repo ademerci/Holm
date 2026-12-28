@@ -107,6 +107,14 @@ In this order; any failed step ignores the packet without an answer:
 | N10 | N1 with `"Name":"\u202EHi\u0007 "` | entry named `Hi` |
 | N11 | N1 with `"Name":""` | entry named `Holm` |
 
+### 2.6 Incoming TCP connections
+
+The receiver closes a new connection at once, without a word, when its source address is not local (2.4 step 4), when the
+address had a transfer declined in the last 60 s, when 4 connections are already in key exchange or waiting for their
+Offer, or when 1 connection from the same address already is (4 from loopback). Once a valid Offer has arrived (4.4) the
+connection leaves that count; if another transfer is already running, it is closed without an Answer. A transfer
+declined by the person or by the 60 s limit (not one that failed) starts the 60 s for its address.
+
 ## 3. Safe file names
 
 Every offered name is turned into a safe name before it is shown or used (BEA-010, BEA-014). The rule runs *per unit* on
@@ -140,7 +148,8 @@ stem + `.txt`.
 ### 3.3 Free name in the target folder
 
 The safe name is used if no file, folder or link of that name exists. Else `stem (1)ext`, `stem (2)ext` and so on to
-10000 (stem and extension split as in 3.1 step 4, the extension with its dot), then up to 64 tries of `stem (h)ext` with
+10000 (the extension is the text from the last `.` to the end, with its dot, empty if there is no `.` or the `.` is the
+last unit; unlike 3.1 step 4 there is no 20-unit rule; the stem is the rest), then up to 64 tries of `stem (h)ext` with
 `h` 8 random lower-case hex digits. A link always counts as taken. No free name: the transfer fails. Two files of one batch
 with the same safe name get different names this way, because the first already exists when the second is created.
 
@@ -184,7 +193,7 @@ The first byte is the kind:
 | --- | --- | --- | --- | --- |
 | `01` | Offer | 2 or more | the offer JSON, UTF-8 (4.3) | sender, first message of the transfer |
 | `02` | Answer | exactly 2 | one byte: `01` yes, `00` no | receiver |
-| `03` | Data | 2 to 65,537 | 1 to 65,536 bytes of file content | sender, after a yes |
+| `03` | Data | 2 to 65,537 (read: 2 or more) | 1 to 65,536 bytes of file content; a reader accepts longer bodies up to the channel limit | sender, after a yes |
 | `04` | Done | exactly 1 | none | sender, after the last data |
 | `05` | Received | exactly 1 | none | receiver, after Done |
 | `06` | Cancelled | exactly 1 | none | sender, any time before Received |
@@ -192,7 +201,7 @@ The first byte is the kind:
 ### 4.2 Order
 
 1. The channel is up. **The sender speaks first and at once:** Offer. The receiver sends nothing before its Answer.
-2. Receiver: Answer. A no, or a yes followed by no data, ends here for a no.
+2. Receiver: Answer. A no ends the transfer.
 3. After a yes: the files in the order of the offer, each as Data messages whose bodies add up to exactly the offered
    size (a file of size 0 has no Data). No marker between files.
 4. Sender: Done. Receiver: Received. The side that sent the last message (Received, a no, or Cancelled) closes the
@@ -315,7 +324,7 @@ deletes the same folders, so new Holm keeps exactly this layout.
 - A send whose friend is no longer a friend, or whose `QueuedUtc` is 7 days old, is removed. A send none of whose paths
   exists any more is removed when it is due.
 - **"Declined" is not stored here.** Old Holm reads every entry as waiting; the mark that a friend said no to an entry
-  (BEA-019) is kept in `holm3.json` by `Id` (layout in `formats-files.md`), so an old Holm started on the same data sends it
+  (BEA-019) is kept in `holm3.json` by `Id` (file named in `formats-files.md` 10.7, content laid down in `storage.md`), so an old Holm started on the same data sends it
   again, as old Holm always did.
 
 ### 5.4 Vector (*computed*)
@@ -339,4 +348,4 @@ but nothing under `Later` is created, moved or deleted for it.
 | Guessed: a cut at 40, 64 or 150 units that would split a surrogate pair; new Holm cuts one unit earlier, 2.10.1 keeps a lone half | Same job with an emoji at unit 40, 64 and 150; owner confirms the new rule |
 | Guessed: GUID text accepted in `Id` of the packet is only the hyphen form | Same job feeds the forms `N`, `B`, `P` and upper case |
 | Guessed: how a `SendQueue` entry with `"Paths":null` or `"Id":null` is handled by new Holm (drop the entry) | A `settings.json` fixture read by 2.10.1 and by new Holm |
-| The `holm3.json` member for declined entries | Fixed in `formats-files.md` |
+| The `holm3.json` member for declined entries | Fixed in `storage.md` (`formats-files.md` 10.7 names the file only) |

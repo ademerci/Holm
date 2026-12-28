@@ -24,7 +24,7 @@ Words used below (others as in `formats-basics.md`):
 | Part | Written by | Read by |
 | --- | --- | --- |
 | Stream messages (section 3) | every Holm from 1.9.0; receipts from 1.12 | every Holm that streams or watches |
-| Call messages (section 4) | Holm with video calls (2.9.0 and later; 2.10.1 is the reference) | the same |
+| Call messages (section 4) | Holm with video calls (2.9.1 and later; 2.10.1 is the reference) | the same |
 | Reconnect secrets (section 5) | stream: 2.9.0 and later; call: every Holm with calls | the same |
 | Pictures (section 6) | streamer (screen), each call side (camera) | viewer, other call side |
 
@@ -317,6 +317,8 @@ refused.
 - Bytes after the documented ones are ignored by 2.10.1 in Watch, Accept, State, End, Alive and Not now (within the
   length limits). The new Holm writes exactly the lengths of sections 3.1 and 4.1.
 - The new Holm sends nothing from the caller before the answer except End (CAL-030).
+- 2.9.1 writes the same messages as 2.10.1, but sends State and Receipt in the order they arise and one Receipt per
+  Video, without joining them (4.3 step 5, 4.4). A receiver must accept both orders.
 
 ## 9. Vectors
 

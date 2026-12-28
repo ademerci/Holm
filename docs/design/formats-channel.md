@@ -6,7 +6,8 @@ transit relay (section 5), the key exchange between two Holms in one network (se
 that runs on top of all of them (section 7). Text, Base32 and hex rules come from `formats-basics.md`. **State:**
 finished as far as a script can check. Every vector is *computed*: made on 2026-12-27 by a throwaway Python program
 (library `cryptography` 51.0.1) and checked where marked by a second throwaway program on .NET 10, the runtime 2.10.1
-ships with, using the same library calls. No vector is *recorded* from a running 2.10.1; section 9 names the job.
+ships with, using the same library calls. S1 to S9, C1, C2, N1 to N7 and F1 to F3 were *computed* again on 2026-12-28
+by a second reader with an independent program and agree. No vector is *recorded* from a running 2.10.1; section 9 names the job.
 
 Words used below:
 

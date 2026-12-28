@@ -341,8 +341,10 @@ The friend code may stand anywhere in a text (pasted, copied, inside an invite c
 5. `t` must pass the inbox name check of 4.2; else no code.
 6. `k` must pass section 3; it is replaced by its canonical text. Else no code.
 7. `s`: when null or missing, the friend has no server, which means ntfy (`https://ntfy.sh`); the new Holm reaches such a
-   friend on the relay (CRY-026, FRD-032). Otherwise: trim white space at both ends and remove every `/` at the end; a text
-   that is then empty means ntfy as well. The result must pass the server check of 6.4; else no code.
+   friend on the relay (CRY-026, FRD-032). When it is empty or only white space, the server is the text
+   `https://ntfy.sh`. Otherwise: trim white space at both ends and remove every `/` at the end; a text that only then
+   becomes empty (for example `/`) is not ntfy and fails rule 1 of 6.4. The result must pass the server check of 6.4;
+   else no code.
 8. `n`: remove unsafe characters (`formats-basics` 7.2, line breaks not kept, joiner allowed), trim white space; when
    empty, the name is `Friend`. Then cut to at most 40 units: keep the longest start that ends on a grapheme cluster
    boundary and has at most 40 units (CRY-008: old Holm cut at exactly 40 units and could split an emoji; new Holm must

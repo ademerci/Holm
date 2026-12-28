@@ -178,8 +178,8 @@ Content-Type: application/x-www-form-urlencoded
 body: grant_type=refresh_token&refresh_token=<refresh token, form-escaped>
 ```
 
-From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
-`refresh_token`, `expires_in` (as `expiresIn`). A new refresh token is sealed and saved in `account.json` at once
+An answer without a JSON body is an error "Firebase gave no answer." From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
+`refresh_token`, `expires_in` (as `expiresIn`). The email is not taken from this answer; the one in `account.json` stays. A new refresh token is sealed and saved in `account.json` at once
 (ACC-008).
 
 ### 4.4 Deleting the sign-in
@@ -252,7 +252,7 @@ reads for each code are owned by ACC-018 and `account-sync.md`; 2.10.1 uses:
 | --- | --- |
 | Sign-up | `signUp`; new data key; write vault with `exists=false`; then a first sync |
 | Sign-in | `signInWithPassword`; read vault; if it has a `vault` field open it (3.3), else make a data key and write the vault with the precondition of that read; then a first sync |
-| Sync | read all five sections (in parallel); merge (`account-sync.md`); write each changed one in the order `identity`, `friends`, `profile`, `settings`, `achievements`, each with the precondition of its own read |
+| Sync | read all five sections (in parallel); merge (`account-sync.md`); write each changed one in the order `identity`, `friends`, `profile`, `settings`, `achievements`, each with the precondition of its own read; a refused precondition starts the whole round again, at most 4 rounds per sync |
 | Delete account | delete the five sections in the order above; delete the vault; `accounts:delete` |
 
 ## 5. Section JSON
@@ -417,7 +417,7 @@ Names this version does not know are kept and written back (ACC-014). The counte
 | entry `Server` | text or `null`: the friend's relay | `null` |
 | entry `Picture`, `Status`, `Color` | text or `null` | `null` |
 | entry `Added` | Unix ms when the friend was last added on any computer | `0` |
-| `Removed` | object: friend key → Unix ms of the removal; entries older than 365 days (365 × 86,400,000 ms) are left out when written | empty |
+| `Removed` | object: friend key → Unix ms of the removal; when written, an entry is left out if it is not later than now minus 365 days (365 × 86,400,000 ms) or if that friend is in `Friends` | empty |
 
 An entry read from the account is used only after these checks, in this order; an entry that fails one of the first two
 is skipped and the others still count (ACC-015):
@@ -426,7 +426,7 @@ is skipped and the others still count (ACC-015):
    then written again as base64url without padding (its canonical form, used for every comparison).
 2. `Topic`: trimmed, must match `^[A-Za-z0-9_-]{1,64}$`.
 3. `Name`: one clean line of at most 40 characters; empty or `null` becomes `Friend`.
-4. `Server`: trimmed, `/` at the end removed; kept only if it is an absolute `https` address on the default port, with
+4. `Server`: `null` or only white space is `null`; else trimmed and every `/` at the end removed; kept only if it is an absolute `https` address on the default port, with
    no path other than `/`, and a public host (the address rules of `dialler.md`); else `null`.
 5. `Picture` as 5.6, `Status` as a clean line of at most 60, `Color` as in 5.3.
 

@@ -239,7 +239,7 @@ by arrival), they are not clock minutes.
 | Followers of one inbox | 8 |
 | Kept notes per inbox | newest 300, at most 60 from one address; 7 days |
 | Kept cards per invite inbox | newest 20, at most 6 from one address; 12 hours |
-| Binding of a read token to an inbox | 30 days, renewed when a follower connects with 15 days or less left |
+| Binding of a read token to an inbox | 30 days, renewed to 30 days by an accepted read (poll or follow) with 15 days or less left |
 
 An IPv6 address counts as its `/64`. Everybody behind one public address shares these limits.
 
@@ -274,7 +274,8 @@ the catch-up point of 4.3, kept on disk (`formats-files.md`). Never `all`, never
 
 ### 4.1 Order of the relay's checks (so that new Holm can predict every answer)
 
-For a request on a topic path the relay checks, in this order: the rate of all requests of the address (429); topic
+For a request on a topic path the relay checks, in this order: the rate of all requests of the address (429); for a
+`GET` whose path ends in `/ws` and that carries `Upgrade: websocket`, WebSocket openings of the address (429); topic
 pattern and segment count (404); headers of 2.4 (403); then per request:
 
 - **POST:** notes of the address (429); body size (413, before the body is kept); note pattern (400); notes of the
@@ -283,7 +284,7 @@ pattern and segment count (404); headers of 2.4 (403); then per request:
   stored, and 200 comes back.
 - **`/json`:** `poll` value (400); reads of the address (429); for an inbox, the token (401); new topic (429); the
   token against the inbox's binding (401); the lines.
-- **`/ws`:** WebSocket openings of the address (429); invite inbox (405); `Upgrade` (426); reads of the address (429);
+- **`/ws`:** invite inbox (405); `Upgrade` (426); reads of the address (429);
   token (401); new topic (429); token against the binding (401); followers (429); then `101`.
 
 ### 4.2 What new Holm accepts from the relay
@@ -304,7 +305,8 @@ For each line or message with a `time`:
 1. Clamp: a `time` ≤ 0 counts as 0; a `time` more than 300 s after the computer's clock counts as that clock + 300.
 2. *Relay now* is the largest clamped `time` seen on this connection. The `open` event sets it first.
 3. For a `message` with an `id`: its age is *relay now* − clamped `time`, never below 0. A note whose `message`
-   starts with `wnf1 ` goes on with `id`, age and text; then the catch-up point becomes its clamped `time`.
+   starts with `wnf1 ` goes on with `id`, age and text. Then, for every such `message` (whatever its text), the
+   catch-up point becomes its clamped `time` when that is above 0.
 4. The `open` event moves the catch-up point only when there was none yet.
 
 Because the relay sends notes with `time` ≥ *since*, the last note of the previous connection comes again. The

@@ -192,7 +192,7 @@ New Holm writes what 2.10.1 writes, and only that.
 
 1. Build the object of section 4 with all 25 members in the order of the table. Members the kind does not use are `null`.
 2. `F`: the user's name as one clean line of at most 40 characters. In own notes (`device`, own `files`, every echo of item 9)
-   it is the computer's name instead.
+   it is the computer's name instead, as the system gives it, not cleaned.
 3. `T`: the present Unix time in seconds. A `chat` or `group-chat` note takes the time of the message instead; a retry within
    7 days keeps it (`docs/features/chat.md`, CHT-006).
 4. `J`: a fresh nonce for every note: 12 random bytes as base64url without padding. A note sent again on retry gets a new one.
@@ -261,7 +261,8 @@ names the numbers 2.10.1 uses.
 ### 6.5 Kind by kind
 
 A note opens only if its kind's condition holds. A kind not in this table, or `K` null, is unopened. GUID "N" means 32 hex
-digits in either case; the id is then kept **as written**, not changed to lower case.
+digits in either case, after white space at both ends (`char.IsWhiteSpace`) is skipped; the id is then kept **as written**, white space
+and case included, not changed. A device id (6.2) allows no white space.
 
 | `K` | Opens when | Read as |
 | --- | --- | --- |
@@ -294,7 +295,7 @@ trimmed; refused if empty, over 1500 bytes or over 40 LF.
 control, white space or unsafe format unit (basics 7.2 items 3 to 6, joiner allowed); refused unless it is exactly 1 grapheme
 cluster; refused if it is one unit that is a letter or digit, if its first character is a letter (basics 7.4, but here a surrogate pair counts as one character: U+1D400 is a
 letter, U+1F600 is not; *computed* on .NET 10), or if its first unit is
-ASCII punctuation and it has more than 3 units.
+ASCII punctuation (general category P*: ``!"#%&'()*,-./:;?@[\]_{}``, not `` $+<=>^`|~ ``) and it has more than 3 units.
 
 **Activity (`ping`, `here`):** none if `Y` is not one of the five kinds or `V` is empty after basics 7.3 with 80. Otherwise
 title `V` and detail `W` by basics 7.3 with 80, start `Z` (null gives 0, below 0 gives 0). `Q` is kept only if 0 to 10,000.
@@ -312,13 +313,14 @@ that, now minus `T`. The numbers belong to the friends and chat designs; they ar
 | --- | --- |
 | `ping`, `here` | 30 s |
 | `video-call` | 30 s |
-| `files` | 40 s, the sender's patience |
+| `files` | 45 s |
 | `stream` | 60 s |
 | `waiting` | 24 h |
 | `request` | 2 days, by `T` and by the relay's clock |
-| `chat`, `group-chat` | always; the shown time is `T` held between arrival minus 600 s and arrival |
+| `chat`, `group-chat` | always; the shown time is `T` held between arrival minus 600 s and arrival; for an own echo it is the smaller of `T` and arrival |
+| `wave` | 120 s |
 
-The wave limit (`wave`) is not found as a number in this contract's sources; it is owned by FRD-014.
+The wave limit is owned by FRD-014.
 
 ### 6.7 Reading a group list part
 
@@ -328,7 +330,7 @@ The wave limit (`wave`) is not found as a number in this contract's sources; it 
 4. `n` gives a name by basics 7.3 with 40; empty refuses.
 5. `q` is 1 to 16, `p` is 0 to `q - 1`, `v` is 1 to 1,000,000.
 6. `m` has 1 to 16 entries. Each entry: `k` and `t` not null; `t` an inbox name; `k` a P-256 key (kept canonical); `s` null or,
-   after trimming and cutting a trailing `/`, at most 200 characters and a safe inbox server (`formats-identity`); `n` by
+   after trimming and cutting every trailing `/` (a blank `s` becomes `https://ntfy.sh`), at most 200 characters and a safe inbox server (`formats-identity`); `n` by
    basics 7.3 with 40, or `Friend` if empty. One bad entry refuses the part. A second entry with the same key is dropped.
 7. `c` is kept only if a valid colour, upper-cased.
 
