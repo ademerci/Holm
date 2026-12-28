@@ -509,7 +509,8 @@ The pacer is asked inside the core (`Relay::Ask { to, class } -> Go | Wait(at)`,
    friends, chat, calls, which end their part). The Beam tool, *Beam text*, *Receive with copied code* and *Receive from
    phone…* are hidden; Shelf stays.
 2. *Beam* on: `Nearby(Start)`, fact `BeamOn`, queue resumes.
-3. Preparing an update (UPD-006) does the same as off until it is done or given up, without changing the setting.
+3. The fact `UpdateInstalling(true)` (from `update.md`, UPD-006) does the same as off until `UpdateInstalling(false)`, without
+   changing the setting.
 
 ### State table: Slot
 

@@ -36,7 +36,7 @@ row: service name, host or host rule, port, transport, kind, owning feature and 
 
 | Kind | Hosts | Address rule | Through a proxy |
 | --- | --- | --- | --- |
-| *fixed* | exact names written in the code: `relay.holmnotch.ch`, `identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `firestore.googleapis.com`, `api.github.com`, `github.com`, `githubusercontent.com` and `*.githubusercontent.com`, `api.anthropic.com`, `api2.cursor.sh`, `cursor.com`, `geocoding-api.open-meteo.com`, `api.open-meteo.com`, `api.giphy.com`, the GIF picture hosts of the inventory, `lrclib.net`, `speed.cloudflare.com`, `transit.magic-wormhole.io` (TCP 4001) | any address, also private | yes |
+| *fixed* | exact names written in the code: `relay.holmnotch.ch`, `identitytoolkit.googleapis.com`, `securetoken.googleapis.com`, `firestore.googleapis.com`, `api.github.com`, `github.com`, `githubusercontent.com` and `*.githubusercontent.com`, `api.anthropic.com`, `api2.cursor.sh`, `cursor.com`, `geocoding-api.open-meteo.com`, `api.open-meteo.com`, `api.giphy.com`, the GIF picture hosts of the inventory, `lrclib.net`, `speed.cloudflare.com`, `transit.magic-wormhole.io` (TCP 4001) | any address, also private | yes, except `transit.magic-wormhole.io`: never (BEA-028, "Holm uses no proxy for this connection") |
 | *named* | a host somebody else or a file names: the user's own inbox server (`FriendsServer`), the user's own transfer server (setting `Relay`), the Linux cover address, the Focumon picture address on `focumon.com` or `*.focumon.com`, `ntfy.sh` with the hidden switch | resolve once, every address public, connect to exactly these | no (step 4) |
 | *local* | nearby Holms, phone link, Focumon extension, Antigravity | only addresses of this computer or this network | never |
 
@@ -91,7 +91,7 @@ dialler shows nothing itself.
    (architecture 13 point 5), except for the GIF picture hosts, which are fixed. Without a proxy: resolve the name
    once; no address is `NoAddress`; every address must be public (*Limits*), else `PrivateAddress`; then connect only
    to these addresses, in the order the system gave, the first that answers wins.
-5. **Fixed hosts.** With a proxy: open TCP to the proxy (any address, also private or this computer), send
+5. **Fixed hosts.** The transit relay `transit.magic-wormhole.io` skips step 2 and is always dialled without a proxy (BEA-028). With a proxy: open TCP to the proxy (any address, also private or this computer), send
    `CONNECT host:port`, require a 2xx answer, else `ProxyRefused` (with 407: `ProxySignIn`). Without a proxy: resolve and
    connect to any address the system gives.
 6. **Local.** Connect only to `127.0.0.1`, `::1`, or an address inside a network of this computer's own interfaces

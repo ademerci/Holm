@@ -14,6 +14,12 @@ in the tables below. Every value marked *proposal* is a guess of this draft that
    scheduler too; this draft accepts it, because the scheduler stops with the core at the end.
 3. Architecture 3.2 says jobs threads "end after 10 s without work". That timeout belongs to the job pool, not to the core.
    Same treatment as point 1.
+4. Settled between shared asks: `first-start.md` removes "a second start asked for it" from `Ending`, while `update.md`
+   still lists a second start among its reasons. Chosen: a second start only opens Settings and never ends Holm, as
+   2.10.1 behaves; `update.md` drops that reason.
+5. Settled between shared asks: `first-start.md` adds `update` to the reasons of `Ending`, and `update.md` asks for an
+   effect `RequestEnd`. Both kept, as one path: the update asks with `RequestEnd(EndReason::Update)` and the program
+   answers with `Ending { reason: Update }`, so there is one way to end and no second one.
 
 ## Purpose
 
@@ -95,13 +101,14 @@ timer came due, the user did something. Rules:
 
 | Event | Sent by | Meaning |
 | --- | --- | --- |
-| `Started` | program | first event of a run, after `settings.json` was read |
+| `Started { instance, start_kind, store_data, last_backup }` | program | first event of a run, after `settings.json` was read; carries the instance state, the kind of start, the Store data found and the name of the newest finished backup (`first-start.md`) |
 | `Timer(TimerKey)` | main loop | a scheduler entry came due; sent by the main loop itself, never by a worker |
 | `Resumed { slept: bool }` | platform backend | the computer woke from sleep or hibernation, or the screen was unlocked |
 | `ClockChanged` | platform backend | the wall clock or the time zone was changed |
 | `WorkerDied { worker: WorkerId, ops: Vec<OpId> }` | program | a worker thread panicked or ended; `ops` are the operations it held |
 | `WorkerBack(WorkerId)` | program | the worker was started again |
-| `Ending { reason: EndReason }` | program | the user chose *Quit*, the system ends the session, or a second start asked for it |
+| `Ending { reason: EndReason }` | program | the user chose *Quit*, restart or update, the system ends the session, or the lock was found held late (`LockLost`, `first-start.md` P1). `EndReason` is `Quit`, `Restart`, `Update`, `SessionEnd` or `LockLost` |
+| `Copied { op: OpId, ok: bool }` | platform backend | answer to `Ui(Clipboard::Put)`, which carries the `OpId`; `ok` is false when the clipboard could not be taken (`chat.md` P4, `friends.md` C3) |
 
 ### Effects
 
@@ -122,6 +129,7 @@ carried out. Rules:
 | `Cancel(OpId)` | the target of the original effect | stop the work; a socket is shut down, a job is told to stop at its next check |
 | `Log { level, area: &'static str, code: ErrorCode, number: i64 }` | `Log` | one line in `error.log` or `diag.log`; architecture 9.3 forbids any other text |
 | `RestartWorker(WorkerId)` | program | start a dead worker again |
+| `RequestEnd(EndReason)` | program | end the run; the program answers with `Ending { reason }`, as for *Quit*. Used by `update.md` with `EndReason::Update` |
 | `Exit` | program | the last effect of a run; see *Steps*, part E |
 
 ### Intents and view updates
@@ -160,7 +168,9 @@ changed in a batch; `view-models.md` defines them. This document only fixes when
    of their `at`, then of their key.
 4. Take all events that are waiting, at most 256 (*proposal*), and call `handle` for each, in queue order. Window
    messages become intents in the UI first and are handled in the same batch.
-5. Send each effect to its target queue, in list order.
+5. Send each effect to its target queue, in list order. Window effects (`OverlayWindow`) are carried out on the main
+   thread, in list order, before step 6 gives the view updates to the UI. So a hit area, a place or a capture exclusion is
+   in force before the picture that needs it is drawn.
 6. Ask the core once for the view models that changed and give them to the UI, which draws at most once.
 7. Count one wake-up if step 1 ended because of the scheduler or a queue. A wake-up caused only by the window system
    for drawing an animation frame counts too.
@@ -242,7 +252,8 @@ An operation is work that the core started and that answers later: a disk write,
 1. The first event is `Started`, sent after `settings.json` was read (architecture 3.7, step 2). Areas arm their first
    timers in the call that handles it.
 2. `Ending` makes every area return its last effects: final disk writes, closing notes, `Cancel` for all running network
-   operations. The core then disarms all timers and returns `Exit` as the very last effect.
+   operations. The effects of the `Data` area come first in the list: with a take-over backup not yet done, `Disk::Backup`
+   and `Disk::OpenPermit` stand before every save (`first-start.md` P3). The core then disarms all timers and returns `Exit` as the very last effect.
 3. The program carries out `Exit` after the disk queue is empty and the sockets are closed. Independent of that, a timer
    thread ends the process 10 s after `Ending` and writes one line to `error.log` (OVL-052, architecture 3.7).
 4. Events that arrive after `Ending` was handled are dropped without counting.
@@ -283,7 +294,7 @@ from the chapters and from architecture 3.5; tolerances follow rule C.9.
 
 | Key | Period | Tolerance | Source |
 | --- | --- | --- | --- |
-| `Overlay(FrontWindow)` (Windows only) | 1.5 s | 0.15 s | WIN-011, OVL-011, architecture 3.5 |
+| `Overlay(FrontWindow)` (Windows only) | 1.5 s | 0 | WIN-011, OVL-011, architecture 3.5 |
 | `Notify(SafetyLook)` (Windows only) | 60 s | 5 s | architecture 3.5 |
 | `Notify(Compare)` (Windows only) | once, 0.7 s and 2.5 s after a folder event | 0.07 s and 0.25 s | architecture 3.5 |
 | `Tools(ClockMinute)` | next whole minute of `Wall` | 0 | architecture 3.5 |

@@ -105,6 +105,10 @@ built from catalogue templates with values the view model already carries.
    order of the language: `de`, `gsw`, `es`, `it`, `fr` day before month, `en` month before day. The clock has 24
    hours in every language (TLA-009). Percentages are written `24%` in every language, without the region's form.
    No locale library is used: six languages need 38 entries, and the region must not change anything (OVL-044).
+7. New ids of `first-start.md` (*proposals*; each needs all six languages): `first.already-running` (three texts),
+   `first.lock-lost`, `first.no-window`, `first.store-offer`, `first.store-both`, `first.store-failed`, and
+   `first.backup-failed` with its five causes; buttons *Use it* and *Start new*. There is no `first.folder-problem`: the
+   texts of `storage.md` S6 are used.
 
 ### 3. The language list in Settings
 

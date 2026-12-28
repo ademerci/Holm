@@ -633,7 +633,8 @@ to Beam; Beam off: "Turn on Beam to send files"; another transfer: "Wait until t
 **P7. Send later, as seen here.** When Beam cannot reach the friend, the transfer area queues the files (BEA-019) and the chat
 shows "It goes once you're both online" with *Don't send* for 8 s. Chat messages never use this queue. The queue (`SendQueue` in
 `settings.json`, so it survives a restart), its state table, asking, *Try again*, *Don't send* and what happens after 7 days are
-`transfer.md`'s (*Waiting send*); the user's own files are never copied or deleted.
+`transfer.md`'s (*Waiting send*); *Try again* on a declined send makes it due at once (`transfer.md` L.5). The user's own
+files are never copied or deleted.
 
 ### State table of an Outbox entry
 
@@ -707,7 +708,7 @@ Every failure the design was built from. The step column names the step that han
 | X41 | F2, F3 | GIF fetch fails, redirects elsewhere, private address, too big, bad structure | "GIF unavailable" | nothing loaded | after the Holm window was closed and opened |
 | X42 | F4 | a stored GIF does not open (identity changed) | the GIF loads again | file deleted | at once |
 | X43 | P4 | clipboard busy | "Nothing was copied" | — | by the user |
-| X44 | P7 | files gone, friend removed, 7 days over, declined | a line naming it | declined items stay | by the user (declined) |
+| X44 | P7 | files gone, friend removed, 7 days over, declined | a line naming it | declined items stay | by the user: *Try again* on a declined send makes it due at once (`transfer.md` L.5) |
 | X45 | any | worker dies during a send | as X12 | message `Failed` | on click |
 | X46 | any | Beam switched off | sending off; nothing received | everything waits | when Beam is on |
 | X47 | B3 | stop after `chats.json`, before `holm3.json` | a message whose turn had come shows "Not sent · Click to try again" | message `Failed` | by click |

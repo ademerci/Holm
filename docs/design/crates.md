@@ -6,9 +6,10 @@ Conflicts for the planner (each is also named under *Not in this document*):
    the one library for it. TLS in `holm-net` goes through `rustls`, which calls `aws-lc-rs` itself. This document allows
    `aws-lc-rs` in the tree of `holm-net` only below `rustls`, and forbids a direct dependency (rule O3). The planner decides
    whether that reading is meant.
-2. Architecture 2.1 lists `holm-social` as "must never depend on: `crypto` calls by itself", but `social -> wire -> crypto`
-   puts `holm-crypto` in its tree. The edge check reads direct edges only, so this document forbids the direct edge and
-   leaves the indirect one; whether `holm-social` may name a type of `holm-crypto` through `holm-wire` is not settled here.
+2. Architecture 2.1 lists `holm-social` as "must never depend on: `crypto` calls by itself". Settled: a crate without a
+   direct edge to `holm-crypto` may use what a direct dependency re-exports or wraps: `holm-social` and `holm-net` through
+   `holm-wire`; `holm-core` and `holm-tools` through `holm-data` (the `Identity` type, `totp`). `holm-data` has no edge to
+   `holm-platform`; the program `holm` hands it the system seal as a function. The edge check forbids the direct edge.
 3. Architecture 2.4 says the forbidden list holds for "`holm-core` or anything below it". "Below" also contains
    `holm-platform`, but both backends depend on `holm-platform` and must use `windows`, `x11rb` and `zbus`. This document
    reads "below" as "the crates `holm-core` depends on", which is the only reading that can pass (table F1).
@@ -74,7 +75,7 @@ error as well, so the table and the code never drift apart.
 | `holm-tools` | base, data | — | — |
 | `holm-account` | base, crypto, data | — | — |
 | `holm-social` | base, wire, data | — | — |
-| `holm-core` | base, data, wire, tools, social, account, view, platform | — | — |
+| `holm-core` | base, data, wire, tools, social, account, view, platform, update | — | — |
 | `holm` | base, crypto, media, view, platform, wire, data, update, net, tools, social, account, core, platform-windows, platform-linux, ui | — | — |
 | `xtask` | — | — | — |
 
@@ -183,7 +184,7 @@ Modules inside one crate can form circles; the compiler allows it (architecture 
 | Crate | Areas | Shared folders | An area may use |
 | --- | --- | --- | --- |
 | `holm-tools` | one per tool: calculator, notes, reminders, timers, clipboard, weather, lyrics, messengers, downloads, ai_usage, achievements | `common` | shared folders only, never another tool (architecture 2.2) |
-| `holm-social` | friends, chat, groups, beam, send_later, streams, calls | `common`, `inbox`, `pacing` | shared folders and `friends`; no other area. `friends` uses shared folders only |
+| `holm-social` | friends, chat, beam, send_later, streams, calls | `common`, `inbox`, `pacing` | shared folders and `friends`; no other area. `friends` uses shared folders only |
 | `holm-core` | one per area of the top messages (architecture 2.6) | `common`, `facts`, `scheduler` | shared folders only. Rules between areas are the fact table in `facts` |
 
 4. The checker reads every `use crate::<name>`, `use super::…` that leaves the folder, and `crate::<name>::` path in the
@@ -262,7 +263,10 @@ No part needs a real device or desktop.
 - **Neighbours:** `docs/architecture.md` chapter 2 (why these borders), `ci.md` (the jobs that run the check), `crypto.md`
   (which functions of `aws-lc-rs` are used), `prototype.md` (which toolkit row stays), `platform-windows.md` and
   `platform-linux.md` (which system calls and which `windows` API modules).
-- **Conflicts 1 to 3** at the top wait for the planner.
+- **Conflicts 1 and 3** at the top wait for the planner; conflict 2 is settled there.
+- `holm-core` uses `holm-update` because the core holds `Offer`, `CheckVerdict`, `InstallError`, `VerifiedPackage` and `Plan`,
+  whose only constructors are in `holm-update` (architecture 8.5). `update` is level 2 and `core` level 4, so the graph stays acyclic.
+- Groups are a private folder of the `chat` area, not an area of their own.
 - **Guesses**, each to be confirmed:
   - The feature names in O1 (for example `rustls-no-provider` of `ureq`, the `x11rb` extension names, `rustix` modules) were
     not read from the crates' current documentation; the first build corrects them here.

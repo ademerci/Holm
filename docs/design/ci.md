@@ -64,6 +64,7 @@ CI keeps no state inside Holm. What it keeps lives in the repository or with Git
 | Test builds | artifacts `Holm-<version>-test-build.<n>.exe`, `Holm-<version>-test-build.<n>-linux-x64` | job *build* | 7 days (UPD-039) |
 | Prerelease version | `docs/cross-platform/dev-release-version.txt` on `dev` | people | for ever |
 | Secrets | GitHub secrets: `GIPHY_API_KEY`, the website deploy token | the owner | never in the repository, never in a log, never for pull requests from forks |
+| Test key pair for `update-test` | committed test data | the maintainer | trusted by no shipped build |
 | Update key 1 and key 2, private halves | outside GitHub, with the maintainer (`update.md` open point 1) | the owner | never in CI |
 
 A run that is cancelled or fails leaves no file in the repository: only artifacts, which expire.
@@ -272,7 +273,7 @@ published unless every step passes; the byte rules are `formats-update.md` 3 and
 4. **Hand signature.** The maintainer downloads the ZIP from the draft on their own computer, checks its SHA-256 against the
    printed line, signs the message with key 1 offline, and uploads `Holm-X.Y.Z-win-x64.zip.sig` to the draft.
 5. **Publish** (a second workflow, started by hand with the version). It reads the draft again, checks that the `.sig` asset
-   is the only new asset and that it verifies with key 1's public half by the rules of `update.md` E.7 (the same verifier as the
+   is the only new asset and that it verifies with one of the two built-in public keys by the rules of `update.md` E.7 (the same verifier as the
    Judge, `holm-crypto`), publishes the release as *Latest*, not a prerelease, and reads `releases/latest` to compare the
    download address (`formats-update.md` 3 item 2). A difference fails the job, and the maintainer is told in the run summary.
 6. **Website.** The publish job starts the website workflow with *deploy* on (W2), because a release made with the workflow
@@ -312,6 +313,7 @@ published unless every step passes; the byte rules are `formats-update.md` 3 and
 | package | after build | both | none | gate |
 | measure | push to the rewrite's main branch, pull request | both | none | gate |
 | interop | push, pull request | both | none | gate |
+| update-test | push, pull request | Windows | none | gate; tests W1 and W2 of `update.md`: builds `holm` with the cargo feature `update-test` (no `HOLM_BUILD`) as versions 3.0.0 and 3.0.1 and installs the proxy's test root on the runner (`dialler.md` T7). The *release* and *prerelease* jobs never set this feature; the build fails if they do |
 | fuzz | nightly | Linux | none | no; a finding opens nothing public, the maintainer is told privately (rule 1) |
 | reference data | by hand | both | none | no |
 | release | by hand | both, then Linux | `contents: write` in the draft step only | — |

@@ -564,7 +564,7 @@ Vector Y2 (*computed*), group id `g1`, members B, A, A:
 ## 9. What new Holm must keep from old data
 
 1. A stored identity is used as it is: the inbox name, the private key and, through 4.1, the kind of token. New Holm never
-   makes a new identity in place of one that cannot be opened (CRY-004); that and the backup are in `first-start.md`.
+   makes a new identity in place of one that cannot be opened (CRY-004); replacing an identity is in `crypto.md` (A.7).
 2. A private key sealed by new Holm opens in old Holm on the same system and user, and the reverse (CRY-002, CRY-003).
 3. Every friend code, invite card, proof and safety number of old Holm reads back to the same values (CRY-008, CRY-009,
    CRY-019, CRY-020).

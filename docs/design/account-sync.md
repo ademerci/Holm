@@ -359,6 +359,8 @@ friends counter is never lowered, and a change of it alone is not a change of S1
 ### I. One friend code (ACC-016, ACC-017)
 
 I1. Fingerprints as `formats-account.md` 5.5. Local state is one of: none, `Loaded`, `Unopenable` (`crypto.md` A).
+While the identity is `Busy` or `Opening`, the identity step waits for the next round. The account area keeps whether the
+last fetch carried an identity section; the friends page offers *Take the identity from my Holm account* from it.
 
 I2. Decide, in this order:
 1. Account has none: `Loaded` here → upload; none or `Unopenable` here → nothing.

@@ -112,8 +112,9 @@ In this order; any failed step ignores the packet without an answer:
 The receiver closes a new connection at once, without a word, when its source address is not local (2.4 step 4), when the
 address had a transfer declined in the last 60 s, when 4 connections are already in key exchange or waiting for their
 Offer, or when 1 connection from the same address already is (4 from loopback). Once a valid Offer has arrived (4.4) the
-connection leaves that count; if another transfer is already running, it is closed without an Answer. A transfer
-declined by the person or by the 60 s limit (not one that failed) starts the 60 s for its address.
+connection leaves that count. If a nearby transfer is already running it is closed without an Answer; if the receiver is
+busy with anything else or cannot ask, it answers no (`02 00`, BEA-009, BEA-011). A transfer declined by the person or by
+the 60 s limit (not one that failed) starts the 60 s for its address.
 
 ## 3. Safe file names
 
@@ -152,6 +153,7 @@ The safe name is used if no file, folder or link of that name exists. Else `stem
 last unit; unlike 3.1 step 4 there is no 20-unit rule; the stem is the rest), then up to 64 tries of `stem (h)ext` with
 `h` 8 random lower-case hex digits. A link always counts as taken. No free name: the transfer fails. Two files of one batch
 with the same safe name get different names this way, because the first already exists when the second is created.
+On Linux the stem is also cut at a character boundary so that the name with its ` (n)` is at most 255 bytes of UTF-8.
 
 ### 3.4 Vectors (*computed*)
 
@@ -211,7 +213,8 @@ The first byte is the kind:
 
 ### 4.3 The offer
 
-JSON, **default encoder**, compact, members in this order; `Text` is left out when it is not `true` (the only member left
+JSON, **default encoder**, compact, members in this order (only if that form is longer than 1,048,576 bytes, the same
+object with non-ASCII characters as plain UTF-8; any strict JSON reader reads both; over the limit in both forms: not sent); `Text` is left out when it is not `true` (the only member left
 out when null):
 
 | Member | JSON type | Written by new Holm | Read rule |
@@ -249,8 +252,9 @@ Unknown members are ignored at every level. Exactly 1000 files and exactly 100 G
 - **Receiver, after a yes:** each next message must arrive completely within 30 s. Cancelled: "Sender cancelled", nothing
   of the batch stays. A message shorter than 2 bytes or not starting with `03` where data is due, or data beyond the
   file's offered size: error, nothing of the batch stays. After the last file the next message must be exactly `04`;
-  then Received is sent. A file is created only when its first byte is due (size 0: created at once), with a free name
-  (3.3); on Windows it gets the mark `:Zone.Identifier` with the text `[ZoneTransfer]` CR LF `ZoneId=3` CR LF.
+  then Received is sent. A Cancelled read before Received is written ends the transfer as "Sender cancelled". A helper
+  file (`architecture.md` 4.3 step 7, `transfer.md` R.6) is created only when the file's first byte is due (size 0: at
+  once); after Done each gets a free name (3.3), then Received is sent. On Windows each file gets the mark `:Zone.Identifier` with the text `[ZoneTransfer]` CR LF `ZoneId=3` CR LF.
 - **Sender:** the Answer must be exactly 2 bytes starting with `02`, else error. Second byte `01` is yes, any other value is
   no. After Done the sender waits for Received without a time limit; it must be exactly `05`, else error.
 - **Sender, writing data:** exactly the offered bytes of each file, from its start; bytes the file gained since are left

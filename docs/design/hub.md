@@ -210,7 +210,7 @@ answer.
 
 Closing the hub never ends Holm.
 
-**S2.7 The first account offer (HUB-021).** On a first start with no data folder before (`first-start.md`'s `Fresh`), and only if
+**S2.7 The first account offer (HUB-021).** On a first start with no data folder before (`first-start.md`'s kind `New`), and only if
 `AccountOffered` is false, the build has an account service, and the user is not signed in: after `PermitChanged(Open)` a 4 s
 timer opens the hub on `profile`. `AccountOffered` is set to true and saved when the offer shows. "Not now" on the offer closes the
 hub (S2.6). The offer never repeats.
@@ -352,7 +352,9 @@ offer until the user confirms on this computer. Calls off ends "In a call" for f
 **S6.5 Beam, Friends, Weather (HUB-017).** Beam 4 rows, Friends 5 (with "Load GIFs by themselves", stored in `holm3.json`
 `GifAutoLoad`, not synced), Weather 2. "Beam in the tool bar" is the `beam` entry of `HomeHiddenTools`; the Start page and this row
 change the same value. Beam off stops sharing, friends, chat and calls together (`transfer.md`); the friends pages stay and ask to
-turn Beam on. The location row's help text is the one `tools-outside.md` gives (TLB-006).
+turn Beam on. The Beam rows include *Beamed text goes to the clipboard* (BEA-018). While no profile name is set, the Beam page shows
+a line suggesting one (BEA-008; the wording is still missing and waits for the owner). The location row's help text is the one
+`tools-outside.md` gives (TLB-006).
 
 **S6.6 Start page (OVL-034, HUB-018).** At-once page. A 236 px preview (09:41, 18 degrees, 85 %, no music) and the lists of sections
 and tool chips with drag (from 4 px), arrows, eye and mirror, with the texts of OVL-034. Every change is one `StartLayout(change)`:
@@ -382,7 +384,8 @@ work. The hub only places them and passes the button intents.
 **S6.9 Pages owned elsewhere.** Winter: a draft page whose rows and effects are `winter-and-verity.md`'s. Wi-Fi, Color picker,
 Authenticator, Chat, Add a friend, Profile and its account card, Active now, Design: their owners' views; the hub starts and stops
 them by S3.3. The Color picker and the QR scan hide the hub while they run and show it again afterwards (`tools.md`,
-`tools-outside.md`).
+`tools-outside.md`). The data page shows lines from `first-start.md`: the full path of the backup (no backup, no line); each
+`first.*` message that still holds; the Store offer with *Use it* and *Start new*.
 
 ### S7. Settings lock (HUB-010, SET-012, CRY-030)
 

@@ -6,10 +6,8 @@ A value marked *proposal* is a guess that the prototype or the planner must conf
 
 **Conflicts for the planner**
 
-1. **How a pop-out request arrives.** `update.md` sends `Popout(UpdateAvailable { version })` as an *effect* with target `Ui`.
-   Architecture 2.6 says areas talk only through facts. This document receives every request as the fact `Popout(Request)`
-   (section *Inputs and outputs*) and answers with the fact `PopoutRefused(kind)` when it drops one. `update.md` must rename its
-   effect to this fact; its behaviour stays the same.
+1. **How a pop-out request arrives.** Done: every area, `update.md` included, sends the fact `Popout(Request)` (section
+   *Inputs and outputs*); this document answers with the fact `PopoutRefused(kind)` when it drops one.
 2. **Size of the share view.** OVL-008 gives "400 x (content + 6)" and the fix "measure at the drawn width". The open-decisions
    answer is "yes" (R1). This document measures at 400 px. Nothing else changes.
 3. **Shortcut taken at start without `HideNotch`.** `overlay-window.md` conflict 3 adds a 6 s peek there. This document only
@@ -82,13 +80,13 @@ All of it lives in the core on the main thread and is lost at the end of the pro
 | Open page | `Page`: `Home`, `Tool(ToolId)`, `BigClock { pinned, customising }` | `Cards` | no | lost; next start opens on `Home` |
 | Stay closed | `Option<{ x, y }>`: the pointer position when a window was opened from the notch (OVL-015) | `Cards` | no | lost |
 | Held back | achievements held while open (`hub.md` gives them), last privacy state shown | `Cards` | no | lost |
-| Already announced | update version announced in this run; sensor apps already announced | `Cards` | no | lost |
+| Already announced | sensor apps already announced (the update version announced in this run is owned by `update.md`, `popped`) | `Cards` | no | lost |
 
 **`Sources`** is one struct of plain values that other areas set through facts: `sharing`, `phone_view`, `dictation`, `call`,
 `download { started: Mono }`, `media_playing`, `timer { running_or_paused, remaining }`, `focumon_live`, `unread` (number and
 logos), `update_available`, `mic_in_use`, `camera_in_use`, `ai_rings` (0, 1 or 2 present, in order), `fullscreen_here`,
 `maximized_browser_here`, `menu_open`, `picker_open`, `dragging_position`, `slider_dragged`, `typing` (from
-`overlay-window.md` S4 `Held { typed: true }`). `Pick` reads nothing else.
+`overlay-window.md` S4 `Asked` or `Held`). `Pick` reads nothing else.
 
 ## Inputs and outputs
 
@@ -99,16 +97,17 @@ All messages are in the area `Overlay` of `events-and-effects.md`.
 | Message | Sent by | Meaning |
 | --- | --- | --- |
 | `System(Started)`, `System(Ending)`, `System(Resumed)` | program | as in `events-and-effects.md` |
-| `FrontWindow { fullscreen, covers_notch }` plus `maximized_browser: bool` | `Screens` | fullscreen and browser state on the notch's display; `platform-windows.md` and `platform-linux.md` own how each is found |
-| `PointerPressed { button, in_holm, .. }` "click outside" | `overlay-window.md` step 9 | a click elsewhere that already passed its filters |
+| `FrontWindow { fullscreen, covers_notch, program, maximized }` | `Screens` | fullscreen and front-window state on the notch's display; `maximized_browser_here` is derived in the core from `program` and `maximized`; `platform-windows.md` and `platform-linux.md` own how each is found |
+| Facts `ShortcutTaken(bool)` (rule 14.4), `ScreenMenu(entries)` (step 13), `DragStarted`, `SourceChanged(DraggingPosition(bool))` | `overlay-window.md` | shortcut state, the screens of the right-click menu, a position drag; on `DragStarted` a task card whose `running` is false is put away |
+| `PointerPressed { button, in_holm, .. }` "click outside" | `overlay-window.md` step 9 | a press outside every Holm window; `overlay-window.md` passes on no other press |
 | `HotKeyPressed`, `EscapePressed`, `KeyboardGone` | `overlay-window.md` | as there |
 | Intents `Notch::PointerEntered { on_ring: Option<Ring> }`, `Notch::PointerLeft`, `Notch::PointerMoved { x, y }`, `Notch::Clicked { button, target }`, `Notch::CardButton(n)`, `Notch::ToolButton(ToolId)`, `Notch::ClockClicked`, `Notch::PinClicked`, `Menu::Opened`, `Menu::Closed`, `Menu::ToggleMute`, `Notch::DragEnter { files: bool }`, `Notch::DragOver`, `Notch::DragLeave`, `Notch::Drop` | UI | what the user did |
 | Fact `Popout(Request { kind: PopoutKind, look: PeekLook or MessageLook, length: Option<Ms> })` | any area | asks for a peek or message |
-| Fact `Card(Request { kind: CardKind, look, buttons, auto_hide: Option<Ms>, waits: bool, running: bool })`, `CardDone(kind)` | any area | asks for, or ends, a task card |
+| Fact `Card(Request { kind: CardKind, look, buttons, auto_hide: Option<Ms>, waits: bool, running: bool })`, `CardDone(kind)` | any area | asks for, or ends, a task card. Card kinds of `transfer.md`: `FileOffer`, `Transfer` (progress, code and result cards of the user's own action), `CodeOffer`, `PhoneQuestion`. Of `first-start.md`: `FirstStart(cause)`, one card per cause for each `first.*` message of a running Holm, and `StoreOffer` with the buttons *Use it* and *Start new*; closing it answers nothing |
 | Fact `VolumeChanged { level, muted }` | `media.md` | the volume changed |
 | Facts `SourceChanged(..)` | the areas behind each source | one variant per field of `Sources` |
 | Fact `PhoneLink(Option<Expiry>)`, `TargetPicking(bool)` | `transfer.md` | phone view and send-target picking |
-| Fact `Busy(bool)` | `transfer.md` | a transfer runs |
+| Fact `Busy(bool)` | `transfer.md` | the Beam slot is taken |
 | `Timer(Overlay(Hover))`, `Timer(Overlay(Leave))`, `Timer(Overlay(Slot))`, `Timer(Overlay(Volume))`, `Timer(Overlay(Card))`, `Timer(Overlay(ShareEnd))`, `Timer(Overlay(Refresh))`, `Timer(Overlay(FrontWindow))` | scheduler | see *Steps* |
 
 **Effects and facts out**
@@ -121,6 +120,8 @@ All messages are in the area `Overlay` of `events-and-effects.md`.
 | fact `PopoutRefused(kind)`, `CardRefused(kind)`, `CardAnswered(kind, button)`, `CardTimedOut(kind)` | heard by the area that asked |
 | fact `Closed(how)` | heard by `tools.md` (save notes), `hub.md` (show held achievements), `overlay-window.md` (give the keyboard back, hide when hidden by choice) |
 | fact `ClosableOpen(bool)` | heard by `overlay-window.md` step 9 (click watch) |
+| fact `NotchVisibility(Shown, HiddenFullscreen or HiddenByChoice)` | heard by `overlay-window.md`, which shows, hides and fades the window; sent on every change between these three (the open notch reached from hidden-by-choice is `Shown`; `HiddenByChoice` is sent when it has closed and nothing needs the notch on screen) |
+| fact `ShareEnded` | heard by `transfer.md`; sent when `Overlay(ShareEnd)` fires or a card closes the share view |
 | fact `OpenWindow(Hub(page))`, `StartPicker` | heard by `hub.md` and `tools.md` |
 | `Setting::Set(MutePopOuts, bool)` to target `Disk` | the menu switch |
 | `Sound(..)` | never from here; each area plays its own sound by the verdict it got (*Steps* 15.5) |
@@ -190,8 +191,12 @@ All messages are in the area `Overlay` of `events-and-effects.md`.
    `PopoutRefused(kind)`.
 3. Otherwise it replaces whatever is in the slot. A peek lasts its `length` or 3 s, a message 5 s, the update message 8 s.
    `Overlay(Slot)` is armed `Once` at `until` with tolerance 0. When it fires, the slot becomes `Empty`.
-4. The update message also waits while the notch is hovered, while a card or another peek shows, or while sharing; it is
-   refused then, and `update.md` asks again after its next check. It is shown once per version and run.
+4. There are two `PopoutKind`s for updates. **Update offer:** the update message also waits while the notch is hovered, while
+   a card or another peek shows, or while sharing; it is refused then with `PopoutRefused`, and `update.md` asks again after its
+   next check that offers a release. Quiet hours and *Mute pop-outs* do not stop it. `update.md` counts "once per version and
+   run". **Update note:** an update refusal or failure is a message of 8 s with the text `update.md` gives. It follows steps 2
+   and 3 only (dropped while hidden for fullscreen, hidden by choice or `Open`); hover, a card, sharing, quiet hours and *Mute
+   pop-outs* do not stop it.
 5. **Volume.** `VolumeChanged` sets `volume.until = now + 1.6 s` and re-arms `Overlay(Volume)`. Dropped while hidden for
    fullscreen or by choice. While `Open`, the volume shows inside the open notch only if the status line's slider is not
    visible.
@@ -214,16 +219,18 @@ All messages are in the area `Overlay` of `events-and-effects.md`.
 
 ### 5. Opening (OVL-012, OVL-013)
 
-Opening is refused while a card, the share view, the phone view or the colour picker shows, during a position drag, while
-hidden for fullscreen, and (for hover) while hidden by choice or while the stay-closed point is set.
+Hover and click opening is refused while a card, the share view, the phone view or the colour picker shows, during a position
+drag, while hidden for fullscreen, and (for hover) while hidden by choice or while the stay-closed point is set. The shortcut
+opens over a task card and over the share view (OVL-038); it is refused only while a fullscreen app is in front, the phone view
+or the colour picker shows, or during a position drag.
 
 1. **Hover.** `PointerEntered` grows the notch (2.8) and arms `Overlay(Hover)` `Once` 140 ms, tolerance 0. `PointerLeft`
    before it fires disarms it and shrinks back. When it fires with the pointer still over the notch: open. If the pointer
    entered over a ring (`on_ring`), the page is `Tool(Ai)`, also if its button is hidden.
 2. **Click.** A left click on the closed notch opens at once, disarms `Overlay(Hover)` and clears the stay-closed point. A left
    click on a ring opens `Tool(Ai)`. A right click on a ring or anywhere opens the menu (step 13).
-3. **Shortcut.** `HotKeyPressed` while closed opens; while open closes (W3). `overlay-window.md` already filtered fullscreen, the
-   phone view and the picker.
+3. **Shortcut.** `HotKeyPressed` while closed opens; while open closes (W3). This document applies the filter of the
+   opening rule above.
 4. Opening sets `notch = Open`, sends `ShapeTarget`, `ClosableOpen(true)`, arms `Overlay(Refresh)` `Every(500 ms)`, and, when
    hidden by choice, `overlay-window.md` shows the window with its fade (OVL-040).
 
@@ -271,10 +278,11 @@ picker, W12 fullscreen app.
 
 ### 9. Share view and phone view (OVL-026, OVL-027)
 
-1. **Share.** `DragEnter { files: true }` closes the open notch (W6) and sets `sharing`, unless a transfer runs (`Busy`), the
+1. **Share.** `DragEnter { files: true }` closes the open notch (W6) and sets `sharing`, unless the Beam slot is taken (`Busy`), the
    phone view shows, or the drag comes from the shelf. `DragOver` re-arms `Overlay(ShareEnd)` `Once` 3 s. `DragLeave` arms it at
-   250 ms. `Drop` ends at once and hands the files to `transfer.md`. When it fires, `sharing` ends. Target picking by click
-   (`TargetPicking(true)`, W7) uses the same view and ends 900 ms after the pointer leaves, 12 s if opened after a file dialog.
+   250 ms. `Drop` ends at once and hands the files to `transfer.md`. When it fires, `sharing` ends and `ShareEnded` is sent. Target picking by click
+   (`TargetPicking(true)`, W7) uses the same view and ends 900 ms after the pointer leaves, 12 s if opened after a file dialog;
+   these two lengths are owned here.
 2. **Phone.** `PhoneLink(Some(expiry))` closes the open notch (W9) and sets `phone_view` until `PhoneLink(None)`. The lengths
    (10 min, 15 s after delivery) belong to `transfer.md`. While it shows, nothing opens the notch. Only a card or the share
    view covers it. With `HideNotch` on, the notch stays visible while it shows and hides by 7.8 after.
@@ -354,14 +362,19 @@ picker, W12 fullscreen app.
 | Other app's notification | `DropUncounted`, except chosen people: `Show` | `DropUncounted` | `DropUncounted` |
 | Friends' chat | `Show` | `Show` | `DropCounted` |
 | Friend request or event | `Show` | `Show` | `DropCounted`; a request stays on its page |
-| File offer | `Show` with chime | `Show` with chime | `Decline` |
+| File offer (`FileOffer`) | `Show` with chime | `Show` with chime | `Decline` |
+| Phone question (`PhoneQuestion`) | `Show` with chime | `Show` with chime | `Wait` |
+| Own transfer: progress, code, result (`Transfer`) | `Show` | `Show` | `Show` |
 | Stream invitation | `Show` | `Show` | `Decline` |
 | Call from a friend | `ShowNoSound` | `Show` | `Decline` ("no answer") |
 | Timer done, reminder | `Show` | `Show` | sound at once, card `Wait` |
 | Disk warning | `Show` | `Show` | `Wait` |
 | Download finished, USB drive in or out | `Show` | `Show` | `RunOutUnseen` |
-| Volume, offers for something copied, "Call ended", sleep timer | `Show` | `Show` | `DropUncounted` |
-| Update pop-out | `Show` | `Show` | `DropUncounted`; `update.md` asks again, the badge counts |
+| Volume, offers for something copied (`CodeOffer`), "Call ended", sleep timer | `Show` | `Show` | `DropUncounted` |
+| Update offer | `Show` | `Show` | `DropUncounted`; `update.md` asks again, the badge counts |
+| Update note | `Show` | `Show` | `DropUncounted` |
+| Shortcut taken or changed (`overlay-window.md` steps 10, 11) | `Show` | `Show` | `Wait` |
+| Start messages (`FirstStart`), Store offer (`StoreOffer`) | `Show` | `Show` | `Wait` |
 | Waves, achievements, screenshots, microphone and camera, Caps Lock, internet, VPN, battery, Bluetooth, dictation | `Show` | `Show` | `DropUncounted` |
 
 `DropCounted` keeps the count and rows; silence never deletes information (NTF-028).

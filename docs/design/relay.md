@@ -15,10 +15,9 @@ wording in a chapter yet.
    wants "one table in `holm-wire`" for both paces. This document lays down the **pacing table** (both kinds of row), the
    stored counts and the one function that answers "when may this note go". `friends.md` keeps FRD-031 (what the user sees,
    the decline pause as a feature); `chat.md` keeps its own per-recipient buckets in memory and asks this pacer last.
-2. **Names of answers.** `chat.md` uses `Outgoing`, `Accepted`, `Refused { rate }` and `Failed(Untrusted)`; `transfer.md` uses
+2. **Names of answers.** `transfer.md` uses
    `Pace::Ask` and `Timer(Pace(op))`; `architecture.md` 4.2 uses `Inbox::Note` and `Relay::Post`. This document defines the
-   `Relay` area's types in *Inputs and outputs*; the mapping is: `Accepted` = `Relay::Posted`, `Refused { rate }` =
-   `Relay::Later`, `Failed(..)` = `Relay::PostFailed`, `Inbox::Note` = `Relay::Note`, `Pace::Ask` = `Relay::Ask`. The other
+   `Relay` area's types in *Inputs and outputs*; the mapping is: `Inbox::Note` = `Relay::Note`, `Pace::Ask` = `Relay::Ask`. The other
    documents take these names in the same commit as the code.
 3. **Where the gatekeeper runs.** `architecture.md` 3.2 lists one relay thread that waits on the socket, and 8.1 lets notes go by
    `POST` on a kept connection "used by the relay gatekeeper". A `POST` waits up to 20 s for its answer; done on the relay thread it
@@ -28,7 +27,7 @@ wording in a chapter yet.
 4. **Architecture 4.2 step 7** says "ten at once, then 20 a minute" for chat messages. `chat.md` and FRD-031 say 10 at once and one
    per 3 s; the relay contract allows 20 a minute per inbox before the reserve. With the reserve of this document (16 a minute)
    one per 3 s (20 a minute) is impossible to one inbox over a full minute; the stricter number wins (FRD-031: "the stricter one
-   counts"), so the real pace after the first burst is 16 a minute. The sentence in 4.2 and the "one per 3 s" in `chat.md` need
+   counts"), so the real pace after the first burst is 16 a minute. The sentence in 4.2 needs
    "at most" in front.
 5. **Own inbox server and ntfy.sh** (FRD-009, FRD-011) use the same follower with another base address and without a read
    token. `friends.md` owns when they are used; this document's follower and gatekeeper serve them unchanged, except that the
@@ -117,8 +116,8 @@ note already checked against relay contract 2.5; `RawNote { relay_id, time, text
 | `Quiet { op }` | relay thread | no message for 1 s after `open` (R4) |
 | `Closed { op, code, reason, held_ms }` | relay thread | the follower ended; `code` is a close code, `Refused(status, text)` or `Network(error)` |
 | `Posted(op)` | job | the relay answered 2xx |
-| `Later { op, at: Mono, scope }` | job (gatekeeper) | not sent; the gatekeeper's windows or a 429 say "not before `at`" |
-| `PostFailed { op, error }` | job | not sent and not to be sent again by itself: a malformed answer, a stop, a network error, the 20 s timeout |
+| `Later { op, at: Mono, scope, status: Option<u16> }` | job (gatekeeper) | not sent; the gatekeeper's windows or a 429 say "not before `at`"; `status` is set when the answer is the server's own 429, unset when the gatekeeper's windows hold the note back |
+| `PostFailed { op, error: Network \| Status(u16) \| Bug }` | job | not sent and not to be sent again by itself: a malformed answer, a stop, a network error, the 20 s timeout |
 | `Cards { op, cards: Vec<RawNote> }` | job | invite poll answer, already cut to 32 cards, newest first |
 | `Timer(Relay(Retry | Renew | Quiet | Pace(PaceKey)))` | main loop | scheduler entries of this area |
 
@@ -195,6 +194,8 @@ again then. `chat.md` asks its own buckets first and this pacer last.
 household, may have used places since) and posts. On `Posted` the pacer adds the time to the pace record (saved with the next
 `holm3.json` write, at most 2 s later, *proposal*). On `Later` the area keeps the note in its own waiting state and asks again at
 `at`; the user sees "Waiting to send…" (`chat.md`). On `PostFailed` the area shows its failure.
+A `files` offer is the exception to "a 429 is no failure": on `Later` with a status, or `PostFailed`, `transfer.md` S.3 ends the
+send with `HM-I01` and the number (BEA-023); `Later` without a status waits.
 
 **P4. A friend's "no".** `No { friend, kind }` records the time and steps the pause of FRD-031: 30, 60, 120, 240, then 300 s; ten
 minutes without a "no" start again at 30 s. A "busy" answer to a call records only the 15 s hold (CAL-031). Kept in `LastNo`.
@@ -248,8 +249,9 @@ heard (CHT-004, FRD-013). Age for freshness is `formats-notes.md` 6.6.
 6. Sorted as own computer, friend or stranger and handed to its area as `Opened(NoteForArea)` with `waited`, the sender key, the
    kind, the ticket and the relay age.
 7. The area answers `Done(ticket)` when what the note caused is on disk (for chat: `chats.json` written; for an "added you"
-   offer: `holm3.json` written; for a note that changes nothing on disk: at once), or `Hold(ticket)` while the note waits in
-   memory (a friend's flood queue, a group message before its list). A held note is answered `Done` later, or after it is dropped.
+   offer: `holm3.json` written; for a note that changes nothing on disk, such as a `files`, `ping` or `waiting` note: at once), or `Hold(ticket)` while the note waits in
+   memory (a friend's flood queue, a group message before its list, parts of an unfinished group list, a message while `chats.json` is not
+   loaded). A held note is answered `Done` later, or after it is dropped.
 8. On `Done`, the replay id of that note (if it opened) enters the handled list, by the pruning rule of R9.
 
 The position moves only on `Done` and never past a ticket that is not done: it becomes the `time` of the oldest ticket not done,
@@ -281,12 +283,12 @@ tickets; the new connection starts from the position, so nothing is lost.
   again after R8's wait.
 - **Handled list** (CRY-013; this settles `crypto.md` conflict 7 with the order 2.10.1 uses, read from its code): ids are kept with
   their times, oldest first, at most 20,000 in all and 1,500 per sender.
-  1. On adding: first every id older than 605,100 s is taken from the front. If the sender already has 1,500 ids, that sender's
+  1. On adding: first every id older than 605,400 s (7 days and 10 minutes, `storage.md` S3.9) is taken from the front. If the sender already has 1,500 ids, that sender's
      own oldest go. If the list still holds 20,000, one id goes: the oldest of the first tracked sender who is not a friend or
      own computer; else the oldest of the sender with the most ids, if that is more than 750; else the oldest id of the list.
   2. At most once a minute, and at the first add after a start: ids that are blank or longer than 256 characters go, a second copy
      of an id goes, a time ≤ 0 or more than 300 s ahead becomes now (so ids taken over without a time stay 7 more days, FRD-012),
-     ids older than 605,100 s go, and of more than 20,000 the newest 20,000 stay.
+     ids older than 605,400 s go, and of more than 20,000 the newest 20,000 stay.
   3. Per-sender queues exist only in memory, for at most 256 senders; when full, a sender who is not a friend is forgotten
      first, else the one with the fewest ids. After a start they are empty, so the first rule falls back to the oldest id.
 
@@ -388,7 +390,7 @@ A new token (identity change) in any state but `Off`: `Unfollow`, `RelayQuietUnt
 | After 401 | 24 h | SRV-027 8 |
 | Cut-off sign | two closes `idle` 50 to 70 s after opening, in a row; then one opening an hour; ends after 90 s held | SRV-012 |
 | Relay ids remembered | 2,000 | *proposal*; covers one catch-up of 300 notes many times |
-| Handled ids | 20,000; 1,500 per sender; 605,100 s; 256 senders tracked | CRY-013, FRD-012 |
+| Handled ids | 20,000; 1,500 per sender; 605,400 s (the note's own window stays 605,100 s); 256 senders tracked | CRY-013, FRD-012 |
 | Invite poll answer | 256 KiB, 32 cards | relay contract 4.2 |
 | WebSocket message | 64 KiB, 32 fragments | relay contract 4.2 |
 | Notes wait on the relay | 7 days; cards 12 h | SRV-010 |

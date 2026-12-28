@@ -16,7 +16,7 @@ CRY-022 to CRY-025, CRY-028, CRY-029 of `docs/features/crypto.md`, HUB-026 to HU
    position, the gatekeeper and the replay list on disk; it must call `door` and not repeat it.
 2. **One receiving table.** FRD-025 (here) and CHT-007 (`chat.md`) ask for one rule. `chat.md` lays down the classes `msg`,
    `group`, `small`, `list` and the sender gate. This document adds the classes `offer`, `card`, `talk`, `stranger` to the same
-   table in the shared folder `pacing` (*Limits*, table L2) and keeps chat's state table of the gate unchanged. The full queue
+   table in the shared folder `pacing` (*Limits*, table L2) and `chat.md` shows the same gate for its classes. The full queue
    (300) of chat's gate is a violation here (CRY-024).
 3. **Sending pace has two owners.** `storage.md` gives `Pace` and `LastNo` in `holm3.json` to `relay.md`, and `chat.md` keeps a
    per-recipient pace of its own for chat kinds. FRD-031 is owned here. This document lays down the rows for non-chat kinds
@@ -149,7 +149,7 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 | In | From | Meaning |
 | --- | --- | --- |
 | fact `NoteOpened { relay_id, sender, own: bool, device, kind, note, relay_age, arrival }` | relay area, after opening | one opened note; step D1 |
-| `Friends::Posted { op, result }` | relay gatekeeper | `Accepted`, `Refused { rate }`, `Failed(DialError)` |
+| `Relay::Posted`, `Relay::Later`, `Relay::PostFailed` | relay gatekeeper | answer to a post (`relay.md` *Inputs and outputs*) |
 | `Friends::IdentityMade(op, Identity, SealedKey)`, `IdentityFailed(op, cause)` | job (`crypto.md`) | step I2 |
 | `Friends::InviteDerived(op, InviteKeys)` | job | steps C2, C6 |
 | `Friends::CardFetched { op, texts }`, `Friends::CardOpened(op, FriendCard)`, `Friends::CardRefused(op)` | net worker, job | step C6 |
@@ -159,13 +159,17 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 | fact `Clipboard::Copied(text)` | platform, after TLA-016's order | step N3 |
 | fact `Activity(Now)` | media, calls, streams, tools, overlay | step O6 |
 | fact `RelayUp`, `RelayDown` | relay area | steps O4, V2, S5 |
+| fact `WantsToKnow(friend, waiting: bool)` | chat | something of chat waits for this friend, or a note is about to go to a friend not heard from since the last one; step O2 |
+| fact `AskFriend(key)`, `TellWaiting(key)` | Beam (`transfer.md` L.3) | ask a friend for whom files wait; post the `waiting` note (P5); step O2 |
+| fact `OfferDeclined(key)` | Beam | the user declined a friend's file, or its 60 s ran out; step G3 |
+| fact `DevicesWanted` | Beam (`transfer.md` S.9) | an own computer did not come; step O2 |
 | fact `Account::IdentityOffered`, `Account::FriendsMerged` | account area | step V6 |
 | `System::Resumed`, `System::Ending` | system | steps I3, N4 |
 | intents `Friends::OpenAddFriend`, `CopyCode`, `CopyInviteMessage`, `RevokeAndRenew`, `Add(text)`, `Accept(id)`, `Decline(id)`, `Withdraw(id)`, `AddBack(key)`, `NotNow(key)`, `Remove(key)`, `Block(key)`, `Unblock(key)`, `MarkVerified(key)`, `Wave(key)`, `WaveBack(key)`, `ApplyProfile(draft)`, `ChoosePicture(path)`, `OpenActive`, `CloseActive`, `IdentityChoice(..)`, `CardAdd`, `CardCancel`, `CardNotNow` | UI | steps below |
 
 | Out | To | Meaning |
 | --- | --- | --- |
-| fact `Outgoing { item, inbox, server, note_fields }` | relay area, which builds, seals and posts (`Relay::Post`) | one note leaves; same shape as `chat.md` |
+| `Relay::Ask`, then `Post { op, topic, note, live, class }`; the area builds and seals the note (`relay.md` P1) | relay area | one note leaves; same as `chat.md` |
 | `Friends::FetchCard { op, invite_inbox }`, `Friends::PostCard { op, invite_inbox, text }` | relay gatekeeper | steps C2, C6 |
 | `Job(Derive / Seal / Open / Picture)` | job | steps C2, C6, F2 |
 | `Data::Save(Settings)`, `Data::Save(Own)` | disk | after every change of the Book; `Own` = `holm3.json` |
@@ -185,15 +189,16 @@ presence, devices, profile sync, the move of step S5) only asks whether one is `
 
 **I2. Making.** In `Absent` the need starts `crypto.md` A.3. While it runs the page shows "No code yet" with the reason "Getting
 ready…" (*text wanted*). On `IdentityMade` and `Written(Settings)` the state is `Loaded`; the inbox is followed (step S3); the
-action that caused the need goes on. On `IdentityFailed` nothing is stored; the page shows the failure line of `storage.md` S10
+action that caused the need goes on. On `IdentityFailed` nothing is stored; the page shows the failure line of `crypto.md` W3
 and *Try again*.
 
 **I3. Unopenable.** In `Unopenable` no identity is made (`crypto.md` A.4). Opening *Add a friend*, and every send to friends,
 shows the choice page: "Holm can't open your friend identity on this computer." (*text wanted*), the cause in words, and *Try
-again*, *Take the identity from my Holm account* (only when signed in and the account holds one) and *Make a new identity…*.
+again*, *Take the identity from my Holm account* (only when signed in and the account holds one) and *Make a new identity…*;
+while the key file itself is refused (`Unopenable(KeyFileRefused)`, `crypto.md` A.1) only *Try again* is offered.
 The last one asks once more, saying that every friend must add the user again and that old chats can't be read without the old
 key. The stored key stays in the file byte for byte until the user agrees. A new identity (by `crypto.md` A.7) keeps the friend
-list, clears `IncomingFriendRequests`, `FriendsSeen`, `FriendsSeenTimes`, voids every verified mark (B5) and sends `IdentityChanged`.
+list, clears `IncomingFriendRequests`, removes all `FriendInvites`, `FriendsSeen`, `FriendsSeenTimes`, voids every verified mark (B5) and sends `IdentityChanged`.
 
 ### Codes (FRD-002 to FRD-004)
 
@@ -202,7 +207,7 @@ used, and whose card names the relay (an entry taken over from settings with `Fr
 never shown, step S5). Otherwise a new code is made (C2).
 
 **C2. Making a code.** `crypto.md` F.2: code from random bytes, `InviteDerived` in a job, card sealed, `PostCard` through the
-gatekeeper to the invite inbox. Only after `Accepted` is the code saved in `FriendInvites` and shown. The note under it says the
+gatekeeper to the invite inbox. Only after `Posted` is the code saved in `FriendInvites` and shown. The note under it says the
 time of expiry (expiry = now + 12 h): "Works until {time} · adds one person" with "tomorrow, " before the time if it ends after
 today (wording of FRD-002). No connection or refusal: "No code yet", the reason, copy buttons off, *Revoke and renew* reads *Try
 again*. Beam off: the page asks to turn on Beam and makes nothing.
@@ -212,7 +217,7 @@ again*. Beam off: the page asks to turn on Beam and makes nothing.
 into any chat" or "The clipboard is busy, try again" and comes back 3 s after the **last** copy: each copy restarts the timer
 `FeedbackBack`.
 
-**C4. Revoke and renew.** First C2 makes and posts a new code. Only after its `Accepted` all older entries are marked revoked
+**C4. Revoke and renew.** First C2 makes and posts a new code. Only after its `Posted` all older entries are marked revoked
 (kept 24 h as "expired", step C7). A code that is used (C7) or runs out while the page is open disappears from the page and C2
 runs at once.
 
@@ -240,7 +245,7 @@ L2) and against two counts of its own: 5 per sender in 10 min, 60 per minute in 
 question. A request with a right proof counts against no limit.
 
 **C9. Long code.** *Copy my long friend code* writes the own card by `formats-identity.md` 6.2 with `s` =
-`https://relay.holmnotch.ch` (FRD-032). The button text carries no claim about older versions.
+`FriendsServer` when set, else `https://relay.holmnotch.ch` (`formats-identity.md` 6.2, FRD-032). The button text carries no claim about older versions.
 
 **C10. Adding by a long code.** A request (R1) without proof; it never expires on the code's side.
 
@@ -266,12 +271,12 @@ already listed: the card is refreshed, nothing new shows. Otherwise listed in `I
 dropped, unless it has a valid proof, which replaces the oldest. If a friend has the same name (compared after cleaning, case
 ignored), the card and the list show "Another friend already uses this name — verify before accepting". Then N1.
 
-**R5. Accept / Decline.** `response` with `R` as it came and `A`. Only when `Posted` is `Accepted`: *Accept* makes the friend and
+**R5. Accept / Decline.** `response` with `R` as it came and `A`. Only when `Posted` is `Posted`: *Accept* makes the friend and
 owes the profile (F3); both remove the entry; the line "You and {name} are now friends" or "Declined {name}'s request". When the
 post fails the entry stays and the red line "Couldn't answer friend request" with the reason shows for 5 s. Answers have no
 sending limit (P1).
 
-**R6. Withdraw.** `cancel-request` with `C` and `R`. Only on `Accepted` is the entry removed; on failure the entry stays and the
+**R6. Withdraw.** `cancel-request` with `C` and `R`. Only on `Posted` is the entry removed; on failure the entry stays and the
 user reads "Couldn't withdraw the request" with the reason (*text wanted*). On the other side (receiving a `cancel-request`): if
 `R` is in `IncomingFriendRequests` from that sender, the entry goes, its card closes, the line "{name} cancelled the friend
 request" shows. If instead the sender is a friend whose card has `AddedByRequestId` = `R`, the friendship ends without a line
@@ -328,8 +333,8 @@ and is handled when the class has a token again (`GateRelease`). The inbox posit
 as **one** event however many parts it has. Friend, classes `offer`, `talk`: dropped. Stranger: dropped; all strangers together
 get at most 15 requests a minute (class `stranger` total).
 
-**G3. Quiet after "Decline"** (received side). When the user declines a friend's file, stream or call (not an automatic "no"
-because busy or full screen), offers from that friend are dropped for 30 s; a further decline within 10 min of the previous one
+**G3. Quiet after "Decline"** (received side). When the user declines a friend's file, stream or call, or the 60 s of its
+question run out (the fact `OfferDeclined(key)` for files; BEA-012), and not an automatic "no" because busy or full screen, offers from that friend are dropped for 30 s; a further decline within 10 min of the previous one
 makes the next pause 60, 120, 240, then 300 s; 10 min without a decline starts again at 30 s. Two offers need at least 15 s
 between them. An offer dropped for either rule gets no answer.
 
@@ -370,12 +375,16 @@ notes and `waiting` that are at most 30 s old. Not: `files`, `profile`, `request
 for 2 min after the last sign of life.
 
 **O2. Asking.** `ping` with the own activity (O6) to: the first 8 friends (in list order) when the share view opens or files are
-dragged over the notch; every friend on *Active now* while it is open (O7); a friend for whom something waits (BEA-019, CHT-037)
-when Holm starts, when the relay connects again, and when the item is new. Nobody is asked more than once a minute. Only when
+dragged over the notch; every friend on *Active now* while it is open (O7); a friend for whom chat waits (CHT-037)
+when Holm starts, when the relay connects again, and when the item is new. For a friend for whom chat messages wait
+(`WantsToKnow` with `waiting`), also every 15 minutes for the first 2 hours, then every hour (CHT-035, CHT-037). Waiting files:
+when `transfer.md` sends the fact `AskFriend(key)` (its schedule, L.3); the fact `TellWaiting(key)` likewise posts the `waiting`
+note (P5). Friends keeps no schedule of its own for waiting files (BEA-019). On `DevicesWanted` the own computers are asked to
+report again (BEA-005). Nobody is asked more than once a minute. Only when
 Beam is on and the identity is `Loaded`.
 
-**O3. Answering.** A `ping` or `waiting` from a friend, at most 30 s old, gets `here` with the own activity, at most once per 10 s per
-friend. Strangers get nothing. A friend heard sends `FriendHeard(key)` (chat, Beam and P3 use it) and, if they were offline,
+**O3. Answering.** A `ping` from a friend at most 30 s old, or a `waiting` at most 24 h old, gets `here` with the own activity, at
+most once per 10 s per friend (BEA-027). Strangers get nothing. A friend heard sends `FriendHeard(key)` (chat, Beam and P3 use it) and, if they were offline,
 `FriendOnline`.
 
 **O4. Losing someone.** 2 min after the last sign of life: `FriendOffline`, activity cleared, achievement count kept until Holm
@@ -412,7 +421,7 @@ and encoded so the bytes are at most 1500: PNG first, then JPEG at falling quali
 Holm over 1500 bytes goes through the same shrinking before it is sent.
 
 **F3. Sending.** On *Apply*, every friend gets an `Owed` `profile`; a new friend gets one at once. The note is made from the
-current profile when it goes (P3), and the card's `ProfileSent` is set only on `Accepted`. A name is always sent; an empty status,
+current profile when it goes (P3), and the card's `ProfileSent` is set only on `Posted`. A name is always sent; an empty status,
 colour or picture is sent as null, which clears it at the friend.
 
 **F4. Receiving a profile** (`formats-notes.md` 6.5): name only if not empty; status, colour, picture replaced, null clears. Saved in
@@ -431,7 +440,7 @@ Nothing but the key counts. A test checks that every key in the table is valid.
 ### Waves (FRD-017, HUB-028)
 
 **W1. Sending.** Once per friend in 30 s and 20 per hour in total, measured on the monotonic clock (a clock set back changes
-nothing). Too early: "You just waved at {name}" / "again in {n} s", nothing sent. Else `wave` is posted; on `Accepted` "You waved
+nothing). Too early: "You just waved at {name}" / "again in {n} s", nothing sent. Else `wave` is posted; on `Posted` "You waved
 at {name}"; on failure "Couldn't deliver the wave to {name}" (*text wanted*) and the counts are given back, so the user may try
 again at once.
 
@@ -503,7 +512,7 @@ the own cards; an unsafe one is cleared at start (K1). Hidden, as in 2.10.1.
 
 **S5. Inbox from before the relay.** At the first start with old settings: `FriendsRelay` false: every friend gets an `inbox-move`
 item; true: only friends whose card has no server. `FriendsRelay` is then written true. The items survive a restart in `Owed` and go
-through P3 and the gatekeeper (20 new inboxes an hour, SRV-009), so 50 friends take about 3 hours. An item is done on `Accepted`.
+through P3 and the gatekeeper (20 new inboxes an hour, SRV-009), so 50 friends take about 3 hours. An item is done on `Posted`.
 
 **S6. Legacy ntfy.sh.** Only with `AllowLegacyNtfy`: the relay area also listens there and sends chat, profile, presence and waves
 there to friends whose card names ntfy or no server when the relay fails. Requests, answers, files, streams and calls never.
@@ -533,7 +542,7 @@ friends as soon as they accept". Names are shown whole.
 
 **N4. Cancel.** *Cancel* cancels the attempt in the core first (`crypto.md` F.3), so a late job answer is dropped. A request already
 posted is withdrawn (R6); a friendship that came of it is undone on both sides by the same withdrawal. An attempt that posted a
-request and was cancelled is kept in memory until its withdrawal is `Accepted`; at `Ending` without that, the own entry stays and is
+request and was cancelled is kept in memory until its withdrawal is `Posted`; at `Ending` without that, the own entry stays and is
 listed with *Withdraw*. Waiting blocks nothing: offers of files, streams and calls take the card's place; the result comes later as
 a line of N1.
 
@@ -549,9 +558,9 @@ set to now. A damaged entry never stops the start.
 
 **T1. Own request** (`PendingFriendRequests` entry).
 
-| State \ Event | Posted `Accepted` | Post failed | "yes" arrives | "no" arrives | *Withdraw* | 2 days pass | 11 days pass | Holm starts |
+| State \ Event | `Posted` | Post failed | "yes" arrives | "no" arrives | *Withdraw* | 2 days pass | 11 days pass | Holm starts |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Posting` | `Sent` | gone; result shows the reason | friend made, gone | gone, line | marked, withdrawn after `Accepted` | cannot happen | cannot happen | `Sent` (the post may have gone; resent is harmless: same id) |
+| `Posting` | `Sent` | gone; result shows the reason | friend made, gone | gone, line | marked, withdrawn after `Posted` | cannot happen | cannot happen | `Sent` (the post may have gone; resent is harmless: same id) |
 | `Sent` | cannot happen | cannot happen | friend made, gone, line | gone, red line | `Withdrawing` | `Hidden` | cannot happen | `Sent` |
 | `Hidden` (not listed) | cannot happen | cannot happen | friend made, gone, line | gone, red line | not offered | stays | gone | `Hidden` |
 | `Withdrawing` | gone | stays listed, line with the reason | friend made, then withdrawal undoes it on both sides | gone | ignored | stays | gone | `Sent` (listed again with *Withdraw*) |
@@ -602,7 +611,7 @@ memory for 24 h (*proposal*); after a restart a request with that proof is a wro
 
 | Step | What fails | User sees | Kept | Tried again |
 | --- | --- | --- | --- | --- |
-| I2 | identity can't be made or saved | page line `storage.md` S10 and *Try again* | nothing | on *Try again* |
+| I2 | identity can't be made or saved | failure line of `crypto.md` W3 and *Try again* | nothing | on *Try again* |
 | I3 | identity can't be opened | choice page | stored key byte for byte | *Try again*, each need (10 s apart), `Resumed` |
 | C2 | card not accepted | "No code yet", reason, *Try again* | old live code, if any | on *Try again* or reopening |
 | C3 | clipboard busy | "The clipboard is busy, try again" for 3 s | – | by the user |

@@ -64,6 +64,7 @@ was found in the old code.
 | `settings.json.corrupt`, `chats.json.corrupt`, `achievements.json.corrupt`, `totp.json.unreadable` | copies that 2.10.1 set aside | 10.6 | old only |
 | `<name>.<12 hex>.tmp`, `achievements.json.tmp`, `.secret-<16 hex>.tmp` | helper files | 3 | old, new |
 | `holm3.json`, `sync.journal`, `backup-before-3.0.0`, `-2`, `-3`, `.partial-<12 hex>` | files of the new Holm only | 10.7 | new |
+| `store-take.pending` | empty helper file of an unfinished Store take-over; not a data file | 10.7 | new |
 
 ## 3. Atomic write and helper files
 
@@ -396,6 +397,9 @@ change time), uses a file only if it is not a link, at most 10 MiB, and starts w
 `GIF89a`, and otherwise deletes it and fetches the link again. So 2.10.1 does no harm to a file of another content under
 these names: it fetches again. What new Holm keeps here is `storage.md` (`architecture.md` 7.1).
 
+New Holm writes a cache file sealed: `HMG1` LF, nonce, tag, ciphertext, with the file's full name as associated data
+(`crypto.md` D.4). A file without that mark is read as a plain GIF.
+
 ### 10.3 `Later/`
 
 `Later/<id>/`, where `<id>` is the `Id` of a `SendQueue` item (5.3), holds files Holm made for that send (a packed folder,
@@ -430,7 +434,8 @@ new names (SET-033).
 
 `holm3.json`, `sync.journal` and the backup folders `backup-before-3.0.0`, `backup-before-3.0.0-2`, `-3` and so on, with the
 unfinished form `backup-before-3.0.0.partial-<12 hex>`, are not read by any old Holm. Their names are fixed here; their
-content is laid down in `storage.md` and `architecture.md` 4.4 and 7.
+content is laid down in `storage.md` and `architecture.md` 4.4 and 7. `store-take.pending` is the empty helper file of an
+unfinished Store take-over (`first-start.md` P2); it is not a data file.
 
 ## 11. Between two starts
 
@@ -447,7 +452,10 @@ The first Holm holds `holm-app.lock` in the data folder open for its whole life:
 The lock ends when the process ends, also after a crash. In 2.10.1, a failed open counts as "another Holm runs", except
 missing rights, where it starts without a lock (SET-007 says what new Holm does). On Windows 2.10.1 also refuses to start
 when a process named `Holm` of the Microsoft Store package family `HolmTeam.HolmforWindows_2jmhnt2pkv2gj` runs in the same
-session (SET-035). Versions up to 1.12.x used another signal and do not know this file (SET-007).
+session (SET-035). Versions up to 1.12.x used another signal and do not know this file (SET-007): versions up to 1.12.x
+(Windows only) hold the named mutex `Local\Holm.SingleInstance` (`Local\Holm.SingleInstance.Dev` with a developer data
+folder). New Holm checks and holds the first one only, and neither with a developer data folder (`first-start.md` P1,
+steps 3 and 7).
 
 To stay compatible new Holm must take the lock in exactly this way: an old Holm then fails its open while the new one runs,
 and the new one fails while the old one runs.

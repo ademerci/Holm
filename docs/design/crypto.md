@@ -132,7 +132,7 @@ nothing calls it another way.
 | F16 | `Channel::new(keys, Initiator or Responder)` with `send`, `receive` | | frames / messages | `TooLarge`, `BadFrame`, `Io`, `Closed` | one session thread |
 | F17 | `Nearby::start(Initiator or Responder)` / `finish(their 2 + L bytes)` | | `(ChannelKeys, CheckCode)` | `BadKey` | session thread |
 | F18 | `AccountKeys::derive(email, password)`; `vault_seal/open`; `section_seal/open` | | sign-in secret, vault key; `v1.` texts | `UnknownFormat`, `Damaged`, `TooShort`, `WrongKey` | jobs of `holm-account` |
-| F19 | `lock_hash(password)` / `lock_matches(stored, password)`; `totp(secret, unix_seconds, period, alg, digits)` (`formats-neighbours.md` 5.2); `cursor_open(blob, key)` (the Windows key is already opened by the foreign-seal call of `Secrets`); `verify_release(...)` | | as their contracts say | `CannotOpen` (Cursor) | `Job` (lock, Cursor, update); `holm-tools` through `holm-data` (TOTP) |
+| F19 | `lock_hash(password)` / `lock_matches(stored, password)`; `totp(secret, unix_seconds, period, alg, digits)` (`formats-neighbours.md` 5.2); `cursor_open(blob, key)` (the Windows key is already opened by the foreign-seal call of `Secrets`); `verify_release(public_key: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> bool` (Ed25519; the two built-in public keys are constants of `holm-update`, `update.md` S4, not of `holm-crypto`) | | as their contracts say | `CannotOpen` (Cursor) | `Job` (lock, Cursor, update); `holm-tools` through `holm-data` (TOTP) |
 
 Random-only makers (`new_beam_secret`, `new_device_id`, `new_invite_code`, `new_note_nonce`, `new_data_key`,
 `new_secret_key_file_bytes`, the 8-byte meeting side) are thin wrappers of P7 and count as part of the function that uses
@@ -691,7 +691,7 @@ throwaway keys only. A vector that is *missing* keeps its feature open; the list
 | F16 | channel F1 to F10 |
 | F17 | channel nearby vectors N1 to N13 of 6.3 (with a forwarding party giving different digits) |
 | F18 | account K1 to K8, S1, S2, R1 to R6 |
-| F19 | files F3 (lock hash); neighbours TO1 and the rest of 5.2; Cursor vectors of 9.11 |
+| F19 | files F3 (lock hash); neighbours TO1 and the rest of 5.2; Cursor vectors of 9.11; update signature vectors, made with the OpenSSL command line (`update.md` E.7) and a test key pair, committed under `holm-update`'s `tests/data/` |
 
 **Acceptance lines and the test that proves them:**
 

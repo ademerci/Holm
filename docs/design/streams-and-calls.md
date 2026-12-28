@@ -15,18 +15,18 @@ CAL-026 a, CAL-027 a, CAL-028 a, CAL-029 as for Beam and a, CAL-031 a and a, CAL
    programs serve single pictures only (LNX-027), never a stream. The chapter wins here: the stream reads the X screen; the
    warning comes before sharing. Architecture 6.3 needs rewording.
 2. **Receiving-side pause (CAL-017).** This document owns CAL-017, but the pause is one record shared with files and
-   chat silence: `relay.md` holds `Pace` and `LastNo`, `friends.md` owns CRY-023 and CRY-024, `transfer.md` R.2 step 3 reads
-   them. This document reads the same gate and reports refusals to it; it keeps no pause of its own. If `relay.md` names the
+   chat silence: `relay.md` holds `Pace` and `LastNo`, `friends.md` owns CRY-023 and CRY-024, `transfer.md` no longer reads `LastNo` for
+   the received side; the received-side pause is the gate of `friends.md` G3. This document reads the same gate and reports refusals to it; it keeps no pause of its own. If `relay.md` names the
    gate differently, only the names here change.
-3. **Automatic noes.** `transfer.md` owns the counter `declines` (0 to 2, open point 9 there). Streams and calls take
+3. **Automatic noes.** `transfer.md` owns the counter `declines` (0 to 2, its A.1). Streams and calls take
    from it through the fact table: `Beam` answers a fact `TakeDecline` with `DeclineGranted(bool)` in the same batch
-   (*proposal*); this is a new pair in the fact table of `holm-core` and needs a row in `transfer.md` *Inputs and outputs*.
+   (*proposal*); the pair is in the fact table of `holm-core` and has its rows in `transfer.md` *Inputs and outputs*.
 4. **Crossing calls (CAL-016).** The chapter says both new Holms "must pick the same one of the two calls" but not which.
    *Proposal* (step C.9): the call whose caller has the smaller 32-byte public identity key (byte order) is kept. Not
    checked against anything; the CAL-016 test settles that both sides agree.
 5. **Capture of other Holm windows (CAL-004).** `overlay-window.md` step 12 excludes the notch, the badge and the Holm
    window, and leaves "all other windows" to CAL-004. With CAL-004 a, every Holm window is excluded, including call,
-   viewer, menu, colour picker, QR selection and shortcut windows. `overlay-window.md` step 12 needs "every Holm window".
+   viewer, menu, colour picker, QR selection and shortcut windows. Settled: `overlay-window.md` step 12 now covers every Holm window.
 6. **Stream picture queue.** `events-and-effects.md` *Limits* proposes 2 pictures per stream in the bounded queue. A viewer
    sends the Ack after handing the picture to the window (streams 3.2 step 4); a dropped picture in that queue is still
    acknowledged by this document (V.4), which matches "skipped but still confirmed" of CAL-007.
@@ -146,7 +146,8 @@ All types are in area `Calls` of `events-and-effects.md`. `OpId` ties every answ
 | `DeclineGranted(bool)` | `transfer.md` | answer to `TakeDecline` (conflict 3) |
 | `PaceAnswer { friend, may_send_in_s }` | `relay.md` | when the next offer to this friend may go |
 | `Gate { friend, open: bool }` | `relay.md` | receiving gate for an offer from this friend (P.2) |
-| facts `BeamOff`, `BeamOn`, `UpdatePreparing` | core fact table | |
+| facts `BeamOff`, `BeamOn`, `UpdateInstalling(bool)` | core fact table | `UpdateInstalling(true)` refuses new streams and calls (steps 10, 11); `UpdateInstalling(false)` ends that refusal |
+| `BlackRects(Vec<Rect>)` | `overlay-window.md` step 12 | desktop device px, replaces the current list; the capturer paints these black in each picture until the next fact. It arrives in the same batch as `ShareStarted`, before the first `CaptureTick`, also while an exclusion is not yet answered |
 | `MediaPlaying { player, playing }` | `media.md` | for X.6 |
 | `Timer(Calls(key))` | scheduler | keys: `AskEnd`, `InviteEnd`, `CardEnd`, `Ring`, `RingEnd`, `AnswerEnd`, `Reconnect(op)`, `CaptureTick`, `Alive(op)`, `Fps(window)`, `GuardEnd`, `CloseWindow` |
 | `Ending` | system | |
@@ -232,7 +233,7 @@ All types are in area `Calls` of `events-and-effects.md`. `OpId` ties every answ
    viewer is busy or none is connected.
 10. **Viewer limits (CAL-011).** The viewer link applies streams 3.5 in that order. Going over a limit ends the link as
     `Dropped` without a word; unasked Acks change no quality. No Ack for 15 s, or a send over 15 s: `Lost` (R.1).
-11. **Stop (CAL-009).** *Stop*, Beam off, `UpdatePreparing`, and `Ending` do the same: `CaptureStop`, `Send End` to every
+11. **Stop (CAL-009).** *Stop*, Beam off, `UpdateInstalling(true)`, and `Ending` do the same: `CaptureStop`, `Send End` to every
     viewer link in parallel (each link finishes the message it is writing, then End, at most 2 s, then shuts), cancel
     every asking link, fact `ShareEnded`, remove the badge, card "Stream ended". The same card shows when the last viewer
     left and no invitation or reconnect is left (the stream ends by itself). Viewers that are reconnecting are not reached.
@@ -364,7 +365,7 @@ Call (CAL-023):
      call is answered busy, the held call is accepted at once: this is the case of a friend on old Holm, which answers
      every call busy while it calls itself.
    Neither side reads "is busy". A note from anyone else is answered busy as before.
-10. **Hanging up (CAL-024).** The button, closing the window, Beam off, `UpdatePreparing` and `Ending` hang up: the link
+10. **Hanging up (CAL-024).** The button, closing the window, Beam off, `UpdateInstalling(true)` and `Ending` hang up: the link
     finishes the message it is writing, sends End (at most 2 s in all), shuts; the camera is closed even while opening.
     Both notches show for 4 s "Call ended" (this side) or "{name} hung up" (End read), "The connection was lost" or "The
     call stopped because of an error", with the length as m:ss, from an hour h:mm:ss. Hanging up while reconnecting

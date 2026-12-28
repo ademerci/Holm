@@ -172,7 +172,7 @@ where that document has not named them yet. The sign-in switch uses the messages
 | `System(Timer(Update(Check)))` | main loop | due time reached |
 | `System(Timer(Update(Cleanup)))` | main loop | 60 s after the start (H) |
 | `System(Resumed { .. })` | platform backend | the computer woke |
-| `System(Ending { reason })` | program | quit, session end, a second start, or the answer to `RequestEnd` |
+| `System(Ending { reason })` | program | quit, restart, session end, a lost lock, or the answer to `RequestEnd` |
 | `Data(PermitChanged(..))` | `storage.md` | whether data may be written; checks and clean-up wait for `Open` |
 | `Update(Fetched { op, verdict })` | update job | `NoUpdate`, `Limited`, `Error(CheckError)`, `Unsigned`, `Offer(Offer)` |
 | `Update(Progress { op, percent })` | update job | 0 to 100, at most one per whole percent |
@@ -401,7 +401,8 @@ start; the window and the notch may go earlier. Exceptions: the system ends the 
 (OVL-046), and the helper mode of part D, which the old updater never starts and which on success runs longer than 5 s
 anyway. The rule holds for: *Quit* in the first seconds, a second start that only wakes the running Holm, the Store case of
 C.11, a restart for a design change (`--restart`), a panic on the main thread (architecture 9.4), and a failed load of data.
-No path of the program starts another process and ends instead (architecture 3.1), except the update helper of part D.
+No path of the program starts another process and ends before the 6 s instead, except the update helper of part D; a restart
+starts the new process only just before the old one ends (`first-start.md` P3, step 3).
 
 ### E. The release (built by CI, read by every Holm)
 
@@ -512,7 +513,7 @@ before they reach this table. `Off` answers every event with "ignore" and is not
 | `Resumed` | A.3 | ignore (the request fails or ends by itself) | ignore (the download fails only if its connection breaks or its 15 min pass) | ignore | ignore | ignore |
 | `Cleanup` timer | H | set `clean_due` | set `clean_due` | set `clean_due` | set `clean_due` | ignore |
 | `WorkerDied` with our op | ignore | `last = Failed`, `Idle` | tell row 10, `Idle` | tell row 10, `Idle` | tell row 10, `Idle` | ignore |
-| `Ending` (user, system, second start) | disarm, end | `Cancel`, end | `Cancel`, end | `Cancel`, `Discard`, end | `Cancel` (writes `cancel`), `Discard`, end | expected end: the helper takes over |
+| `Ending` (user, system, lost lock) | disarm, end | `Cancel`, end | `Cancel`, end | `Cancel`, `Discard`, end | `Cancel` (writes `cancel`), `Discard`, end | expected end: the helper takes over |
 
 Every step from `Downloading`, `Staging` or `HandingOver` to `Idle` also sends the fact `UpdateInstalling(false)`. A
 `PageOpened` of a link is handled in every phase but `Closing`.

@@ -101,10 +101,10 @@ Every event that answers an effect carries its `OpId` first (`events-and-effects
 
 | Trait | Effects in (examples, owner) | Events out (area) |
 | --- | --- | --- |
-| `OverlayWindow` | `Create`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `ExcludeFromCapture` (`overlay-window.md`) | `WindowCreated`, `WindowLost`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `CaptureResult` (Overlay) |
-| `Screens` | none; on by `WantedEvents` | `ScreensChanged`, `FrontWindow { fullscreen, covers_notch }`, front program name *proposal* `FrontApp(name)` (Overlay, Notify) |
-| `Keyboard` | `RegisterHotKey`, `UnregisterHotKey`, `GrabEscape(bool)`, `WatchClicks(bool)`, *proposal* `WatchMediaKeys(bool)`, `WatchCapsLock(bool)` | `HotKeyResult`, `HotKeyPressed`, `EscapePressed`, `PointerPressed` (Overlay); `MediaKey(key)`, `MediaKeysHeld(n of 7)` (Media); `CapsLock(on)` (Notify) |
-| `Clipboard`, `DragDrop` | read, write, list formats (`tools.md`, `transfer.md`) | `ClipboardChanged` (Tools) |
+| `OverlayWindow` | `Create`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `ExcludeFromCapture`, `Destroy(WindowId)` (`overlay-window.md`) | `WindowCreated`, `WindowLost`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `CaptureResult`, `WindowBounds(WindowId, Option<Rect>)` (Overlay) |
+| `Screens` | none; on by `WantedEvents` | `ScreensChanged`, `FrontWindow { fullscreen, covers_notch, program, maximized }` (Overlay, Notify) |
+| `Keyboard` | `RegisterHotKey`, `UnregisterHotKey`, `GrabEscape(bool)`, `WatchClicks(bool)`, *proposal* `WatchMediaKeys(bool)`, `WatchCapsLock(bool)` | `HotKeyResult`, `HotKeyLost`, `HotKeyPressed`, `EscapePressed`, `PointerPressed` (Overlay); `MediaKey(key)`, `MediaKeysHeld(n of 7)` (Media); `CapsLock(on)` (Notify) |
+| `Clipboard`, `DragDrop` | read, write (`Clipboard::Put(OpId, content)`), list formats (`tools.md`, `transfer.md`) | `ClipboardChanged` (Tools); `Copied { op: OpId, ok: bool }` (asking area; `ok` false when the clipboard could not be taken) |
 | `MediaControl` | play, pause, next, previous, seek, shuffle, repeat (`media.md`) | players, track, position, cover bytes (Media) |
 | `AudioControl`, `AudioStreams` | set volume, mute, default output, app levels, open or close a stream | volume, output changed, outputs, app rows, loudness, recording programs (Media, Notify); frames (Calls) |
 | `Power`, `Bluetooth`, `Connectivity`, `Location` | connect, disconnect, radio, one location request | battery, `System(Resumed)`, devices, online, link, position (Media, Notify, Outside) |
@@ -113,7 +113,7 @@ Every event that answers an effect carries its `OpId` first (`events-and-effects
 | `Capture` | one picture, text of a picture, stream pictures, camera frames | picture, text, frame (Tools, Outside, Calls) |
 | `Drives`, `Shell` | eject, open, open app, show in folder, play sound, start Handy | drive added, removed, eject result, open result (Notify, Tools, Outside) |
 | `Secrets` | none | answers "no system seal" (architecture 6.1); `holm-data` uses `secret.key` |
-| `Autostart`, `Instance`, `Proxy`, `Locale` | set autostart, lock, wake, proxy answer | results; `Data::Woken` (`first-start.md`) |
+| `Autostart`, `Instance`, `Proxy`, `Locale` | `Autostart(OpId, on)`, `AutostartRead`, lock, wake, `FreeSpace(OpId, folder)`, proxy answer | `AutostartDone(OpId, Result<bool>)`, `AutostartState(bool)` (Hub); `FreeSpace(OpId, Option<u64>)` (asking area, BEA-014); `Data::Woken` (`first-start.md`) |
 | every trait | — | `CapabilityChanged(Capability, Available or Missing(reason) or Limited(what))` |
 
 Capabilities are reported once after `start` and again on every change. The list for Linux is in *Windows and Linux*.
@@ -125,7 +125,7 @@ Capabilities are reported once after `start` and again on every change. The list
 1. **X first.** `start` opens one X connection with `x11rb` (pure Rust, no X library loaded). If `DISPLAY` is unset or the
    connection fails, the backend returns the error `NoXServer`; the program prints the reason to standard error and, if the
    session bus answers, sends one desktop notification with the same text, then ends with exit code 1 *(proposal* of LNX-001;
-   the text is `first-start.md`'s). Nothing else needs X before this point.
+   the text is `first.no-window` of `first-start.md` P1, step 8). Nothing else needs X before this point.
 2. **Extensions.** One `QueryExtension` per extension: SHAPE, XFIXES, XKEYBOARD, XInputExtension (version 2), MIT-SHM, RANDR,
    Composite. Each answer sets the capabilities of the table in *Windows and Linux*. A missing extension is `Missing`, never an
    error.
@@ -181,6 +181,10 @@ F = connect failed, L = connection lost, T = retry timer due, E = `Ending`):
    `_NET_ACTIVE_WINDOW` for the notch with source 2 and time 0; then `SetInputFocus`. `FocusIn` on the notch answers
    `KeyboardGranted(op, true)`; none within 500 ms answers `false` *(proposal)*. `FocusOut` while held sends `KeyboardGone`.
    `GiveKeyboard`: only if the notch still has the focus, set it back to the earlier window if that still exists.
+   **Presenter and windows.** `present` answers `NotYet` while the window has not the new size; the program presents again
+   at the toolkit's resize event. The shape request and the pictures go over the backend's one connection, so their order
+   holds. A window has a see-through background before its first picture. `Destroy(WindowId)` destroys the window; map,
+   unmap and `ConfigureNotify` of every Holm window but the notch, menus included, send `WindowBounds(WindowId, Option<Rect>)`.
 5. **Front window** (LNX-007). With the topic wanted, the backend selects `PropertyNotify` on the root window. On a change of
    `_NET_ACTIVE_WINDOW` it moves `PropertyNotify` and `StructureNotify` from the old to the new front window. On any change of
    that window's `_NET_WM_STATE`, its geometry or a RandR screen change, it computes once: the screen holding the window's
@@ -191,7 +195,8 @@ F = connect failed, L = connection lost, T = retry timer due, E = `Ending`):
 6. **Giving memory back** (LNX-006): not built. If the prototype's resident memory stays above the budget of architecture 11,
    the planner adds one `malloc_trim(0)` call, loaded with `dlsym` so that non-glibc systems skip it.
 7. **Screens.** RandR `ScreenChangeNotify` and `CrtcChangeNotify` produce `ScreensChanged` with place, size and the scale read
-   from `Xft.dpi` in the root window's resources (96 = 1.0). Under XWayland a scaled screen is not tested.
+   from `Xft.dpi` in the root window's resources (96 = 1.0). Under XWayland a scaled screen is not tested. A
+   screen's `name` is the RandR monitor name (the atom's text, for example `HDMI-1`), as 2.10.1 stored it.
 
 ### K. Keys, clicks and the clipboard (LNX-008 to LNX-011, LNX-033)
 
@@ -202,8 +207,8 @@ F = connect failed, L = connection lost, T = retry timer due, E = `Ending`):
    answer is `Taken`; else `Registered`. A press sends `HotKeyPressed` once; auto-repeat presses are dropped (a press whose
    release came at the same server time).
 2. **Layout change.** On `MappingNotify` and on an XKB group change, a registered shortcut is released and grabbed again at
-   the new keycode of its keysym (*proposal* of LNX-008). If the new place is taken, the answer is `HotKeyResult(op, Taken)`
-   with the `OpId` of the last registration.
+   the new keycode of its keysym (*proposal* of LNX-008). If the new place is taken, the backend sends `HotKeyLost` (no
+   `OpId`; an answer with the old `OpId` would be dropped, `events-and-effects.md` A.1).
 3. **Escape grab and media keys.** `GrabEscape(true)` grabs Escape on the root window in the four lock states, without taking
    the focus; a press sends `EscapePressed`; `GrabEscape(false)` releases it. A refused grab is logged once and the drag goes
    on without Escape (`overlay-window.md` failure 7). `WatchMediaKeys(true)` (LNX-033) grabs, each on its own and each in all
@@ -214,7 +219,8 @@ F = connect failed, L = connection lost, T = retry timer due, E = `Ending`):
 4. **Caps Lock** (LNX-009). With the topic wanted: XKB `SelectEvents` for `IndicatorStateNotify`. The backend keeps the last
    state of the indicator named `Caps Lock` and sends `CapsLock(on)` only when that bit changed.
 5. **Click watch** (LNX-010). `WatchClicks(true)` selects XInput 2 `RawButtonPress` on the root window; `false` removes the
-   selection, so with nothing open no mouse event reaches Holm. Buttons 4 to 7 (wheel) are dropped. Each press sends
+   selection, so with nothing open no mouse event reaches Holm. Only buttons 1 and 3 count (not 2, the middle button, and
+   not 4 to 7, the wheel), and only presses after the watch was armed. Each press sends
    `PointerPressed` with the pointer place from `QueryPointer` and `in_holm` true when that place is inside a Holm window.
    Raw events do not take the click from its window.
 6. **Clipboard notice** (LNX-011). While any of `ClipboardHistory`, `ClearPasswords`, `Beam`, `Screenshots`, `Totp` is on,
@@ -346,6 +352,8 @@ The library stays loaded after the first load; `Unloaded` means no context.
    name.
 8. **Lock and wake.** `Instance` opens the lock and the wake socket as `first-start.md` P1 says. `flock` errors are mapped:
    `EWOULDBLOCK` → another Holm; `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` → no locks on this file system; anything else → failed.
+   `Instance::tell` sends one desktop notification, prints the text to standard error and returns at once; `free_space` is
+   `statvfs` of the folder and answers the effect `FreeSpace` (BEA-014).
 
 ### N. Notifications (LNX-023 to LNX-025)
 
@@ -404,7 +412,7 @@ The library stays loaded after the first load; `Unloaded` means no context.
 
 | Step | What fails | What the user sees | What is kept | Tried again |
 | --- | --- | --- | --- | --- |
-| S.1 | no X server | the start message of LNX-001 (`first-start.md` text), exit code 1 | nothing written | next start |
+| S.1 | no X server | the start message of LNX-001 (`first.no-window`, `first-start.md` P1, step 8), exit code 1 | nothing written | next start |
 | S.2, S.3 | an extension, library, bus or program missing | the feature is hidden, or shown with its hint (architecture 6.2) | everything | when the topic is wanted again; libraries and programs at the next start |
 | S.4 | a helper hangs | the feature's time-out text ("<tool> timed out" for sticks) | — | on the next user action |
 | B | bus lost | live values pause; no message | last values | state table |

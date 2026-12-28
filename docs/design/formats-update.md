@@ -5,8 +5,8 @@ installs: the GitHub release, the answer GitHub gives about it, the Windows pack
 that program has to behave in its first seconds. Shared rules (JSON reading, Base64, texts) are in
 `formats-basics.md`. **State: not finished.** The layout vectors in section 5 are *computed*; the vector of a
 complete package with a real program (section 5.4) is *missing* and is made by the CI job of UPD-030 (`ci.md`).
-The signature that new Holm adds for its own updater (UPD-031) is not part of this contract; it is an open point
-of `update.md` (section 6).
+The signature that new Holm adds for its own updater (UPD-031) is not part of this contract; it is laid down
+in `update.md` E.7.
 
 Words: *old updater* is the update code of Holm 1.5.1 to 2.10.1. *Release job* is the CI job that publishes a
 release (`ci.md`). `X.Y.Z` is the version of the new release, three whole numbers without leading zeros.

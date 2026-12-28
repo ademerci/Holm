@@ -74,7 +74,7 @@ Types are those of `events-and-effects.md`; the notch window's events are those 
 | view change from `notch-cards.md` | core fact `ViewShown { view, open: bool, reversing: bool }`, `ViewHidden { view, open: bool }` | start tweens (M5) |
 | rows to unfold | core fact `Unfold { rows: u8 }` | start row tweens (M6) |
 | repeated peek or volume | core fact `Pulse(PulseKind)` | kick the springs (M4 step 5) |
-| drag move with jelly | core fact `Lean { target_px }` from `overlay-window.md` part 2 step 7 | retarget the lean spring |
+| drag move with jelly | core fact `Lean { target_px }` from `overlay-window.md` part 2 step 7; also with 0 at the end of a drag (M7.3) | retarget the lean spring |
 | click on an empty spot of the open notch | `notch-cards.md` passes it on as fact `EmptyClick` | jiggle with jelly (M7) |
 | `Ui(Setting::Set("Animations" / "Bounce" / "BounceLevel" / "Jelly", value))` | hub or notch menu | M8 |
 | `ReducedMotion(bool)` | `Screens` platform trait, at start and when the system setting changes | M8 |
@@ -240,6 +240,8 @@ as a row. Reopening in the middle of a motion starts each row from where it is n
 1. **`Animations`** (default true). Off: every spring and tween snaps (M3 step 5) whenever it would start, view changes complete in
    one frame, no pulse, no jiggle, and no continuous animation runs (M9). GIFs, winter motion, the fades of a hidden notch and
    Verity stop in their own documents, which read the same value.
+   The fades of a hidden notch are not tweens of this document: `overlay-window.md` sends `NotchView.fade { to, ms }`, which the
+   UI draws as the opacity of the whole picture with cubic ease-out; with `Animations` off it is at once.
 2. **`Bounce`** (default true) and **`BounceLevel`** (default 1; menu Subtle .5, Normal 1, Lively 1.5; clamped to 0 .. 1.5).
    `bounce = Bounce ? BounceLevel : 0`. `soften(d) = d` for `d >= 1`, else `max(.25, 1 - (1 - d) * bounce)`; `min_damping = .25`.
    So `Bounce` off gives damping 1: no overshoot. The level menu is enabled only while `Bounce` is on.

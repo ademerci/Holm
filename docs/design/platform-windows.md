@@ -166,15 +166,16 @@ watch and timer are removed.
 | Effect | Runs on | Feature |
 | --- | --- | --- |
 | `Want(topic, bool)` | system events, or input hook for key and click topics | WIN-001 |
-| `Create`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `Raise`, `ExcludeFromCapture` (all `overlay-window.md`); `SetCorners(WindowId, radius)`, `SetBackdrop(WindowId, Acrylic or Blur or None)` | main | WIN-003, WIN-004, WIN-006, WIN-009, WIN-028 |
+| `Create`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `Raise`, `ExcludeFromCapture`, `Destroy(WindowId)` (all `overlay-window.md`); `SetCorners(WindowId, radius)`, `SetBackdrop(WindowId, Acrylic or Blur or None)` | main | WIN-003, WIN-004, WIN-006, WIN-009, WIN-028 |
 | `CheckFront` | main | WIN-005, WIN-011 |
 | `WatchClicks(bool)`, `GrabEscape(bool)`, `SetKeyTable(HookTable bits)` | input hook (writes the atomic, installs or removes hooks) | WIN-012, WIN-014, WIN-015 |
 | `RegisterHotKey(OpId, combo)`, `UnregisterHotKey` | system events | WIN-013 |
 | `SetVolume(level)`, `SetMute(bool)`, `SetAppVolume(app, level)`, `SetAppMute(app, bool)`, `ChooseOutput(OpId, device)`, `MuteMicrophone(bool)` | system events | WIN-016, WIN-017, WIN-019, WIN-036 |
 | `MediaCommand(OpId, Play or Pause or Next or Previous or Seek(position) or Shuffle(bool) or Repeat(mode))` | media | WIN-020 |
 | `ReadBluetooth(OpId)`, `SetRadio(OpId, bool)`, `ConnectDevice(OpId, address, bool)` | job | WIN-022, WIN-023 |
-| `SetAutostart(OpId, bool)` | job | WIN-024 |
-| `ReadClipboard(OpId, kind)` | system events | WIN-025 |
+| `Autostart(OpId, on)`, `AutostartRead` | job | WIN-024 |
+| `ReadClipboard(OpId, kind)`, `Clipboard::Put(OpId, content)` | system events | WIN-025 |
+| `FreeSpace(OpId, folder)` | job | BEA-014 |
 | `GrabScreen(OpId, rect)`, `GrabFrame(OpId, rect, longest_side)` | job; frames on the stream's session thread | WIN-026, WIN-027 |
 | `ReadText(OpId, file)` | job | WIN-029 |
 | `ReadLink(OpId)` | job | WIN-031 |
@@ -194,14 +195,16 @@ watch and timer are removed.
 | --- | --- | --- |
 | `Capability(name, Available or Missing(reason) or Limited(what))` (`System`, *proposal*) | at the first want, and at every change | WIN-001 |
 | `Resumed { slept }`, `ClockChanged` (`System`) | wake from sleep, screen unlocked; `WM_TIMECHANGE` | WIN-021 |
-| `WindowCreated`, `WindowLost`, `ScreensChanged`, `FrontWindow`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `PointerPressed`, `EscapePressed`, `HotKeyPressed`, `HotKeyResult`, `CaptureResult` (`Overlay`) | as `overlay-window.md` says | WIN-003 to WIN-013, WIN-028 |
+| `WindowCreated`, `WindowLost`, `ScreensChanged`, `FrontWindow`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `PointerPressed`, `EscapePressed`, `HotKeyPressed`, `HotKeyResult`, `CaptureResult`, `WindowBounds(WindowId, Option<Rect>)` (`Overlay`); `HotKeyLost` is never sent on Windows | as `overlay-window.md` says | WIN-003 to WIN-013, WIN-028 |
 | `CapsLock(bool)` (`Overlay`) | 60 ms after a Caps Lock press | WIN-014 |
 | `MediaKey(key, repeat)` (`Media`) | a taken key was pressed | WIN-015 |
 | `Volume { level, muted }`, `OutputsChanged(Vec<Output>)`, `OutputChosen(OpId, Ok or Err)`, `AppVolumes(Vec<AppRow>)`, `Loudness(f32)` (bounded queue), `LoudnessLost` (`Media`) | by Core Audio and loopback | WIN-016 to WIN-019 |
 | `Player(PlayerState)`, `Cover(OpId, picture or none)`, `MediaCommandDone(OpId, ok)` (`Media`) | by the media session manager | WIN-020 |
 | `Power { percent, charging, on_mains }` (`Notify`) | each percent and each plug | WIN-021 |
 | `BluetoothList(OpId, Vec<BtDevice>)`, `Radio(bool)`, `RadioDone(OpId, ok)`, `ConnectDone(OpId, ok)` (`Media`) | | WIN-022, WIN-023 |
-| `AutostartIs(bool)` (`Hub`) | at the first want and after `SetAutostart` | WIN-024 |
+| `AutostartDone(OpId, Result<bool>)`, `AutostartState(bool)` (`Hub`) | after `Autostart`; after `AutostartRead` | WIN-024 |
+| `Copied { op: OpId, ok: bool }` (asking area) | after `Clipboard::Put`; `ok` is false when the clipboard could not be taken | WIN-025 |
+| `FreeSpace(OpId, Option<u64>)` (asking area) | bytes free on the drive that holds the folder; `None` if unreadable | BEA-014 |
 | `ClipboardChanged { formats, owner, private, keep }`, `ClipboardRead(OpId, content)` (`Tools`) | | WIN-025 |
 | `Screen(OpId, pixels or none)` (`Tools`), frames (`Calls`, bounded queue) | | WIN-026, WIN-027 |
 | `Text(OpId, Found(text) or None or NoLanguage)` (`Outside`) | | WIN-029 |
@@ -261,16 +264,21 @@ watch and timer are removed.
 1. **One running copy (WIN-002).** `first-start.md` owns the order. The calls: the lock file `holm-app.lock` in the data folder
    is opened with `share_mode(0)`; error 32 means another Holm has it. The running Holm creates the auto-reset event
    `Local\Holm_Wake_<folder tag>` (tag and its vector: `formats-files.md`) and the system events thread waits on it; the second
-   Holm opens it and calls `SetEvent`. A restart with `--restart` retries the lock every 100 ms for up to 10 s (*proposal* for
-   the step). Without the right to open the lock file: `Log`, and the start goes on. Store check (UPD-019, `update.md` C.11):
+   Holm opens it and calls `SetEvent`. A restart with `--restart` retries the lock every 200 ms, up to 50 times. Any failure
+   other than error 32 is `Unsure` (`first-start.md` P1, step 5). Store check (UPD-019, `update.md` C.11):
    `CreateToolhelp32Snapshot` of processes, each process named `Holm.exe` in the same session (`ProcessIdToSessionId`) is opened
    with "query limited information" and `GetPackageFamilyName`; a match with the Store family is reported as `StoreRunning`.
-   Skipped with a developer data folder.
+   Mutex of versions up to 1.12.x: `OpenMutexW` of `Local\Holm.SingleInstance` checks it, `CreateMutexW` holds it. The Store
+   check and the mutex are skipped with a developer data folder. `Instance::tell` is `MessageBoxW` (title, text, OK);
+   `free_space` is `GetDiskFreeSpaceExW` on the drive that holds the folder, and answers the effect `FreeSpace` (BEA-014).
 2. **Overlay window (WIN-003, WIN-004, WIN-006, WIN-009).** `overlay-window.md` owns when; the calls:
    - Create: `WS_POPUP`, extended `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`. On every `Show` and
      `ReassertKinds`: the extended styles again and `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`.
      `ShowWindow(SW_SHOWNOACTIVATE)`. `WM_MOUSEACTIVATE` answers `MA_NOACTIVATE` unless a `TakeKeyboard` is under way.
-   - Presenter: `UpdateLayeredWindow` with premultiplied alpha sets place, size and picture in one call.
+   - Presenter: `UpdateLayeredWindow` with premultiplied alpha sets place, size and picture in one call. `present` answers
+     `Done` or `Failed` at once. `Place` without a size change moves at once; with a size change it is applied by the next
+     `UpdateLayeredWindow`. `Destroy(WindowId)` destroys the window. `WM_WINDOWPOSCHANGED`, show and hide of every Holm window
+     but the notch, menus included, send `WindowBounds(WindowId, Option<Rect>)` (`None` when hidden).
    - Hit area: `SetWindowRgn` with the rectangle of `SetHitRect`, in device px of the window; an empty rectangle is never sent
      (`overlay-window.md`). If `SetWindowRgn` returns 0, the old region stays and `HitAreaSet(op, false)` is sent.
    - Explorer restart: the message registered as `TaskbarCreated` gives `ReassertKinds` through the core.
@@ -282,7 +290,10 @@ watch and timer are removed.
      `DwmSetWindowAttribute(DWMWA_SYSTEMBACKDROP_TYPE)`; earlier: `SetWindowCompositionAttribute` with acrylic blur; if both
      fail: plain transparency, `Log` once.
 3. **Screens, front window, staying on top (WIN-005, WIN-010, WIN-011).**
-   - Screens: `EnumDisplayMonitors` and `GetMonitorInfoW` (name = the device name, for example `\\.\DISPLAY1`; rectangle =
+   - Screens: `EnumDisplayMonitors` and `GetMonitorInfoW` (name = the friendly name of the monitor, as 2.10.1 stored it:
+     `GetDisplayConfigBufferSizes`, `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`, for the path whose source GDI name equals
+     `szDevice` take `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorFriendlyDeviceName`; if the query fails, the device name
+     (`\\.\DISPLAY1`); an empty friendly name stays empty and the core then uses `X,Y`; rectangle =
      the full monitor, not the work area; primary flag) and `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` / 96 as scaling. Sent as
      `ScreensChanged` at the first want, after `WM_DISPLAYCHANGE`, after `WM_SETTINGCHANGE` with `SPI_SETWORKAREA` or a DPI
      change, and after `Resumed`. An unchanged list is not sent.
@@ -302,7 +313,8 @@ watch and timer are removed.
      swapped buttons are both counted, middle and X buttons are not) with the point and time. The system events thread looks up
      `WindowFromPoint`; a window of Holm's process gives `in_holm = true`; no window under the point gives no event. Hook
      refused: the backend polls `GetAsyncKeyState` of both buttons every 35 ms while armed, reports `Limited("clicks by poll")`
-     and tries the hook again at the next `WatchClicks(true)` (`overlay-window.md` failure 9).
+     and tries the hook again at the next `WatchClicks(true)` (`overlay-window.md` failure 9). When the watch arms, both
+     buttons are read once; only presses after that are reported, by the hook and by the poll.
    - Caps Lock: on `VK_CAPITAL` key down (not a repeat: a held key counts once; other keys meanwhile do not end it) the system
      events thread reads `GetKeyState(VK_CAPITAL) & 1` 60 ms later and sends `CapsLock(state)`.
    - Media keys: the seven keys are `VK_VOLUME_MUTE`, `VK_VOLUME_DOWN`, `VK_VOLUME_UP`, `VK_MEDIA_NEXT_TRACK`,

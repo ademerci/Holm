@@ -363,7 +363,7 @@ card answers nothing, the line stays.
 | P1.3 | Store copy or Holm 1.12.x runs | `first.already-running` (Store or older text) | all files; this process writes nothing | at the next start |
 | P1.6 | the wake signal cannot be delivered | `first.already-running` | all files | at the next start |
 | P1.7 | wake listener cannot be made | nothing; one `diag.log` line | | at the next start |
-| P1.8 | the notch window cannot be made | `first.no-window` | all files | at the next start |
+| P1.8 | the notch window cannot be made (two tries, `overlay-window.md` step 2) | `first.no-window`, then Holm ends | all files; nothing is written | at the next start |
 | P2.1 | a part fails to read | `storage.md` S6 | the file, byte for byte | as `storage.md` S3 |
 | P2.2 | Store copy fails | `first.store-failed` | Store folder unchanged; portable folder as before | at the next `New` start |
 | P2.2 | both places hold data | `first.store-both` naming both folders | both folders untouched | at the next `New` start |

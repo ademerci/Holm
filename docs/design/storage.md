@@ -131,7 +131,9 @@ are `&'static str` (S9).
 
 1. The disk thread is the only writer in the data folder; the logger writes only its four log names (S9).
 2. `save` needs `&WritePermit`, `&Loaded<P>` and the change (`architecture.md` 7.2). A part that is `Failed` has no `Loaded`
-   value, so nothing can be written for it, synced from it or sent because of it.
+   value, so nothing can be written for it, synced from it or sent because of it. Two writes need no permit because they only
+   create new files and replace none: the take-over backup, and the Store take-over into a folder without data files, with its
+   helper file `store-take.pending` (`first-start.md` P2).
 3. **Self-test** (`HOLM_SELFTEST=<folder>`, every build): no permit is ever made. The pictures use made-up data from the
    self-test's own fixture, never the user's files. No `Disk::Save` reaches the disk, the account is not contacted, and "start at
    sign-in" is not changed (SET-004). The self-test writes only into its own folder.
@@ -177,7 +179,7 @@ account, codes, trophies, designs. Every read follows these steps:
 9. **Tidying the friends part** (SET-015) runs only when the part is `Loaded` and the permit is `Open`: unsafe or local
    `FriendsServer` replaced by Holm's relay; `BlockedKeys` once each, invalid keys dropped; friend cards without a key, doubled
    cards (the later one stays) and the user's own card dropped, a card with an invalid key kept as it is; the 32 newest received
-   requests kept; expired invites and requests dropped; `FriendsSeen` and `FriendsSeenTimes` paired, missing times set to now,
+   requests kept; invites more than 24 h past their expiry and requests more than 2 days after their `Sent` dropped; `FriendsSeen` and `FriendsSeenTimes` paired, missing times set to now,
    surplus times cut, empty ids and ids over 256 characters dropped, times of 0 or in the future set to now, doubled ids
    dropped, ids older than 7 days and 10 minutes dropped, the newest 20,000 kept. If anything changed, the part is saved.
 10. **Chats** (SET-016): as `formats-files.md` 6.3. A sealed file without a storage key (no identity yet, or the identity is
@@ -194,7 +196,8 @@ account, codes, trophies, designs. Every read follows these steps:
     and begun anew, without a message (`architecture.md` 7.5).
 14. A part that becomes `Loaded` after having been `Failed` is merged with what changed in memory meanwhile: chats by message id;
     settings by asking the user, with the file's value and the value in memory side by side, per changed setting
-    (`architecture.md` 7.5); everything else takes the file's value.
+    (`architecture.md` 7.5); everything else takes the file's value. The same merge applies when every part is read again
+    after the lock was taken late or after a Store take-over (`first-start.md` P1, step 5 and P2, step 2).
 
 ### S4. When a save is due
 
@@ -223,7 +226,8 @@ As `architecture.md` 7.4 and `formats-files.md` 3, in this order:
 2. Refuse if the target or its folder is a link (`SaveError::Link`).
 3. Create `<name>.<12 hex>.tmp` (6 random bytes, lower case) in the same folder, new, never opened if it exists, private from the
    first byte: 0600 on Linux, the folder's rights on Windows.
-4. Write all bytes, UTF-8 without byte order mark, then force them to the disk (`sync_all`).
+4. Write all bytes, UTF-8 without byte order mark, then force them to the disk (`sync_all`). For a sealed `chats.json` the
+   helper file is read again and opened with the new key before the rename.
 5. Look at the target: if its size, change time or, when those agree, its SHA-256 differ from what was last read or written,
    somebody else wrote it. Delete the helper file, raise `DiskEvent::FileChanged`, read the file again (S3) and stop with
    `SaveError::Changed`. The core merges as in S3, step 14, and saves again.
@@ -238,6 +242,8 @@ As `architecture.md` 7.4 and `formats-files.md` 3, in this order:
 `0-9a-f` in either case. A name that does not match exactly is never touched. Helper files are never read as data.
 
 **Files that belong together** are written in the order of `architecture.md` 7.7, through `Disk::SaveTogether`.
+A `SaveTogether` order may begin with set-aside copies (names of S6 rule 5), each forced to the disk, read again and compared
+byte for byte; the following writes run only if all of them succeed (`crypto.md` A.7).
 `sync.journal` is laid down in S8.
 
 ### S6. A part that cannot be read (SET-033)
@@ -320,7 +326,9 @@ belongs to the document named in the last column; this table is the complete lis
 | `Format` | whole number | 1 | 1 | this document |
 | `WrittenBy` | text | the version that wrote it, `MAJOR.MINOR.PATCH` | | this document |
 | `Waiting` | list of {`Chat` text, `Id` text} | ids of messages that wait to be sent (CHT-006, CHT-037) | [] | `chat.md` |
-| `Owed` | list of {`Kind` text, `To` key text or null, `Chat` text or null, `Item` text or null, `Since` time} | what still has to go out (CHT-010, CHT-011, CHT-013, CHT-015, CHT-016, CHT-018, CHT-038, FRD-010, FRD-020, FRD-031). `Kind` is one of `edit`, `reaction`, `group-message`, `group-list`, `group-left`, `own-copy`, `profile`, `inbox-move`; `To` null means the user's own computers | [] | `chat.md`, `friends.md` |
+| `Unheard` | list of {`Inbox` text, `Kind` text, `Count` whole number} | notes sent to a person since they were last heard from, per pace class (CHT-037) | [] | `chat.md` |
+| `Owed` | list of {`Kind` text, `To` key text or null, `Chat` text or null, `Item` text or null, `Since` time, and for `group-left` only `Inbox` text and `Server` text or null} | what still has to go out (CHT-010, CHT-011, CHT-013, CHT-015, CHT-016, CHT-018, CHT-038, FRD-010, FRD-020, FRD-031). `Kind` is one of `edit`, `reaction`, `group-message`, `group-list`, `group-left`, `own-copy`, `profile`, `inbox-move`; `To` null means the user's own computers. `Item` is read as the owning document says | [] | `chat.md`, `friends.md` |
+| `Partial` | list of {`Folder` text, `Token` 12 lower-case hex, `Since` time} | receives and phone links that may have left helper files (BEA-031) | [] | `transfer.md` |
 | `Declined` | list of {`Send` 32 hex, `Friend` key text} | waiting files a friend declined (BEA-019, CHT-035) | [] | `transfer.md` |
 | `Pace` | list of {`Inbox` text, `Kind` text, `Sent` list of times} | what was sent when, last 24 h (FRD-031, BEA-026, CAL-031, CHT-034, CHT-037) | [] | `relay.md` |
 | `LastNo` | list of {`Friend` key text, `Kind` text, `At` time, `Step` whole number} | the last "no" of a friend and its step | [] | `relay.md` |
@@ -339,7 +347,7 @@ until the next save (a newer version of the same `Format` may add one). When `se
 wrote last), the core applies the last column of the table in `architecture.md` 7.1 before it uses anything: `Waiting` and `Timer`
 are dropped, `LockWait.Until` is cut to at most 300 s from now, `BlockedNames` loses names whose key is not in `BlockedKeys`,
 `AddedYou` loses people who are friends or blocked, `Declined` keeps only sends still in `SendQueue`, `AccountDeletion` counts only
-for the same `Uid`, `SignOutLeft` only while `account.json` still has that SHA-256. Deleting `holm3.json` leaves a working Holm.
+for the same `Uid`, `SignOutLeft` only while `account.json` still has that SHA-256. `Unheard` is kept. Deleting `holm3.json` leaves a working Holm.
 
 **`sync.journal`** (`architecture.md` 7.7): one JSON object, default encoder, written by S5 before the pair. Members in this order:
 `Format` (1), `At` (time), `AccountBefore` and `AccountAfter` (SHA-256 of `account.json` before and after, 64 lower-case hex, or
@@ -378,7 +386,7 @@ the error of a transfer, stream or call into (code, reason), checking in this or
 | Order | Error | Code | Reason (English; translated by text id) |
 | --- | --- | --- | --- |
 | 1 | cancelled by the user | none | "Cancelled" |
-| 2 | no partner within the wait | `HM-R02` | "the other side didn't come to the relay in time" |
+| 2 | no partner within the wait, the relay was reached | `HM-R02` | "the other side didn't come to the relay in time" |
 | 3 | no data for 30 s after the partner had come | `HM-R03` | "the connection dropped" (conflict 5) |
 | 4 | time-out or refusal while connecting to the relay | `HM-R01` | "couldn't reach the relay (<system error name>)" |
 | 5 | connection reset or aborted | `HM-R03` | "the connection was reset" |
@@ -451,8 +459,8 @@ The rules are fixed here; `dialler.md` builds the connection that applies them.
 | Step | What can fail | What the user sees | What is kept | Tried again |
 | --- | --- | --- | --- | --- |
 | S1 | data folder or `settings.json` is a link | S6 text with the path | everything behind the link, unchanged | at the next start |
-| S1 | folder cannot be made or opened | S6 text with the path | nothing is written anywhere | at the next start |
-| S1 | lock cannot be taken for another reason than another Holm | the data folder message (SET-007, `first-start.md`) | | at the next start |
+| S1 | folder cannot be made or opened | S6 text with the path | nothing is written anywhere | every 10 minutes and at the next start (`first-start.md` P1, step 5) |
+| S1 | lock cannot be taken for another reason than another Holm | the data folder message (SET-007, `first-start.md`) | | every 10 minutes and at the next start (`first-start.md` P1, step 5) |
 | S3 | file busy or no rights | nothing at first; after the 30 s try still failing, the S6 text | the file; changes in memory | 1, 5, 30 s, then every 5 min |
 | S3 | damaged, too large, unknown format, newer `Format` | S6 text with *Try again* and *Start fresh...* | the file, byte for byte | on *Try again*; on each start |
 | S3 | one member of a wrong type | nothing | the file as a set-aside copy before the first save | |

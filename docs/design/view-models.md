@@ -77,6 +77,19 @@ UI: the notch from `Overlay` (which card, menu, peek, chips) plus the views of t
 from `Hub` (sidebar, badges, own card, page) plus the view of the page's area; `StreamView`, `CallView` from `Calls`;
 `OverlayPickerView` from `Look`.
 
+Fields and views listed here so that the UI finds them in one place:
+
+- `Overlay`: `NotchView.frame { box_w, box_h (device px), scaling, fit_scale }` from `overlay-window.md`: the size of the
+  window box for the buffer and the scale to draw with. It is the window's box, not a spring size, so rule 8 still holds.
+- `Overlay`: `NotchView.fade: Option<{ to: 0 or 1, ms }>` from `overlay-window.md` (drawn as `motion.md` says).
+- `Overlay`: `ShortcutDialogView { open: bool, now_text: "Now: {shortcut}", hint_shown: bool }`; the hint is the red line "Add
+  Ctrl, Alt or Win (or use an F-key)".
+- `Overlay`: the right-click menu entries for screens are `{ label, ticked }` inside the menu view; `Notch::ChooseScreen(index)`
+  counts in that list.
+- `Update`: `UpdateView { version_label, status_line, check_button { text, enabled }, update_button: Option<{ text, enabled,
+  tooltip }>, reason: Option<{ text, link }>, row: Option<{ text, clickable, percent }>, auto_check: bool }`; `percent` drives
+  the ring, `reason` has its text and link together or neither.
+
 ### Intents (UI to core)
 
 `Intent` has one variant per area. It enters the core as `Event::Ui(Intent)` (`events-and-effects.md`). Rules:
@@ -91,6 +104,9 @@ from `Hub` (sidebar, badges, own card, page) plus the view of the page's area; `
 
 `Hub` intents owned here: `Hub::Shown(page)`, `Hub::Closed`, `Hub::Apply(Vec<(SettingName, Value)>, Option<ProfileDraft>)`,
 `Hub::Restart`. All other intents belong to their areas.
+
+`Overlay` intents from `overlay-window.md`: `Notch::Pressed { x, y }`, `Notch::DragMoved { x }`, `Notch::Released`,
+`Notch::PointerLost`. `Notch::Released` is sent before `Notch::Clicked`.
 
 ## Steps
 
