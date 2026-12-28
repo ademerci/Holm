@@ -38,7 +38,7 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 | Phase | State |
 | --- | --- |
 | 1 Understand (`docs/features.md`, `docs/open-decisions.md`) | **done** (2026-12-24) |
-| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **in progress**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/README.md` has the rules, the list of 41 documents and the owner of every feature; 21 of 41 written (steps 1 to 5 done 2026-12-28: `formats-basics`, the ten contracts checked by a second reader against 2.10.1, `events-and-effects`, `crates`, `storage`, `dialler`, and the six risky documents each merged from three independent drafts) |
+| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **in progress**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/README.md` has the rules, the list of 41 documents and the owner of every feature; 41 of 41 written (steps 1 to 6 done 2026-12-28: `formats-basics`, the ten contracts checked by a second reader against 2.10.1, `events-and-effects`, `crates`, `storage`, `dialler`, the six risky documents each merged from three independent drafts, and one draft each of the other 20) |
 | 3 Goldfish test | open |
 | STOP 1 (owner's yes) | open |
 | 4 Risk and foundation | open |
@@ -50,7 +50,7 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 On 2026-12-27 the owner handed Phase 2 to a colleague; `ONBOARDING.md` says how it is done without the private notes.
 The work happens on `docs/rust-phase-2`, with pull requests into this branch.
 
-Done: steps 1 to 5 of `ONBOARDING.md` section 5. Next: step 6, one draft each of the other 20 documents.
+Done: all six steps of `ONBOARDING.md` section 5 (41 of 41 documents). Next: Phase 3, the goldfish test, then STOP 1.
 
 Prepared on 2026-12-24, so that a new session can start at once:
 
