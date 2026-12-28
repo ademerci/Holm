@@ -38,7 +38,7 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 | Phase | State |
 | --- | --- |
 | 1 Understand (`docs/features.md`, `docs/open-decisions.md`) | **done** (2026-12-24) |
-| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **next**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/README.md` has the rules, the list of 41 documents and the owner of every feature; none of the 41 is written |
+| 2 Design (`docs/architecture.md`, `docs/design/*.md`) | **in progress**; `docs/architecture.md` is written, not yet read by a goldfish; `docs/design/README.md` has the rules, the list of 41 documents and the owner of every feature; 15 of 41 written (steps 1 to 4 done 2026-12-28: `formats-basics`, the ten contracts checked by a second reader against 2.10.1, and `events-and-effects`, `crates`, `storage`, `dialler`) |
 | 3 Goldfish test | open |
 | STOP 1 (owner's yes) | open |
 | 4 Risk and foundation | open |
@@ -49,6 +49,8 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 
 On 2026-12-27 the owner handed Phase 2 to a colleague; `ONBOARDING.md` says how it is done without the private notes.
 The work happens on `docs/rust-phase-2`, with pull requests into this branch.
+
+Done: steps 1 to 4 of `ONBOARDING.md` section 5. Next: step 5, three independent drafts each of `overlay-window`, `first-start`, `crypto`, `chat`, `transfer` and `update`, then merged.
 
 Prepared on 2026-12-24, so that a new session can start at once:
 

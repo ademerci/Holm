@@ -1,0 +1,392 @@
+# Format contract: shared rules
+
+Every other format contract (`formats-identity`, `-notes`, `-channel`, `-files`, `-account`, `-relay`, `-transfer`,
+`-streams`, `-update`, `-neighbours`) refers to this file for text, JSON, numbers, times, Base64 and text cleaning,
+and does not repeat it. **State:** finished as far as a script can check. Every vector below is *computed*: made on
+2026-12-27 by a throwaway program on .NET 10 (SDK 10.0.402, Windows), the runtime 2.10.1 ships with, using the same
+library calls 2.10.1 uses. No vector is *recorded* from a running 2.10.1; section 9 names the job that will record them.
+
+Words used below:
+
+- **Old Holm** is 2.10.1 and every earlier version that is still running. **New Holm** is the Rust version.
+- **Unit** is one UTF-16 code unit. .NET texts are sequences of units; a character beyond U+FFFF is two units
+  (a surrogate pair). Several rules below work on units, not on code points. They are marked *per unit*.
+- **Default encoder** and **relaxed encoder** are the two ways old Holm writes JSON (section 3). Each contract says,
+  per file or message, which one it uses, whether null members are written, and how members are named.
+- *Refused* means: the whole value (file, message, member, as the contract says) is not taken. What happens then is
+  in the contract or design document that reads it.
+
+## 1. Who reads and writes these rules
+
+| Rule | Written by | Read by |
+| --- | --- | --- |
+| Text as UTF-8 | old and new Holm, the relay, the account service | everybody |
+| Default encoder | old Holm for its local files and most messages | old and new Holm |
+| Relaxed encoder | old Holm for `account.json`, the account sections and notes | old and new Holm |
+| JSON reading | old Holm with the strict reader (section 5) | new Holm must accept all old Holm writes |
+| Base64, base64url, Base32 | old and new Holm | old and new Holm |
+| Text cleaning and length | old Holm before it shows or keeps a name or line | new Holm, same result |
+
+## 2. Text
+
+1. Every text on the wire and in a file is UTF-8. New Holm writes no byte order mark.
+2. A file that old Holm reads as text may start with the UTF-8 byte order mark `EF BB BF`; the mark is skipped. Old Holm
+   reads its JSON files as text, so this holds for every JSON file of `formats-files`. A body received over the network is
+   not a file: there, a byte order mark is refused like any other byte that cannot start JSON (vector J18).
+3. New Holm never writes a lone surrogate. Old Holm writes a lone surrogate unit as `\uFFFD` in both encoders (vector E14),
+   so new Holm, which holds only valid Unicode, cannot differ here.
+4. **Order of texts** (wherever a contract says "sorted"): compare unit by unit, by number. A character beyond U+FFFF
+   therefore sorts before U+E000..U+FFFF, because its first unit is D800..DBFF. Rust's `str` order compares bytes of
+   UTF-8, which gives a different order for exactly these characters; new Holm must compare the UTF-16 units
+   (`encode_utf16`).
+   - Vector O1 (*computed*): `"\u{F000}", "😀", "a", "B", "é"` sorted gives `B a é 😀 \u{F000}`.
+5. **Upper case** of a hex colour or Base32 text is ASCII upper case only (`A`..`Z`); these texts hold no other letters
+   when they are valid.
+
+## 3. Writing JSON
+
+Both encoders write compact JSON: no spaces, no line breaks, members in the order the contract lists them, a list as
+`[a,b]`. Escapes use the six short forms `\b \f \n \r \t \\` where they apply, and otherwise `\u` with **four capital hex
+digits** (`\u003C`, never `\u003c`). The slash `/` is never escaped. A character beyond U+FFFF that must be escaped is
+written as two escapes of its surrogate units (U+1F600 is `\uD83D\uDE00`).
+
+### 3.1 Default encoder
+
+Only these code points stay as they are, all others are escaped:
+
+```
+20-21  23-25  28-2A  2C-3B  3D  3F-5B  5D-5F  61-7E
+```
+
+So `"` is `\u0022`, `&` `'` `+` `<` `>` and the backtick are `\u0026 \u0027 \u002B \u003C \u003E \u0060`, `\` is `\\`,
+the six controls with short forms use them, every other control and every code point from 7F upward is `\u` escaped.
+
+### 3.2 Relaxed encoder
+
+Everything stays as it is, except:
+
+- 00-1F (short forms where they exist, else `\u`), `"` as `\"`, `\` as `\\`;
+- every code point beyond U+FFFF, always, as two escapes;
+- every BMP code point in this list (hex, ranges include both ends; measured with .NET 10, section 9 says how to make it
+  again):
+
+```
+0000-001F 0022 005C 007F-00A0 0378-0379 0380-0383 038B 038D 03A2 0530 0557-0558 058B-058C 0590 05C8-05CF
+05EB-05EE 05F5-05FF 070E 074B-074C 07B2-07BF 07FB-07FC 082E-082F 083F 085C-085D 085F 086B-086F 088F 0892-0896
+0984 098D-098E 0991-0992 09A9 09B1 09B3-09B5 09BA-09BB 09C5-09C6 09C9-09CA 09CF-09D6 09D8-09DB 09DE 09E4-09E5
+09FF-0A00 0A04 0A0B-0A0E 0A11-0A12 0A29 0A31 0A34 0A37 0A3A-0A3B 0A3D 0A43-0A46 0A49-0A4A 0A4E-0A50 0A52-0A58
+0A5D 0A5F-0A65 0A77-0A80 0A84 0A8E 0A92 0AA9 0AB1 0AB4 0ABA-0ABB 0AC6 0ACA 0ACE-0ACF 0AD1-0ADF 0AE4-0AE5
+0AF2-0AF8 0B00 0B04 0B0D-0B0E 0B11-0B12 0B29 0B31 0B34 0B3A-0B3B 0B45-0B46 0B49-0B4A 0B4E-0B54 0B58-0B5B 0B5E
+0B64-0B65 0B78-0B81 0B84 0B8B-0B8D 0B91 0B96-0B98 0B9B 0B9D 0BA0-0BA2 0BA5-0BA7 0BAB-0BAD 0BBA-0BBD 0BC3-0BC5
+0BC9 0BCE-0BCF 0BD1-0BD6 0BD8-0BE5 0BFB-0BFF 0C0D 0C11 0C29 0C3A-0C3B 0C45 0C49 0C4E-0C54 0C57 0C5B-0C5C
+0C5E-0C5F 0C64-0C65 0C70-0C76 0C8D 0C91 0CA9 0CB4 0CBA-0CBB 0CC5 0CC9 0CCE-0CD4 0CD7-0CDC 0CDF 0CE4-0CE5 0CF0
+0CF4-0CFF 0D0D 0D11 0D45 0D49 0D50-0D53 0D64-0D65 0D80 0D84 0D97-0D99 0DB2 0DBC 0DBE-0DBF 0DC7-0DC9 0DCB-0DCE
+0DD5 0DD7 0DE0-0DE5 0DF0-0DF1 0DF5-0E00 0E3B-0E3E 0E5C-0E80 0E83 0E85 0E8B 0EA4 0EA6 0EBE-0EBF 0EC5 0EC7 0ECF
+0EDA-0EDB 0EE0-0EFF 0F48 0F6D-0F70 0F98 0FBD 0FCD 0FDB-0FFF 10C6 10C8-10CC 10CE-10CF 1249 124E-124F 1257 1259
+125E-125F 1289 128E-128F 12B1 12B6-12B7 12BF 12C1 12C6-12C7 12D7 1311 1316-1317 135B-135C 137D-137F 139A-139F
+13F6-13F7 13FE-13FF 1680 169D-169F 16F9-16FF 1716-171E 1737-173F 1754-175F 176D 1771 1774-177F 17DE-17DF
+17EA-17EF 17FA-17FF 181A-181F 1879-187F 18AB-18AF 18F6-18FF 191F 192C-192F 193C-193F 1941-1943 196E-196F
+1975-197F 19AC-19AF 19CA-19CF 19DB-19DD 1A1C-1A1D 1A5F 1A7D-1A7E 1A8A-1A8F 1A9A-1A9F 1AAE-1AAF 1ACF-1AFF 1B4D
+1BF4-1BFB 1C38-1C3A 1C4A-1C4C 1C8B-1C8F 1CBB-1CBC 1CC8-1CCF 1CFB-1CFF 1F16-1F17 1F1E-1F1F 1F46-1F47 1F4E-1F4F
+1F58 1F5A 1F5C 1F5E 1F7E-1F7F 1FB5 1FC5 1FD4-1FD5 1FDC 1FF0-1FF1 1FF5 1FFF-200A 2028-2029 202F 205F 2065
+2072-2073 208F 209D-209F 20C1-20CF 20F1-20FF 218C-218F 242A-243F 244B-245F 2B74-2B75 2B96 2CF4-2CF8 2D26
+2D28-2D2C 2D2E-2D2F 2D68-2D6E 2D71-2D7E 2D97-2D9F 2DA7 2DAF 2DB7 2DBF 2DC7 2DCF 2DD7 2DDF 2E5E-2E7F 2E9A
+2EF4-2EFF 2FD6-2FEF 3000 3040 3097-3098 3100-3104 3130 318F 31E6-31EE 321F A48D-A48F A4C7-A4CF A62C-A63F
+A6F8-A6FF A7CE-A7CF A7D2 A7D4 A7DD-A7F1 A82D-A82F A83A-A83F A878-A87F A8C6-A8CD A8DA-A8DF A954-A95E A97D-A97F
+A9CE A9DA-A9DD A9FF AA37-AA3F AA4E-AA4F AA5A-AA5B AAC3-AADA AAF7-AB00 AB07-AB08 AB0F-AB10 AB17-AB1F AB27 AB2F
+AB6C-AB6F ABEE-ABEF ABFA-ABFF D7A4-D7AF D7C7-D7CA D7FC-F8FF FA6E-FA6F FADA-FAFF FB07-FB12 FB18-FB1C FB37 FB3D
+FB3F FB42 FB45 FBC3-FBD2 FD90-FD91 FDC8-FDCE FDD0-FDEF FE1A-FE1F FE53 FE67 FE6C-FE6F FE75 FEFD-FF00 FFBF-FFC1
+FFC8-FFC9 FFD0-FFD1 FFD8-FFD9 FFDD-FFDF FFE7 FFEF-FFF8 FFFE-FFFF
+```
+
+In words: controls, `"`, `\`, 7F-A0, every space other than 20 (1680, 2000-200A, 202F, 205F, 3000), 2028 and 2029,
+200B-200F, private use (E000-F8FF), code points .NET 10 does not assign, the specials FFF0-FFF8, FEFF and FFFE-FFFF. The
+list is the contract; the words are only a help. New Holm must carry the list as a table, not compute it from a Unicode
+library, because a newer Unicode version would change it.
+
+### 3.3 Numbers
+
+1. Whole numbers (C# `int`, `long`, enums written as numbers): plain decimal, `-` for negative, no `+`, no leading zeros,
+   no `.0`. Range of `int` is -2147483648..2147483647, of `long` -9223372036854775808..9223372036854775807.
+2. A `double` is written in the shortest form that reads back to the same value ("round trip"):
+   - whole values without `.0`: `0`, `1`, `10000000000000000`;
+   - negative zero stays `-0`;
+   - an exponent is used when the value is at least `1E+17` or below `0.0001` (absolute value, not zero). The exponent
+     is written `E`, a sign, and at least two digits: `1E+17`, `1.2345678901234568E+17`, `9E-05`, `1.5E-07`,
+     `1.7976931348623157E+308`;
+   - otherwise plain decimal: `0.1`, `0.0001`, `0.30000000000000004`.
+3. A `float` follows the same rules with its own shortest digits and an exponent from `1E+09` upward and below `0.0001`:
+   `100000000`, `1E+09`, `0.1`, `9E-05`, `-0`.
+4. NaN and the infinities are never written; old Holm fails to write them. New Holm must not produce them.
+
+Rust's own float printing gives other forms (`1e17`, `9e-5`); new Holm needs a writer that produces exactly the
+forms above. The shortest digits are those of Ryū or Grisu with round trip; only the layout (where the point and the
+exponent go) differs.
+
+### 3.4 Other value kinds
+
+| Kind | Written as | Vector (*computed*) |
+| --- | --- | --- |
+| Text | `"…"` with the escapes of its encoder | E-vectors below |
+| Boolean | `true`, `false` | |
+| Null | `null`, or the member left out, as the contract says | |
+| Bytes | standard Base64 with padding (section 6.1) in a JSON text; no bytes is `""` | `[FB FF BF]` is `"+/+/"` |
+| Enum | its number, unless the contract says "enums as text" | enum value 1 is `1` |
+| Guid | lower case, 8-4-4-4-12 with hyphens | `"0f8fad5b-d9cb-469f-a165-70867728950e"` |
+| Time | section 4 | |
+
+### 3.5 Writing vectors (*computed*)
+
+| ID | Value (code points) | Default | Relaxed |
+| --- | --- | --- | --- |
+| E1 | `"` | `"\u0022"` | `"\""` |
+| E2 | `\` | `"\\"` | `"\\"` |
+| E3 | `/` | `"/"` | `"/"` |
+| E4 | 08 0C 0A 0D 09 | `"\b\f\n\r\t"` | `"\b\f\n\r\t"` |
+| E5 | 01 | `"\u0001"` | `"\u0001"` |
+| E6 | 7F | `"\u007F"` | `"\u007F"` |
+| E7 | `<>&'+` and backtick | `"\u003C\u003E\u0026\u0027\u002B\u0060"` | ``"<>&'+`"`` |
+| E8 | é (E9) | `"\u00E9"` | `"é"` |
+| E9 | 😀 (1F600) | `"\uD83D\uDE00"` | `"\uD83D\uDE00"` |
+| E10 | 2028 | `"\u2028"` | `"\u2028"` |
+| E11 | FEFF | `"\uFEFF"` | `"\uFEFF"` |
+| E12 | E000 | `"\uE000"` | `"\uE000"` |
+| E13 | ❤ (2764) | `"\u2764"` | `"❤"` |
+| E14 | lone unit D800 | `"\uFFFD"` | `"\uFFFD"` |
+| E15 | A0 and 3000 | `"\u00A0"`, `"\u3000"` | `"\u00A0"`, `"\u3000"` |
+| E16 | a record with members A = "a", L = null, N = 1, D = 2.5, E = enum 1 | `{"A":"a","L":null,"N":1,"D":2.5,"E":1}` | same |
+| E17 | the same, names in camel case, null left out | `{"a":"a","n":1,"d":2.5,"e":1}` | same |
+
+## 4. Times
+
+Times appear in two forms. Each contract says which form and which unit a member has.
+
+1. **Unix time as a whole number** in seconds or in milliseconds since 1970-01-01T00:00:00Z, written as a JSON number
+   (`long`). Old Holm uses both units in different places; the contract names the unit of every member.
+2. **Time as text**, ISO 8601: `yyyy-MM-ddTHH:mm:ss`, then a point and 1 to 7 fraction digits only if the fraction is not
+   zero (trailing zeros cut), then the zone:
+   - a UTC time (C# `DateTime` of kind UTC) ends in `Z`;
+   - a `DateTimeOffset` ends in its offset `+hh:mm` or `-hh:mm`, also `+00:00` for UTC;
+   - a local `DateTime` ends in the computer's offset at that time;
+   - an unspecified `DateTime` has no zone.
+
+| ID | Value | Written (*computed*) |
+| --- | --- | --- |
+| T1 | 2026-12-27 08:05:03 UTC, `DateTime` | `"2026-12-27T08:05:03Z"` |
+| T2 | T1 plus 1,234,500 ticks of 100 ns | `"2026-12-27T08:05:03.12345Z"` |
+| T3 | T1, unspecified | `"2026-12-27T08:05:03"` |
+| T4 | T1 as `DateTimeOffset` | `"2026-12-27T08:05:03+00:00"` |
+| T5 | T4 plus 1 tick | `"2026-12-27T08:05:03.0000001+00:00"` |
+| T6 | 08:05:03 at offset +01:00 | `"2026-12-27T08:05:03+01:00"` |
+
+The finest unit is 100 ns (one tick). New Holm keeps times as whole ticks or whole nanoseconds rounded to ticks, so a
+time it read writes back to the same text.
+
+## 5. Reading JSON
+
+These are the rules of old Holm's strict reader. New Holm must accept everything that old Holm writes, and where a
+contract says a value must be refused, refuse it as below. The checks below run while the document is read, before
+any member is used.
+
+1. One JSON value, then only white space (20, 09, 0A, 0D). Anything after it is refused (J19).
+2. No comments, no comma at the end of a list or object, no single quotes, no leading zeros (J13, J14, J22, J23). The
+   only exceptions are the readers a contract marks as *lenient*: `formats-neighbours` uses a lenient reader for
+   imported designs (comments and a trailing comma allowed, depth at most 8) and for the Focumon extension (depth 4).
+3. Member names are compared **case-sensitively** and exactly; a member called `a` does not fill `A` (J7).
+4. When a name appears twice, the **last** one wins (J1).
+5. Unknown members are ignored (J2).
+6. A member that is missing keeps its default, as the contract states it.
+7. `null` for a text, a list or another reference gives null, not the default (J6, J15). `null` for a whole number, a
+   boolean or a `double` is refused (J16).
+8. A whole number member takes only a JSON number without fraction and exponent that fits its range. `1.0`, `1e2`,
+   `"1"`, `2147483648` for an `int` are refused (J3, J4, J5, J8). `-0` gives 0 (J21).
+9. A `double` member takes any JSON number, not a text (J9). A number too large for a `double` becomes infinity (J10);
+   the contract says where that must be refused afterwards.
+10. A text member takes only a JSON string; a number is refused (J17). An escape that leaves a lone surrogate is
+    refused (J20).
+11. An enum written as a number takes any number in range, also one that names no value (J12); written as text
+    (`"Two"`), it is refused unless the contract says "enums as text" (J11).
+12. A bytes member takes standard Base64 with correct padding; white space inside the JSON string is skipped; bits after
+    the last whole byte must be zero (section 6.1, vectors B12 to B15). Base64url is refused.
+13. Refusal of one member refuses the whole value being read. What follows (default, copy aside, failed load) is in
+    `docs/architecture.md` 7.3 and the contract of the file.
+
+Vectors (*computed*), read into a record `{ A: text?, L: list of int?, N: int, D: double, E: enum {One = 0, Two = 1} }`:
+
+| ID | Input | Result |
+| --- | --- | --- |
+| J1 | `{"A":"x","A":"y"}` | A = "y" |
+| J2 | `{"Z":5,"A":"x"}` | A = "x" |
+| J3 | `{"N":1.0}` | refused |
+| J4 | `{"N":1e2}` | refused |
+| J5 | `{"N":"1"}` | refused |
+| J6 | `{"A":null}` | A = null |
+| J7 | `{"a":"x"}` | A = null (default) |
+| J8 | `{"N":2147483648}` | refused |
+| J9 | `{"D":"1.5"}` | refused |
+| J10 | `{"D":1E400}` | D = infinity |
+| J11 | `{"E":"Two"}` | refused |
+| J12 | `{"E":7}` | E = 7 |
+| J13 | `{"A":"x",}` | refused |
+| J14 | `{/*c*/"A":"x"}` | refused |
+| J15 | `{"L":null}` | L = null |
+| J16 | `{"N":null}` | refused |
+| J17 | `{"A":1}` | refused |
+| J18 | bytes `EF BB BF 7B 7D` given as a network body | refused |
+| J19 | `{"a":"x"} x` | refused; `{"a":"x"}` followed by CR LF and a space is taken |
+| J20 | `{"A":"\ud800"}` | refused |
+| J21 | `{"N":-0}` | N = 0 |
+| J22 | `{"N":01}` | refused |
+| J23 | `{"A":'x'}` | refused |
+
+**Raw text matters.** Some readers compare the text of a value, not only the value. `account.json` is one: old Holm
+compares each member's text with the text it would write itself, and a different escape or number form counts as a change
+by the user and overwrites the account. So new Holm writes `account.json` exactly in the relaxed form of section 3,
+and keeps the text of every unchanged member as it was read (`docs/architecture.md` 7.3). `formats-account` names every
+such member.
+
+## 6. Base64, base64url and Base32
+
+### 6.1 Standard Base64 (written)
+
+RFC 4648 section 4: alphabet `A-Z a-z 0-9 + /`, padding with `=` to a multiple of four characters, no line breaks. No
+bytes is the empty text.
+
+### 6.2 Reading standard Base64 outside JSON (a key file, a sealed file, a text in a field that holds Base64)
+
+1. Blank (20), tab (09), CR (0D) and LF (0A) are skipped anywhere.
+2. What is left must be a multiple of four characters, with `=` only as the last one or two; anything else is refused.
+3. `-` and `_` are refused.
+4. Bits after the last whole byte may be anything and are dropped (B7, B9). New Holm must accept this, because old Holm
+   accepts it; it must never write it.
+5. The empty text gives no bytes.
+
+### 6.3 Reading Base64 inside a JSON bytes member
+
+As 6.2, but bits after the last whole byte must be zero (B15), and missing padding is refused (B13).
+
+### 6.4 Base64url
+
+1. **Writing:** standard Base64 of 6.1, then every `=` at the end removed, `+` replaced by `-`, `/` by `_`.
+2. **Reading:** replace `-` by `+` and `_` by `/`, then add `=` until the length is a multiple of four, then read as in 6.2.
+   So base64url without padding, with padding, and standard Base64 all give the same bytes (U1 to U4, U8). White space
+   counts in the length that decides the padding, so white space inside base64url is refused unless the text already
+   has correct padding (U6, U7). A text whose length leaves a remainder of 1 after division by four is refused (U5).
+   Loose last bits are accepted (U9).
+
+### 6.5 Base32
+
+RFC 4648 section 6 alphabet `ABCDEFGHIJKLMNOPQRSTUVWXYZ234567`, written in capitals, most significant bit first, no
+padding; a last group of fewer than five bits is filled with zero bits on the right. How each Base32 text is read
+(spaces, hyphens, lower case, lengths) differs per use and is in its own contract: the Beam code in `formats-channel`,
+setup keys in `formats-neighbours` and `formats-files`.
+
+### 6.6 Vectors (*computed*)
+
+| ID | Input | Read as | Result |
+| --- | --- | --- | --- |
+| B1 | `+/+/` | 6.2 | FB FF BF |
+| B2 | `AQI=` | 6.2 | 01 02 |
+| B3 | `AQI` | 6.2 | refused |
+| B4 | `AQI==` | 6.2 | refused |
+| B5 | `A Q`, tab, `I`, CR LF, `=` | 6.2 | 01 02 |
+| B6 | `-_-_` | 6.2 | refused |
+| B7 | `AQJ=` | 6.2 | 01 02 |
+| B8 | `AQ==` | 6.2 | 01 |
+| B9 | `AR==` | 6.2 | 01 |
+| B10 | empty | 6.2 | no bytes |
+| B11 | `====`, `A===`, `AQI=AQI=` | 6.2 | refused |
+| B12 | `"AQI="` | 6.3 | 01 02 |
+| B13 | `"AQI"` | 6.3 | refused |
+| B14 | `"A QI="` | 6.3 | 01 02 |
+| B15 | `"AR=="` | 6.3 | refused |
+| B16 | `"-_-_"` | 6.3 | refused |
+| U1 | `AQI` | 6.4 | 01 02 |
+| U2 | `AQI=` | 6.4 | 01 02 |
+| U3 | `-_-_` | 6.4 | FB FF BF |
+| U4 | `+/+/` | 6.4 | FB FF BF |
+| U5 | `A` | 6.4 | refused |
+| U6 | `AQ I` | 6.4 | refused |
+| U7 | ` AQI` and `AQ`, LF, `I` | 6.4 | refused |
+| U8 | `AQ` and `AQ==` | 6.4 | 01 |
+| U9 | `AR` | 6.4 | 01 |
+| W1 | bytes 01 02 | write 6.1 / 6.4 | `AQI=` / `AQI` |
+| W2 | bytes FB FF BF | write 6.1 / 6.4 | `+/+/` / `-_-_` |
+
+## 7. Text cleaning and length
+
+### 7.1 Length
+
+The length of a text is the number of **extended grapheme clusters** of Unicode text segmentation (UAX #29), what a
+reader sees as one character. Every limit "at most n characters" in a contract or chapter counts this way, unless it says
+"units" or "bytes". In Rust this is `unicode-segmentation`'s `graphemes(true)`; measured equal to .NET on 57,267 of
+57,267 texts (`docs/status.md`).
+
+| ID | Text (code points) | Length (*computed*) |
+| --- | --- | --- |
+| L1 | family: 1F468 200D 1F469 200D 1F467 | 1 |
+| L2 | two flags: 1F1E8 1F1ED 1F1E9 1F1EA | 2 |
+| L3 | 65 301 (e with combining accent) | 1 |
+| L4 | 61 0D 0A 62 | 3 |
+
+### 7.2 Removing unsafe characters
+
+Applied *per unit*, left to right, before a name, status, chat line or file name is shown or kept (the contract says
+where and with which options). It removes:
+
+1. a unit DB40 followed by a low surrogate, together with that low surrogate. This removes U+E0000..U+E03FF, the tag
+   characters and the variation selectors supplement;
+2. every control character (C0 00-1F, 7F, C1 80-9F), except LF when the option *keep line breaks* is on; with that
+   option, every CR LF is first replaced by LF, and a CR alone is then removed;
+3. the direction marks 200E, 200F, 061C, 202A-202E, 2066-2069;
+4. 200B, 200C, 00AD, 034F, 180E, 2028, 2029, FEFF, 2060-2064, FFF9-FFFB;
+5. 200D, unless the option *allow joiner* is on (it is on by default, so emoji made of several parts stay whole);
+6. every other BMP unit of the general category Cf (format).
+
+A character beyond U+FFFF outside the tag block is never removed by rule 6, because its units are surrogates, not Cf:
+U+1D173 stays (vector C8). New Holm must reproduce this exactly, not remove all Cf code points.
+
+### 7.3 One clean line
+
+*One clean line of at most n characters*, used by the contracts for names, statuses and similar fields:
+
+1. Remove unsafe characters (7.2, line breaks not kept, joiner allowed).
+2. Trim white space at both ends. White space is .NET's `char.IsWhiteSpace`, which equals Rust's `char::is_whitespace`
+   (measured equal); it includes A0, 3000 and 85, not 200B.
+3. If the length (7.1) is more than n, keep the first n grapheme clusters and trim again.
+4. An empty result is null (no value), not an empty text.
+
+| ID | Input (code points) | n | Result (*computed*) |
+| --- | --- | --- | --- |
+| C1 | 20 20 `Hi` 202E `there` 0A 20 | 32 | `Hithere` |
+| C2 | `a` 200D `b` 200B `c` | 32 | `a` 200D `bc` |
+| C3 | 1F468 200D 1F469 200D 1F467 `x` | 1 | 1F468 200D 1F469 200D 1F467 |
+| C4 | `ab cd` | 3 | `ab` |
+| C5 | 07 A0 | 5 | null |
+| C6 | `x` E0041 `y` E0100 `z` | 9 | `xyz` |
+| C7 | `a` 0600 `b` | 9 | `ab` |
+| C8 | 1D173 `q` | 9 | 1D173 `q` |
+| C9 | `a` 0D 0A `b` 0D `c` 0A, rule 7.2 only, *keep line breaks* | | `a` 0A `bc` 0A |
+
+### 7.4 Letters and other classes
+
+Where a contract says *letter*, it means the general categories Lu, Ll, Lt, Lm and Lo of the character (*per unit* in
+old Holm, so a character beyond U+FFFF is never a letter there unless the contract says otherwise). Rust's
+`char::is_alphabetic` is wider (it also takes Nl and Other_Alphabetic, including some emoji) and must not be used for it.
+*Control* means 00-1F and 7F-9F, the same in .NET and Rust.
+
+## 8. Fixed forms used by several contracts
+
+1. **Private key** (P-256): PKCS#8 DER, always exactly 138 bytes, the same on Windows and Linux. New Holm writes exactly
+   this form. The key layout and its text forms are in `formats-identity`.
+2. **Integers in binary layouts** have no shared byte order; each contract states the byte order of every field. Not found:
+   a rule that holds for all binary layouts.
+
+## 9. Open points
+
+| Point | Test that settles it |
+| --- | --- |
+| All vectors are *computed* with the .NET 10 library, not *recorded* from 2.10.1 | CI job *reference data* (`ci.md`) runs 2.10.1's serializer options on the E, J, T, B and U inputs and compares; until then this document counts as unfinished for step 3 of the onboarding |
+| The relaxed list depends on the Unicode tables of the .NET runtime that 2.10.1 carries | The same job serializes every BMP code point with the relaxed encoder on the shipped runtime and compares with section 3.2 |
+| How old Holm decodes a file with invalid UTF-8 | Not measured. A fixture with one invalid byte read by 2.10.1 in CI |
+| Float forms beyond the examples in 3.3 | A table of 10,000 random doubles and floats written by .NET and by new Holm, compared in CI |
