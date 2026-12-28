@@ -1,0 +1,555 @@
+# Platform backend: Linux
+
+Binding sources: `docs/architecture.md` chapters 3 and 6, `docs/design/crates.md`, `docs/design/events-and-effects.md`,
+`docs/design/overlay-window.md`, `docs/design/first-start.md`, `docs/design/storage.md`, `docs/design/dialler.md`,
+`docs/design/formats-files.md` and the chapter `docs/features/platform-linux.md`. A value marked *proposal* is a guess that the
+prototype or the planner must confirm. Message names of other areas are those of their owning documents; where that document
+is not written yet, the name here is a *proposal* for it.
+
+**Conflicts for the planner**
+
+1. **XInput 2 is not in the crate table.** LNX-010 needs raw button presses on the root window (XInput 2). `crates.md` allows
+   the `x11rb` extensions `shape`, `xfixes`, `xkb`, `shm`, `randr`, `composite` only. This document needs `xinput` added to
+   that list. Without it the click watch is `Missing` everywhere and the notch closes only when the pointer leaves.
+2. **"Without `libXext`, `libXfixes`, `libXi`" (chapter, runtime dependencies).** `x11rb` speaks the X protocol itself and
+   loads no X library. In the new Holm "missing" therefore means the X server does not offer the extension (`QueryExtension`
+   says no), not a missing library file. The user sees the same result. The chapter's table names libraries; the planner
+   rewrites those three rows or accepts this reading.
+3. **Escape grab and input hook.** `overlay-window.md` conflict 5 asks this document to name the Escape grab. It is the
+   `Keyboard` operation `GrabEscape(bool)` in step K.3. Linux needs no extra thread for it.
+4. **Media keys while the notch is hidden.** LNX-033 says the seven keys stay grabbed while the switch is on; the owner chose in
+   MED-015 to give them back while the user has hidden the notch. The backend only grabs and releases on request
+   (`WatchMediaKeys(bool)`); `media.md` decides when. Nothing here depends on the answer.
+5. **Sound for calls.** LNX-030 says "the sound server" without naming an interface. This document uses the same `libpulse.so.0`
+   (asynchronous interface) for call streams instead of a second library (`libpulse-simple`), so one loaded library serves
+   LNX-012 to LNX-015, LNX-026 and LNX-030. Not tried with echo cancellation.
+6. **Owner of LNX-035.** README gives LNX-035 to `first-start.md`. This document only supplies the folder calls it uses.
+
+## Purpose
+
+This backend gives Holm everything it needs from a Linux computer: the notch window above all others, keys, clicks, clipboard,
+sound, music players, battery, Bluetooth, network, sticks, notifications, camera, screen pictures, opening things and sealing
+secrets. Each capability tells the core truthfully whether it works on this computer, so the user never sees a switch that
+cannot work. At rest the backend wakes the computer 0 times a minute (architecture 3.5).
+
+## Features
+
+| ID | Where it is explained |
+| --- | --- |
+| LNX-001 | *Steps* S.1 to S.4 (capabilities, start without parts, helper program rule), *Windows and Linux* |
+| LNX-002 | *Steps* B.1 to B.5 and the bus state table |
+| LNX-003 | *Steps* W.1, W.2 |
+| LNX-004 | *Steps* W.3 |
+| LNX-005 | *Steps* W.4 |
+| LNX-006 | *Steps* W.6: not built (rule R9, `README.md` section 3); designed only if a measurement asks for it |
+| LNX-007 | *Steps* W.5 |
+| LNX-008 | *Steps* K.1, K.2 |
+| LNX-009 | *Steps* K.4 |
+| LNX-010 | *Steps* K.5 |
+| LNX-011 | *Steps* K.6 |
+| LNX-012 | *Steps* P.1 to P.4 and the sound state table |
+| LNX-013 | *Steps* P.5 |
+| LNX-014 | *Steps* P.6 |
+| LNX-015 | *Steps* P.7 |
+| LNX-016 | *Steps* M.1, M.2 |
+| LNX-017 | *Steps* M.3 |
+| LNX-018 | *Steps* D.1, D.2 |
+| LNX-019 | *Steps* D.3 |
+| LNX-020 | *Steps* F.1 |
+| LNX-021 | *Steps* D.4, D.5 |
+| LNX-022 | *Steps* F.2, F.3 |
+| LNX-023 | *Steps* N.1 to N.3 |
+| LNX-024 | *Steps* N.4 |
+| LNX-025 | *Steps* N.5 |
+| LNX-026 | *Steps* P.8, C.1 |
+| LNX-027 | *Steps* C.2 |
+| LNX-028 | *Steps* C.3 |
+| LNX-029 | *Steps* C.4 |
+| LNX-030 | *Steps* C.5, P.9 |
+| LNX-031 | *Steps* F.4 to F.6 |
+| LNX-032 | *Steps* F.7 |
+| LNX-033 | *Steps* K.3 |
+| LNX-034 | *Steps* D.6 |
+
+## State
+
+All state lives in the crate `holm-platform-linux` and is lost at the end of the program, except the files named below.
+
+| State | Owner (thread) | On disk |
+| --- | --- | --- |
+| The one X connection of the backend, its atom cache, the list of extensions the server offers | system events thread | no |
+| Grabs held: shortcut (4 grabs), Escape (4), media keys (up to 7 × 4), the click watch selection | system events thread | no |
+| The window that had the keyboard before Holm took it (LNX-005) | system events thread | no |
+| The watched front window and its properties (LNX-007) | system events thread | no |
+| `inotify` watches: `/dev`, the stick parents, the pictures and screenshot folders | system events thread | no |
+| Session and system bus connections, their subscriptions, the bus state of the state table | D-Bus thread (`zbus`) | no |
+| Known MPRIS players and their last properties | D-Bus thread | no |
+| The monitoring connection and the newest 60 notifications, badge counts (at most 256 apps), 128 logos | D-Bus thread | no |
+| `libpulse` handle, the threaded main loop, the sound state of the state table, open streams | sound client thread (inside `libpulse`) | no |
+| Helper processes that run, each with its deadline | the job that started it | no |
+| `secret.key` | disk thread, through `holm-data` | yes, `formats-files.md` 4.3 |
+| `autostart/holm.desktop` | disk thread | yes, `formats-files.md` 11.3 |
+| Lock and wake socket | system events thread | yes, `formats-files.md` 11.1 and 11.2; owned by `first-start.md` |
+
+The backend keeps no app state: which player shows, which notification counts, what is offered, is decided in the core.
+
+## Inputs and outputs
+
+The backend implements the traits of architecture 6.1. Effects arrive with target `Platform`; the program hands each to the
+trait function of the same name. Events leave through the `EventSender` given to `start`, into the area that owns them.
+Every event that answers an effect carries its `OpId` first (`events-and-effects.md`).
+
+| Trait | Effects in (examples, owner) | Events out (area) |
+| --- | --- | --- |
+| `OverlayWindow` | `Create`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `ExcludeFromCapture` (`overlay-window.md`) | `WindowCreated`, `WindowLost`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `CaptureResult` (Overlay) |
+| `Screens` | none; on by `WantedEvents` | `ScreensChanged`, `FrontWindow { fullscreen, covers_notch }`, front program name *proposal* `FrontApp(name)` (Overlay, Notify) |
+| `Keyboard` | `RegisterHotKey`, `UnregisterHotKey`, `GrabEscape(bool)`, `WatchClicks(bool)`, *proposal* `WatchMediaKeys(bool)`, `WatchCapsLock(bool)` | `HotKeyResult`, `HotKeyPressed`, `EscapePressed`, `PointerPressed` (Overlay); `MediaKey(key)`, `MediaKeysHeld(n of 7)` (Media); `CapsLock(on)` (Notify) |
+| `Clipboard`, `DragDrop` | read, write, list formats (`tools.md`, `transfer.md`) | `ClipboardChanged` (Tools) |
+| `MediaControl` | play, pause, next, previous, seek, shuffle, repeat (`media.md`) | players, track, position, cover bytes (Media) |
+| `AudioControl`, `AudioStreams` | set volume, mute, default output, app levels, open or close a stream | volume, output changed, outputs, app rows, loudness, recording programs (Media, Notify); frames (Calls) |
+| `Power`, `Bluetooth`, `Connectivity`, `Location` | connect, disconnect, radio, one location request | battery, `System(Resumed)`, devices, online, link, position (Media, Notify, Outside) |
+| `Notifications` | none | notification, badge, logo (Notify) |
+| `Privacy` | none | microphone and camera users (Notify) |
+| `Capture` | one picture, text of a picture, stream pictures, camera frames | picture, text, frame (Tools, Outside, Calls) |
+| `Drives`, `Shell` | eject, open, open app, show in folder, play sound, start Handy | drive added, removed, eject result, open result (Notify, Tools, Outside) |
+| `Secrets` | none | answers "no system seal" (architecture 6.1); `holm-data` uses `secret.key` |
+| `Autostart`, `Instance`, `Proxy`, `Locale` | set autostart, lock, wake, proxy answer | results; `Data::Woken` (`first-start.md`) |
+| every trait | — | `CapabilityChanged(Capability, Available or Missing(reason) or Limited(what))` |
+
+Capabilities are reported once after `start` and again on every change. The list for Linux is in *Windows and Linux*.
+
+## Steps
+
+### S. Start and capabilities (LNX-001)
+
+1. **X first.** `start` opens one X connection with `x11rb` (pure Rust, no X library loaded). If `DISPLAY` is unset or the
+   connection fails, the backend returns the error `NoXServer`; the program prints the reason to standard error and, if the
+   session bus answers, sends one desktop notification with the same text, then ends with exit code 1 *(proposal* of LNX-001;
+   the text is `first-start.md`'s). Nothing else needs X before this point.
+2. **Extensions.** One `QueryExtension` per extension: SHAPE, XFIXES, XKEYBOARD, XInputExtension (version 2), MIT-SHM, RANDR,
+   Composite. Each answer sets the capabilities of the table in *Windows and Linux*. A missing extension is `Missing`, never an
+   error.
+3. **Lazy parts.** Buses, `libpulse.so.0`, `libsqlite3.so.0` and helper programs are not touched at start. Each is opened when
+   the first wanted topic needs it (architecture 6.1 `WantedEvents`) and closed when the last one is switched off. Until the
+   first try a capability is reported from a cheap check: a library is `Available` if `dlopen` succeeds; a helper program if
+   it is found (S.4). After the first real use the result replaces the guess.
+4. **Helper program rule.** Every helper (`nmcli`, `gio`, `udisksctl`, `grim`, `spectacle`, `gnome-screenshot`, `tesseract`,
+   `xdg-open`, `gtk-launch`, `paplay`, `pw-play`, `aplay`, `baobab`, `filelight`, `qdirstat`, Handy) is found by walking the
+   entries of `PATH` that are absolute folders; an empty entry, `.` and any relative entry are skipped. The match must be a
+   regular executable file. It is started with `std::process::Command` and a list of arguments, never a shell, in its own
+   process group, with standard input closed. A value from outside is checked by its own rule before (steps F.2, F.4, C.3)
+   and is always exactly one argument, after `--` or directly after its option. Titles, message texts and Wi-Fi names never
+   reach a command line. At the deadline the whole group gets `SIGKILL` and is waited for, so no process stays behind.
+5. **Other systems.** On a system that is neither Windows nor Linux, `EmptyPlatform` is used (architecture 6.4): every
+   capability `Missing`.
+
+### B. D-Bus (LNX-002)
+
+1. Two connections at most, made on the D-Bus thread by `zbus`: session bus and system bus. A third, private session
+   connection exists only for monitoring (N.1), because a monitoring connection can do nothing else.
+2. A connection is opened when the first topic of that bus is wanted. A refused call or a missing bus is "no value" for that
+   topic, reported as the capability `Missing("no system bus")` or `Missing("no session bus")`.
+3. All signals are subscribed by match rules that the backend keeps in a list per connection.
+4. On a lost connection the state goes to `Waiting`; tries follow at 1, 2, 4, 8, 16, then every 30 s *(proposal*, same rule
+   as P.3). After a new connection every match rule of the list is added again, then the current state of each topic is read
+   once (players, notifications monitor, battery, Bluetooth, network) and sent as if it had changed.
+5. A call gets 5 s; a call without answer is "no value" and does not change the connection state.
+
+State table of one bus connection (events: W = a topic becomes wanted, U = the last topic is unwanted, O = connect succeeded,
+F = connect failed, L = connection lost, T = retry timer due, E = `Ending`):
+
+| State | W | U | O | F | L | T | E |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Closed` | connect; `Connecting` | nothing | not possible | not possible | not possible | ignored | nothing |
+| `Connecting` | add the topic to the list | mark to close; stays | subscribe all, read state; `Open` (or close if marked) | timer; `Waiting` | not possible | ignored | drop; `Closed` |
+| `Open` | add match rule, read its state | remove match rules; if none left close; `Closed` | not possible | not possible | timer 1 s; `Waiting` | ignored | close; `Closed` |
+| `Waiting` | add to list | remove; if none left stop timer; `Closed` | not possible | not possible | not possible | connect; `Connecting` | stop timer; `Closed` |
+
+### W. The notch window and the screen (LNX-003 to LNX-007)
+
+1. **Kinds** (LNX-003). The window is created by `winit` (its own X connection, architecture 6.3). Before it is first mapped,
+   the backend sets on it, through its own connection and the window id from `winit`: `_NET_WM_WINDOW_TYPE` =
+   `_NET_WM_WINDOW_TYPE_DOCK`, no decorations, an ARGB visual. `_NET_WM_STRUT` is never set. Mapping does not take the focus
+   (`WM_HINTS` input false, `_NET_WM_USER_TIME` 0).
+2. On each `Show` and on `ReassertKinds`: four `_NET_WM_STATE` client messages to the root window, action add, for `_ABOVE`,
+   `_STICKY`, `_SKIP_TASKBAR`, `_SKIP_PAGER`. Without a compositor (no owner of the selection `_NET_WM_CM_S<screen>`) the
+   capability `Transparency` is `Limited("no compositor")`.
+3. **Input shape** (LNX-004). `SetHitRect` becomes `ShapeRectangles` with kind Input and one rectangle in device pixels. The
+   rectangle itself is computed in the core (`overlay-window.md`, *Limits*). An empty rectangle is refused with
+   `HitAreaSet(op, false)` and the old shape stays. Without SHAPE the answer is `false` and the whole window takes the mouse.
+4. **Keyboard** (LNX-005). `TakeKeyboard`: read `GetInputFocus` and keep that window as the earlier window; send
+   `_NET_ACTIVE_WINDOW` for the notch with source 2 and time 0; then `SetInputFocus`. `FocusIn` on the notch answers
+   `KeyboardGranted(op, true)`; none within 500 ms answers `false` *(proposal)*. `FocusOut` while held sends `KeyboardGone`.
+   `GiveKeyboard`: only if the notch still has the focus, set it back to the earlier window if that still exists.
+5. **Front window** (LNX-007). With the topic wanted, the backend selects `PropertyNotify` on the root window. On a change of
+   `_NET_ACTIVE_WINDOW` it moves `PropertyNotify` and `StructureNotify` from the old to the new front window. On any change of
+   that window's `_NET_WM_STATE`, its geometry or a RandR screen change, it computes once: the screen holding the window's
+   centre; if that is not the notch's screen, nothing is in front; fullscreen if `_NET_WM_STATE_FULLSCREEN` or the window
+   covers the whole screen; maximized if at least 98 % of the width and 85 % of the height. The name is `/proc/<pid>/comm` of
+   `_NET_WM_PID`, read with a limit of 64 bytes; the core maps short names to browser names (TLB-028). The event goes out only
+   if a value changed. No timer exists.
+6. **Giving memory back** (LNX-006): not built. If the prototype's resident memory stays above the budget of architecture 11,
+   the planner adds one `malloc_trim(0)` call, loaded with `dlsym` so that non-glibc systems skip it.
+7. **Screens.** RandR `ScreenChangeNotify` and `CrtcChangeNotify` produce `ScreensChanged` with place, size and the scale read
+   from `Xft.dpi` in the root window's resources (96 = 1.0). Under XWayland a scaled screen is not tested.
+
+### K. Keys, clicks and the clipboard (LNX-008 to LNX-011, LNX-033)
+
+1. **Shortcut** (LNX-008). `RegisterHotKey(op, combo)` first releases any held shortcut grabs. The combo is turned into X
+   modifiers (Shift 1, Ctrl 4, Alt 8, Super 64) and a keysym (letters lower case, space 0x20, F1 = 0xFFBE upwards), the keysym
+   into a keycode through the current keyboard map. The key is grabbed on the root window four times: plain, with Lock, with
+   the Num Lock modifier, with both. Each `GrabKey` is checked on its own reply. If any fails, all four are released and the
+   answer is `Taken`; else `Registered`. A press sends `HotKeyPressed` once; auto-repeat presses are dropped (a press whose
+   release came at the same server time).
+2. **Layout change.** On `MappingNotify` and on an XKB group change, a registered shortcut is released and grabbed again at
+   the new keycode of its keysym (*proposal* of LNX-008). If the new place is taken, the answer is `HotKeyResult(op, Taken)`
+   with the `OpId` of the last registration.
+3. **Escape grab and media keys.** `GrabEscape(true)` grabs Escape on the root window in the four lock states, without taking
+   the focus; a press sends `EscapePressed`; `GrabEscape(false)` releases it. A refused grab is logged once and the drag goes
+   on without Escape (`overlay-window.md` failure 7). `WatchMediaKeys(true)` (LNX-033) grabs, each on its own and each in all
+   four lock states or not at all, the keysyms `XF86AudioMute`, `XF86AudioLowerVolume`, `XF86AudioRaiseVolume`,
+   `XF86AudioNext`, `XF86AudioPrev`, `XF86AudioStop`, `XF86AudioPlay`. A keysym without a keycode on this keyboard is skipped.
+   The backend then sends `MediaKeysHeld(n)`. Each press, repeats included, sends `MediaKey(key)`; the action is the core's
+   (MED-015). `WatchMediaKeys(false)` releases every one of them.
+4. **Caps Lock** (LNX-009). With the topic wanted: XKB `SelectEvents` for `IndicatorStateNotify`. The backend keeps the last
+   state of the indicator named `Caps Lock` and sends `CapsLock(on)` only when that bit changed.
+5. **Click watch** (LNX-010). `WatchClicks(true)` selects XInput 2 `RawButtonPress` on the root window; `false` removes the
+   selection, so with nothing open no mouse event reaches Holm. Buttons 4 to 7 (wheel) are dropped. Each press sends
+   `PointerPressed` with the pointer place from `QueryPointer` and `in_holm` true when that place is inside a Holm window.
+   Raw events do not take the click from its window.
+6. **Clipboard notice** (LNX-011). While any of `ClipboardHistory`, `ClearPasswords`, `Beam`, `Screenshots`, `Totp` is on,
+   one XFixes `SelectSelectionInput` for `CLIPBOARD` with set-owner; switching off removes it, so on and off leaves exactly one.
+   Each owner change sends `ClipboardChanged`. Reading is a separate request: first the `TARGETS` list; a list holding
+   `x-kde-passwordManagerHint` is answered as private without reading content (TLA-017). Reading uses Holm's own hidden
+   window as requestor, with `INCR` for large content and the limits of *Limits*.
+7. **Drag and drop, file chooser.** XDND on the notch window (version 5) gives `text/uri-list`; paths are decoded and must be
+   absolute. Choosing files uses the desktop portal `org.freedesktop.portal.FileChooser` if the session bus has it; without the portal
+   the capability `FileChooser` is `Missing` *(proposal*: the chapter leaves the technical choice open).
+
+### P. Sound through `libpulse` (LNX-012 to LNX-015, LNX-026, LNX-030)
+
+1. **Loading.** `libpulse.so.0` is opened with `libloading`; the about 40 functions are declared by hand (architecture 6.3).
+   If the file or a symbol is missing, every sound capability is `Missing("libpulse was not found")`.
+2. **Client.** One context on one `pa_threaded_mainloop` (one library thread while connected). Every call from Holm locks the
+   loop, starts an operation and returns; answers come as callbacks on that thread, which only turn them into events.
+3. **Connecting** (LNX-012). Subscribe to sink, source, sink input, source output and server events. On failure or when the
+   server goes away: tries after 2, 4, 8, 16, then every 30 s, for ever (*proposal* of LNX-012). After a new connection every
+   open stream and every subscription is made again and the current state is read once (LNX-015, LNX-026).
+4. **Volume.** The default sink is read with its channels. Level = the loudest channel ÷ `PA_VOLUME_NORM`, at most 100 %.
+   Setting level `v`: if the loudest channel is above 0, every channel is multiplied by `v ÷ loudest`, else all are set to `v`
+   (balance kept). "Louder" above 100 % keeps the current volume. A change Holm caused is recognised by the value Holm set and
+   not reported. A new default sink sends `OutputChanged` and its level, with no pop-out (the core decides that, MED-013).
+5. **Loudness** (LNX-013). While wanted, one record stream on `<default sink>.monitor`, mono, 8000 Hz, `s16le`, fragment 80
+   samples, named "Loudness for the equalizer", with `PA_STREAM_PEAK_DETECT`. Each fragment gives one peak value. Moved to
+   the new monitor on a default sink change; closed when unwanted.
+6. **Outputs** (LNX-014). The sink list is asked for without blocking; the answer comes as an event, never before the notch
+   opens. Symbol: form factor `headphone` → headphones; `headset`, `handset`, `hands-free` → headset; `tv`, `display` →
+   display; else the active port name containing `hdmi`, `displayport` or `headphone`; else speakers. Choosing sets the
+   default sink.
+7. **Mixer** (LNX-015). While the page is open: the sink input list and its events. Left out: `media.role` = `event`, Holm's
+   own process, inputs without `application.process.id`. Grouped by `application.process.binary`, case ignored; at most 6
+   rows. Row level is the loudest stream; setting a row sets every stream as in P.4 per stream, so each keeps its balance
+   (*proposal* of LNX-015 question 2). Icons: `application.icon_name`, else the binary name, found as in N.5.
+8. **Recording programs** (LNX-026). Always while running (not by `Privacy`): the source output list and its events. Left out:
+   sources whose name ends in `.monitor`, corked streams, Holm's own process, the binaries `pavucontrol` and streams named
+   `Peak detect`. The name is the binary; the core brings it to one spelling. Default source mute is read and set like P.4.
+9. **Call sound** (LNX-030). A playback and a record stream with `media.role` = `phone` and the property `filter.want` =
+   `echo-cancel`; frames pass through the bounded queues of `streams-and-calls.md`.
+
+Sound state table (events: W = sound wanted, U = nothing wanted, O = ready, F = failed, L = server gone, T = retry due,
+E = `Ending`):
+
+| State | W | U | O | F | L | T | E |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| `Unloaded` | load library; if missing `Missing` and stay; else connect; `Connecting` | nothing | not possible | not possible | not possible | ignored | nothing |
+| `Connecting` | remember | mark to close | subscribe, read state, reopen streams; `Ready` | timer; `Backoff` | timer; `Backoff` | ignored | disconnect; `Unloaded` |
+| `Ready` | open the stream or read | close streams; disconnect; `Unloaded` | not possible | not possible | streams marked lost; timer 2 s; `Backoff` | ignored | close all; `Unloaded` |
+| `Backoff` | remember | stop timer; `Unloaded` | not possible | not possible | not possible | connect; `Connecting` | stop timer; `Unloaded` |
+
+The library stays loaded after the first load; `Unloaded` means no context.
+
+### M. Music (LNX-016, LNX-017)
+
+1. **Players** (LNX-016). On the session bus: `ListNames`, then `NameOwnerChanged` for names starting with
+   `org.mpris.MediaPlayer2.`. Per player: `GetAll` on `org.mpris.MediaPlayer2` and `.Player` at `/org/mpris/MediaPlayer2`,
+   then `PropertiesChanged` and `Seeked`. Values are read by the rules of the chapter: artists a list (joined with ", ",
+   empty left out) or text; length and position in microseconds from any integer or float type, text is no number; rate ≤ 0
+   counts as 1; `CanControl` missing means yes, every other `Can…` missing means no; shuffle and repeat only if reported;
+   display name from `Identity`, else the last part of the bus name with a capital first letter. Which player shows is the
+   core's (MED-002). Commands are the `Player` methods; `SetPosition` only with a track id starting with `/`.
+2. A vanished name removes its player at once.
+3. **Cover** (LNX-017). From `mpris:artUrl` on a job: `file://` (decoded path, opened with `O_NOFOLLOW`, must be a regular
+   file, read at most 8 MiB); `data:` with base64 (decoded size at most 8 MiB, checked from the length before decoding);
+   `https://` through `holm-net` with the *named* rule of `dialler.md` (public addresses only, no user info, no redirect,
+   8 MiB, 6 s). Anything else is no cover. A failed address is not tried again for 3 s.
+
+### D. Devices, network and place (LNX-018, LNX-019, LNX-021, LNX-034)
+
+1. **Battery** (LNX-018). Read `/sys/class/power_supply/*`: `type`, `scope`, `capacity`, `status`, `online`. Computer
+   batteries are `type` = `Battery` without `scope` = `Device`. Level: average, half rounded up. Mains: an entry of type
+   `Mains`, `USB`, `USB_C`, `USB_PD` or `Wireless` with `online` = 1; without such an entry, no battery `Discharging`.
+   Charging: a status exactly `Charging`. Read again on UPower's `PropertiesChanged` of its display device; without UPower
+   on the minute tick of the core and on opening the notch (no own timer).
+2. **Sleep.** logind `PrepareForSleep(false)` sends `System(Resumed { slept: true })`; the screen unlock signal of logind's
+   session sends `Resumed { slept: false }`. No inhibitor is taken. `ClockChanged`: on Linux a `timerfd` with
+   `TFD_TIMER_CANCEL_ON_SET` in the system events thread's `poll` *(proposal*, `events-and-effects.md` leaves the means open).
+3. **Bluetooth** (LNX-019). `org.bluez` `GetManagedObjects`, then `InterfacesAdded`, `InterfacesRemoved` and
+   `PropertiesChanged` of `Device1`, `Battery1`, `Adapter1`. Paired devices with name, kind (icon name table of the chapter),
+   connected, battery level. A device seen by two adapters is two entries, keyed by object path. Radio: the first adapter's
+   `Powered`. Connect, disconnect and `Powered` are set by D-Bus calls; an error reply is sent as failed, and the radio value
+   is the one BlueZ reports afterwards. No discovery is ever started.
+4. **Online** (LNX-021). NetworkManager `Connectivity` = 4 is online; any other value offline; `PropertiesChanged` follows it.
+   Without NetworkManager: online if any interface other than `lo` is up in `/sys/class/net/*/operstate`, read on demand.
+5. **Link.** The interface of the default route from `/proc/net/route`, else `/proc/net/ipv6_route` (*proposal*: IPv6-only).
+   Cable: `/sys/class/net/<name>/speed`. Wi-Fi: `nmcli -t -f ACTIVE,SSID,SIGNAL,RATE device wifi list ifname <name>` with
+   `LC_ALL=C`, 3 s in all. The line whose first field is `yes` is used. Fields split at `:` not preceded by `\`, then `\:`
+   becomes `:` and `\\` becomes `\`. Signal 0 to 100 becomes 0 to 5 bars by `ceil(signal ÷ 20)`. Interface name rule:
+   `[A-Za-z0-9._@-]{1,15}`, not starting with `-`.
+6. **Location** (LNX-034). Once per start, when the core asks: GeoClue2 `Manager.GetClient`, `DesktopId` = `holm`,
+   `RequestedAccuracyLevel` = 4 (city), `Start`, then wait for `LocationUpdated` up to 12 s. The position is checked
+   (latitude −90..90, longitude −180..180, finite) and rounded to 0.1° on the D-Bus thread; only the rounded value leaves the
+   backend. `Stop` is called in every case.
+
+### F. Files, sticks, opening, sealing (LNX-020, LNX-022, LNX-031, LNX-032)
+
+1. **Autostart** (LNX-020). Text and rules of the file are `formats-files.md` 11.3. Write: the `autostart` folder is opened
+   with `O_DIRECTORY | O_NOFOLLOW` (created 0700 if missing); a link there refuses. The file is written by the atomic write of
+   `storage.md` (0600, helper `holm.desktop.<12 hex>.tmp`). A link in place of the file refuses. Off: `unlinkat` unless it is a
+   link. On: the file holds `Exec=<command>` and LF. Each result is an event; a refusal carries the reason for SET-008's text.
+2. **Sticks** (LNX-022). `inotify` on `/run/media/<user>` and `/media/<user>`; if one does not exist, on its parent
+   (`/run/media`, `/media`) for `IN_CREATE` of the user folder, then on the folder itself. A new entry is looked up in
+   `/proc/self/mounts` every 250 ms for at most 5 s (mount field decoding: `\040`, `\011`, `\012`, `\134` and every other
+   octal escape). Size and free space by `statvfs`.
+3. **Eject.** Path rule: absolute, no control character. `gio mount -e -- <folder>` (20 s). If `gio` is missing or fails:
+   device rule (starts with `/dev/`, no `..`, no blank) on the mount source, then `udisksctl unmount -b <device>` and
+   `udisksctl power-off -b <device>` (20 s each). All with `LC_ALL=C`, so "busy" is recognised by `target is busy` or
+   `GDBus.Error:org.freedesktop.UDisks2.Error.DeviceBusy` in any system language. The answer maps to the texts of the
+   chapter (LNX-022 edge cases).
+4. **Open** (LNX-031). Rule for a target: `https` up to 2048 characters without blanks or control characters; `whatsapp:`,
+   `discord:`, `tg:`, `slack:` with at most 200 printable ASCII characters; or an existing absolute path that is not a link
+   (`lstat`). Nothing starting with `-`. Then `xdg-open <target>`. App id rule: `[A-Za-z0-9][A-Za-z0-9._@-]{0,127}` without
+   `..` (`storage.md` S11); then `gtk-launch -- <id>`, 3 s, success is exit code 0. "Show in folder": `FileManager1.ShowItems`
+   with the file as `file://` address; without it `xdg-open <parent>`. A missing tool or a refusal sends `OpenFailed`, which
+   the core shows (*proposal* of LNX-031).
+5. **Folders.** `user-dirs.dirs` in the config folder: `XDG_DOWNLOAD_DIR` and `XDG_PICTURES_DIR`, `$HOME/` expanded, relative
+   values ignored; else `~/Downloads` and `~/Pictures`. Screenshots: `<pictures>/Screenshots`. Storage tool: the first found of
+   `baobab`, `filelight`, `qdirstat`, else `xdg-open $HOME`.
+6. **Sounds and Handy.** Alarm: the first file of `alarm-clock-elapsed`, `complete`, `bell` (`.oga`, `.ogg`) under
+   `share/sounds/freedesktop/stereo` of `$XDG_DATA_DIRS`, played by `paplay` or `pw-play`; else three 880 Hz beeps written as
+   a WAV to Holm's private temp folder (`storage.md`) and played the same way. Received-file sound: `paplay`, `pw-play` or
+   `aplay` with Holm's bundled WAV. Handy: `HOLM_HANDY_PATH` if absolute, else `handy` by S.4, else `Handy*.AppImage` in
+   `~/Applications` and `~/.local/bin` that is a regular executable and not a link; looked up again right before starting;
+   started with `--start-hidden` only if no process with that executable runs (`/proc/*/exe`).
+7. **Sealing** (LNX-032). The trait `Secrets` reports "no system seal". `holm-data` then seals with `secret.key` exactly as
+   `formats-files.md` 4.3 (format, checks, creation with `link`) and `storage.md` S7 (no new key while sealed data exists).
+   The backend gives only the suggested user name: the full name field of `getpwuid_r` up to the first `,`, else the login
+   name.
+8. **Lock and wake.** `Instance` opens the lock and the wake socket as `first-start.md` P1 says. `flock` errors are mapped:
+   `EWOULDBLOCK` → another Holm; `ENOLCK`, `EOPNOTSUPP`, `ENOTSUP` → no locks on this file system; anything else → failed.
+
+### N. Notifications (LNX-023 to LNX-025)
+
+1. **Monitor** (LNX-023). A private session connection calls `org.freedesktop.DBus.Monitoring.BecomeMonitor` with one rule:
+   `type='method_call',interface='org.freedesktop.Notifications',member='Notify'`. A refusal sets the capability
+   `Limited("Session D-Bus monitoring is unavailable – app badge counts only")`. A lost monitor connection reconnects by the
+   bus state table.
+2. Each message is decoded by `zbus` as a typed body `(s u s s s as a{sv} i)`; a body of another signature is dropped. So no
+   text can pass as another message or field. App name at most 256 characters, title and text at most 4096, markup removed
+   by the rule of `notifications.md`. App id: the `desktop-entry` hint if it passes the app id rule (F.4), else the app name
+   if it is not empty, at most 256, does not start with `-` and holds no `..`, `/`, `\`, `=` or control character; else the
+   notification is dropped.
+3. The newest 60 stay in memory; same app and same lines replace the older one. Switching reading off clears the list, badges
+   and logos.
+4. **Badges** (LNX-024). Signal `com.canonical.Unity.LauncherEntry.Update(s app_uri, a{sv} props)` on the session connection.
+   The id is `app_uri` without `application://` and `.desktop`, checked by the app id rule. `count` 0 to 9999 (clamped);
+   `count-visible` false gives 0; missing means visible if count > 0. At most 256 apps; a new one beyond that is ignored.
+5. **Logos** (LNX-025). Order: picture file of the notification (`file://` without host, query or fragment, or a plain
+   absolute path), icon name, `Icon=` of the desktop file in `/usr/share/applications`,
+   `/var/lib/flatpak/exports/share/applications`, `~/.local/share/applications`. Icon names with `/`, `\`, NUL or `..` are
+   refused; search order of the chapter (hicolor sizes 48, 64, 32, 128, 256, 96, 24 in the listed folders, then pixmaps).
+   Files are opened with `O_NOFOLLOW`. A link is followed only inside the listed folders and only if `openat2` with
+   `RESOLVE_NO_MAGICLINKS` gives a file below `/usr/share`, `/var/lib/flatpak` or `~/.local/share`; the checks run on the
+   opened handle (`fstat`, `/proc/self/fd` path), so the link cannot change in between. PNG checked by its signature, at
+   most 1 MiB; desktop files at most 64 KiB. 128 logos kept, oldest dropped.
+
+### C. Camera, screen and text (LNX-026 to LNX-030)
+
+1. **Camera in use** (LNX-026). `inotify` on `/dev` for `IN_CREATE`, `IN_DELETE` of `video*`, and on each `/dev/video*` for
+   `IN_OPEN`, `IN_CLOSE_WRITE`, `IN_CLOSE_NOWRITE`. 250 ms after the last of these, one scan of `/proc/<pid>/fd` of the
+   same user's processes for links to a `/dev/video*`; the result goes out if it changed. A holder named `pipewire` or
+   `wireplumber` is not reported as the app (*proposal*: then the user is "unknown app", NTF-015). Holm's own opens are
+   left out. No timer runs when no camera is opened.
+2. **One picture** (LNX-027). Wayland is `WAYLAND_DISPLAY` set or `XDG_SESSION_TYPE` = `wayland`. On X11: `GetImage` (MIT-SHM
+   if offered) of the wanted area. Under Wayland, in order: `grim -g "<x>,<y> <w>x<h>" -t png -` (3 s; area divided by the
+   screen's scale, *proposal*); portal `Screenshot` with `interactive` = false, answer awaited up to 60 s; a response code 1
+   (user refused) stops the chain with "refused"; the answer must be a `file://` address without host of a regular file that
+   is not a link, deleted after reading; `spectacle -b -n -f -o <file>` (4 s); `gnome-screenshot -f <file>` (4 s); last the X
+   server, marked `Limited("X11 windows only")` so the core adds its notice. `<file>` is a new name in Holm's private temp
+   folder, deleted afterwards. Whole-screen pictures are cropped to the area; outside the screen is black. Limits of *Limits*
+   are checked on the PNG header before decoding.
+3. **Text** (LNX-028). Offered only if `tesseract` is found at start. The file rule: absolute, regular, not a link, no control
+   character, at most 4096 characters. `tesseract <file> stdout` with no language option, 15 s, output at most 1 MiB; lines
+   trimmed, empty ones dropped.
+4. **Stream pictures** (LNX-029). Per picture: `GetImage` (MIT-SHM if offered) of the area clamped to the screen; scaled down,
+   never up; the pointer from XFixes `GetCursorImage` drawn in unless it is above 256×256 or empty; every Holm window
+   rectangle filled black (`ExcludeFromCapture` always answers `Refused` here). Under Wayland the capability is
+   `Limited("X11 windows only")`, which the core turns into the CAL-005 sentence.
+5. **Camera for calls** (LNX-030). `/dev/video0` to `/dev/video63`, opened read and write, `O_NONBLOCK`; the first with
+   `V4L2_CAP_VIDEO_CAPTURE` and `V4L2_CAP_STREAMING` and a format YUYV or MJPEG (YUYV first). Size by the chapter's rule.
+   Calls through `rustix::ioctl` with the numbers of the chapter; 4 memory-mapped buffers; `S_PARM` for 15 frames a second.
+   Rows are read by `bytesperline`, never less than width × 2. Errors: `EACCES`/`EPERM` → blocked; no device → missing;
+   `EBUSY` → in use; else failed. An unplugged camera ends the picture with "missing", not the call.
+
+## When something goes wrong
+
+| Step | What fails | What the user sees | What is kept | Tried again |
+| --- | --- | --- | --- | --- |
+| S.1 | no X server | the start message of LNX-001 (`first-start.md` text), exit code 1 | nothing written | next start |
+| S.2, S.3 | an extension, library, bus or program missing | the feature is hidden, or shown with its hint (architecture 6.2) | everything | when the topic is wanted again; libraries and programs at the next start |
+| S.4 | a helper hangs | the feature's time-out text ("<tool> timed out" for sticks) | — | on the next user action |
+| B | bus lost | live values pause; no message | last values | state table |
+| W.2 | the window manager drops the kinds | the notch may sink below others | — | next `Show` or `ReassertKinds` |
+| W.3 | no SHAPE | clicks beside the notch are caught by the window | — | never; `Limited` |
+| W.4 | focus refused | the field has no caret (`overlay-window.md`) | text | next click on the field |
+| K.1, K.2 | a grab refused | "{0} is taken by another app" (`overlay-window.md`) | the setting | on a new combo or after a layout change |
+| K.3 | some media keys held by others | the settings say how many of seven Holm got (MED-015) | — | when the switch is turned on again |
+| K.5 | no XInput 2 | the notch closes only when the pointer leaves | — | never; `Limited` |
+| K.6 | no XFIXES, or content over the limit | no history entry | — | next copy |
+| P | no `libpulse`, or the server gone | no volume row; the mixer says it is not possible (MED-016); bars move by themselves (MED-008) | last level | sound state table |
+| M.3 | cover not loadable | no cover | — | 3 s later at the earliest, on the next track |
+| D.3 | BlueZ refuses | the switch goes back (NTF-024) | — | on the next user action |
+| D.5 | `nmcli` missing or slow | the page without Wi-Fi rows within 3 s | — | next opening of the page |
+| D.6 | no GeoClue, refused, 12 s | the notch offers to choose a city | — | next start, or the switch off and on |
+| F.1 | folder not writable, or a link | the switch goes back and the user is told (SET-008) | the old file | next change |
+| F.3 | eject fails | the chapter's text for the cause | the stick | next eject |
+| F.4 | nothing can open the target | Holm says it could not open it (*proposal* of LNX-031) | — | next click |
+| F.7 | key refused or missing with sealed data | `storage.md` S7 text | key file and sealed data unchanged | *Try again* (`storage.md`) |
+| N.1 | monitoring refused | the hint "Session D-Bus monitoring is unavailable – app badge counts only" | badges | bus state table |
+| C.2 | no way under Wayland, or refused | the picker or QR card says so (TLB-011); after a refusal no other tool starts | — | next use |
+| C.3 | no `tesseract` | no "Copy text" button; "Requires Tesseract." in the settings | — | next start |
+| C.5 | camera blocked, missing, in use | the call says which (CAL-022) and goes on | the call | next call |
+
+Every failure is one `Log` line with a code and a number (architecture 9.3); no path, name or text from outside is logged.
+
+## Limits
+
+| What | Value | Reason |
+| --- | --- | --- |
+| Wake-ups at rest from this backend | 0 a minute | LNX-007, LNX-026, architecture 3.5 |
+| D-Bus call answer | 5 s | *proposal*; a refused call is "no value" (LNX-002) |
+| Bus reconnect pauses | 1, 2, 4, 8, 16, then 30 s | *proposal*, as LNX-012 |
+| Sound reconnect pauses | 2, 4, 8, 16, then 30 s, for ever | LNX-012 |
+| Back within | 35 s after the sound server returns | LNX-012 acceptance |
+| Focus answer | 500 ms | *proposal* |
+| Shortcut grabs | 4 | LNX-008 |
+| Media keys | 7, each × 4 lock states | LNX-033 |
+| Loudness stream | mono, 8000 Hz, 10 ms | LNX-013 |
+| Mixer rows | 6 | LNX-015 |
+| Cover | 8 MiB, 6 s, retry after 3 s | LNX-017 |
+| Battery without UPower | the core's minute tick | LNX-018 |
+| `nmcli` | 3 s | LNX-021 |
+| Stick mount wait | every 250 ms, at most 5 s | LNX-022 |
+| `gio`, `udisksctl` | 20 s each | LNX-022 |
+| Notifications kept | 60; text 4096, app name 256 | LNX-023 |
+| Badges | 0 to 9999; 256 apps | LNX-024 |
+| Logos | PNG 1 MiB; desktop file 64 KiB; 128 kept | LNX-025 |
+| Camera scan delay | 250 ms after the last event | LNX-026 |
+| Screen picture | 32 MiB, 16384 pixels a side, 64 million pixels | LNX-027 |
+| `grim` / portal / `spectacle`, `gnome-screenshot` | 3 s / 60 s / 4 s | LNX-027 |
+| `tesseract` | 15 s; path 4096; text 1 MiB | LNX-028 |
+| Pointer picture | 256 × 256 | LNX-029 |
+| Camera devices, width, rate | `/dev/video0` to `63`; 4096; about 15 a second | LNX-030 |
+| `gtk-launch` | 3 s | LNX-031 |
+| Links opened | `https` 2048 characters; app schemes 200 | LNX-031 |
+| App id | 128 characters | LNX-031, `storage.md` S11 |
+| Location | 12 s, rounded to 0.1° | LNX-034 |
+| Clipboard content | as `tools.md` sets for history; text 1 MiB *(proposal)* | TLA-016 |
+| `/proc/<pid>/comm` read | 64 bytes | LNX-007 |
+| Own X connections | 1 (plus `winit`'s) | architecture 6.3 |
+
+## Windows and Linux
+
+The Windows backend is `platform-windows.md`. The capabilities this backend reports, and when:
+
+| Capability | `Available` when | Otherwise |
+| --- | --- | --- |
+| `Transparency` | a compositor owns `_NET_WM_CM_S<n>` | `Limited("no compositor")` |
+| `ClickThrough` | SHAPE | `Missing` |
+| `ClickWatch` | XInput 2 (conflict 1) | `Missing`; the notch closes on leave |
+| `Clipboard` | XFIXES | `Missing`: no history |
+| `CapsLock` | XKEYBOARD | `Missing` |
+| `HotKey`, `MediaKeys` | always under X11; under Wayland `Limited("only while an X11 window has the keyboard")` | — |
+| `FrontWindow` | `_NET_ACTIVE_WINDOW` supported by the window manager; under Wayland `Limited("X11 windows only")` | `Missing` |
+| `Volume`, `Mixer`, `Loudness`, `Outputs`, `MicrophoneInUse`, `CallSound` | `libpulse.so.0` loads and a server answers | `Missing("libpulse was not found")` or `Missing("no sound server")` |
+| `Music`, `Notifications`, `Badges`, `ShowInFolder` | session bus | `Missing`; `Notifications` `Limited` without monitoring |
+| `Battery`, `Sleep`, `Bluetooth`, `Online`, `Location` | `/sys` battery; logind; BlueZ with an adapter; NetworkManager; GeoClue2 | as the chapter's runtime table |
+| `Sticks` | a user mount folder can be watched | `Missing` |
+| `CameraInUse`, `Camera` | `/dev/video*` exists and is readable | `Missing` or blocked |
+| `ScreenPicture` | X11; under Wayland the first tool found | `Limited("X11 windows only")` |
+| `ScreenText` | `tesseract` found | `Missing` |
+| `ScreenShare` | X11 | `Limited("X11 windows only")` under Wayland |
+| `CaptureExclusion` | never | `Missing`: windows painted black |
+| `SystemSeal` | never | `Missing`: `secret.key` is used |
+| `ProgramThatCopied` | never | `Missing` (TLB-009 is Windows only) |
+
+Linux has no update installation (UPD-010), no notification consent page, no system Bluetooth settings link and no own window
+region for drawing: only the input shape. Wayland has no native window of Holm's; the notch always runs under XWayland
+(architecture 6.3).
+
+## Tests
+
+Kinds: **R** recorded answers (parsing half, runs on Windows and Linux, architecture 6.4 point 2); **X** Xvfb with a private
+D-Bus and scripted services in CI; **M** manual list per release on GNOME, KDE and a wlroots desktop.
+
+| Acceptance | Test | Kind |
+| --- | --- | --- |
+| LNX-001 none of the optional parts | start with an empty `PATH`, no buses, no `libpulse`: notch shows | X |
+| LNX-001 no volume row without `libpulse` | capability `Missing`; core hides the row | R, X |
+| LNX-001 switches offered | capability list file has `MediaKeys` and `Location` | R |
+| LNX-001 hostile names, `gio` in the start folder, `.` in `PATH` | argument builder and `PATH` walker with those inputs; `/tmp/x` absent | R, X |
+| LNX-002 no system bus; session bus restart | scripted bus killed and restarted; a fake player's new track arrives | X |
+| LNX-003 above, every workspace, no taskbar; after hide and show; editor keeps focus | real window manager | M (X for the properties set) |
+| LNX-004 click beside the notch | input shape read back with `ShapeGetRectangles` | X; M for compositors |
+| LNX-005 focus back; third window keeps it | two Xvfb clients | X |
+| LNX-006 | not built | — |
+| LNX-007 fullscreen within 1.5 s, other screen, 0 wake-ups | fake client sets `_NET_WM_STATE`; wake-up count with `perf`/`strace` for 10 minutes | X |
+| LNX-008 lock states, taken, layout change | Xvfb with `xdotool`, a second client holding the grab, `setxkbmap dvorak` | X |
+| LNX-009 one notice, none for Num Lock | XKB indicator changes | X |
+| LNX-010 click closes, scroll does not, no events while closed | XInput 2 raw events from `xdotool`; event counter | X |
+| LNX-011 one notice, KDE hint, all off | second client owns `CLIPBOARD` | X |
+| LNX-012 balance, own change silent, output switch, 5 minutes down | volume math on numbers (R); `pipewire-pulse` in CI stopped and started | R, X |
+| LNX-013 no stream when idle; no microphone dot | stream list of the server | X |
+| LNX-014 headset chosen; slow server | form factor table (R); delayed scripted server | R, X |
+| LNX-015 two streams one row; page closed no connection; `../x` icon | grouping and icon path (R); stream count | R, X |
+| LNX-016 player choice, quit | recorded property bodies (R); fake MPRIS players | R, X |
+| LNX-017 unsafe addresses, pipe, 12 MiB, file with `%20` | cover reader | R |
+| LNX-018 four cases | `/sys` fixture folders | R |
+| LNX-019 level change, refused radio | fake BlueZ | X |
+| LNX-020 on, off twice, `%` path, unwritable folder | temp `XDG_CONFIG_HOME` | X |
+| LNX-021 cable pulled, `a:b`, hanging `nmcli` | fake NetworkManager; fake `nmcli` script | R, X |
+| LNX-022 first stick, busy in German, hanging tool, bad sources | inotify on a temp folder; fake tools with `LANG=de_DE` | R, X |
+| LNX-023 fields, embedded text, refused, restart | real `Notify` calls on a private bus with and without monitoring policy | X |
+| LNX-024 3 visible, not visible, `../` | recorded signals | R |
+| LNX-025 hicolor PNG, bad file address, Flatpak link, link to `/etc` | fixture trees with links | R; M on a Flatpak system |
+| LNX-026 recording listed, pavucontrol, 0 wake-ups, server restart | fake recorder; `v4l2loopback` where CI allows, else M | X, M |
+| LNX-027 X11 pixels, two-screen crop, consent 10 s and refused, bad answers, hanging `grim`, no tools | crop on numbers (R); fake portal and fake `grim` (X) | R, X, M |
+| LNX-028 no tesseract; bad paths | argument checks | R, X |
+| LNX-029 X11 picture and pointer; clamp; Wayland sentence | Xvfb `GetImage`; clamp on numbers | R, X |
+| LNX-030 in use, size choice, padded rows | size rule and row copy (R); real camera | R, M |
+| LNX-031 refused targets, `XDG_DOWNLOAD_DIR`, beeps, no `xdg-open` | rules (R); empty `PATH` (X) | R, X |
+| LNX-032 old and new open each other, refusals, 0600/0700, links, 31 bytes, missing key | vectors of `formats-files.md` 12; fixture folders | R, X |
+| LNX-033 42 %, one key held elsewhere, released, none taken | Xvfb grabs by a second client | X |
+| LNX-034 rounding, no GeoClue, 91 and NaN | fake GeoClue | R, X |
+
+One contract test (architecture 6.4 point 4) runs the same calls against this backend and `ScriptedPlatform`.
+
+## Not in this document
+
+- What is shown and when, with its texts: `overlay-window.md`, `media.md`, `notifications.md`, `tools.md`,
+  `tools-outside.md`, `streams-and-calls.md`, `hub.md`.
+- Lock, wake socket, the first start and LNX-035: `first-start.md`. Files, atomic write, rights and `secret.key` rules:
+  `storage.md`, `formats-files.md`. Proxy, address rule for covers: `dialler.md`. Message types and the scheduler:
+  `events-and-effects.md`. Crate names and features: `crates.md`.
+- Left open: conflicts 1 to 6; the Wayland shortcut portal (LNX-008, later); the desktop portal for screen sharing (CAL-005,
+  later); SVG and Snap logos (LNX-025, later); which tesseract languages (LNX-028: default, as 2.10.1); whether GeoClue
+  accepts `holm` without a desktop file (LNX-034); the file chooser (K.7); every value marked *proposal*.
