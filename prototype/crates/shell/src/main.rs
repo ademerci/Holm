@@ -28,6 +28,7 @@ const SQUARE: (f64, f64) = (150.0, 30.0); // the closed shape of P2, here a plai
 struct Args {
     piece: Option<String>,
     pose: Option<String>,
+    snow: Option<String>,
     pictures: Option<PathBuf>,
     log: Option<PathBuf>,
     resumed_after: Option<f64>,
@@ -43,6 +44,10 @@ fn parse() -> Result<Args, String> {
             "--pose" => match val()?.as_str() {
                 p @ ("closed" | "open") => a.pose = Some(p.into()),
                 p => return Err(format!("--pose {p}: closed or open")),
+            },
+            "--snow" => match val()?.as_str() {
+                v @ ("flakes" | "all") => a.snow = Some(v.into()),
+                v => return Err(format!("--snow {v}: flakes or all")),
             },
             "--pictures" => a.pictures = Some(val()?.into()),
             "--log" => a.log = Some(val()?.into()),
@@ -258,9 +263,9 @@ fn main() {
             std::process::exit(2);
         }
     };
-    #[cfg(feature = "paint-vello")]
+    #[cfg(any(feature = "paint-vello", feature = "paint-skia"))]
     if let Some(p) = args.piece.as_deref().filter(|p| pieces::NAMES.contains(p)) {
-        std::process::exit(pieces::run(p, args.log.as_deref()));
+        std::process::exit(pieces::run(p, args.pose.as_deref(), args.snow.as_deref(), args.log.as_deref()));
     }
     if let Some(p) = &args.piece {
         // The pieces come with the painters (prototype.md B4); M1 is the run without --piece.

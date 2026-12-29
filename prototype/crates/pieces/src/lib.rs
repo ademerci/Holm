@@ -1,6 +1,7 @@
-//! The piece runs of prototype.md part A for candidate 1 (`paint-vello`): P2, P3, P6, P7. The shell
-//! calls `run` for `--piece <name>`; each run ends by itself, writes `<name>.log` and returns 0 if its
-//! pass line held, else 1.
+//! The piece runs of prototype.md part A: P1, P2, P3, P6, P7, drawn with candidate 1 (`paint-vello`)
+//! or, with feature `skia`, candidate 2 (`paint-skia`). The shell calls `run` for `--piece <name>`; each
+//! run but P1 and the snow of P7 (M2 and M5 run until stopped) ends by itself, writes `<name>.log` and
+//! returns 0 if its pass line held, else 1.
 #[cfg(windows)]
 #[path = "../../shell/src/present_windows.rs"]
 #[allow(dead_code)]
@@ -12,8 +13,12 @@ mod present;
 mod inject;
 pub mod spring;
 
-use paint_vello::painter::{Brush, Picture};
-use paint_vello::{Painter, Text, VelloPainter, argb, draw_text, notch, rounded};
+#[cfg(feature = "skia")]
+use paint_skia::{self as paint, SkiaPainter as ThePainter};
+#[cfg(not(feature = "skia"))]
+use paint_vello::{self as paint, VelloPainter as ThePainter};
+use paint::painter::{Brush, Path as Shape, Picture, Seg};
+use paint::{Painter, Text, argb, draw_text, notch, rounded};
 use spring::{CLOSED, GROW, OPEN, SHRINK, Spring};
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -25,15 +30,17 @@ use winit::keyboard::{Key, NamedKey};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId, WindowLevel};
 
-pub const NAMES: [&str; 4] = ["p2", "p3", "p6", "p7"];
+pub const NAMES: [&str; 5] = ["p1", "p2", "p3", "p6", "p7"];
 const MS: Duration = Duration::from_millis(1);
 
-pub fn run(name: &str, log: Option<&Path>) -> i32 {
+/// `pose`: closed or open (P1); `snow`: flakes or all (P7, job M5).
+pub fn run(name: &str, pose: Option<&str>, snow: Option<&str>, log: Option<&Path>) -> i32 {
     let piece: Box<dyn Piece> = match name {
+        "p1" => Box::new(P1 { open: pose == Some("open"), win: None }),
         "p2" => Box::new(P2::default()),
         "p3" => Box::new(P3::default()),
         "p6" => Box::new(P6::default()),
-        _ => Box::new(P7::default()),
+        _ => Box::new(P7 { snow: snow.map(|s| s == "all"), ..Default::default() }),
     };
     let mut r = Runner { piece, c: None, started: false, done: false };
     let ok = match EventLoop::new().map(|el| el.run_app(&mut r)) {
@@ -56,7 +63,7 @@ struct Ctx {
     log: Vec<String>,
     ok: bool,
     t0: Instant,
-    p: VelloPainter,
+    p: ThePainter,
     text: Text,
     scale: f64,
     origin: (i32, i32),
@@ -87,7 +94,8 @@ struct Win {
 
 impl Win {
     /// A window of `size` logical px with its top left at `at` logical px from the screen's top left.
-    fn open(el: &ActiveEventLoop, c: &Ctx, title: &str, size: (f64, f64), at: (f64, f64), notch: bool) -> Win {
+    /// `shown` false: created hidden, for a window that gets an accesskit adapter first (P7).
+    fn open(el: &ActiveEventLoop, c: &Ctx, title: &str, size: (f64, f64), at: (f64, f64), notch: bool, shown: bool) -> Win {
         let sz = PhysicalSize::new(c.px(size.0), c.px(size.1));
         let pos = PhysicalPosition::new(c.origin.0 + c.px(at.0) as i32, c.origin.1 + c.px(at.1) as i32);
         #[allow(unused_mut)]
@@ -97,6 +105,7 @@ impl Win {
             // Only the notch is see-through: X redirects ARGB windows, and a redirected cover would never occlude P6.
             .with_transparent(notch)
             .with_resizable(false)
+            .with_visible(shown)
             .with_inner_size(sz)
             .with_position(pos);
         if notch {
@@ -108,7 +117,11 @@ impl Win {
             }
         }
         let w = el.create_window(a).expect("window");
-        let pres = match w.window_handle().map(|h| h.as_raw()) {
+        let pres = Self::presenter(&w);
+        Win { w, pres, size: (sz.width, sz.height) }
+    }
+    fn presenter(w: &Window) -> present::Presenter {
+        match w.window_handle().map(|h| h.as_raw()) {
             #[cfg(windows)]
             Ok(RawWindowHandle::Win32(h)) => present::Presenter::new(h.hwnd.get()),
             #[cfg(target_os = "linux")]
@@ -116,8 +129,7 @@ impl Win {
             #[cfg(target_os = "linux")]
             Ok(RawWindowHandle::Xcb(h)) => present::Presenter::new(h.window.get()).expect("presenter"),
             h => panic!("no presenter for {h:?}"),
-        };
-        Win { w, pres, size: (sz.width, sz.height) }
+        }
     }
     fn show(&mut self, px: &[u32]) -> bool {
         self.pres.present(px, self.size.0, self.size.1)
@@ -155,10 +167,10 @@ impl ApplicationHandler for Runner {
         let (pos, size, scale) =
             m.map(|m| (m.position(), m.size(), m.scale_factor())).unwrap_or((PhysicalPosition::new(0, 0), PhysicalSize::new(1920, 1080), 1.0));
         let mut c = Ctx {
-            log: vec![format!("system: {}", if cfg!(windows) { "Windows" } else { "Linux" }), format!("backend: {}", paint_vello::BACKEND), format!("scaling: {scale}")],
+            log: vec![format!("system: {}", if cfg!(windows) { "Windows" } else { "Linux" }), format!("backend: {}", paint::BACKEND), format!("scaling: {scale}")],
             ok: true,
             t0: Instant::now(),
-            p: VelloPainter::default(),
+            p: ThePainter::default(),
             text: Text::default(),
             scale,
             origin: (pos.x, pos.y),
@@ -208,28 +220,57 @@ struct P2 {
 
 impl P2 {
     fn draw(&mut self, c: &mut Ctx) -> bool {
-        let s = c.scale as f32;
         let v: Vec<f32> = self.sp.as_ref().unwrap().iter().map(|sp| sp.value as f32).collect();
-        let win = self.win.as_mut().unwrap();
-        c.p.begin(win.size.0, win.size.1);
-        let (w, h, r, e) = (v[0] * v[4], v[1] * v[4], v[2] * v[4], v[3] * v[4]);
-        let left = (560.0 - w) / 2.0;
-        let shape = notch(left, w, h, r, e, s);
-        c.p.fill_path(&shape, &Brush::Solid(argb(paint_vello::CLASSIC.fill)));
-        // shortcut: the row of eight icons is left out (the icon font is not in fixtures yet); add it with the font.
-        c.p.push_clip(&shape);
-        let l = c.text.layout("09:41", 40.0, 300.0, s, None);
-        draw_text(&mut c.p, &l, (left + 22.0) * s, 20.0 * s, &Brush::Solid(argb(0xFFFFFFFF)));
-        c.p.pop_clip();
-        let px = c.p.finish().to_vec();
-        win.show(&px)
+        draw_notch(c, self.win.as_mut().unwrap(), &v)
+    }
+}
+
+/// The notch of P1 and P2 at spring values `v` (width, height, radius, ear, scale), Classic, with `09:41`.
+fn draw_notch(c: &mut Ctx, win: &mut Win, v: &[f32]) -> bool {
+    let s = c.scale as f32;
+    c.p.begin(win.size.0, win.size.1);
+    let (w, h, r, e) = (v[0] * v[4], v[1] * v[4], v[2] * v[4], v[3] * v[4]);
+    let left = (560.0 - w) / 2.0;
+    let shape = notch(left, w, h, r, e, s);
+    c.p.fill_path(&shape, &Brush::Solid(argb(paint::CLASSIC.fill)));
+    // shortcut: the row of eight icons is left out (the icon font is not in fixtures yet); add it with the font.
+    c.p.push_clip(&shape);
+    let l = c.text.layout("09:41", 40.0, 300.0, s, None);
+    draw_text(&mut c.p, &l, (left + 22.0) * s, 20.0 * s, &Brush::Solid(argb(0xFFFFFFFF)));
+    c.p.pop_clip();
+    let px = c.p.finish().to_vec();
+    win.show(&px)
+}
+
+// ---------------------------------------------------------------------------------------------
+// P1 for job M2: the closed (or open) notch drawn once, then at rest until stopped.
+
+struct P1 {
+    open: bool,
+    win: Option<Win>,
+}
+
+impl Piece for P1 {
+    fn start(&mut self, c: &mut Ctx, el: &ActiveEventLoop) {
+        let at = ((c.screen.0 as f64 / c.scale - 560.0) / 2.0, 0.0);
+        // The fixed box of P2 (560 x 310), as the real overlay keeps it; the input rectangle is the shape's.
+        let mut win = Win::open(el, c, "Holm prototype P1", (560.0, 310.0), at, true, true);
+        let v = if self.open { OPEN } else { CLOSED }.map(|v| v as f32);
+        let shown = draw_notch(c, &mut win, &v);
+        let (w, h) = (c.px(v[0] as f64), c.px(v[1] as f64));
+        let input = win.pres.set_input_rect(((win.size.0 - w) as i32 / 2, 0, w, h));
+        c.check(shown && input, format!("{} notch presented with its input rectangle", if self.open { "open" } else { "closed" }));
+        self.win = Some(win);
+    }
+    fn tick(&mut self, _: &mut Ctx, _: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        Some(now + Duration::from_secs(3600)) // at rest: nothing to do until measure.py stops it
     }
 }
 
 impl Piece for P2 {
     fn start(&mut self, c: &mut Ctx, el: &ActiveEventLoop) {
         let at = ((c.screen.0 as f64 / c.scale - 560.0) / 2.0, 0.0);
-        self.win = Some(Win::open(el, c, "Holm prototype P2", (560.0, 310.0), at, true));
+        self.win = Some(Win::open(el, c, "Holm prototype P2", (560.0, 310.0), at, true, true));
         self.sp = Some(spring::springs(CLOSED));
         self.opening = true;
         c.note("frame: index time_ms gap_ms draw_ms (gap empty for the first frame of a move)".into());
@@ -305,16 +346,16 @@ struct P3 {
 impl Piece for P3 {
     fn start(&mut self, c: &mut Ctx, el: &ActiveEventLoop) {
         let sw = c.screen.0 as f64 / c.scale;
-        let mut probe = Win::open(el, c, "Holm prototype P3 probe", (760.0, 200.0), ((sw - 760.0) / 2.0, 0.0), false);
+        let mut probe = Win::open(el, c, "Holm prototype P3 probe", (760.0, 200.0), ((sw - 760.0) / 2.0, 0.0), false, true);
         probe.fill(0xFFFFFFFF); // a white window, as the rim check asks
-        let mut n = Win::open(el, c, "Holm prototype P3", (560.0, 80.0), ((sw - 560.0) / 2.0, 0.0), true);
+        let mut n = Win::open(el, c, "Holm prototype P3", (560.0, 80.0), ((sw - 560.0) / 2.0, 0.0), true, true);
         let s = c.scale as f32;
         // The hit rectangle is painted with alpha 1 (overlay-window.md conflict 2), the shape over it.
         // shortcut: drawn in Classic black, not design Paper; the rim pixel is alpha 1 black either way.
         let hit = (c.px(205.0), 0, c.px(150.0), c.px(30.0));
         c.p.begin(n.size.0, n.size.1);
         c.p.fill_path(&rounded(hit.0 as f32, 0.0, hit.2 as f32, hit.3 as f32, 0.0), &Brush::Solid([0, 0, 0, 1]));
-        c.p.fill_path(&notch(205.0, 150.0, 30.0, 15.0, 10.0, s), &Brush::Solid(argb(paint_vello::CLASSIC.fill)));
+        c.p.fill_path(&notch(205.0, 150.0, 30.0, 15.0, 10.0, s), &Brush::Solid(argb(paint::CLASSIC.fill)));
         let px = c.p.finish().to_vec();
         let shown = n.show(&px) && n.pres.set_input_rect((hit.0 as i32, 0, hit.2, hit.3));
         n.pres.reassert_kinds();
@@ -436,7 +477,7 @@ impl Piece for P6 {
             Err(e) => c.check(false, format!("gif: {e}")),
         }
         // shortcut: a 480 x 360 window of its own stands in for the window of P4.
-        self.win = Some(Win::open(el, c, "Holm prototype P6", (480.0, 360.0), (100.0, 100.0), false));
+        self.win = Some(Win::open(el, c, "Holm prototype P6", (480.0, 360.0), (100.0, 100.0), false, true));
         c.note("frame: index time_ms late_ms".into());
     }
 
@@ -459,7 +500,7 @@ impl Piece for P6 {
                 }
                 "minimized" => win.w.set_minimized(true),
                 "covered" => {
-                    let mut cover = Win::open(el, c, "Holm prototype P6 cover", (480.0, 360.0), (100.0, 100.0), false);
+                    let mut cover = Win::open(el, c, "Holm prototype P6 cover", (480.0, 360.0), (100.0, 100.0), false, true);
                     cover.fill(0xFF808080);
                     self.cover = Some(cover);
                 }
@@ -555,6 +596,57 @@ struct P7 {
     step: usize,
     next: Option<Instant>,
     buf: Vec<u32>,
+    /// Job M5: Some(false) redraws only the old and new boxes of the flakes, Some(true) everything.
+    snow: Option<bool>,
+    snow_t0: Option<Instant>,
+    flakes: Vec<[f32; 5]>,                // x, y, speed, phase, size (winter-and-verity.md W6)
+    boxes: Vec<(f32, f32, f32, f32)>,     // where the flakes were drawn last, logical px
+    scene: Vec<(parley::Layout<()>, (f32, f32, f32, f32), u32)>, // bubbles in view: layout, box, fill
+    a11y: Option<accesskit_winit::Adapter>,
+}
+
+const FLAKES: usize = 44;
+
+/// The screen reader tree of step 5 (shell code): the window, the text field `Test` of P4 and all
+/// 200 bubbles of P7 as list items, in view or not.
+fn a11y_tree(texts: &[String]) -> accesskit::TreeUpdate {
+    use accesskit::{Node, NodeId, Role, Tree, TreeUpdate};
+    let mut win = Node::new(Role::Window);
+    win.set_label("Holm prototype P7");
+    win.set_children(vec![NodeId(1), NodeId(2)]);
+    // shortcut: P4 is not built, so its field stands here with a fixed value; it moves to P4's window with P4.
+    let mut field = Node::new(Role::TextInput);
+    field.set_label("Test");
+    field.set_value("Grüße, 日本語, مرحبا");
+    let mut list = Node::new(Role::List);
+    list.set_label("Bubbles");
+    list.set_children((0..texts.len()).map(|i| NodeId(3 + i as u64)).collect::<Vec<_>>());
+    let mut nodes = vec![(NodeId(0), win), (NodeId(1), field), (NodeId(2), list)];
+    for (i, t) in texts.iter().enumerate() {
+        let mut n = Node::new(Role::ListItem);
+        n.set_label(t.as_str());
+        nodes.push((NodeId(3 + i as u64), n));
+    }
+    TreeUpdate { nodes, tree: Some(Tree::new(NodeId(0))), focus: NodeId(1) }
+}
+
+struct InitialTree(Option<accesskit::TreeUpdate>);
+impl accesskit::ActivationHandler for InitialTree {
+    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+        self.0.take() // the tree never changes in the prototype, so it is sent once
+    }
+}
+struct NoActions;
+impl accesskit::ActionHandler for NoActions {
+    fn do_action(&mut self, _: accesskit::ActionRequest) {}
+}
+impl accesskit::DeactivationHandler for NoActions {
+    fn deactivate_accessibility(&mut self) {}
+}
+
+/// A path of several shapes in one (filled nonzero: their union).
+fn union(parts: impl Iterator<Item = Shape>) -> Shape {
+    Shape(parts.flat_map(|p| p.0).collect::<Vec<Seg>>())
 }
 
 impl P7 {
@@ -593,10 +685,56 @@ impl P7 {
         }
         (laid, drawn, rect)
     }
+    /// M5: one snow frame at `now`. Flakes are behind the bubbles (W6); the bubbles' layouts are kept.
+    fn snow_frame(&mut self, c: &mut Ctx, now: Instant) {
+        let (s, all) = (c.scale as f32, self.snow == Some(true));
+        let t = now.duration_since(*self.snow_t0.get_or_insert(now)).as_secs_f32();
+        let (w, h) = (VIEW.0, VIEW.1);
+        // shortcut: every flake is a dot of radius `size`; the crystals of W6 (three lines) are left out.
+        let at: Vec<(f32, f32, f32)> = self.flakes.iter().map(|&[x, y, speed, phase, size]| {
+            let left = 18.0 + x * (w - 36.0) + (phase + speed * t / 28.0).sin() * (3.0 + 3.0 * size);
+            let top = (y + speed * t / (h + 8.0)).fract() * (h + 8.0) - 4.0;
+            (left, top, size)
+        }).collect();
+        let new: Vec<_> = at.iter().map(|&(x, y, r)| (x - r - 1.0, y - r - 1.0, 2.0 * r + 2.0, 2.0 * r + 2.0)).collect();
+        let dirty: Vec<_> = self.boxes.iter().chain(&new).copied().collect();
+        let (pw, ph) = self.win.as_ref().unwrap().size;
+        c.p.begin(pw, ph);
+        if !all {
+            c.p.push_clip(&union(dirty.iter().map(|&(x, y, bw, bh)| rounded(x * s, y * s, bw * s, bh * s, 0.0))));
+        }
+        c.p.fill_path(&rounded(0.0, 0.0, pw as f32, ph as f32, 0.0), &Brush::Solid(argb(paint::CLASSIC.fill)));
+        c.p.fill_path(&union(at.iter().map(|&(x, y, r)| rounded((x - r) * s, (y - r) * s, 2.0 * r * s, 2.0 * r * s, r * s))), &Brush::Solid(argb(0xCCFFFFFF)));
+        for (l, (bx, by, bw, bh), fill) in &self.scene {
+            c.p.fill_path(&rounded(bx * s, by * s, bw * s, bh * s, 14.0 * s), &Brush::Solid(argb(*fill)));
+            draw_text(&mut c.p, l, (bx + 10.0) * s, (by + 6.0) * s, &Brush::Solid(argb(0xFFFFFFFF)));
+        }
+        if !all {
+            c.p.pop_clip();
+        }
+        let fresh = c.p.finish();
+        if all {
+            self.buf.copy_from_slice(fresh);
+        } else {
+            for &(x, y, bw, bh) in &dirty {
+                let (x0, y0) = (((x * s).floor().max(0.0) as u32).min(pw), ((y * s).floor().max(0.0) as u32).min(ph));
+                let (x1, y1) = ((((x + bw) * s).ceil().max(0.0) as u32).min(pw), (((y + bh) * s).ceil().max(0.0) as u32).min(ph));
+                for row in y0..y1 {
+                    let a = (row * pw + x0) as usize..(row * pw + x1) as usize;
+                    self.buf[a.clone()].copy_from_slice(&fresh[a]);
+                }
+            }
+        }
+        // shortcut: the presenter still sends the whole buffer, as in `change` (no damaged-rectangle present yet).
+        let buf = std::mem::take(&mut self.buf);
+        self.win.as_mut().unwrap().show(&buf);
+        self.buf = buf;
+        self.boxes = new;
+    }
     fn frame(&mut self, c: &mut Ctx, what: String) {
         let (w, h) = self.win.as_ref().unwrap().size;
         c.p.begin(w, h);
-        c.p.fill_path(&rounded(0.0, 0.0, w as f32, h as f32, 0.0), &Brush::Solid(argb(paint_vello::CLASSIC.fill)));
+        c.p.fill_path(&rounded(0.0, 0.0, w as f32, h as f32, 0.0), &Brush::Solid(argb(paint::CLASSIC.fill)));
         let (laid, drawn, _) = self.draw(c, None);
         self.buf = c.p.finish().to_vec();
         let ok = self.win.as_mut().unwrap().show(&self.buf.clone());
@@ -640,7 +778,7 @@ impl P7 {
         c.p.begin(w, h);
         let r = rounded(bx * s, by * s, bw * s, bh * s, 0.0);
         c.p.push_clip(&r);
-        c.p.fill_path(&r, &Brush::Solid(argb(paint_vello::CLASSIC.fill)));
+        c.p.fill_path(&r, &Brush::Solid(argb(paint::CLASSIC.fill)));
         let (laid, drawn, _) = self.draw(c, Some(i));
         c.p.pop_clip();
         let fresh = c.p.finish().to_vec();
@@ -661,12 +799,51 @@ impl Piece for P7 {
     fn start(&mut self, c: &mut Ctx, el: &ActiveEventLoop) {
         self.texts = BUBBLES.lines().map(String::from).collect();
         self.heights = vec![None; self.texts.len()];
-        self.win = Some(Win::open(el, c, "Holm prototype P7", (VIEW.0 as f64, VIEW.1 as f64), (40.0, 40.0), false));
+        let win = Win::open(el, c, "Holm prototype P7", (VIEW.0 as f64, VIEW.1 as f64), (40.0, 40.0), false, false);
+        let tree = a11y_tree(&self.texts);
+        c.note(format!("screen reader nodes: {} (window, field Test, list, {} bubbles)", tree.nodes.len(), self.texts.len()));
+        self.a11y = Some(accesskit_winit::Adapter::with_direct_handlers(el, &win.w, InitialTree(Some(tree)), NoActions, NoActions));
+        let mut win = win;
+        win.w.set_visible(true);
+        // Windows refused UpdateLayeredWindow on a window made layered while hidden: take the presenter again.
+        #[cfg(windows)]
+        {
+            win.pres = Win::presenter(&win.w);
+        }
+        self.win = Some(win);
         self.frame(c, "first picture".into());
-        // shortcut: the screen reader tree (all 200 as nodes) is not built here; it comes with the accesskit work of P4.
-        c.note("screen reader nodes: not built".into());
+        if self.snow.is_some() {
+            // Flakes made once per run (W6), here from a fixed seed so every run draws the same snow.
+            let mut seed = 0x2545_F491_u32;
+            let mut rnd = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f32 / u32::MAX as f32 };
+            self.flakes = (0..FLAKES).map(|i| [(i as f32 + rnd()) / FLAKES as f32, rnd(), 14.0 + 19.0 * rnd(), std::f32::consts::TAU * rnd(), 0.7 + 1.15 * rnd()]).collect();
+            // The bubbles in view at scroll 0, laid out once.
+            let s = c.scale as f32;
+            let mut y = 6.0;
+            for (i, t) in self.texts.iter().enumerate() {
+                if y > VIEW.1 {
+                    break;
+                }
+                let l = c.text.layout(t, 13.0, 400.0, s, Some(360.0));
+                let (bw, bh) = (l.width() / s + 20.0, l.height() / s + 12.0);
+                let bx = if i % 2 == 0 { 12.0 } else { VIEW.0 - 12.0 - bw };
+                self.scene.push((l, (bx, y, bw, bh), if i % 2 == 0 { 0x14FFFFFF } else { 0xFF0A84FF }));
+                y += bh + 6.0;
+            }
+            c.note(format!("snow: {FLAKES} flakes every 33 ms, redrawing {}", if self.snow == Some(true) { "everything" } else { "the flakes' old and new boxes" }));
+        }
     }
     fn tick(&mut self, c: &mut Ctx, _: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        if self.snow.is_some() {
+            // W12: armed every 33 ms; a late frame draws the flakes where they belong now, no catch-up.
+            let next = self.next.map_or(now, |n| n.max(now - 33 * MS));
+            if now < next {
+                return Some(next);
+            }
+            self.snow_frame(c, now);
+            self.next = Some(next + 33 * MS);
+            return self.next;
+        }
         let next = *self.next.get_or_insert(now + 300 * MS);
         if now < next {
             return Some(next);
@@ -678,6 +855,12 @@ impl Piece for P7 {
         self.next
     }
     fn event(&mut self, c: &mut Ctx, _: WindowId, e: &WindowEvent) {
+        if let (Some(a), Some(w)) = (self.a11y.as_mut(), self.win.as_ref()) {
+            a.process_event(&w.w, e);
+        }
+        if self.snow.is_some() {
+            return; // M5 stands still
+        }
         // Real wheel and keys take the same path as the script.
         match e {
             WindowEvent::MouseWheel { delta: MouseScrollDelta::LineDelta(_, y), .. } => self.act(c, Act::Wheel(-y)),

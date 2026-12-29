@@ -11,12 +11,12 @@ license.workspace = true
 winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
 
 paint-vello = { path = "../paint-vello", optional = true }
-pieces = { path = "../pieces", optional = true }
+pieces = { path = "../pieces", optional = true, default-features = false }
 paint-skia = { path = "../paint-skia", optional = true }
 
 [features]
-paint-vello = ["dep:paint-vello", "dep:pieces"] # candidate 1 (B4)
-paint-skia = ["dep:paint-skia"] # candidate 2 (B4)
+paint-vello = ["dep:paint-vello", "dep:pieces", "pieces/vello"] # candidate 1 (B4)
+paint-skia = ["dep:paint-skia", "dep:pieces", "pieces/skia"] # candidate 2 (B4)
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

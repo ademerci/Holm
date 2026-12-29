@@ -36,7 +36,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           python -m pip install psutil
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0 libfontconfig1-dev pkg-config; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0 libfontconfig1-dev pkg-config at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0; fi
 
       # No live names (prototype.md A, baseline.md): the live services point to 127.0.0.1.
       - name: Hosts entries
@@ -79,7 +79,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          foreach ($exe in "crypto-check.exe", "shell.exe") {
+          foreach ($exe in "crypto-check.exe", "shell.exe", "shell-vello.exe", "shell-skia.exe") {
             $p = Join-Path $PWD "target\release\$exe"
             New-NetFirewallRule -DisplayName "prototype $exe" -Direction Outbound -Program $p -Action Block | Out-Null
           }
@@ -196,6 +196,7 @@ jobs:
           fi
           start=$(date +%s)
           cargo build --release --locked -p shell --features paint-skia
+          exe=target/release/shell; [ -f $exe.exe ] && exe=$exe.exe; cp $exe ${exe/shell/shell-skia} # kept for M2, M5 and step 5
           echo "skia clean build: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
           cargo test --release --locked -p paint-skia
           mkdir -p ../out/paint-skia
@@ -229,27 +230,28 @@ jobs:
           for p in p2 p3 p6 p7; do grep -v "^frame" ../out/pieces/$p.log || true; done
           exit $fail
 
-      # measure: prototype.md C jobs M1 (idle CPU again, median of 3), M2, M5, M6 and M7 for candidate 1 (vello build of the
-      # pieces step). Tables in out/measure. M2 and M5 need --piece p1 and --snow: until the shell has them they are skipped
-      # with a warning, never counted as passed.
-      - name: M1 M2 M5 M6 M7 measurements (tools/measure.py, vello_cpu)
+      # measure: prototype.md C jobs M1 (idle CPU again, median of 3), M6 and M7 with candidate 1 (no --piece), and M2
+      # (--piece p1) and M5 (--snow) with both candidates (shell-vello, and shell-skia from the painter-skia step).
+      # Tables in out/measure.
+      - name: M1 M2 M5 M6 M7 measurements (tools/measure.py, both painters)
         run: |
+          cargo build --release --locked --offline -p shell --features paint-vello
+          exe=target/release/shell; [ -f $exe.exe ] && exe=$exe.exe; cp $exe ${exe/shell/shell-vello}
           mkdir -p ../out/measure
           cat > "$RUNNER_TEMP/measure.sh" <<'SH'
           set -e
-          exe=$PWD/target/release/shell; [ -f "$exe.exe" ] && exe=$exe.exe
-          m() { name=$1; shift; python ../tools/measure.py "$exe" --runs 0 --label "$name" --out ../out/measure/$name.json --table ../out/measure/$name.md "$@"; }
-          built() { rc=0; out=$(timeout 3 "$exe" "$@" 2>&1) || rc=$?; [ $rc -ne 2 ] || ! grep -qE "not built yet|unknown option" <<<"$out"; }
-          m m1-idle --repeat 3
-          m m6-wakeups --sample 600
-          if built --piece p1 --pose closed; then m m2-closed --args "--piece p1 --pose closed"; else echo "::warning::M2 skipped: --piece p1 not built"; fi
-          if built --piece p7 --snow flakes; then
-            m m5-snow-flakes --repeat 3 --args "--piece p7 --snow flakes"
-            m m5-snow-all --repeat 3 --args "--piece p7 --snow all"
-          else echo "::warning::M5 skipped: --snow not built"; fi
+          bin() { e=$PWD/target/release/shell-$1; [ -f "$e.exe" ] && e=$e.exe; echo "$e"; }
+          m() { exe=$(bin $1); name=$2; shift 2; python ../tools/measure.py "$exe" --runs 0 --label "$name" --out ../out/measure/$name.json --table ../out/measure/$name.md "$@"; }
+          m vello m1-idle --repeat 3
+          m vello m6-wakeups --sample 600
+          for k in vello skia; do
+            m $k m2-closed-$k --args "--piece p1 --pose closed"
+            m $k m5-snow-flakes-$k --repeat 3 --args "--piece p7 --snow flakes"
+            m $k m5-snow-all-$k --repeat 3 --args "--piece p7 --snow all"
+          done
           if [ "$RUNNER_OS" = Windows ]; then # M7 remedies off: m1-idle; on:
-            m m7-efficiency --repeat 3 --efficiency
-            m m7-giveback --giveback
+            m vello m7-efficiency --repeat 3 --efficiency
+            m vello m7-giveback --giveback
           fi
           SH
           if [ "$RUNNER_OS" = Windows ]; then
@@ -261,6 +263,28 @@ jobs:
               PATH=$(dirname $(which python)):\$PATH DISPLAY=:99 bash '$RUNNER_TEMP/measure.sh'"
           fi
           cat ../out/measure/*.md
+
+      # step 5 (prototype.md D): the screen reader tree of the P7 window (field Test and the 200 bubbles), both
+      # builds. Windows through UI Automation, Linux through AT-SPI on its own a11y bus under Xvfb.
+      - name: Step 5 screen reader tree (UIA / AT-SPI, both painters)
+        run: |
+          mkdir -p ../out/a11y
+          if [ "$RUNNER_OS" = Windows ]; then
+            fail=0
+            for k in vello skia; do
+              ./target/release/shell-$k.exe --piece p7 --snow flakes & p=$!
+              sleep 3
+              powershell -NoProfile -ExecutionPolicy Bypass -File a11y/check-uia.ps1 | tee ../out/a11y/$k.txt || fail=1
+              kill $p || true
+            done
+            exit $fail
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              DISPLAY=:99 dbus-run-session -- bash a11y/check-atspi.sh ./target/release/shell-vello ./target/release/shell-skia' | tee ../out/a11y/linux.txt
+            exit ${PIPESTATUS[0]}
+          fi
 
       - uses: actions/upload-artifact@v4
         if: always()
