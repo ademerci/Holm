@@ -122,7 +122,7 @@ version-resource format. Where a reader of our own needs positions: the 32-bit n
 holds `VS_VERSION_INFO` with `VS_FIXEDFILEINFO` (signature `0xFEEF04BD`, then `dwFileVersionMS` at +8 and
 `dwFileVersionLS` at +12), then `StringFileInfo` with one string table per language block, every entry aligned to 4 bytes.
 A release has exactly one version resource in one language; new Holm's own reader refuses a file with more than one, or
-with another signature.
+one whose `VS_FIXEDFILEINFO` does not begin with `0xFEEF04BD`.
 
 
 | Field | Required value |
@@ -134,13 +134,14 @@ with another signature.
 | `ProductName` string | exactly `Holm`, compared ordinally (case-sensitive) by the downloader (UPD-025) |
 | `FileVersion` string | not empty, in the same string block as `ProductName` |
 
-How the strings are found: .NET reads the language and code page from `\VarFileInfo\Translation`, then tries the
-blocks `040904B0`, `040904E4`, `04090000`, and takes the first block whose `FileVersion` is not empty. A
-`ProductName` in a block without `FileVersion` reads as empty (UPD-025, which reports this from releases 1.13.0 and
-1.14.0). This order is the runtime's and is not measured here; the vector of 5.4 settles it.
+How the old updater finds the strings: .NET first tries the block named by `\VarFileInfo\Translation` (language and
+code page as eight hex digits), then `040904B0`, `040904E4` and `04090000`, and takes the first block whose
+`FileVersion` is not empty. A `ProductName` in a block without `FileVersion` therefore reads as empty and is refused
+like a missing one (UPD-025). This order is the runtime's and is not measured here; open point 1 settles it.
 
 The program also has to start alone (UPD-026): no DLL beside it, no `vcruntime140.dll`, no request for
-administrator rights in its manifest, any file name and folder, Windows 10 version 2004 and later on x64.
+administrator rights in its manifest, any file name and folder, Windows 10 version 2004 and later on every x64
+processor such a computer has (so no processor feature beyond the x86-64 baseline is required).
 
 ### 2.6 The first seconds after the swap
 
@@ -174,7 +175,8 @@ When the swap does not happen or is undone:
 `.winnotch-failed-<id>.exe` only if that deletion fails (the helper does not retry).
 
 So new Holm, started without arguments, keeps the very first process alive for at least 6 s (UPD-027; only Windows shutting
-down or signing out may end it sooner) and changes no old data file in that time (UPD-028, `docs/architecture.md` 4.4).
+down or signing out may end it sooner; the other exceptions of `update.md`, *At least 6 s alive*, concern runs the old
+updater never starts) and changes no old data file in that time (UPD-028, `docs/architecture.md` 4.4).
 
 ### 2.7 Names the old updater leaves behind
 
@@ -188,7 +190,7 @@ and never a backup, is UPD-035 and `update.md`.
 
 `Holm-X.Y.Z-linux-x64.tar.gz`: a gzip tar of `Holm`, `LICENSE`, `README.txt`, `THIRD-PARTY.txt` (UPD-022) at the top, written as
 `./Holm` and so on with a `./` folder entry. Modes: `Holm` and `./` 0755, the other files 0644. README with LF line ends
-(its text is in `ci.md`, *Licence files*). Entry order, owner, time stamps and tar variant are free, as long as
+and no final line break (its text is in `ci.md`, *Licence files*; the archive is made as `crates.md` says). Entry order, owner, time stamps and tar variant are free, as long as
 `tar -xzf` reads it. No updater reads it; old
 Holm on Linux only announces the release (after the checks of 2.2, so the Windows package must exist) and opens
 `https://github.com/ademerci/Holm/releases/tag/vX.Y.Z`. The other rules of a release for both systems are in `ci.md`.
@@ -200,8 +202,8 @@ What the release job and the build produce for the old updater. The release also
 
 1. Tag `vX.Y.Z`: lower-case `v`, three parts, no leading zeros, no suffix. Never four parts (the asset name would
    then carry four parts too).
-2. A published, non-prerelease release marked *Latest*, created after the package is uploaded and its draft has been
-   read back: one asset of the exact name, state `uploaded`, a `digest` equal to the SHA-256 of the file built, size in
+2. A non-prerelease release marked *Latest*, published from a draft only after the package is uploaded and the draft has
+   been read back: one asset of the exact name, state `uploaded`, a `digest` equal to the SHA-256 of the file built, size in
    range, whole answer at most 1,048,576 bytes. After publishing, the job reads `releases/latest`, checks the size of
    that answer again (it now holds the signature asset too) and compares `browser_download_url` with the address of 2.1
    (UPD-021). While there is no 200 answer with this tag (another tag, any other status, no answer), the job asks again
@@ -229,10 +231,21 @@ checks in the same order (`update.md`), except the public-address rule of 2.3 (U
 Where new Holm's own reader is stricter or has to choose:
 
 - JSON: UTF-8 without a byte-order mark, no comments, no trailing commas; `size` is a plain whole number (no decimal point,
-  no exponent). Anything its reader cannot parse, too deep nesting included, is the error of step 3.
+  no exponent). At most 64 objects and arrays inside one another, the outermost counted. Anything its reader cannot
+  parse, deeper nesting included, is the error of step 3.
+- JSON members are read as the old updater reads them (2.2): a member of the wrong kind counts as missing, the last of
+  two equal names wins, unknown members are ignored.
 - Both downloads carry one header of 2.2 only, `User-Agent: Holm-Updater/1.0`.
 - ZIP: any compression method other than 0 and 8, an encrypted entry (any entry) and a wrong CRC of `Holm.exe` refuse the
-  package. The release writes none of these; whether the old reader refuses them is not relied on.
+  package. The release writes none of these; whether the old reader refuses them is not relied on. Method and encryption
+  are judged per entry in step 6, after that entry's rules of 2.4; the CRC is judged in step 8.
+- ZIP: every central-directory record is one entry, also when two have the same name. A library that merges equal names
+  cannot be used for the count of step 5 or the "exactly once" of 2.4.
+- Program: the optional header's magic must be `0x20B` (step 9, with the header checks).
+- Program strings: only the block `040904B0` is read, at download as in `update.md` C.7. Every release of ours has it (3).
+- Program bounds: every offset and length is checked against the file, or the enclosing structure, before it is used. The
+  resource tree has three levels (type, name, language); a deeper one is refused. The version resource is at most 65,535
+  bytes, and nothing larger is allocated for it.
 
 **Check** (on both systems, every 2 hours and by hand):
 
@@ -291,8 +304,9 @@ All *computed* on 2026-12-27 by a throwaway Python program from the rules of thi
 | T14 | `latest` | no update | |
 
 For T2 the address is `.../releases/download/3.0.0/Holm-3.0.0-win-x64.zip`. A package for T3 needs file version
-`2.10.1.1` (2.5). "Offered" is the old updater's result. New Holm gives the same results when the answer also holds the
-signature asset of 5.2; without it, every "offered" becomes `Unsigned`.
+`2.10.1.1` (2.5). "Offered" is the old updater's result. New Holm gives the same results when the answer also holds a
+signature asset as in 5.2, with its name and address made for that row's tag (T2: `Holm-3.0.0-win-x64.zip.sig` under
+`/3.0.0/`; T3: `Holm-2.10.1.1-win-x64.zip.sig` under `/v2.10.1.1/`); without it, every "offered" becomes `Unsigned`.
 
 ### 5.2 Answer about the latest release (accepted)
 
@@ -331,6 +345,12 @@ Each change below gives the result named:
 | R12 | status 403 | error "limiting" |
 | R13 | status 429 | error "limiting" |
 | R14 | status 500 | error |
+| R15 | a byte-order mark before the `{` | new Holm: error; old: not relied on |
+| R16 | a comma after the last member | error |
+| R17 | an added member holding 64 arrays inside one another (65 levels with the root) | error |
+| R18 | `"draft":true,"draft":false` | offered |
+
+R15 to R18 follow from the rules of this text and were not computed.
 
 ### 5.3 Package layout (Z1)
 
@@ -379,8 +399,14 @@ Archive rules, base `Holm.exe`, `LICENSE`, `README.txt`, plus:
 | Z24 | `Holm.exe` with a stated size one more than its content | refused |
 | Z25 | `x.txt` with general-purpose bit 0 (encrypted) set | new Holm: refused; old: not relied on |
 | Z26 | `x.txt` with compression method 12 | new Holm: refused; old: not relied on |
+| Z27 | `Holm.exe` with a wrong CRC in both headers | new Holm: refused; old: not relied on |
 
-Download and program, each one change to an accepted package; all refused:
+The Z, D and P packages are built by the test that uses them, not committed: the harness of 5.4 for the old code, the unit
+tests of `update.md` U2 for new Holm. Base and added files are Stored (Z23: Deflate); `Holm.exe`, `LICENSE` and
+`README.txt` hold what Z1 holds unless the run needs the empty program; an added file holds one byte unless the row gives a
+size. A field the ZIP library cannot set (Z14, Z24, Z25, Z26, Z27) is patched into the bytes.
+
+Download and program, each one change to an accepted package; all refused unless the row says otherwise:
 
 | ID | Change |
 | --- | --- |
@@ -390,13 +416,19 @@ Download and program, each one change to an accepted package; all refused:
 | D4 | one byte of the package changed (SHA-256 differs) |
 | P1 | `Holm.exe` with `Machine` `0x014C` |
 | P2 | `Holm.exe` with the DLL bit set |
+| P3 | `Holm.exe` with `Subsystem` 3 |
+| P4 | `Holm.exe` with optional-header magic `0x10B` (new Holm: refused; old: not relied on) |
+| P5 | `Holm.exe` with two version resources (new Holm: refused; old: not relied on) |
+| P6 | `Holm.exe` whose `VS_FIXEDFILEINFO` signature is `0` (new Holm: refused; old: not relied on) |
+
+One install case, for new Holm's tests: I1, the program's folder is a junction: refused, nothing in it is changed.
 
 ### 5.4 Complete package (*missing*)
 
 A package of the build in hand (the test build on every push, the release build in the release job) whose `Holm.exe`
 passes 2.5, installed by the unchanged code of 2.9.1 and 2.10.1; and the refused variants of UPD-030, each a package with
-one fault. "Empty program" is a GUI program from `tools/fakes/versions/` that stays alive 30 s, with the version resource
-of 3.5 for the release's version:
+one fault. "Empty program" is a small Rust GUI program in `tools/fakes/versions/` (its own workspace, `crates.md`) that
+stays alive 30 s, with the version resource of item 5 of section 3 for the release's version:
 
 | Variant | How it is made |
 | --- | --- |
@@ -408,7 +440,8 @@ of 3.5 for the release's version:
 | file version not equal to the tag | empty program with `X.Y.(Z+1).0` |
 | ends after 1 s | empty program that exits with code 0 after 1 s (installs, then the old file is restored) |
 
-Made by the CI job of UPD-030 (`ci.md`), *recorded*.
+Made by the CI job of UPD-030 (`ci.md`) on every run and not committed. *Recorded* here means: what the old code does with
+them is observed, not computed.
 
 **How the old code is driven** (Windows runner, once per tag):
 
@@ -432,11 +465,19 @@ Made by the CI job of UPD-030 (`ci.md`), *recorded*.
    ```
 3. The update service takes an HTTP client in its constructor. The harness hands it one whose message handler answers
    from memory: the JSON of 2.2 for the request of 2.2, and the package bytes for the address of 2.1. For 2.10.1 the
-   handler first answers that address with a 302 to a `githubusercontent.com` address; for 2.9.1 it does not. No socket,
+   handler first answers that address with a 302 to a `githubusercontent.com` address; for 2.9.1 it does not. In the
+   install runs of step 4 the answer also holds the signature asset of 5.2 (any bytes behind it; the old updater never
+   asks for them). No socket,
    proxy or certificate is involved, and the built-in GitHub addresses stay as they are.
 4. It calls, in this order: `CheckAsync(<the old tag's version, the running one: 2.9.1 or 2.10.1>)`; `DownloadAsync(release, <temp>\Holm-update-<new 32 hex>)`;
    on the installer, `CreatePlan(<target>, <returned path>, release.Version, <own process>, <new empty work folder>,
    showErrors: false)`, `StartHelper(plan)` and `WaitUntilReadyAsync`. Then it exits, so the helper's wait ends.
+   `<target>` is a file named `My Holm.exe` in a folder whose name has a space and an apostrophe. For the run that must
+   succeed it is a copy of the released 2.10.1 `Holm.exe` (fetched before the test, checksum compared; UPD-029), for both
+   tags; it is replaced, never started. For the refused variants and the program that ends after 1 s it is the empty
+   program, so that putting back starts no real Holm. The work folder may be any new empty folder. UPD-030's two data
+   states (no data folder, and a made-up 2.10.1 one) are set up in the data folder of `formats-files.md` on the throwaway
+   runner; the job runs with the network cut (`ci.md`, N).
 5. The job then observes files and processes from outside (`update.md` U30). A refused variant fails in `DownloadAsync`;
    the program that ends after 1 s is put back by the helper.
 6. The same program runs the vectors of 5.1 to 5.3 against both tags, running version 2.10.1: T and R vectors with
@@ -451,7 +492,7 @@ closing; the updates by hand of section 6 cover those.
 
 | Point | Test that settles it |
 | --- | --- |
-| The order of version-resource blocks in 2.5 comes from the .NET runtime, not from a measurement | 5.4 with three programs, read by 2.10.1: strings only in `040904B0` (expected: accepted); only in `040904E4` (accepted); `ProductName` without `FileVersion` (refused). Each program has the file version of 3.5, `FileVersion` and `ProductName` as there unless left out, and a `Translation` naming its own block (`0x0409` with `0x04B0` or `0x04E4`). Another result for the second or third corrects 2.5 and changes nothing in 3; a refused first one stops the release |
+| The order of version-resource blocks in 2.5 comes from the .NET runtime, not from a measurement | 5.4 with three programs, read by 2.10.1: strings only in `040904B0` (expected: accepted); only in `040904E4` (accepted); `ProductName` without `FileVersion`, both in block `040904B0` otherwise (refused). Each program has the file version of 3.5, `FileVersion` and `ProductName` as there unless left out, and a `Translation` naming its own block (`0x0409` with `0x04B0` or `0x04E4`). Another result for the second or third corrects 2.5 and changes nothing in 3; a refused first one stops the release |
 | Updaters 1.5.1 to 2.9.1 are represented by 2.9.1 only | UPD-030 runs 2.9.1; before the first Rust release one install by hand from a real 1.12.11 and one from a real 2.10.1 (UPD-030) |
 | The signature asset (decided in `update.md` E.7) does not disturb the old updater | The vector of 5.4 with the signature asset present |
 | The ZIP written by the Rust release tooling (item 3 of section 3) is read by old Holm | 5.4 built with that tooling and read by 2.9.1 and 2.10.1 |

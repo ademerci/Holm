@@ -47,9 +47,9 @@ derived and which stay fixed, and how artwork, cover colours and icons are drawn
 | Loaded own designs | `Vec<(file name, Design)>` in file-name order, at most 64 from the folder (an import can add more in the run); none until the list has arrived | `Look` area | `designs/<id>.json`, text as the user gave it (`formats-neighbours.md` 4) | the list yes, the files no |
 | Saved choice | `Design` text, `AccentColor` text | settings (`storage.md`) | `settings.json` | no |
 | Running look | `Running { design: Design, accent: Argb, toggle: Argb, start_id: String (`Design` after the empty rule of S2), load_failed: bool }` | `Look` area, fixed at start | no | yes |
-| Sky picture state | `Sky { kind, stars, opacity }` | `Look` area | no | yes |
+| Sky picture state | `Sky { kind, stars }` (the fade is the UI's) | `Look` area | no | yes |
 | Wash state | current and fading cover picture, shade | `Media` area makes it (MED-006, MED-007); `Look` only reads the design factor | no | yes |
-| Restart asked | `Option<OpId>` of `StartSuccessor` (S7) | `Look` area | no | yes |
+| Restart asked | `Option<OpId>` of `StartSuccessor`, kept after a successful start (S7) | `Look` area | no | yes |
 | Import in progress | state of the table below: `Option<OpId>`, the read text, the parsed design | `Look` area | no | yes |
 | An import changed the file behind `start_id` or the running id | `bool`, for the banner (S6 step 6) | `Look` area | no | yes |
 
@@ -71,24 +71,29 @@ Events (`Event::Look(look::Event)`):
 | `ImportRead { op, text: Result<String, ReadFail> }` | `Disk` worker | the picked file, read by `formats-neighbours.md` 4.4 steps 1 and 2 |
 | `DesignWritten { op, result: Result<(), WriteFail> }` | `Disk` worker | answer to `WriteDesign`; `WriteFail` is `Exists`, `NoPermit` or `Failed(SaveError)` (`storage.md`) |
 | `Copied { op, result: Result<u64, Busy> }` | `Platform` | answer to `Clipboard::Put`: the AI prompt is on the clipboard, or the clipboard was busy |
+| `DesignsLoaded(Vec<(file name, text)>)` | `Disk` worker | `DiskEvent::Loaded(Designs, ..)` of `storage.md`, turned into this event by the program's route file |
+| `DesignsLoadFailed(reason)` | `Disk` worker | `DiskEvent::LoadFailed(Designs, reason)`, likewise; counts as an empty list |
 
 `ReadFail` is `Link`, `Missing`, `TooBig` or `Io(text)`, the cases of `formats-neighbours.md` 4.4 step 1.
 
 The texts of `designs/` come as pairs (file name, decoded text) in the order and within the limits of
-`formats-neighbours.md` 4.4 ("Loading the folder"): in `Started` (S2 step 3) or as the answer to `Disk::Load(Designs)`
-(`storage.md`). The one parser of design texts is a pure function in `holm-view`; the disk thread hands over text and does
+`formats-neighbours.md` 4.4 ("Loading the folder"): in `Started` (S2 step 3) or as `DesignsLoaded`, the answer to
+`Disk::Load(Designs)` (`storage.md`). The one parser of design texts is a pure function in `holm-view`; the disk thread hands over text and does
 not parse, because the checks need the built-in designs.
 
-Facts and events heard: `Started` (`System`), designs loaded (`Data`), `Capability(FileChooser, ..)` (`System`), the weather
-(`Outside`: `WeatherNow(Option<(code, is_day)>)`, `None` with weather off or no forecast), settings changed (`Data`,
+Facts and events heard: `Started` (`System`), `PageShown(Design)` (`Hub`: the Design page shows), `Capability(FileChooser, ..)` (`System`), the weather
+(`Outside`: `WeatherNow(Option<(code, is_day)>)`, `None` with weather off or no forecast), settings changed (`Hub`,
 `SkyColors`), `RestartRequested` (`Hub`, S7), `SuccessorStarted { op, ok }` (`Program`), `System::ClockChanged`,
-`System::Resumed`, the timer `Look(SkyStep)` (S11), `AccentPicked(Argb)` (`Tools`),
+`System::Resumed`, `System::WorkerDied` and `System::WorkerBack` (state table), the timer `Look(SkyStep)` (S11), `AccentPicked(Argb)` (`Tools`),
 and the answer to the replace question (`Hub`). Facts raised: `RunningLook { wash: bool, accent: Argb, dark: bool,
-instrument: bool }`, once, while `Started` is handled, heard by `Media` (MED-006, MED-007: whether there is a wash, the
-accent, the ice colour) and `Overlay` (`notch-cards.md` needs the layout), since no area reads another's state;
-`PickAccent` (to `Tools`), `AskReplace { name }` and `RestartFailed` (to `Hub`), settings changed (to `Data`, which saves by `storage.md` S4).
+instrument: bool, backdrop: Blur, Acrylic or None, window_corners: Option<radius> }`, once, while `Started` is handled, heard by
+`Media` (MED-006, MED-007: whether there is a wash, the accent, the ice colour), `Overlay` (`notch-cards.md` needs the
+layout) and `Hub` (the window's backdrop and corners, S4.3; `wash` for the sky switch, S11), since no area reads another's
+state;
+`PickAccent` (to `Tools`), `AskReplace { name }` and `RestartFailed` (to `Hub`), `SettingsChanged([name], User)` with
+`name` `Design` or `AccentColor`, after the effect `Setting::Set` that saves it.
 
-Intents (`Event::Ui(Intent::Look(..))`): `DesignPageShown`, `ChooseDesign(id)`, `ChooseAccent(AccentChoice)` where
+Intents (`Event::Ui(Intent::Look(..))`): `ChooseDesign(id)`, `ChooseAccent(AccentChoice)` where
 `AccentChoice` is `Own`, `Dot(n)` or `Hex(String)`, `PickAccentFromScreen`, `ImportDesign`, `CopyAiPrompt`.
 *Restart now* is not a `Look` intent (S7). The Prism Glass highlight needs no intent (S10 step 4).
 
@@ -97,6 +102,7 @@ Effects:
 | Effect | Target | Meaning |
 | --- | --- | --- |
 | `Disk::Load(Designs)` | `Disk` | list and read `designs/` (`storage.md`) |
+| `Setting::Set(Design or AccentColor, text)` | `Disk` | save the choice (`storage.md` S4); sent wherever this document says a value is saved |
 | `PickDesignFile(OpId)` | `Ui` | the system file dialog for one file, filter `*.json`; as for `transfer.md`'s `PickFiles`, the program carries it out through the backend and answers `FilePicked`; a dialog that cannot open answers with no path |
 | `ReadDesignFile(OpId, PathBuf)` | `Disk` | read one picked file |
 | `WriteDesign(OpId, file name, text, replace: bool)` | `Disk` | atomic write into `designs/` by `storage.md` S5; with `replace` false an existing file answers `Exists`; without the write permit it answers `NoPermit` at once |
@@ -106,9 +112,15 @@ Effects:
 
 View updates:
 
-- `LookView { design: Design, accent: Argb, colours: every derived colour of S1 and S4 resolved, backdrop: Blur, Acrylic or None, window_corners: Option<radius>, wash: bool, shade: f32 (the design's wash factor) }`, read by every painter.
+- `LookView { design: Design, accent: Argb, colours: Colours, backdrop: Blur, Acrylic or None, window_corners: Option<radius>, wash: bool, shade: f32 (the design's wash factor) }`, read by every painter.
 - `DesignPageView { tiles: list of { id, name, description, the tile design }, marked: Option<id>, accent_text: String, dot: Option<n>, restart_due: bool, load_failed: bool, can_import: bool, message: Option<Text> }`.
 - `SkyView { kind: Option<{ left, right, stars }> }`; `None` means no sky.
+
+`Colours` (in `view::design`, every field an `Argb` with the derived value already filled in): `ink`, `dim_notch`,
+`faint_notch`, `accent`, `on_accent`, `toggle`, `edge` (`Option`), `panel`, `panel_opaque`, `sidebar`, `card`,
+`card_strong`, `hover`, `selected`, `line`, `window_edge`, `dim`, `faint`, `dialog`, `menu`, `menu_border`,
+`menu_hover`, `field_border`, `field_focus`, `missing_cover`, `ring_track`. Fill, stops and glow are read from `design`.
+Text on a badge or initials depends on the colour behind it, so it is a function `text_on(Argb)` of the same module.
 
 ## Steps
 
@@ -145,7 +157,7 @@ View updates:
    and before the program sends `Started`, which carries the texts. So the first picture already has the own design; Holm
    never draws Classic first and then switches. The core parses each text by `formats-neighbours.md` 4.2 to 4.5, keeps at
    most 64 good designs, and of two with the same id keeps the first. In every run, also after such a start read, the
-   folder is read again when the Design page is first shown (`DesignPageShown`: `Disk::Load(Designs)`), so files added by
+   folder is read again when the Design page is first shown (the fact `PageShown(Design)`: `Disk::Load(Designs)`), so files added by
    hand appear; the answer replaces the list, never the running look. Until a list has arrived the page shows the
    built-in tiles.
 4. The running design is the first, among built-in then loaded designs, whose id equals `Design` without regard to
@@ -163,21 +175,25 @@ Classic's green switches take it). In wash designs the equaliser and seek bar ke
 1. *Layout* (DSN-009): every part in the table of DSN-009 takes the classic or instrument column. Layout and corners are
    independent. Capitals apply to page titles, tool-row words and the design's name on its own tile (DSN-002)
    only.
-2. *Holm window* (DSN-005): corners are the design's; rows and buttons use the smaller of the classic size and that size
-   times corners / 14. Border as wide as the design's edge, else 1 px. Shadow: soft (4 px down, blur 28, half black)
+2. *Holm window* (DSN-005): corners are the design's. Every other corner in the window, in both layouts, is
+   min(c, c × corners / 14), where c is the size the element has in Classic: 7 for buttons, 8 for text fields and
+   navigation rows, for every other element the size its own document or *Drawing measures* gives. A design with an edge
+   colour has a border in that colour, `edgeWidth` wide (0 gives none); one without has a 1 px border in the window edge
+   colour. Shadow: soft (4 px down, blur 28, half black)
    inside a 16 px margin, or hard (7 px right and down, no blur) when the design has a hard shadow colour. Dialogs use the
    opaque panel mixed 8 % toward the ink. Maximised: no margin, no round corners.
 3. *Glass* designs: no shadow margin, see-through window, blurred desktop where the system allows (*Windows and Linux*),
-   square corners; Prism Glass instead has corners 36, no border and the floating sidebar of DSN-005. The notch is never
-   blurred. `hub.md` creates the window from `LookView`: it sends `SetBackdrop` with `Blur` for `liquid`, `Acrylic` for
+   square corners; Prism Glass instead has corners 36, no border and the floating sidebar of DSN-005. The painter draws
+   these round corners on both systems; only the cut of the native window differs (*Windows and Linux*). The notch is never
+   blurred. `hub.md` creates the window and takes `backdrop` and `window_corners` from `RunningLook`: it sends `SetBackdrop` with `Blur` for `liquid`, `Acrylic` for
    every other glass design and `None` for the rest, and `SetCorners` with 36 only for `liquid` (`platform-windows.md`). On Linux
    `SetBackdrop` does nothing (`overlay-window.md`), so a glass window is plainly see-through there.
 4. *Parts that follow the design* (DSN-011, decision (a)): menus, tooltips, text-field borders in the notch, their focus
    ring, the missing-cover tile and the empty part of the usage ring take the colours of *Drawing measures* DSN-011.
-5. *Fixed colours*: the colours that do not follow the design are exactly the list of DSN-011 (status green, red and
-   gold; usage ring colours; battery; brand marks; update badge blue; timer and microphone orange; call and device green
-   and red; the large clock's four). No painter holds a colour literal. Every colour that a chapter fixes (these, the
-   artwork, sky, winter, shadows, the Classic menu `F7202022`, the clock colours) is a named constant in one colour module
+5. *Fixed colours*: the colours with a meaning that do not follow the design are the list of DSN-011 (status green, red
+   and gold; usage ring colours; battery; brand marks; update badge blue; timer and microphone orange; call and device
+   green and red; the large clock's four). No painter holds a colour literal. Every colour that a chapter fixes (these, the
+   classic reminder, note and rain colours of DSN-009, the artwork, sky, winter, shadows, the Classic menu `F7202022`) is a named constant in one colour module
    of `holm-view`, and a test fails on a colour literal in `holm-ui`.
 
 **S5. Readability** (DSN-006). The contrast is the WCAG ratio, computed as in `formats-neighbours.md` 4.4 step 8. The rules
@@ -193,13 +209,16 @@ these surfaces are opaque.
 design…*, *Copy AI prompt* and the message line.
 1. A tile is 132×84 in the design's colours and artwork, as *Drawing measures* DSN-002 says; pointing shows the description;
    the screen-reader name is the design name. Names are English in every language; descriptions are translated.
-2. The marked tile is always the saved `Design` (compared without letter case), also after the page was left. A tile's
+2. The marked tile is always the saved `Design` (compared without letter case; an empty one counts as `start_id`, as in
+   step 6), also after the page was left. A tile's
    accent bar and artwork use the tile design's own colours; only the 2.5 px border of the marked tile uses the running
    accent.
-3. `ChooseDesign` from the left button only: set `Design`, mark the tile, raise settings changed.
+3. `ChooseDesign` from the left button only: set `Design`, mark the tile, send `Setting::Set`, raise `SettingsChanged`.
 4. Accent: button "The design's own" saves an empty text; a dot saves its colour; the hex field applies on Enter or when
    it loses focus, adds a missing `#`, takes exactly six hex digits, saves them in capitals; an empty field saves empty;
-   anything else brings the old text back. The chosen dot has a 2 px ring in ink; dots are 28 px, 10 px apart; their names
+   anything else brings the old text back. The input is trimmed of white space first. `accent_text` is the saved text
+   unchanged; after every commit of the field the UI puts `accent_text` back into it, so a refused input disappears
+   although the view did not change. The chosen dot has a 2 px ring in ink; dots are 28 px, 10 px apart; their names
    are translated and given to screen readers. The chosen dot is the one whose colour equals the saved text read by the
    rule of S3.
 5. "Pick from screen" raises `PickAccent`. `Tools` captures the screen and opens the picker of TLA-022, but the Holm window
@@ -212,13 +231,14 @@ design…*, *Copy AI prompt* and the message line.
    import wrote the design whose id is `start_id` or the running id. So an unknown or broken saved design shows no banner
    until the user changes something. It is computed from these values, so it is still there after leaving the page and
    coming back (DSN-002). The language banner is `hub.md`'s (HUB-019).
-7. The message line is emptied by the next `ImportDesign` or `CopyAiPrompt` and by `DesignPageShown`.
+7. The message line is emptied by the next `ImportDesign` or `CopyAiPrompt` and by `PageShown(Design)`.
 
 **S7. Restart** (OVL-043, decision: keep the banner). There is one restart path for design, accent and language. **Restart
 now** sends the intent `Hub::Restart` (`view-models.md`); with unapplied drafts the question of HUB-006 comes first and
 *Keep editing* stops it (HUB-019). `Hub` then raises `RestartRequested`, and `Look` does the rest:
 1. It sends `Program::StartSuccessor(OpId)`: the program starts itself with `--restart` while it still runs, and answers
-   `SuccessorStarted { op, ok }`. A `RestartRequested` that comes while this is open is ignored.
+   `SuccessorStarted { op, ok }`. A `RestartRequested` that comes while this is open, or after a successful answer until
+   the program ends, is ignored, so only one successor is ever started.
 2. Not started: `Look` raises `RestartFailed`, on which the hub shows "Holm couldn't restart. Quit it and start it again."
    (*proposal*). Holm keeps running.
 3. Started: `RequestEnd(EndReason::Restart)`. The program ends as in `first-start.md` P3, pending saves first; it starts no
@@ -232,8 +252,8 @@ now** sends the intent `Hub::Restart` (`view-models.md`); with unapplied drafts 
 2. `ReadDesignFile`: the disk worker refuses a link, a missing file or a file over 65,536 bytes before reading
    (`formats-neighbours.md` 4.4 step 1).
 3. Parse by `formats-neighbours.md` 4.4 steps 3 to 8, in that order; the first failure gives one line with its reason
-   (translated, decision R7) and nothing is written. A decoded text of more than 65,536 bytes as UTF-8 is refused as too
-   big. The readability checks are exactly those of step 8 (decision: as before, not stricter).
+   (translated, DSN-007) and nothing is written. After all of these have passed, a decoded text of more than 65,536 bytes
+   as UTF-8 is refused as too big. The readability checks are exactly those of step 8 (decision: as before, not stricter).
 4. Id: by `formats-neighbours.md` 4.5. The target file is that of the first loaded design with this id, else `<id>.json`,
    so that no older file of the same id hides the new one. If a loaded design has the id, raise `AskReplace { name }`; else
    `WriteDesign` with `replace` false, and if that answers `Exists`, raise `AskReplace`.
@@ -244,12 +264,13 @@ now** sends the intent `Hub::Restart` (`view-models.md`); with unapplied drafts 
 6. `WriteDesign` writes the decoded text, UTF-8 without byte order mark. On success the design takes its place in the
    loaded list (file-name order, replacing the entry of that id) and gets a tile, `Design` = id is saved, and the page shows
    "“{name}” is imported and chosen." with the banner. As in 2.10.1, an import is taken although 64 designs are loaded.
+   A later start finds it only if it is among the first 64 good files by name; else Classic runs with the page message.
 7. `CopyAiPrompt`: `Clipboard::Put` with the prompt below; `Copied` with `Ok` shows "Copied. Paste it into your AI and describe
    the look you want.", with `Busy` "The clipboard is busy; try again."
 8. There is no button to remove a design (decision: none for now).
 
 The prompt is English in every language. `{ids}` is the 25 built-in ids in order, joined by ", ". The text ends after
-"The design I want:" and a line break.
+"The design I want:" and a line break. Lines end with LF on both systems (*proposal*).
 
 ```text
 Write a design for Holm, a notch app for Windows and Linux, as one JSON object. Holm imports it in Settings › Design.
@@ -280,13 +301,15 @@ in wash designs and accent in all others from the first frame (decision (a)). Th
 colour while music plays, else ink.
 
 **S10. Edge, glow and artwork.**
-1. Edge (DSN-010): drawn along the notch outline, inside the shape, over fill and cover, recomputed from the same outline
-   as the shape in every frame. With glow, an inward blur of 10 in the edge colour.
+1. Edge (DSN-010): a line 2 × `edgeWidth` wide along the notch outline, clipped to the shape, so `edgeWidth` shows inside
+   it; over fill and cover, recomputed from the same outline as the shape in every frame. With glow, the line also throws
+   a shadow in the edge colour with offset 0 and blur radius 10, under the same clip.
 2. Artwork is chosen by the `artwork` tag, never by the name. Each is drawn from *Drawing measures*: Prism Glass rim,
    highlight under the pointer and lens knobs (DSN-012, with S10 step 5); Aero sky, hills and bubbles, with hills and bubbles at opacity
    (height − 44) / 42 clamped to 0..1 in the notch (DSN-013); Dot Matrix letters and grid (DSN-014); Blueprint grid, Margin
-   Notes lines, Command Deck cursor that does not blink, nothing on surfaces under 20×12 px (DSN-015).
-3. Dot Matrix text: every character mapped first (small letters to capitals, long dashes to `-`, special spaces to space);
+   Notes lines, Command Deck cursor that does not blink, nothing on surfaces under 20 px wide or under 12 px high (DSN-015).
+3. Dot Matrix text: every character mapped first (small letters to capitals; U+2013 and U+2014 to `-`; U+2022 to `·`,
+   U+00B7; U+2009, U+202F and U+00A0 to a space; nothing else);
    if one has no dots, the whole text is drawn in the normal font (decision (a)). Digits are equally wide.
 4. The Prism highlight is the only artwork that needs input. The UI takes the pointer's x from the window system and
    keeps it itself; the core does not hear it. Leaving the notch clears it. It costs a redraw only while the pointer moves
@@ -297,7 +320,8 @@ colour while music plays, else ink.
    (c − 0.18, 0.38) to (c + 0.18, 0.62) in parts of the notch's box, c the pointer's x in those parts. The tool tray is a
    pill with corners 17 around the tool row, centred, with 2 px at each side of the row, filled with the floating surface
    gradient of DSN-012 (own colour = card) and the static rim of DSN-012; it is hidden with the row.
-6. Every measure of *Drawing measures* for DSN-012 to DSN-015 is built, also those S10 does not name (Prism Glass
+6. The "own colour" of the floating surface gradient (DSN-012) is the sidebar colour for the sidebar and the card colour
+   for the tool tray and buttons. Every measure of *Drawing measures* for DSN-012 to DSN-015 is built, also those S10 does not name (Prism Glass
    sidebar, tray and buttons; Aero glossy surfaces, full-ink tool icons and white fields). Where one states a corner size
    or a colour for its design (Prism Glass rows 18, buttons 16), it wins over S4. A Dot Matrix line is 9 rows high with the
    7 rows of the letters in the middle.
@@ -309,7 +333,7 @@ cloudy. `Look` computes it at `Started`, on each of its inputs and on the timer 
 9:00, 17:00 or 19:00 wall time (tolerance 5 s). The core does not look at the song: the UI draws the sky only in the open
 notch and only while there is no `Player` view (`media.md`), which also gives "a paused song counts" and, with *Media
 controls* off, the sky during music. Fade in 520 ms after 60 ms, out 160 ms; with animations off at once. The picture is
-still: after the fade no redraw. In designs without wash (`LookView.wash` false) the switch on the Weather page is shown
+still: after the fade no redraw. In designs without wash (`RunningLook.wash` false, as `hub.md` reads it) the switch on the Weather page is shown
 disabled with the reason "Sky colours need a design with cover colours."
 
 **S12. Icons and drawn symbols.**
@@ -318,25 +342,31 @@ disabled with the reason "Sky colours need a design with cover colours."
    folder `assets/` at the root of the repository; `holm-ui` embeds the font. Code points come from the DSN-040 table. Every code point the
    program uses is a value of one `Icon` enum in `holm-view`, and a unit test in `holm-ui`, which can read fonts, fails if
    the font has no glyph for one of them. The five symbols marked "no" are not in the enum; the font file is not cut.
-2. Weather, media and the update badge are drawn from the outlines of *Drawing measures* DSN-038, in ink (dim beside the
-   idle clock). Clear and partly cloudy take the day or the night outline by the weather's day flag; every other kind has
+2. Weather, media and the update badge are drawn from the outlines of *Drawing measures* DSN-038. Weather and media are
+   in ink (dim beside the idle clock); the update badge keeps its own colours (blue disc, white arrow, progress ring). Clear and partly cloudy take the day or the night outline by the weather's day flag; every other kind has
    one outline for both.
 3. AI marks (AI-016), all on a 24×24 grid, in ink, so readable in light and dark designs:
    - Claude: 13 round-capped strokes of width 2.35 from the centre (12, 12), each from radius 1.2 to radius r at angle a
      (degrees clockwise from twelve o'clock), as (a, r): (−4, 10.6), (27, 8.4), (52, 10.2), (83, 9.0), (113, 10.8),
      (141, 8.2), (168, 10.4), (197, 9.4), (226, 10.9), (254, 8.0), (284, 10.1), (313, 8.8), (338, 9.7).
-   - Codex: the filled `openai` icon of Simple Icons release 11.15.0 (CC0).
-   - Antigravity: the filled one-colour mark of Lobe Icons (MIT), the 24×24 outline that 2.10.1 draws, copied from the
-     tag like the font.
+   - Codex: the filled `openai` icon of Simple Icons release 11.15.0 (CC0): the one path of the release's file
+     `icons/openai.svg`, on its 24×24 grid.
+   - Antigravity: the filled one-colour mark of Lobe Icons (MIT), 24×24, this path:
+     `M21.751 22.607c1.34 1.005 3.35.335 1.508-1.508C17.73 15.74 18.904 1 12.037 1 5.17 1 6.342 15.74.815 21.1c-2.01 2.009.167 2.511 1.507 1.506 5.192-3.517 4.857-9.714 9.715-9.714 4.857 0 4.522 6.197 9.714 9.715z`
    - Cursor: a plain cube, not the brand's logo. Stroke 1.9, round joins and caps:
      `M12,2.5 L20.5,7.25 L20.5,16.75 L12,21.5 L3.5,16.75 L3.5,7.25 Z M3.5,7.25 L12,12 L20.5,7.25 M12,12 L12,21.5`; top face
      filled: `M12,2.5 L20.5,7.25 L12,12 L3.5,7.25 Z`.
    - Pi: the letter "π" semibold. An unknown tool: "AI" at 0.7 of the size.
 4. Pictures on a white tile (corners 28 %, picture 76 %): `chatgpt.png`, `claude.png`, `copilot.png`, `gemini.png`,
-   `github-copilot.png` of the released 2.10.1 with their `LICENSE.txt`, taken byte for byte. `holm` embeds them, decodes them with
-   `holm-media` when first shown and hands the UI `Pixels`.
+   `github-copilot.png` of the released 2.10.1 with their `LICENSE.txt`, taken byte for byte from the AI launcher asset folder of
+   the tag into `assets/`. `holm` embeds them, decodes them once with `holm-media` before it makes the UI and gives
+   `holm-ui` the five `PixelsId` handles when it makes it; a view names a picture by an enum value, so no message or job is
+   needed and the UI decodes nothing.
 5. Messenger marks (NTF-003): a white mark on a tile in the brand colour, corners 28 %; the mark is scaled to fit a box of
-   66 % of the tile (Discord 76 % wide, 58 % high). Outlines are those of Simple Icons release 11.15.0 (CC0).
+   66 % of the tile (Discord 76 % wide, 58 % high). Outlines are those of Simple Icons release 11.15.0 (CC0), the one path
+   of `icons/<icon>.svg` of that release. The paths are constants in `holm-view`. The licence of Lobe Icons is in the
+   `LICENSE.txt` of step 4; it and the CC0 entry for Simple Icons are listed in `assets.toml` (`ci.md`), so they ship in
+   `THIRD-PARTY.txt`.
 
    | Messenger | Icon | Tile |
    | --- | --- | --- |
@@ -352,17 +382,22 @@ disabled with the reason "Sky colours need a design with cover colours."
 
 State table of the Design page (the only part with states; the running look has one state for the whole run). The state
 belongs to the run, not to the open page: leaving the page changes nothing, and the answers are handled as below.
-`ChooseDesign`, an accent change, `PickAccentFromScreen`, `AccentPicked`, `CopyAiPrompt`, `Copied`, `DesignPageShown`
-and designs loaded act the same in every state and leave it: they save and mark, start the picker, save the picked colour,
+`ChooseDesign`, an accent change, `PickAccentFromScreen`, `AccentPicked`, `CopyAiPrompt`, `Copied`, `PageShown(Design)`,
+`DesignsLoaded` and `DesignsLoadFailed` act the same in every state and leave it: they save and mark, start the picker, save the picked colour,
 copy, show the message, load the list once, replace the list.
 
-| State \ Event | `ImportDesign` | `FilePicked` | `ImportRead` | Answer to `AskReplace` | `DesignWritten` | `Ending` |
-| --- | --- | --- | --- | --- | --- | --- |
-| Idle | `PickDesignFile`; Picking (ignored when S8 step 1 says so) | dropped (late); Idle | dropped; Idle | dropped; Idle | dropped; Idle | nothing |
-| Picking | ignored | path: `ReadDesignFile`, Reading; none: Idle | dropped | dropped | dropped | `Cancel`; gone |
-| Reading | ignored | dropped | refused: message, Idle; good, id free: `WriteDesign`, Writing; id taken: `AskReplace`, Asking | dropped | dropped | `Cancel`; gone |
-| Asking | ignored | dropped | dropped | yes: `WriteDesign` with `replace`, Writing; no: Idle | dropped | gone (means no) |
-| Writing | ignored | dropped | dropped | dropped | ok: list, save `Design`, message, banner, Idle; `Exists`: `AskReplace`, Asking; other failure: message, Idle | a write under way finishes (`events-and-effects.md` F); `Design` may stay the old one |
+| State \ Event | `ImportDesign` | `FilePicked` | `ImportRead` | Answer to `AskReplace` | `DesignWritten` | `Ending` | `WorkerDied` naming the operation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Idle | `PickDesignFile`; Picking (ignored when S8 step 1 says so) | dropped (late); Idle | dropped; Idle | dropped; Idle | dropped; Idle | nothing | nothing |
+| Picking | ignored | path: `ReadDesignFile`, Reading; none: Idle | dropped | dropped | dropped | `Cancel`; gone | Idle, no message (as no path) |
+| Reading | ignored | dropped | refused: message, Idle; good, id free: `WriteDesign`, Writing; id taken: `AskReplace`, Asking | dropped | dropped | `Cancel`; gone | "Holm couldn't read the file.", Idle |
+| Asking | ignored | dropped | dropped | yes: `WriteDesign` with `replace`, Writing; no: Idle | dropped | gone (means no) | cannot happen (no operation is open) |
+| Writing | ignored | dropped | dropped | dropped | ok: list, save `Design`, message, banner, Idle; `Exists`: `AskReplace`, Asking; other failure: message, Idle | a write under way finishes (`events-and-effects.md` F); `Design` may stay the old one | "Holm couldn't save the design.", Idle; not sent again |
+
+Two operations are outside the table. A `WorkerDied` that names the `Clipboard::Put` shows "The clipboard is busy; try
+again.". `Disk::Load(Designs)` carries no number: on `WorkerBack(Disk)`, if the Design page was shown and no answer has
+come, `Look` sends it again. A write cut off by a dead disk worker is whole or absent (`storage.md` S5); the next load of
+the folder shows which. `StartSuccessor` is carried out by the program itself, so no worker can take it along.
 
 ## When something goes wrong
 
@@ -378,9 +413,10 @@ copy, show the message, load the list once, replace the list.
 | S7 | the new process cannot be started | "Holm couldn't restart. Quit it and start it again."; Holm runs on | all files, the saved choice | when the user clicks again |
 | S7 | the old process takes so long to end that the new one does not get the lock in 10 s | it acts as a second start (`first-start.md`) | all files | when the user starts Holm |
 | S8 | read refused or JSON wrong | one line with the reason of `formats-neighbours.md` 4.4 | nothing written | when the user imports again |
-| S8 | disk full, write refused, a link, or no write permit yet (quiet time, failed backup) | "Holm couldn't save the design.", with the error code of `storage.md` if there is one | the old file of that id, if any | when the user imports again |
+| S8 | disk full, write refused, a link, or no write permit yet (quiet time, failed backup) | "Holm couldn't save the design." | the old file of that id, if any | when the user imports again |
 | S8 | no file chooser on this system | no import button | nothing | not needed |
 | S8 | clipboard busy | "The clipboard is busy; try again." | nothing | when the user clicks again |
+| S8 | a worker dies while picking, reading or writing | as the column `WorkerDied` of the state table | the old files; a cut write is whole or absent | when the user imports again |
 | S10 | a Dot Matrix text has a character without dots | the text in the normal font | nothing | not needed |
 | S12 | a used code point is missing in the font | the test fails | nothing ships | after the font or the code is fixed |
 
@@ -430,11 +466,13 @@ copy, show the message, load the list once, replace the list.
 | DSN-010: Neon edge follows the outline while moving | outline test at sampled spring times (architecture 5.3 step 5) | no |
 | DSN-011: Paper menu light; field border visible, orange when focused | unit test of the resolved menu, border and ring colours; a test that scans `holm-ui` sources for colour constructors with number arguments and hex colour constants | by eye |
 | DSN-012 to DSN-015, DSN-038 | `design-<id>.png` against 2.10.1 references (`ci.md`; also shows the conic start of `aurora`); unit test of the Dot Matrix mapping with `09:41` and `Ü` | both, by eye |
+| DSN-012 highlight and lens, DSN-013 closed notch (a still picture of the open notch shows none of them) | unit tests in `holm-ui`: highlight gradient for a pointer x, none after leaving; lens size and enlargement; hill and bubble opacity 0 at height 44 and 1 at 86 | by eye, both |
 | DSN-024 | unit test of the kind table and `SkyStep` (22:00 clear, sunny day); view-model test with and without a `Player` view | by eye |
 | DSN-002: banner cases of S6 step 6 (unknown saved id, dot equal to the own accent, import over the running design) | core test | no |
 | DSN-024: Instrument shows the switch disabled with the reason | view-model test | no |
 | DSN-040, SRV-022: every used code point is in the font | unit test of S12.1 | no |
 | DSN-038: moon at clear night, snow icon at night; Cursor cube in a light and a dark design | unit test of the kind and outline table; picture test | no |
+| S7, S8 and the state table: a dead worker, a second `RestartRequested` | core test with `WorkerDied` in each state and two requests | no |
 | DSN-007: the AI prompt names every member of `formats-neighbours.md` 4.2 | unit test over the prompt text | no |
 | OVL-043: language change and *Restart now* give one running instance in the new language; a failed start keeps Holm running | end to end in CI; core test with `SuccessorStarted` false | both |
 

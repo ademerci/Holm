@@ -70,8 +70,15 @@ not make the motion Moving; the last two have their own scheduler entries.
 ## Inputs and outputs
 
 Types are those of `events-and-effects.md`; the notch window's events are those of `overlay-window.md`. `Motion` and
-`notch-cards.md` are both in the area `Overlay`: after `notch-cards.md` has handled a message, `Motion` sees the same message and
-the new `NotchView`, and reads the view changes from the difference to the last one. `notch-cards.md` sends `Motion` no fact for
+`notch-cards.md` are both in the area `Overlay`. `notch-cards.md` runs `Pick` once, when a message and every fact it raised have been handled (its *Steps* 1.5); that
+is the **end step** of the `core.handle` call, and `Motion` does its view work there, right after `Pick`, in this order:
+
+1. If `ShapeTarget` is sent, by whatever step of `notch-cards.md`: M4 steps 1 to 4, with the new `NotchView` already made.
+2. The difference between the last and the new `NotchView`: tweens, ring arc and dot (M5, M6, M9).
+3. The pulse (M4 step 5), so it comes after the retarget. A `VolumeChanged` heard earlier in the call is only noted until here.
+4. The new `NotchView` becomes the last one. "The last `NotchView`" always means the one kept by the previous end step.
+
+Facts raised in the end step (`ShapeMoving`, `ShapeAtRest`) are heard like any other. `notch-cards.md` sends `Motion` no fact for
 a view shown or hidden, for unfolding, for a pulse or for a click on an empty spot: `Motion` derives all of these from
 `NotchView`, `VolumeChanged` and `Notch::Clicked`.
 
@@ -79,7 +86,8 @@ a view shown or hidden, for unfolding, for a pulse or for a click on an empty sp
 
 | Event | From | What motion does |
 | --- | --- | --- |
-| `System(Started)` | program | read the motion settings from it (M8) |
+| `System(Started)` | program | read the motion settings from it (M8); if it carries a failed settings read, the defaults of M7 and M8 count |
+| `DiskEvent::Loaded(Settings, ..)` | disk, only after such a failure | read the motion settings, then as for a changed setting (M8.3, M8.4) |
 | `DiskEvent::Loaded(Holm3, ..)` | disk | read `MotionChosen`, then work out the value in force again (M8.4) |
 | `Timer(Overlay(Frame))` | scheduler | one frame step (M3) |
 | `Timer(Overlay(AiRing))` | scheduler | one step of the ring arc (M9) |
@@ -94,8 +102,7 @@ a view shown or hidden, for unfolding, for a pulse or for a click on an empty sp
 | `Notch::Clicked { button: left, target: none }` while the notch is open | UI: a click on the open notch that no control took | jiggle with jelly (M7.2) |
 | fact `NotchVisibility(..)` | `notch-cards.md` | starts and stops the ring arc and the dot (M9) |
 | fact `AiWorking(bool)` | `ai-usage.md` | arms and disarms `Overlay(AiRing)`, the ring arc (M9) |
-| `SettingsChanged(set)` | `storage.md`, account sync: every change, whoever made it; `Jelly`, a draft row of the hub, arrives this way after *Apply* | M8 |
-| fact `SettingsChanged(names, User)` that names `Animations` | hub, after *Apply* (`hub.md` S5.5) | `MotionChosen` becomes true and is saved (M8.4) |
+| fact `SettingsChanged(names, origin)` | the area that writes the setting: the hub after *Apply* (`hub.md` S5.5) and, with origin `Synced`, after a sync (S5.8); for a menu switch such as `BounceLevel`, the area that handles the menu | M8; if `origin` is `User` and `names` has `Animations`, `MotionChosen` becomes true and is saved (M8.4) |
 | `ReducedMotion(bool)` | `Screens` platform trait, at the first want and when the system setting changes | M8.4 |
 
 **Effects and facts out**
@@ -107,14 +114,17 @@ a view shown or hidden, for unfolding, for a pulse or for a click on an empty sp
 | scheduler `arm(Overlay(AiRing), Due { at: now + 33 ms, tolerance: 0, repeat: Every(33 ms) })`, `disarm(Overlay(AiRing))` | the ring arc starts or stops (M9) |
 | `Disk::Save(Holm3, MotionChosen true, due 0)` | M8.4, the first time only |
 | view update `NotchView` with `shape: Shape { w, h, radius, ear, scale, lean }` (the drawn values of this moment), `views: Vec<{ view: ViewId, opacity, scale, offset_y }>` with one entry for each view that has a running tween and for a breathing dot (a view without an entry is drawn at 1, 1, 0 if the `NotchView` shows it, else not at all), `ring_turn` (degrees) and `feel` | what `holm-ui` draws; `overlay-window.md` presents it |
-| fact `ShapeMoving { from: Shape, to: Shape }` | to `overlay-window.md` (frame box and hit area) and `media.md`; sent **every time** the shape targets change, also during a move, with `from` = the shape drawn now |
+| fact `ShapeMoving { from: Shape, to: Shape }` (in this fact and the next, `lean` is always 0: the lean is drawing only, so it never makes `overlay-window.md` see a jump) | to `overlay-window.md` (frame box and hit area) and `media.md`; sent **every time** the shape targets change, also during a move, with `from` = the shape drawn now |
 | fact `ShapeAtRest(Shape)` | to the same, when the springs settle |
 | fact `AnimationsInForce(bool)` | to every area, at `Started` and on each change: the value of M8.4. Where another document says "with Animations off", it means this value |
 | `feel: Feel { animations, bounce, jelly }` in `NotchView` and `HubView` | the values in force, for the animations of the UI (M10) |
 | `Log::Diag("overlay", "motion-bad-value", spring number)` | at most once per run |
 
-The high-resolution wait of Windows is not an effect of this document: the scheduler asks for it by itself while an entry like
-the frame entry exists (`events-and-effects.md` rule C.11).
+This document asks for no finer timer on Windows: it is not built (`events-and-effects.md` rule C.11, WIN-007, rule R9).
+
+`Feel` is worked out by one pure function of `holm-view` from the value of `Animations` in force and the settings (M8):
+`animations` that value, `bounce` as in M8.2, `jelly` the setting. The area `Hub` calls it for `HubView.feel`, with the value
+of `AnimationsInForce`.
 
 ## Steps
 
@@ -207,8 +217,9 @@ On a `ShapeTarget`:
 
    The Hover column serves both ways, growing and going back; "not changed" means the ear spring is not retargeted and keeps
    its values. `OpenHeightOnly` uses the Grow or Shrink column with the damping
-   of height replaced by 1.0. The shape target never touches the lean spring, whose values are always .18 / .65 (M7.3).
-   Retarget each spring with its row (M2), send `ShapeMoving`, then M3 step 1.
+   of height replaced by 1.0. The shape target never touches the lean spring, which only `Lean` retargets, with .18 / .65 (M7.3).
+   Retarget each spring with its row (M2), send `ShapeMoving`, then M3 step 1. The lean values pass through M2 like every other
+   retarget, so with jelly on they act as .288 / .15, as in 2.10.1.
 5. **Pulse** (OVL-021), only with Animations on and the notch not open. A peek pulses when the last and the new `NotchView`
    both show the peek and `slot.number` differs: a new pop-out took the slot, also one with the same content. Kick width by 28,
    height by 16, scale by .08. A volume change pulses when `VolumeChanged` arrives while the last `NotchView` already showed the
@@ -227,14 +238,17 @@ A tween changes one property of one view from `from` to `to` in `ms` after `dela
 3. Each frame: `t = min(1, (now - start - delay) / ms)`; before the delay nothing changes; at `t = 1` the value is `to` and the
    tween is removed.
 
-What starts them, read from the difference between the last and the new `NotchView`:
+What starts them, read from the difference between the last and the new `NotchView` (the first `NotchView` after `Started`
+starts none: it appears at once, like the first shape):
 
 - The shown state changed: **Hide** on `State(old)`, **Show** on `State(new)`. A show is *reversing* when the opacity of
   `State(new)` is above 0 at that moment.
 - Page switch and cross-fade move only the incoming page or content, from the start values in the table; the outgoing one is
   gone at once, as in 2.10.1.
 - The state stays open and the page changed (home, a tool page, the large clock, between any two): **page switch** on `Page`.
-- The state stays open on home and the main content changed between player and clock: **cross-fade** on `Main`.
+- The state stays open on home and what the main section of `NotchView.sections` holds changed between the player and the
+  clock: **cross-fade** on `Main`. The weather place field counts as the clock (it takes the clock's place), so changing between
+  those two starts nothing. When the clock comes back, the today part is drawn with the same values as `Main`.
 
 Timings, in ms (closed view / open view):
 
@@ -248,6 +262,11 @@ Timings, in ms (closed view / open view):
 | Page switch | offset y | 12 → 0 px | 340 | 0 | Bouncy |
 | Player ↔ clock in the open notch | opacity | 0 → 1 | 220 | 0 | quadratic ease-out |
 | Player ↔ clock in the open notch | offset y | 10 → 0 px | 360 | 0 | Bouncy |
+| Minute turns on home (TLA-009) | offset y | 9 → 0 px | 420 | 0 | Bouncy |
+| Minute turns on home (TLA-009) | opacity | .2 → 1 | 260 | 0 | linear |
+
+The two *Minute turns* rows move only the new time, only with `Animations` on and no shape change. Unlike the other rows the UI
+runs them (M10; `tools.md` D1): they are no core tween and need no `ViewId` (chosen for fewest parts).
 
 The open view scales from its top centre, all other views from their middle. **A view that fades out** is drawn by `holm-ui`
 from the content it last drew: the UI keeps that content and its layout, per `State(s)`, from the last `NotchView` that showed
@@ -287,10 +306,11 @@ starts at its own value above, not at the value reached (the one exception to ru
    the kick values of M4 step 5. The targets do not change, so the notch ends at the same size. The click that ends a drag
    does not jiggle: while the drag mark is set, a `Notch::Clicked` does nothing here.
 3. **Lean.** During a drag `overlay-window.md` sends `Lean { target_px }` with `target_px` already clamped to -18 .. 18; the lean
-   spring moves to it (.18 / .65), and to 0 at the end of the drag. Drawn: `limit = clamp(min(notch_x, box_w - notch_x) - w / 2 - 10, 0, 18)`,
+   spring is retargeted to it with .18 / .65 (M2, so jelly applies), and to 0 at the end of the drag. Drawn: `limit = clamp(min(notch_x, box_w - notch_x) - w / 2 - 10, 0, 18)`,
    `lean = clamp(spring value, -limit, limit)`; the drawn height is `h * (1 - min(|spring value| / 225, .08))`, not below the
    least height of M3 step 3; outline and content together are sheared horizontally, top edge fixed, so that the bottom edge moves
-   by `lean` px; positive is to the right, for this and for the wobble's shear angle. The hit area is not sheared. Switching `Jelly` off puts the lean spring at 0.
+   by `lean` px; positive moves the bottom edge to the right (`x' = x + tan(angle) * y`, `y` downwards), for this and for the
+   wobble's shear angle, which turns about the middle, so there the top edge moves left by the same amount. The hit area is not sheared. Switching `Jelly` off puts the lean spring at 0.
 4. **The Holm window** (HUB-012) wobbles. The UI runs this (M10) with two springs that rest at 0, *tilt* (response .34, damping
    .65) and *squash* (.29, .65), with the jelly values of step 1 (rest tolerances .01 / .05). Each push has a strength `(a, b)`:
 
@@ -353,7 +373,7 @@ starts at its own value above, not at the value reached (the one exception to ru
    The ring start and the dot start are set when their conditions begin to hold and cleared when they stop.
 3. Refreshes that are not animations and belong to other documents: the open notch every 500 ms while open, the idle clock once a
    minute, a timer, call or countdown text when its shown second changes, a live Focumon session when its shown second
-   changes (at most once a second, TLB-023).
+   changes (at most once a second, TLB-023, as `open-decisions.md` settles it).
 4. Releasing unused memory at rest (UPD-015) is not built.
 
 ### M10. Animations the UI runs
@@ -374,16 +394,16 @@ These depend only on the UI's own state. They use the springs and curves of `hol
 
 | State \ Event | `ShapeTarget` changed | `ShapeTarget` same | view change | pulse / jiggle | `Timer(Frame)` | last thing settles in a frame | `Resumed` | Animations turned off | other setting changed | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| R | M4; arm frame; → M (snap: stays R, M3 step 5) | nothing; R | start tweens; → M (off: set ends, R) | kicks; → M (off: nothing) | cannot happen (no entry); if a late one comes, ignored | — | nothing; R | nothing; R | stored for next motion; R | nothing |
-| M | retarget, keep speed, send `ShapeMoving`; M | nothing; M | replace tweens; M | add kicks; M | step (M3); M | send `ShapeAtRest`; disarm unless the dot breathes; → R | snap all; → R | snap all; → R | stored; running motion ends with old values; M | disarm; frames end with the program |
+| R | M4; arm frame; → M (snap: stays R, M3 step 5) | nothing; R | start tweens; → M (off: set ends, R) | kicks; → M (off: nothing) | dot breathes: one view update; else no entry, a late one is ignored; R | — | nothing; R | dot and ring stop, disarm their entries; R | stored for next motion; R | disarm `Frame` and `AiRing` |
+| M | retarget, keep speed, send `ShapeMoving`; M | nothing; M | replace tweens; M | add kicks; M | step (M3); M | send `ShapeAtRest`; disarm unless the dot breathes; → R | snap all; → R | snap all, dot and ring stop; → R | stored; running motion ends with old values; M | disarm `Frame` and `AiRing` |
 
 | State \ Event | `Lean` | `NotchScreen` with `jump` | `AiWorking` | `NotchVisibility` | `ReducedMotion`, `Loaded(Holm3)` |
 | --- | --- | --- | --- | --- | --- |
 | R | retarget lean; arm frame; → M (off: nothing) | keep period, snap (nothing changes); R | arm or disarm the ring (M9); R | start or stop ring and dot; R | M8.4; R |
 | M | retarget lean; M | keep period, snap all springs; tweens go on; R if no tween runs, else M | arm or disarm the ring; M | start or stop ring and dot; M | M8.4; if now off, snap all; → R |
 
-A `NotchScreen` without `jump` only keeps the period; a running frame entry is armed again with it. `Timer(Overlay(Frame))`
-with the motion Resting and a breathing dot makes one view update.
+A `NotchScreen` without `jump` only keeps the period; a running frame entry is armed again with it. A breathing dot does not
+make the motion Moving, but it keeps the frame entry (M3, M9).
 
 ## When something goes wrong
 
@@ -394,7 +414,7 @@ with the motion Resting and a breathing dot makes one view update.
 | M2 | a value or speed becomes not a number or infinite | the notch snaps to its target | target | the spring is snapped and `motion-bad-value` goes to `diag.log` once per run |
 | M4, M7.3 | a `ShapeTarget` or `Lean` holds a value that is not a number or infinite (a broken setting reached a formula) | nothing changes | the previous targets | the message is ignored; `motion-bad-value` as above; the setting is clamped by `storage.md` |
 | M8 | the system offers no reduced-motion wish | nothing; `Animations` counts alone | | read again at next start |
-| M3 | Windows refuses the finer timer resolution | frames may come up to about 15.6 ms late; motion still ends at its target | | with the next motion |
+| M3 | a wait on Windows ends late (timer resolution not raised) | frames may come up to about 15.6 ms late; motion still ends at its target | | next frame |
 | M7 | jelly is on and the notch is clicked many times | the wobble grows by each kick and still comes to rest; kicks add speed, targets stay | | |
 
 No error here loses data: motion holds no data that outlives the run.
@@ -423,8 +443,9 @@ No error here loses data: motion holds no data that outlives the run.
 
 The springs, curves and tables are the same on both systems and live in `holm-view`, so both draw the same pictures.
 
-- **Windows:** the plain wait can be up to about 15.6 ms late, so while the frame entry exists the scheduler raises the timer
-  resolution (`events-and-effects.md` rule C.11). The reduced-motion wish is the system's "Animation effects" setting.
+- **Windows:** the plain wait can be up to about 15.6 ms late and the timer resolution is not raised
+  (`events-and-effects.md` rule C.11), so frames may come unevenly; the step uses the elapsed time, so motion keeps its speed.
+  The reduced-motion wish is the system's "Animation effects" setting.
 - **Linux:** `poll` in milliseconds is enough; no extra step. The reduced-motion wish is read from the desktop's settings portal
   where one is offered (`platform-linux.md`); where none is offered, `ReducedMotion` is never sent and the switch counts alone.
 - The refresh rate of the notch's screen comes with the screen list on both; where a system gives none, 16 ms.

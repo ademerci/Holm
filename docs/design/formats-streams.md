@@ -38,11 +38,12 @@ Channel roles, which decide the channel's nonce direction (`formats-channel.md`)
 | Call, first connection and every reconnect | caller | callee |
 | Decline of a stream or call sent from the receiving side | — | the receiving side (it never initiates) |
 
-Before the first message of a first connection there is no silence limit: after meeting, a callee hears nothing until
-the caller hangs up, and a streamer hears nothing until the viewer's answer. Only the waits of `streams-and-calls.md` M.2
-and a closed connection end this, and a side must not close and redial because nothing has arrived; a 2.10.1 reads that
-close as the partner giving up. The silence limits of 3.4 and 4.6 and the attempt limits of section 5 apply as written
-there.
+A silence limit runs only where 3.4 step 5 (viewer) and 4.6 step 5 (call side) start it. A streamer that waits for the
+viewer's first message, a callee while it rings and a caller that waits for the answer have none: after meeting, a callee
+hears nothing until the caller hangs up, and a streamer hears nothing until the viewer's answer. There only the waits of
+`streams-and-calls.md` (meeting: M.2; answer: H.3, C.3 and C.5) and a closed connection end the wait, and a side
+must not close and redial because nothing has arrived; a 2.10.1 reads that close as the partner giving up. The attempt
+limits of section 5 apply as written there.
 
 ## 2. Message overview
 
@@ -106,7 +107,8 @@ by the kind of connection it is on.
 ### 3.3 Writing (streamer)
 
 - Every time on a Frame or a send in 3.3, 3.5 and 4.4 (round trip, 15 s, 8 s, 4 s) counts from the moment the send
-  **begins**, not from when the last byte has left.
+  **begins**, not from when the last byte has left. So does the 3 s Alive clock of a stream; the 2 s Alive clock of a
+  call (4.3 step 4) counts from the moment the last send has **finished**.
 - At most one frame is on its way per viewer. A paced viewer is *busy* from the send of a Frame until its Ack; any
   viewer is busy while a send to it is in progress, and a paced viewer is busy until Paced is sent.
 - For each viewer that is not busy, on each new capture: when the JPEG bytes differ from the last ones sent to that
@@ -118,7 +120,7 @@ by the kind of connection it is on.
 - Any send to any viewer, with or without receipts, that takes more than 15 s drops that viewer, as does a send that
   fails (reconnect as in 3.5).
 - Captures come at most every 42 ms (about 24 per second); none is taken while every viewer is busy.
-- A JPEG of 1 048 576 bytes or more is not sent; the quality drops to 30 (6.2).
+- A JPEG of 1 048 576 bytes or more is not sent; the stream's quality is set to 30 (6.2).
 - At most 16 viewers. A 17th Watch is answered by closing its channel.
 
 ### 3.4 Reading on the viewer, in this order
@@ -180,7 +182,9 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
 2. The callee's Holm treats the first message it receives while ringing, of any kind, and a closed connection as
    "the caller hung up" (missed call). So the caller must not send Alive here. Once the user has clicked Accept, what
    arrives is no longer read this way, even if Accept has not gone out yet: it is the first message of the call (4.3),
-   so an End there means "hung up". A failed connection then means the caller could not be reached.
+   so an End there means "hung up"; it is checked by 4.6 like any first message and counts in the first window. A
+   connection that fails between the click and the moment Accept has been written means the caller could not be reached,
+   and there is no reconnect. Once Accept is written, a failure is *lost* (4.6).
 3. The callee answers with exactly one message: Accept `41 01`, or Decline `4E` with a reason. A callee that cannot
    ring connects only to send Decline, as non-initiator; which cases these are, and which send nothing at all, is
    `streams-and-calls.md` C.6.
@@ -209,8 +213,9 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
 4. When nothing went out for 2 s, a side sends Alive. Both the State of step 1 and this 2 s clock start only when the
    side's microphone and speakers have opened or failed (at most 10 s); until then it sends nothing (the callee's
    Accept has gone before). The other side's 12 s of silence (4.6) allow for this.
-   On each connection the new Holm also sends no Sound and no Video before it has read the first message from the other
-   side on it. State and Alive are not held back.
+   On each connection the new Holm also sends no Sound and no Video before it has read the first message of the running
+   call from the other side on it. Accept is not that message: on the first connection the caller waits for the first
+   message after Accept (normally the callee's State, up to 10 s later). State and Alive are not held back.
 5. For each Video received, a Receipt is due. Several due Receipts that have not gone out yet become one.
 6. Hanging up sends End, also while the devices are still opening (End is the one message step 4 does not hold back).
    The new Holm finishes the message being sent first (CAL-024) and gives that message and End together at most 2 s. End
@@ -222,23 +227,29 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
 When a side can send, it picks the next message in this order: State, then Receipt, then the oldest Sound, then
 Video. Accept has gone before this order starts, End is 4.3 step 6, and Alive is sent only when nothing waits. Rules:
 
-- Sound waits in a queue of at most 6 messages; a 7th pushes out the oldest.
+- Sound waits in a queue of at most 6 messages (240 ms); a 7th pushes out the oldest. Captured sound that is cut into
+  pieces but not yet being sent counts as waiting, whichever part of the program holds it.
 - At most one Video is on its way. It is free again when its Receipt arrives, or 4 s after its send began. A Receipt
   names no picture: it counts for the Video on its way at that moment, also if it was meant for an older one. The 4 s
   only free the place and give no round-trip sample.
-- At most one Video waits to be sent; while one waits, the waiting one is kept and the new picture is dropped.
+- A camera picture is taken for sending (one quality step of 6.2, then encoding) only when no Video waits to be sent,
+  none is on its way, and 66 ms or more have passed since the last picture taken. Every other camera picture is not
+  encoded for the other side. So at most one Video waits, and it is never replaced.
 - A JPEG of 1 048 576 bytes or more is not sent, does not count as on its way and changes no quality.
-- Pictures go out at most every 66 ms.
+- The 66 ms are spacing between pictures taken; the writer adds no spacing of its own.
 - A send that takes more than 8 s means the connection is lost.
 
 ### 4.5 Sound
 
 - Signed 16-bit samples, little-endian, one channel, 16 000 samples a second, not compressed.
 - The new Holm writes pieces of exactly 640 samples (40 ms), so a Sound message is 1 281 bytes.
-- While muted nothing is sent, not even silence.
+- While muted no new sound is captured for sending, not even silence; a piece not yet full is thrown away. Pieces
+  already waiting (4.4) are still sent, after the State. In the same way a Video that already waits when the camera is
+  switched off is still sent.
 - Valid on reading: length 3 or more, length minus 1 even, at most 8 000 samples (16 001 bytes). Any other Sound
   message is ignored, but counts toward the limits.
-- Playing: with `waiting` the sound queued at the speaker before the piece arrives, a piece is dropped whole, never cut,
+- Playing: with `waiting` all received sound not yet played when the piece arrives (in Holm's own queues and in the
+  device buffer together), a piece is dropped whole, never cut,
   when `waiting` + its length is more than 240 ms (so a valid piece longer than 240 ms is never played). Otherwise, if
   `waiting` is 0, 60 ms of silence are queued first, then the piece. The silence does not count in the 240 ms test: a
   200 ms piece arriving at an empty speaker is played.
@@ -290,7 +301,7 @@ Attempt numbers:
 | A failed attempt | uses up its number | uses up its number |
 | Limit | 5 attempts in all per viewer | 3 tries in a row; a successful reconnect gives 3 new tries, the number keeps counting |
 | Time to meet on the relay | 12 s per attempt | 18 s per attempt |
-| Outer limit of an attempt | streamer: 15 s from its start, meeting included; it must have read Watch by then. Viewer: only the 12 s to meet, then 3.4 | only the 18 s to meet; after pairing 4.6 applies (2.10.1 also sets 20 s around the meeting, which never cuts it) |
+| Outer limit of an attempt | streamer: 15 s from its start, meeting included; it must have read Watch by then. Viewer: only the 12 s to meet, then 3.4 | the 18 s to meet, inside 20 s for the whole attempt up to pairing (never reached); after pairing 4.6 applies |
 | Pause between attempts | 1 s: the viewer waits before every attempt, the first included; the streamer starts its first at once and waits after each failed one | none |
 
 The viewer starts counting at the first loss of the first connection; the streamer starts at the attempt after the
@@ -321,7 +332,9 @@ JPEG quality, an integer. The round trip `rtt` is smoothed: the first sample is 
 
 A stream's quality is shared by all viewers. Its largest `rtt` is taken over the viewers connected now: one that is
 reconnecting does not count, and after its reconnect its `rtt` starts at 0 again. A call keeps its quality over a
-reconnect, but its `rtt` starts at 0 again.
+reconnect, but its `rtt` starts at 0 again. "Before each picture" means once for each picture taken for sending (4.4).
+
+A stream picture whose JPEG is 1 048 576 bytes or more (3.3) sets the stream's quality to 30; the steps go on from there.
 
 ### 6.3 Reading a picture
 
@@ -332,7 +345,7 @@ limits, is skipped and is not an error (in a stream it is still acknowledged).
 | Receiver | Largest side | Largest pixel count |
 | --- | --- | --- |
 | Stream viewer | 2 560 | 4 194 304 |
-| Call side | 4 096 | no limit of its own (the side limit allows at most 16 777 216) |
+| Call side | 4 096 | 33 554 432 (never reached: the side limit allows at most 16 777 216) |
 
 2.10.1 writes pictures with its image library's default settings: baseline JPEG, 8 bits, three components (Y'CbCr),
 chroma subsampled 4:2:0 (read from the library's defaults, not measured; section 10). The new Holm writes the same. A
@@ -484,11 +497,19 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 
 ### 9.6 Missing: recorded vectors
 
-**Missing.** A CI job (`ci.md`, reference data) runs 2.10.1 with test secrets over a local relay and records: the
-plaintext message sequence of one stream with a paced viewer, one with a one-byte Watch, one accepted call with a
-reconnect at attempt 2, and one declined call; and the reconnect secrets 9.1 as 2.10.1 computes them. 2.10.1 as viewer always writes `5752`, so for the one-byte Watch the
-job's own test driver plays the viewer, writes `57` and records what a 2.10.1 streamer sends. "Reconnect at attempt 2"
-means: the job's relay cuts the call once, does not pair the two on the token of attempt 1, and pairs them on attempt 2.
+**Missing.** The job *reference data* (`ci.md`) makes them with the recorder, which runs 2.10.1's stream and call logic
+without a window, a screen, a camera or a sound device:
+
+- The recorder makes the channels itself from the test secret above and hands them to 2.10.1's logic. Both ends meet on the
+  local transit relay through a small forwarding proxy inside the recorder, which keeps every channel frame with its time;
+  the recorder decrypts the frames with the test secret.
+- Pictures are made-up pixels encoded by 2.10.1's own picture encoders (screen and camera). Sound is a made-up signal fed
+  in blocks of 160 samples through 2.10.1's own piece cutter, so the piece size on the wire is 2.10.1's.
+- 2.10.1 as viewer always writes `5752`, so for the one-byte Watch the recorder plays the viewer, writes `57` and records
+  what a 2.10.1 streamer sends.
+- "Reconnect at attempt 2": the proxy cuts the call once, and the recorder builds the channels of the next connection
+  from 2.10.1's own reconnect secret for `n = 2` (attempt 1 is skipped, as after a failed attempt).
+- Each recording lasts a few seconds (at most 5 s of running stream or call per connection).
 
 | Id | Recording |
 | --- | --- |
@@ -498,16 +519,29 @@ means: the job's relay cuts the call once, does not pair the two on the token of
 | R4 | declined call |
 | R5 | the reconnect secrets K1 to K6 as 2.10.1 computes them |
 
-A test does not compare a whole recording byte for byte (pictures, sound and timing differ on every run). It checks
-that the new reader takes each recorded message in order without a refusal; that every message other than Frame, Video
-and Sound equals what the new writer makes for the same meaning; that each Frame and Video payload is a JPEG and each
-Sound payload is valid by 4.5; and that the order rules of 3.2, 4.2 and 4.3 hold. How many Alive, State and Receipt
-messages there are is not compared.
+Files, one per recording: `reference/<System>/formats-streams/R1.json` to `R5.json` (`ci.md` V2). R1 to R4 are a JSON
+array, one object per plaintext message, in the order the proxy forwarded them:
+
+| Member | Type | Value |
+| --- | --- | --- |
+| `t` | integer | milliseconds since the first message of the recording |
+| `conn` | integer | 0 for the first connection, else the reconnect attempt `n` |
+| `from` | text | `streamer`, `viewer`, `caller` or `callee` |
+| `hex` | text | the whole message, lower-case hex, empty for an empty message |
+
+R5 is one JSON object with the members `K1` to `K6`, each the secret as lower-case hex.
+
+A test does not compare a whole recording byte for byte (pictures, sound and timing differ on every run). For each
+`conn` and each receiving side it gives the recorded messages, in order, to the new reader with `t` as its clock, and
+checks that none is refused; that every message other than Frame, Video and Sound equals what the new writer makes for
+the same meaning (except the one-byte Watch of R2, which the new Holm never writes); that each Frame and Video payload is
+a JPEG and each Sound payload is valid by 4.5; and that the order rules of 3.2, 4.2 and 4.3 hold, without the new Holm's
+own hold of 4.3 step 4. How many Alive, State and Receipt messages there are is not compared. R5 equals K1 to K6.
 
 ## 10. Open points
 
 | Point | Test that settles it |
 | --- | --- |
-| Whether 2.10.1 ever writes a Sound piece other than 640 samples (device callbacks are cut into 640-sample pieces; no other writer was found) | the recorded call of 9.6 |
+| Whether 2.10.1 ever writes a Sound piece other than 640 samples (device callbacks are cut into 640-sample pieces; no other writer was found) | the recorded call of 9.6, whose sound goes through 2.10.1's piece cutter |
 | The JPEG form 2.10.1 writes (6.3) | read the headers of the recorded frames of 9.6 |
 | Exact second-window timing across the two clocks: windows use the receiver's monotonic clock only; no vector checks a message at exactly 1 s | a unit test against the recorded sequence |

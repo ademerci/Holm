@@ -4,7 +4,7 @@ This contract lays down the nearby discovery packet, the messages of one Beam tr
 confirmation, cancel), how a received file name is made safe, and the waiting list of *Send later* on disk. Text, JSON,
 numbers, times and text cleaning follow `formats-basics.md` and are not repeated here. **State: not finished.** Every
 vector below is *computed* (by a throwaway Python script written from the text of this contract on 2026-12-27, with test
-values only; N16 to N21, R10 to R14 and W1 to W10 were worked out by hand from the text on 2026-12-29); no vector is
+values only; N16 to N23, R10 to R16 and W1 to W10 were worked out by hand from the text on 2026-12-29); no vector is
 *recorded* from a running 2.10.1. The job that records them is named in section 6.
 
 Other contracts hold the parts around a transfer:
@@ -54,7 +54,7 @@ order, compact (`formats-basics.md` section 3.1):
 | `V` | whole number (`int`) | `1` | must be `1`, else ignored |
 | `T` | text | `query`, `hello` or `bye` | see 2.4 |
 | `Id` | text, GUID | the random id of this run of nearby, lower-case hex in 8-4-4-4-12 form with hyphens (36 characters). New for every start of nearby | must be a GUID in that hyphen form (hex in either case), else the packet is not JSON-readable and is ignored; equal to the reader's own id: ignored |
-| `Name` | text | the profile name as one clean line (`formats-basics.md` 7.3 steps 1 and 2), then cut before the first grapheme cluster that would take it past 40 units; with no profile name, or if nothing is left, the literal `Holm`. Never the account or login name | cleaned as in 2.4 |
+| `Name` | text | the profile name as one clean line (`formats-basics.md` 7.3 steps 1 and 2), then cut before the first grapheme cluster that would take it past 40 units (no second trim after this cut); with no profile name, or if nothing is left, the literal `Holm`. Never the account or login name | cleaned as in 2.4 |
 | `Port` | whole number (`int`) | the TCP port of 2.1 | 1 to 65535 for `query` and `hello`; not checked for `bye` |
 
 The packet carries nothing secret, and nothing in it is verified.
@@ -77,13 +77,16 @@ The packet carries nothing secret, and nothing in it is verified.
 
 ### 2.4 Reading
 
-In this order; any failed step ignores the packet without an answer:
+In this order; any failed step ignores the packet without an answer. *Address*, here and in 2.6, is the IP address alone,
+never with the port:
 
 1. The datagram is at most 2048 bytes (longer: ignored before parsing).
 2. It parses as one JSON object by `formats-basics.md` section 5 (strict reader, case-sensitive names, last duplicate
    wins, unknown members ignored, at most 64 levels of nesting). Bytes that are not valid UTF-8 are read by
    `formats-basics.md` 2.2 from the bytes: in a text that is read the datagram is ignored; in an unknown member or its
    name they do not matter.
+   A member of another JSON type than the table of 2.2 names (`"Name":5`), or a `V` or `Port` that is not a whole number
+   in `int` range: ignored.
    Missing `V` or `Port` is 0, a missing text is null, a missing `Id` is the all-zero GUID (not refused by itself).
    `null` for `V`, `Port` or `Id`: ignored. `null` for a text is null: `App` then fails step 3, `Name` becomes `Holm`,
    `T` counts as unknown. `null` as the whole datagram: ignored.
@@ -99,7 +102,7 @@ In this order; any failed step ignores the packet without an answer:
    both ends, then cut to its first 40 **units** (new Holm cuts one unit earlier when the 40th unit would split a
    surrogate pair); empty gives `Holm`. A **new** `Id` first removes every other entry with the same cleaned name and the
    same address (a restarted Holm), then is refused if 2 younger entries from this address exist or 64 entries are kept.
-   The entry is stored with the address, `Port` and the time.
+   The entry is stored with the name, address, `Port` and the time; for a known `Id` all four are replaced.
 9. `T` is `query`: answer with a `hello` when fewer than 10 answers went out in the current window and none went to
    this address in the last 2 s. A new window starts with the first `query` that arrives 1 s or more after the current
    window started. A `query` that gets no answer counts for neither limit. Any other `T` (`hello` or unknown) is stored
@@ -130,6 +133,8 @@ In this order; any failed step ignores the packet without an answer:
 | N19 | the datagram `null`; the datagram `not json` | ignored |
 | N20 | N1, then N3 from another local address | the entry stays |
 | N21 | N1 with `"T":null` | entry kept, no answer |
+| N22 | N1 from a local address with source port 0 | ignored |
+| N23 | N1 with `"Name":5` | ignored (not readable) |
 
 ### 2.6 Incoming TCP connections
 
@@ -253,7 +258,7 @@ The first byte is the kind:
    connection at once; the other side reads what has arrived before it treats a closed connection as an error.
 5. Cancelled may replace any message of the sender from step 2 on. After its yes the receiver cancels by closing the
    connection; there is no message for that. Before its yes, a receiver that stops says no (`02 00`) if the channel is
-   up.
+   up. A sender that cancels before its Offer is out closes the connection without a message.
 
 ### 4.3 The offer
 
@@ -266,7 +271,7 @@ out when null):
 | --- | --- | --- | --- |
 | `Sender` | text | the profile name, cleaned and cut as the packet's `Name` (2.2) but to 64 units, or `Holm` with no profile name. Never the account name | null allowed. Shown only for LAN and code transfers: unsafe characters removed (7.2, joiner allowed), trimmed, cut to 64 units (as in 2.4 step 8); empty gives `Someone`. A friend or own computer is shown under the name known here |
 | `Files` | list of objects | 1 to 1000 entries | see 4.4 |
-| `Files[].Name` | text | the file's own name (last part of its path), not cleaned; what is not Unicode in it (a Linux name that is not UTF-8, a lone surrogate on Windows) is written as U+FFFD, and the file is still read by its real path. A packed folder: `<folder>.zip`; a text: `beam-` + 11 random characters of `a-z0-5` + `.txt` | null allowed; made safe by section 3 |
+| `Files[].Name` | text | the file's own name (last part of its path), not cleaned; what is not Unicode in it (a Linux name that is not UTF-8, a lone surrogate on Windows) is written as U+FFFD (how many: `formats-basics.md` section 2), and the file is still read by its real path. A packed folder: the ZIP's file name as `transfer.md` P.3 makes it (`<folder>.zip` in the usual case; on Linux within 255 bytes, cut as in 3.3); a text: `beam-` + 11 random characters of `a-z0-5` + `.txt` | null allowed; made safe by section 3 |
 | `Files[].Size` | whole number (`long`) | the file's length when the offer is made | 0 to 107,374,182,400 |
 | `Text` | `true` | only when the one file is a beamed text of at most 1,048,576 bytes | `true` makes the offer a text only if there is exactly 1 file of at most 1,048,576 bytes; else the offer is ordinary files |
 
@@ -280,8 +285,9 @@ Offer together within 20 s of the connection). Checks in this order; any failure
 
 1. The message is at least 2 bytes and starts with `01`.
 2. The rest parses as one JSON object by `formats-basics.md` section 5 (at most 64 levels; a whole number given as
-   `1.0`, `1e2` or `"1"`, a `Text` that is not `true`, `false` or null, a `Name` or `Sender` that is not a text or null:
-   refused). Bytes that are not valid UTF-8 follow the network-body rule of `formats-basics.md` section 2: refused in
+   `1.0`, `1e2` or `"1"`, a `Text` that is not `true`, `false` or null, a `Name` or `Sender` that is not a text or null,
+   a `Size` that is `null` or no number, a `Files` that is neither a list nor null, an entry that is neither an object
+   nor null: refused). Bytes that are not valid UTF-8 follow the network-body rule of `formats-basics.md` section 2: refused in
    a text or member name that is read, ignored in a skipped member or in its name.
 3. `Files` is not null and has 1 to 1000 entries.
 4. No entry is null; no `Size` is below 0 (a missing `Size` is 0).
@@ -346,6 +352,8 @@ Refused offers (connection closed, no Answer):
 | R12 | 1000 entries `{"Name":"a","Size":107374183}` (each small, the running total passes 100 GiB) |
 | R13 | `{}`; `{"Files":null}` |
 | R14 | `{"Sender":5,"Files":[{"Name":"a","Size":1}]}` |
+| R15 | `{"Files":[{"Name":"a","Size":null}]}` |
+| R16 | `{"Files":{}}` |
 
 Accepted edge cases: `{"Files":[{"Name":"a","Size":107374182400}]}` (exactly 100 GiB); 1000 files; an offer with an
 unknown member `"X":[1]`; `Sender` missing (shown as `Someone`); M2 with `Size` 1,048,577 (saved as an ordinary file under
@@ -405,7 +413,8 @@ Old Holm uses the same folders, so new Holm keeps exactly this layout.
   exists any more is removed when it is due.
 - **"Declined" is not stored here.** Old Holm reads every entry as waiting; the mark that a friend said no to an entry
   (BEA-019) is kept in `holm3.json` by `Id` (file named in `formats-files.md` 10.7, content laid down in `storage.md`), so an old Holm started on the same data treats
-  it as waiting and offers it again; a no there deletes it, as old Holm does with every no.
+  it as waiting and offers it again; a no there deletes it, as old Holm does with every no. For an entry whose `Id` is
+  not 32 hex digits the mark is kept in memory only, so that entry is offered again after a restart.
 
 ### 5.4 Vector (*computed*)
 
@@ -437,7 +446,7 @@ Reading (the object stands in `SendQueue`; *damaged* = `settings.json` fails to 
 
 | Point | Test that settles it |
 | --- | --- |
-| All vectors are *computed*, none *recorded* | CI job *reference data*: 2.10.1 sends N1 and M1, parses N2-N21 and R1-R14, reads W1-W10, and makes the safe names of F1-F21, T1-T3, U1-U2 on Windows and Linux; compare with this file. Expected differences: F20 (new Holm replaces more), L1-L3 (new Holm only) |
+| All vectors are *computed*, none *recorded* | CI job *reference data*: 2.10.1 sends N1 and M1, parses N2-N23 and R1-R16, reads W1-W10, and makes the safe names of F1-F21, T1-T3, U1-U2 on Windows and Linux; compare with this file. Expected differences: F20 (new Holm replaces more), L1-L3 (new Holm only) |
 | 2.10.1 takes category Cf from its runtime; new Holm carries the list of `formats-basics.md` 7.2 | The same job runs every BMP code point through the safe name and compares |
 | Reserved names: whether 2.10.1's comparison matches U+0131 is not measured. New Holm matches it, so it is never less strict | Same job: `CONıN$` and `cOn` |
 | A cut at 40, 64 or 150 units that would split a surrogate pair: new Holm cuts earlier, because its text cannot hold a lone half | Same job with an emoji at unit 40, 64 and 150 records what 2.10.1 does |

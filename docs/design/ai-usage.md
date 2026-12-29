@@ -7,17 +7,20 @@ Every value marked *proposal* is a guess of this draft that the prototype or the
 
 **Conflicts for the planner**
 
-1. `events-and-effects.md` *Limits* lists `Ai(Pass)` with "300 s without a tool". AI-001 says 300 s only while no tool
-   was found **and** the page is closed, and Cursor installed counts as a tool. This document follows the chapter.
-2. AI-005 names the user agent `Holm/<version>`; `formats-neighbours.md` 2.1 says 2.10.1 sends `Holm/1.0.0` and leaves
+1. AI-005 names the user agent `Holm/<version>`; `formats-neighbours.md` 2.1 says 2.10.1 sends `Holm/1.0.0` and leaves
    the choice open (its open point 3). This document sends `Holm/<version>` of the new app (*proposal*); the servers
    cannot tell the difference that matters to the user.
-3. `agy` is covered by the one consent of AI-001 (decided by the planner, question 16 of `open-decisions.md`), so it
+2. `agy` is covered by the one consent of AI-001 (decided by the planner, question 16 of `open-decisions.md`), so it
    ships. Whether it costs quota is row 12 of *Checks only the owner can do* there; the planner's default is to drop it
    if a cost cannot be ruled out. Dropping it removes step 12 and the effect `RunAgy` and nothing else.
-4. AI-005, AI-017, AI-019: the same row 12 asks to check the makers' terms before release. Not a design question;
+3. AI-005, AI-017, AI-019: the same row 12 asks to check the makers' terms before release. Not a design question;
    listed so it is not forgotten. Each vendor is a separate constant in the table of services of `dialler.md`, so one
    vendor can be removed without touching the others.
+4. AI-001 lists Claude and Copilot with only a reason "when a stored sign-in exists"; AI-013 shows the reason for every
+   tool that "has a sign-in or is known to be installed". This document follows AI-013 (the owner default of AI-013):
+   an installed Claude Code without a sign-in file is listed and reads "Not signed in to Claude Code".
+5. AI-011 gives the rings to "the first two present of Claude, Codex, Cursor". "Present" there means *listed* (step 14),
+   as in 2.10.1: a tool with nothing to show gets no ring. It is not the folder check of *Present and listed*.
 
 ## Purpose
 
@@ -38,7 +41,7 @@ volume opens a chosen AI site or program and reads nothing.
 | AI-005 | *Steps* 9 (Anthropic request, waits after refusal); *When something goes wrong* |
 | AI-006 | *Steps* 7 (Codex limits) |
 | AI-007 | *Steps* 11 (Antigravity desktop app) |
-| AI-008 | *Steps* 12 (`agy`); conflict 3 |
+| AI-008 | *Steps* 12 (`agy`); conflict 2 |
 | AI-009 | *Steps* 7 (tokens of 24 hours) |
 | AI-010 | *Steps* 7 (sessions at work) and 14 (what the page and the closed notch show) |
 | AI-011 | *Steps* 15 (rings) |
@@ -55,10 +58,12 @@ volume opens a chosen AI site or program and reads nothing.
 
 ## State
 
-All rules live in the crate `holm-tools` (architecture chapter 2), module `ai_usage`, in the core on the main thread. The parsers
-(bytes in, `Line` or a sign-in out) are pure functions of the same module. The jobs, which open files, send requests,
-read SQLite, open Cursor's sign-in and start `agy`, are in the program crate `holm` and answer with events. The view types
-are in `holm-view`. Nothing read from an AI tool is ever written to disk.
+The parsers (bytes in, `Line` or a sign-in out) and the pure rules (file positions, estimate, waits, staleness, limit
+names, ring colour, reset time) are functions of the module `ai_usage` of the crate `holm-tools`, which sees only
+`holm-base` and `holm-data`. The phase machine, events, effects and the building of the views are the area `ai` of
+`holm-core`, on the main thread. The view types are in `holm-view`. The jobs, which open files, send requests, read
+SQLite, open Cursor's sign-in and start `agy`, are in the program crate `holm` and answer with events. Nothing read from
+an AI tool is ever written to disk.
 
 | What | Type | Owner | On disk | At the end of the program |
 | --- | --- | --- | --- | --- |
@@ -68,12 +73,14 @@ are in `holm-view`. Nothing read from an AI tool is ever written to disk.
 | Tool folders and environment variables | `ToolPaths`, resolved once per run by the first job that needs them | job side | no | lost |
 | Which tools are here | `present: set of tools`, replaced by every `ToolsFound` | core | no | lost |
 | Page shown, notch covered, self-test | `page: bool`, `covered: bool`, `sample: bool` | core | no | lost |
-| Phase | `Phase`: `Unknown` (`holm3.json` not loaded yet), `Off`, `Asking`, `Declined`, `Idle`, `Passing(Pass)` | core | no | lost |
-| Running pass and unanswered operations | `Pass { ops: set of OpId, secrets per vendor, cursor_first_reason }`; `pending: map OpId → kind` (a kind is the log read of one tool, one vendor's sign-in or request, the desktop app, `agy`, the tool check), which outlives the pass | core | no | lost |
+| Phase | `Phase`: `Unknown` (switch or answer not loaded yet), `Off`, `Asking`, `Declined`, `Idle`, `Passing(Pass)` | core | no | lost |
+| Running pass and unanswered operations | `Pass { ops: set of OpId }`; `pending: map OpId → kind` (a kind is the log read of one tool, one vendor's sign-in or request, the desktop app, `agy`, the tool check), which outlives the pass | core | no | lost |
+| A pass has ended or been cut off | `seen: bool`, false again after *Stop here* | core | no | lost |
+| Per vendor: chain in progress | `VendorRun { token: Option<Secret>, account, first_reason }`, kept outside the pass, emptied with the vendor's last answer | core | no | lost |
 | Per log: position and parsed data | `map path → LogState` (below) | core | no | lost |
-| Per tool: parsed results | `ToolUsage { limits, last_reported: Wall, reason }`; estimate, tokens and sessions are computed from the `LogState`s | core | no | lost, also kept after `AiUsage` off until the end (AI-001) |
+| Per tool: results of vendors and the desktop app | `ToolUsage { limits, last_reported: Wall, reason }`; Codex limits, the estimate, tokens and sessions are computed from the `LogState`s, so Codex limits go with their log after 7 days | core | no | lost, also kept after `AiUsage` off until the end (AI-001) |
 | Per vendor: next allowed request and refusal count | `VendorGate { next: Mono, refusals: u8 }` | core | no | lost |
-| Sign-in tokens (Claude, Copilot, Cursor) | `Secret` text, memory only, wiped when dropped | the job that read it, then the running pass until that vendor's last answer | no | lost |
+| Sign-in tokens (Claude, Copilot, Cursor) | `Secret` text, memory only, wiped when dropped | the job that read it, then `VendorRun` until that vendor's last answer | no | lost |
 | Antigravity: next try of the desktop app and of `agy` | `desktop_next: Mono`, `agy_next: Mono` | core | no | lost |
 | View of the rings, the page and the button | the view types below | core | no | lost |
 
@@ -90,7 +97,8 @@ are in `holm-view`. Nothing read from an AI tool is ever written to disk.
     whose entry is gone, makes a new entry. The 512-id rule of 9.3 empties `ids` only, when it holds more than 512; the
     entries and their tokens stay. Also folder, step, `last_was_user`, `ended`.
   - Codex: folder, step, `ended`, the last limit report with its time.
-  - Gemini CLI, Antigravity, Copilot, Pi: entries (key, time, tokens). Keys count once per log; Copilot keys once over
+  - Gemini CLI, Antigravity, Copilot, Pi: entries (key, time, tokens, prompt); a prompt is an entry with 0 tokens and
+    `prompt` set, and counts as activity. Keys count once per log; Copilot keys once over
     all its logs.
 
 **View types** (area `Ai`; `Text` is a catalogue id with its values):
@@ -105,7 +113,9 @@ are in `holm-view`. Nothing read from an AI tool is ever written to disk.
   service's picture, or the general program icon for `custom`; `name` is the service's name or the file name without
   extension. `last_program` comes from `AiPath`.
 
-**Sample data** (self-test, OVL-046): the program builds the area with `sample = true`; it then reads nothing and fills
+**Sample data** (self-test, OVL-046): the program builds the area with `sample = true`; it then reads nothing, treats
+the phase as `Idle`, sends `allowed: false` (2.10.1 had no *Allowed* line, so the pictures have none), gives the session
+"WinNotch" no step (it reads "Working") and fills
 the views with the data of the row `ai-usage.png` of the picture table in `ci.md`, which is the one source of these
 values (the pictures are compared). Where that row names no bar, Claude has one bar "Current session". Its trailing
 figures are tokens, prompts and sessions; only what step 14 shows is drawn, so a card with limits shows no token count
@@ -113,8 +123,9 @@ and prompts are never shown.
 
 **Consent.** `Phase` follows from `AiUsage`, the consent and the card:
 
-- `settings.json` or `holm3.json` not `Loaded` (also after a failed load, `storage.md`): `Unknown`; nothing is asked and
-  nothing is read, because the switch or the answer is not known.
+- `settings.json` or `holm3.json` not loaded (also while a failed load is retried, `storage.md`): `Unknown`; nothing is
+  asked and nothing is read, because the switch or the answer is not known. The event that makes the second of the two
+  known sets the phase: `Started` (which carries the settings), `Loaded(Settings)` of a retry, or `Loaded(Holm3)`.
 - `AiUsage` off: `Off`.
 - On, no answer: `Asking` (card or page question).
 - On, answer `Yes = false` (*Not now*): `Declined`; the page shows the question, the card never comes.
@@ -124,7 +135,9 @@ and prompts are never shown.
 this run (AI-001: "the question is back on the page"). At the next start without an answer the card comes again
 (*proposal*; the chapter does not say whether *Stop here* counts as *Not now* for the card).
 
-**Present and listed.** A tool is *present* (it is here) if its folder of `formats-neighbours.md` 9.1 exists; Copilot also
+**Present and listed.** A tool is *present* (it is here) if its folder of `formats-neighbours.md` 9.1 exists; for Antigravity that is one of
+`antigravity`, `antigravity-ide` or `antigravity-cli` inside `<home>/.gemini` (the bare `.gemini` of Gemini CLI does not
+count); Copilot also
 if its sign-in folder (9.10) exists; Cursor if `state.vscdb` exists. `agy` alone makes nothing present. Presence decides
 the card and the pace. A tool is *listed* (step 14) only with something to show; rings follow listing (step 15).
 
@@ -137,10 +150,10 @@ All messages are variants of the `Ai` area (`events-and-effects.md`, *The four t
 | Event | Sent by | Meaning |
 | --- | --- | --- |
 | `System::Started`, `System::Timer(Ai(Pass))`, `System::Timer(Ai(Card))`, `System::Resumed`, `System::WorkerDied` | program, main loop | start, pass due, card due, woke from sleep, a job died |
-| `DiskEvent::Loaded(Holm3, ..)` | disk | the stored consent answer is known |
+| `DiskEvent::Loaded(Holm3, ..)`, `Loaded(Settings, ..)` of a retry | disk | the stored consent answer or the switch is known |
 | `Ai::Event::ToolsFound(OpId, present)` | job | which tools are here (only existence is checked) |
 | `Ai::Event::LogsRead(OpId, tool, Vec<LogDelta>, gone)` | job | see *State*, *Logs* |
-| `Ai::Event::SignIn(OpId, Vendor, SignInResult)` | job | token and expiry, not yet judged (Cursor also the account id, if one exists), a reason, or `Absent` (tool not here: nothing shown, nothing sent) |
+| `Ai::Event::SignIn(OpId, Vendor, SignInResult)` | job | token and expiry, not yet judged (Cursor also the account id, if one exists), a reason, or `Absent` (no sign-in to use and nothing to say, also a signed-out Copilot: nothing sent, the vendor's old reason is cleared; presence comes from `ToolsFound` alone) |
 | `Ai::Event::Answer(OpId, Vendor, HttpOutcome)` | job | status, `Retry-After`, parsed limits or a failure kind |
 | `Ai::Event::DesktopDone(OpId, Result<Report, DesktopFail>)` | job | the desktop app's limits, or why there are none: not here or no descriptor, descriptor refused, offline, bad answer |
 | `Ai::Event::AgyDone(OpId, AgyOutcome)` | job | parsed report, not found, or failed (time limit, exit code, too long, malformed: all the same) |
@@ -176,20 +189,21 @@ All messages are variants of the `Ai` area (`events-and-effects.md`, *The four t
 
 ## Steps
 
-**1. Start.** `Started` carries the settings; the answer is not known yet (`architecture.md` 3.7 reads `holm3.json` in a
-job). On `DiskEvent::Loaded(Holm3)` the phase is set; with no answer and `AiUsage` on, arm `Ai(Card)` for 8 s after `Started`;
-with `Yes`, arm `Ai(Pass)` for the same moment. Nothing else happens before these timers. With `sample = true` no timer
-is armed.
+**1. Start.** `Started` carries the settings; the answer is not known yet (`architecture.md` 3.7 reads `holm3.json` in
+a job). When the phase is first set (*State*, *Consent*): with no answer and `AiUsage` on, arm `Ai(Card)` for 8 s after
+`Started`; with `Yes`, arm `Ai(Pass)` for the same moment; if that moment has passed, for now. Nothing else happens
+before these timers. With `sample = true` no timer is armed. The first `AiButtonView` is built on `Started`.
 
 **2. The question.** When `Ai(Card)` comes due: send `FindTools` (existence only, AI-001 "nothing is opened for that").
 On `ToolsFound` with at least one tool present, and `Phase` still `Asking`, ask for the card `AiConsent`: "Show your AI
 usage?" / "Holm would read your AI tools' session files and sign-ins here, and ask their makers for your limits." with
-*Allow* and *Not now*, `auto_hide` 15 s, `waits: false`, `running: false`. No tool: no card. Quiet hours and *Mute
+*Allow* (main) and *Not now*; the look is the speedometer icon (step 14), the question as title and the sentence as
+line, no progress and no picture; `auto_hide` 15 s, `waits: false`, `running: false`. No tool: no card. Quiet hours and *Mute
 pop-outs* do not stop it; hidden by choice or for fullscreen it waits (silence table of `notch-cards.md`).
 
 The page shows the same question with *Allow* whenever `Phase` is `Asking` or `Declined`, and under it the list:
 "Reads: session files of Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot and Pi; the stored sign-ins of
-Claude Code, GitHub Copilot and Cursor." "Asks: Anthropic, GitHub, Cursor, and the Antigravity app on this computer; may
+Claude Code, GitHub Copilot and Cursor; the access file of the Antigravity app." "Asks: Anthropic, GitHub, Cursor, and the Antigravity app on this computer; may
 start `agy`." (*proposal*, text ids in the catalogue.)
 
 - *Allow* (card or page): `Answers["ai-usage"] = { Yes: true, At: now }`, `Disk::Save(Holm3)`, `CardDone(AiConsent, id)`,
@@ -201,9 +215,17 @@ start `agy`." (*proposal*, text ids in the catalogue.)
   one consent card, so its `id` is a constant.
 
 **Help and privacy texts** (*proposal*, catalogue ids, shown by `hub.md`): beside `AiUsage` "Reads Claude Code, Codex,
-Gemini CLI, Antigravity, GitHub Copilot, Pi and Cursor on this computer and asks their makers for your limits"; beside
-`AiRings` "Only hides the rings. Reading goes on while AI usage is on". The privacy text names the seven tools,
-Anthropic, GitHub, Cursor, `agy` and *AI usage* as the switch that stops the reading.
+Gemini CLI, Antigravity, GitHub Copilot, Pi and Cursor on this computer and asks Anthropic, GitHub, Cursor and the
+Antigravity app for your limits; may start agy"; beside `AiRings` "Only hides the rings. Reading goes on while AI usage
+is on".
+
+The privacy text is the website's privacy page (`ci.md`, *Website*). The app itself holds no privacy text. The page gets
+this paragraph, in an element marked `data-topic="ai-usage"` (*proposal*): "AI usage. Only after you allow it on a
+computer, Holm reads there the session files of Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot and Pi, the
+access file of the Antigravity app, and the sign-ins stored by Claude Code, GitHub Copilot and Cursor. Each of these
+sign-ins is sent only to its maker, Anthropic, GitHub or Cursor, to ask for your limits. Holm also asks the Antigravity
+app on the same computer and may start its program agy. Nothing read is saved to disk. Turning off AI usage stops all of
+this; AI usage rings only hides the rings."
 
 **3. Pass cycle.** A pass starts on `Ai(Pass)`, on *Allow*, on `AiPageShown(true)`, on `Resumed` (*proposal*; also after
 a screen unlock, the vendor waits still hold), and when `AiUsage` is switched on with a `Yes` answer. For every trigger:
@@ -212,13 +234,15 @@ a screen unlock, the vendor waits still hold), and when `AiUsage` is switched on
 2. `covered` is false; otherwise `Ai(Pass)` is re-armed for the normal period and nothing else happens.
 3. Then `Passing`, and in the same call: `FindTools`; one `ReadLogs` for each of the six log tools; for each vendor
    whose `VendorGate.next` has passed: `ReadSignIn`, setting `next = now + 5 min` at once; `AskDesktop` if
-   `desktop_next` has passed. A kind that is still in `pending` is not started again. `Ai(Pass)` is armed for 60 s.
+   `desktop_next` has passed. A kind that is still in `pending` is not started again. All three waits (`VendorGate.next`, `desktop_next`,
+   `agy_next`) count as passed when at most 5 s remain. `Ai(Pass)` is armed for 60 s.
 
 The pass ends when every operation of it has answered. The view is updated once, with all tools together (AI-001
 "results appear together"). Then `Idle`, and `Ai(Pass)` is armed: 60 s; 300 s if no tool is present and the page is not
-shown (conflict 1); tolerance 5 s. If the 60 s timer fires while the pass still runs (a job hangs, for example on a dead
+shown; tolerance 5 s. If the 60 s timer fires while the pass still runs (a job hangs, for example on a dead
 network drive), the pass ends with what arrived and the next one starts (*proposal*). Nothing is cancelled: the open
-operations stay in `pending`, their answers are handled like answers in time (with a view update of their own), and so a
+operations stay in `pending`, their answers are handled like answers in time (with a view update of their own, and
+with the same follow-up: `Request`, `CursorSummary` or `RunAgy`, which joins the pass running then, if any), and so a
 long first read finishes and a dead folder holds at most one job. `WorkerDied` removes its operations from the pass and
 from `pending`.
 
@@ -226,7 +250,7 @@ from `pending`.
 disarm both timers, `CardDone(AiConsent, id)`, `Phase = Off`; send `SourceChanged(AiRings([]))` and `AiWorking(false)`;
 rings, page and tool button go and an open AI page closes.
 Parsed results stay in memory (AI-001) but are not shown. *Stop here*: cancel the same way, remove the answer,
-`Disk::Save(Holm3)`, forget all log states, results, tokens and `present`, send the same two facts, `Phase = Asking`. The
+`Disk::Save(Holm3)`, forget all log states, results, `VendorRun`s, `present` and `seen`, send the same two facts, `Phase = Asking`. The
 waits (`VendorGate`, `desktop_next`, `agy_next`) are kept, so after a new *Allow* the limits can take up to 5 minutes.
 `AiRings` off hides the rings and sends `AiWorking(false)`; passes go on.
 `AiUsage` switched on by sync or by hand while there is no answer: `Asking`, the page asks; the card comes at the next
@@ -238,7 +262,8 @@ installed while Holm runs appears. Every job checks this itself, so no job waits
 
 **6. Reading a log (AI-002).** Exactly as `formats-neighbours.md` 9.2: per file a position; unchanged length and
 write time is not read; not longer than before means from the start; from the start and over 8 MiB only the last
-8 MiB without the first partial line (Codex also the first 64 KiB); a line counts once its LF is written (Antigravity's
+8 MiB without the first partial line (Codex also the first 64 KiB; a Gemini `.json` snapshot is not cut: it is read whole
+up to 32 MiB); a line counts once its LF is written (Antigravity's
 last line counts without it and its file is read again on each change); files not written for 7 days (Claude, Codex)
 or 24 hours (the others) are skipped and their positions forgotten. The job opens every file read only and with full
 sharing (read, write, delete), so the tool can write, rename and delete it meanwhile. A locked or denied file keeps its
@@ -252,8 +277,10 @@ parsed in its own guard: an error in one tool's file gives that tool no new data
 - **Claude estimate (AI-003):** tokens per message id (last numbers, first time), grouped into 5-hour windows opening
   at the full UTC hour of the first message after the previous window closed. Estimate = current window ÷ max(busiest
   window of 7 days including the current one, 2,000,000), at most 100 %, one decimal, half to even. Reset = window
-  start + 5 h. No open window: 0 %, no reset, "Quiet right now" when there is no reason to show. Bar name "Estimate ·
-  5 hours"; below it the reason, or "{n} % of your busiest 5 hours". Ring, headline and text show whole numbers.
+  start + 5 h. The estimate exists while Claude has a `LogState` (a log written in the last 7 days),
+  even one without entries; without it Claude has no percentage. No open window: 0 %, no reset, "Quiet right now" when there is no reason to show. Bar name "Estimate ·
+  5 hours"; below it the reason, or "{n} % of your busiest 5 hours" (both go into
+  `ToolCard.reason`). Ring, headline and text show whole numbers.
 - **Codex limits (AI-006):** the newest report over all logs replaces the whole set; names by window length
   (10080 "Weekly limit", 1440 "Daily limit", whole hours "5-hour limit", other "90-minute limit", unknown "Reported
   limit"); stale after 15 minutes or once a reset passed, the percentage kept.
@@ -270,7 +297,7 @@ when the job answers.
 
 **9. Vendor requests (AI-005, AI-019).** `next = now + 5 min` is set when the attempt starts (step 3), so a missing
 sign-in and a failure wait as long as a good answer; a refusal replaces it with the longer wait. After `SignIn` with a
-token the pass keeps the token and sends one `Request`. Anthropic: 9.9; the answer replaces the estimate, current
+token `VendorRun` keeps the token and sends one `Request`. Anthropic: 9.9; the answer replaces the estimate, current
 session first; an answer without limits goes back to the estimate. Copilot: 9.10, only the `github.com` sign-in; not
 signed in: no request and no reason; the headline is "Premium requests". 401 from Anthropic: send `ReadSignIn(Claude)`
 once more in the same pass; a second `Request` only if the new token differs from the kept one and is valid, otherwise the
@@ -285,21 +312,22 @@ foreign-seal call of `Secrets` and calls `cursor_open` (`crypto.md` F19); on Lin
 key. It checks the token shape, takes the account id from the token, else from `cli-config.json`, and returns token, expiry and
 account. A token that expires within one minute is not sent: "Sign-in expired · open Cursor once to renew it"; one
 without expiry counts as valid. Else `Request(CursorPeriod)`. If that answer has no limits, is not a 429 and an account exists, the core adds
-`Request(CursorSummary)` to the pass and keeps the first reason. The reason shown is the first answer's, unless that was
+`Request(CursorSummary)` to the pass and `VendorRun` keeps the first reason. The reason shown is the first answer's, unless that was
 a good answer without numbers; then the second's. Reasons: the table of AI-017.
 
 **11. Antigravity desktop app (AI-007).** The job does nothing if Antigravity is not present; else it checks each
 `hub_*.json` newest first (9.12: name, size, port, pid, process name and folder, process older than the file, token),
 within 4 s for all, and sends the quota request to `127.0.0.1` only for a descriptor that passed every check. Start time
 and program path of the pid come from the platform trait `Processes`. `DesktopDone` with limits:
-`desktop_next = now + 5 min`; without: `now + 1 min`. A time within 5 s ahead counts as passed.
+`desktop_next = now + 5 min`; without: `now + 1 min`.
 
 **12. `agy` (AI-008).** Only as a follow-up: when `DesktopDone` of this pass has no limits and `agy_next` has passed,
 `RunAgy` is added to the pass. While the desktop app's last answer was good and it is not due, neither runs. The job does
 nothing if Antigravity is not present or `agy` is not found (9.13). Started hidden, in the home folder, input closed,
 error output discarded, 12 s, then it and all it started are ended (`Processes`). Ended at the limit, an exit code
 other than 0, 131,072 characters or more, or malformed output are one failure. `agy_next` is 5 minutes after success,
-1 minute after failure.
+1 minute after failure and after
+`NotFound` (which gives no reason).
 
 **13. Old numbers.** A failure of any vendor, also a sign-out, keeps the last limits until the end of the program. Stale:
 
@@ -318,18 +346,52 @@ Gemini CLI, Antigravity, GitHub Copilot, Pi, Cursor. A tool is listed if it has 
 an entry or prompt in the last 24 hours, or limits (so Codex, which has no such entries, needs limits or a session, as
 AI-006 says); Claude, Copilot and Cursor also with only a reason while the tool is present (AI-013: the reason shows
 for every tool that is known to be installed; Claude without any sign-in file then reads "Not signed in to Claude
-Code"; Copilot without a sign-in has no reason). Sizes, texts, reset texts (including the date beyond 6 calendar days), stale text, reasons,
-"Live limits unavailable", at most two sessions plus "and {n} more at work", and the empty text are those of AI-013,
-all translated in the six languages (OVL-044). Below the numbers: "Allowed on this computer" with *Stop here*. Marks:
-AI-016, in the design's ink colour, Gemini CLI and Copilot on a white rounded tile. More than 260 px high: it scrolls
-and keeps its place on refresh.
+Code"; Copilot without a sign-in has no reason).
+
+*Reason lines*, below the limits and the stale text: Claude its reason, or with an estimate the line of step 7. Copilot
+and Cursor their reason while one is known. Cursor without limits and without a reason (no answer yet): "Live limits
+unavailable". Antigravity without limits: always "Live limits unavailable" and no other text. Codex, Gemini CLI and Pi:
+never.
+
+*Before the first result* (`Unknown`, or `seen` false): heading only, plus the question in `Asking` and `Declined` or
+"Allowed on this computer" after *Allow*; no cards and no empty text. `Off` has no page.
+
+*Layout* (2.10.1; sizes in device-independent pixels; "dim" and "faint" are the notch's secondary and faint ink of
+`look.md`; cards have no background, border or padding):
+
+- Page: one column, 16 between the heading and each card, margins left 2, right 4. Heading "AI usage" 11, dim.
+- Card head: the 34 ring at the left, then 10, then the column name (12 semibold) and under it the percentage (22 light;
+  dim when stale) or the tokens (16 light), centred on the ring's height.
+- Group title: 11, dim, 10 above.
+- Limit row, 9 above: line 1 the name (11, cut with "…") and at the right the reset (10.5 faint, 8 from the name); 4
+  below it the bar, 4 high, corners 2, track `#2D2D2D`; 2 below that "{n}% used" (10.5, dim).
+- Stale, reason, "and {n} more at work" and the empty text: 10.5, faint, wrapped, 6 above.
+- Session row, 8 above: a `#00FF88` dot 6×6, 1 below the middle, then 7, then the text 11 dim, cut with "…".
+- *Ring* of size s (18 closed, 34 on the page): stroke w = max(1.8, s/11), centre-line radius R = (s − w) / 2. The track
+  is a full circle of R and width w (colour: DSN-011 in `look.md`); the arc has the same R and width, round caps,
+  clockwise from twelve. Mark in the middle, size 0.46 × s rounded (8 and 16). Inner arc: radius R − w − 0.8, width
+  max(1, 0.55 × w), round caps, 22 % of a circle, ink; on the page it stands, starting at twelve.
+- Tool icon (speedometer): on a 14×14 grid, stroke 1.2, round caps:
+  `M2.3,10.9 A5.45,5.45 0 1 1 11.7,10.9 M7.8,7.8 L9.7,5.6 M8.1,8.6 A1.1,1.1 0 1 1 5.9,8.6 A1.1,1.1 0 1 1 8.1,8.6 Z`.
+
+*Texts.* Summary: "{n}%" or "{n} tokens · 24 h". `{n} tokens` is grouped by thousands as Holm's language does (*proposal*
+table, the picture compare confirms it: `en` 102,200; `de`, `es`, `it` 102.200; `fr` with U+202F; `gsw` with U+2019).
+"Last reported {date and time} · may be outdated" and resets more than 6 days ahead write the date and time as
+`d MMM HH:mm` ("8 Jan 09:00"), nearer days as `ddd HH:mm`, today as `HH:mm`, with the day and month names of
+`widgets-and-text.md` and this order in all six languages (*proposal*).
+
+Reset rules, stale text, reasons, at most two sessions plus "and {n} more at work" and the empty text are those of
+AI-013, all translated in the six languages (OVL-044). Below the numbers: "Allowed on this computer" with *Stop here*.
+Marks: AI-016, in the design's ink colour, Gemini CLI and Copilot on a white rounded tile. More than 260 px high: it
+scrolls and keeps its place on refresh.
 
 **15. Rings (AI-011, AI-021).** With `AiUsage` and `AiRings` on and `Phase` `Idle` or `Passing`: the first two listed
 tools (step 14) of Claude, Codex, Cursor, Claude and Codex also without a percentage, Cursor only with one
-(*proposal* for the chapter's word "present"); first left, second right, a single one right; each widens the
+(conflict 5); first left, second right, a single one right; each widens the
 notch by 48 px. Size, colours (`#00FF88` below 50 %, `#F2FF00` from 50 %, `#FF3F00` from 70 %, decided on the exact
 value), empty part per DSN-011, no arc below 0.5 %, full from 99.5 %, inner arc at 1.4 s a turn while a session works,
-stale at 45 % opacity, fades 260 ms after 120 ms in and 110 ms out, no fade after `AnimationsInForce(false)` (`motion.md` M8.4): as AI-011. Shown in
+stale at 45 % opacity, fades 260 ms after 120 ms in and 110 ms out, no fade after `AnimationsInForce(false)` (`motion.md` M8.4): as AI-011. The fade is
+drawn by `holm-ui` (in: ease-out quadratic, out: ease-in quadratic) and is not the arc animation. Shown in
 the states AI-011 lists, not in the slim shape, over a maximized browser, in fullscreen or with other pop-outs. Each
 ring has the accessible name "{tool} usage {percent}" ("–" when unknown), updated with every view update. Without a
 session at work the rings cause no redraw.
@@ -393,7 +455,9 @@ Answers of cancelled operations are dropped by `events-and-effects.md` part A.
 | 9 | 429 (Copilot also 403) | "Asked too often · trying again later" | last limits | waits 5, 5, 5, 8, 15 minutes, then 15; a longer `Retry-After` wins; a good answer resets the count |
 | 9 | no answer in 15 s, network error, over 256 KiB, a server that stops sending | "Offline" | last limits | 5 minutes |
 | 9 | other status | "Claude answered {code}", "GitHub answered {code}" | last limits | 5 minutes |
-| 9 | answer not JSON or wrong shape | the old reason | last limits | 5 minutes |
+| 9 | Anthropic or Copilot answer not JSON or not an object | the old reason | last limits | 5 minutes |
+| 9 | a JSON object without limits | Anthropic: the estimate again; Copilot: "No quotas reported for this plan" beside old numbers | Anthropic: nothing; Copilot: last limits | 5 minutes |
+| 10 | Cursor answer malformed or without numbers | "No usage reported for this plan" | last limits | 5 minutes |
 | 9 | Copilot 401 or 404 | "Sign-in no longer valid · sign in to Copilot in your editor" | last limits | 5 minutes |
 | 10 | Cursor sign-in sealed with another key, damaged, unknown kind | "Couldn't open Cursor's stored sign-in" | last limits | 5 minutes |
 | 10 | Linux sign-in in the system keyring | "Cursor keeps its sign-in in the system keyring · not readable yet" | – | 5 minutes |
@@ -408,7 +472,7 @@ Answers of cancelled operations are dropped by `events-and-effects.md` part A.
 
 A reason is logged as `Log::Diag("ai", tool, number)` when it differs from the tool's last one, never a token, path or
 session text (architecture 9.3, AI-001, AI-004, AI-018); `tool` is `claude`, `copilot`, `cursor` or `antigravity`. The
-number is the HTTP status (100 and above) when there is one, else: 1 not signed in, 2 sign-in expired, 3 offline, 4 bad
+number is the HTTP status when it is not 2xx, else (also for a malformed 2xx answer): 1 not signed in, 2 sign-in expired, 3 offline, 4 bad
 answer, 5 stored sign-in not openable, 6 system keyring, 7 database busy or missing library, 8 desktop descriptor
 refused, 9 `agy` failed (*proposal*).
 
@@ -466,7 +530,8 @@ refused, 9 `agy` failed (*proposal*).
 
 Core tests are event lists with fake `Now` (`events-and-effects.md`); parser tests use the vectors AI1 to AI16 of
 `formats-neighbours.md` 9.14 and synthetic files only. No test reads a real home folder, sign-in or AI log, and no test
-contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server.
+contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server
+(dev addresses for the three AI services, `dialler.md`).
 
 | Test | Proves |
 | --- | --- |
@@ -479,14 +544,14 @@ contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server.
 | T7 covered, page opened | no pass while covered; opening starts one unless one runs |
 | T8 one tool malformed | all others update (one case per tool) |
 | T9 stalled server | request ends after 15 s, next pass runs |
-| T10 privacy text | names all seven tools, the vendors, `agy` and *AI usage* |
+| T10 privacy text | website test: the `data-topic="ai-usage"` element of the privacy page names all seven tools, the three vendors, `agy` and *AI usage* |
 | T11 piece by piece | AI-002 four lines, with a sharing check that renames and deletes the file while open (real file system, both systems) |
 | T12 estimate | AI-003 three lines (vectors AI1); the bar is named an estimate, never a limit |
 | T13 Claude sign-in | AI-004 four lines; no file of Holm contains the token (grep over the test data folder and `diag.log`) |
 | T14 Anthropic | AI-005: one request in 5 minutes; 500 keeps and dims; malformed keeps; private proxy works (fake proxy on `127.0.0.1`) |
 | T15 Codex | AI-006 four lines (AI3, AI5) |
 | T16 Antigravity | AI-007 three lines (AI15, a fake descriptor pointing to the test's own process); AI-008 two lines with a fake `agy` that hangs |
-| T17 tokens | AI-009: synthetic lines of 9.5 to 9.8 giving Gemini 130 then 143, Antigravity 131 then 1130, Copilot 540, Pi 240; the 25-hour line; a reread from the start does not double |
+| T17 tokens | AI-009: the lines below this table, giving Gemini 130 then 143, Antigravity 131 then 1130, Copilot 540, Pi 240; the 25-hour line; a reread from the start does not double |
 | T18 sessions | AI-010 three lines (AI2, AI4) |
 | T19 rings | AI-011 five lines; no redraw without a session (frame counter) |
 | T20 ring input | AI-012 three lines (with `notch-cards.md`); `AiPageShown` starts a pass; the click-through line needs a real window (both systems) |
@@ -500,6 +565,19 @@ contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server.
 | T28 AI-020 | the Claude line opens the website |
 | T30 pass rules | a pass with a hung job ends at 60 s, no second job of that kind starts, a late answer is stored; 600 Claude ids keep every token; a failed request is not repeated for 5 minutes; no `RunAgy` while the desktop app's last answer was good; a passed reset does not dim Anthropic |
 | T29 accessible name | AI-021 with the platform's accessibility tree; Narrator and Orca by hand |
+
+Lines of T17 (`t` = now; only the members shown matter):
+
+- Gemini: `.json` `{"messages":[A]}` and `.jsonl` of the same name with A and `{"$set":{"messages":[A,OLD]}}`, a second
+  `.json` `{"messages":[B]}`; A = `{"type":"gemini","timestamp":t,"id":"a","tokens":{"total":110}}`, OLD the same with id
+  `old`, total 9999, two days ago, B id `b`, total 20: 130. Then a line with id `c`, total 13: 143 once its LF is there.
+- Antigravity (`step_index`, `source`, `type`, `status`, `created_at` = t): a user step 0; step 1 `MODEL`
+  `PLANNER_RESPONSE` `DONE` with `input_tokens` 40, `cache_read_tokens` 72, `output_tokens` 19, written twice; step 2 the
+  same kind `RUNNING` with `input_tokens` 999: 131; step 2 rewritten as `DONE`: 1130.
+- Copilot: a `user.message`; a `session.usage_record` with `data.usage` `inputTokens` 500, `outputTokens` 40,
+  `cacheReadTokens` 100, `accounting.usageId` `stable`, repeated under another `id` in a second session: 540.
+- Pi: a `message` of role `assistant` with `message.usage.totalTokens` 150 and a `compaction` with `usage.totalTokens`
+  90: 240.
 
 Needs a real system: T11 (file sharing), T20 (click-through), T26 Windows part (DPAPI), T29 (screen readers),
 and the self-test pictures of T21.
@@ -515,4 +593,4 @@ and the self-test pictures of T21.
 - **AI-020**, the AI button opening the installed app: not for the first release.
 - **Licences** of borrowed marks (Codenotch, Simple Icons, Lobe Icons): shipped with Holm, listed by the release
   document.
-- **Open:** conflicts 1 to 4 above; the lines marked *proposal*.
+- **Open:** conflicts 1 to 5 above; the lines marked *proposal*.

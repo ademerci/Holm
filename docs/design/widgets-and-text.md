@@ -10,6 +10,9 @@ Conflicts for the planner:
    had. Rule of this document (*proposal*): whoever adds a text writes its English and all five translations in the same
    change, so test T3 passes only when all six exist (rule 9 of the onboarding: no check is weakened). No chapter names
    who reviews them as a speaker of the language; that is a question for the owner and does not stop the build.
+3. **Timers of the UI.** Architecture 3.5 puts every timer in the scheduler of the core. The tooltip delay, the submenu
+   delay and the caret blink are only drawing and would need new messages for each pointer rest. This document keeps them
+   in `holm-ui`, which hands the program a deadline (*Steps* 4, *UI deadlines*).
 
 ## Purpose
 
@@ -58,25 +61,30 @@ This document adds no `Event` or `Effect`. It works inside `holm-ui` and `holm-v
 
 | Direction | Type | Meaning |
 | --- | --- | --- |
-| in | view updates of every area (`view-models.md`) | finished strings, numbers already formatted; for a control without a visible label or tooltip also a name text |
+| in | view updates of every area (`view-models.md`) | finished strings, numbers already formatted; for a control without a visible label or tooltip also a name, a finished string like the others |
 | in | window input from `winit`: pointer, keys, `Ime` events, focus in and out | raw input of a Holm window |
 | in | `accesskit` action requests (`Focus`, `Click`, `SetValue`, `Increment`, `Decrement`) | the screen reader acts on a control |
 | in | one-shot `Pasted { field, text }` (step 8.6), `field: FieldId` | the answer to a paste |
 | in | the program's call `close_menus()` (*Menus*) | the core asked for it with `CloseMenu` |
 | out | calls of the trait `Popups` (*Menus*) | a menu, panel or tooltip window is wanted or finished with |
+| in | the program's call for each new window, before it is first shown (6.1) | `holm-ui` sets up the screen reader adapter for it |
+| out | `next_deadline()` (*UI deadlines*) | when the event loop must wake `holm-ui` again |
 | out | `Intent`s of the owning area, for example `Hub::Apply`, `Hub::SetLanguage(code)`, `Media::SeekDrag`, `Clipboard::Put(text)`, `Clipboard::PasteInto(field)`, `Notch::FieldFocused { by_user }`, `Notch::Typed`, `Notch::FieldLeft`, `Notch::Escape` (to the area `Overlay`) (`hub.md`, `media.md`, `tools.md`, `overlay-window.md`) | what the user did; a widget never decides |
 | out | the accessibility tree update to `accesskit` | names, roles, values, states |
 | out | pixels to the presenter (architecture 5.2) | drawing |
 
 The core formats every text that holds a value or depends on state. Fixed labels (a button's "Apply", a month name in a
-list) the UI looks up itself in `holm-view`. Rule: **the UI never puts a text together**, except the screen reader names
-of 6.3, which are built from catalogue templates with values the view model already carries.
+list) the UI looks up itself in `holm-view`. Rule: **the UI never joins pieces of text by hand.** Where it has to build a
+text (the names of 6.3 and of the battery, the volume bar's percentage, the menus that `media.md` has the UI build), it
+fills a catalogue template with values the view model already carries.
 
 ## Steps
 
 ### 1. Choosing the language (start)
 
-1. The program reads `settings.json` before the first view update (`storage.md`). `Language` is taken as written.
+1. The program reads `settings.json` before the first view update (`storage.md`). `Language` is taken as written. The
+   language comes from this first read and stays for the run; a later read that succeeds where the first one failed
+   changes it only at the next start.
 2. If it is `system` or missing, the program asks the platform for the system language: `locale()` of the `Locale`
    trait and takes the interface language it returns, on Windows the user's interface language (the first of the three
    values of `platform-windows.md`, step 28), on Linux the first non-empty of
@@ -86,7 +94,11 @@ of 6.3, which are built from catalogue templates with values the view model alre
    `system` (`"xx"`, `"DE"`) is not sent to the system.
 3. If the result, or the written code, is one of `en`, `de`, `es`, `it`, `fr`, `gsw`, it is the active language; else
    English. A written but unknown code thus gives English, not the system language (SET-027 acceptance).
-   The program calls `holm_view::set_language` once, before the core starts; unset means English.
+   The program loads the `Catalogue` of this language (a type of `holm-view`) and hands it to
+   `holm_view::set_catalogue` once, before the core starts; unset means English. Core and UI look texts up with
+   `holm_view::t(english)` and fill templates with `holm_view::fill(template, values)`. A test uses
+   `holm_view::with_catalogue(catalogue, closure)`, which replaces the catalogue for the current thread only, so tests of
+   several languages and a marked test catalogue run in one process.
 4. The setting is never rewritten by this choice: `system` stays `system`, `xx` stays `xx`.
 5. The message about a failed settings load (SET-002) uses the system language of step 2, because the setting
    could not be read.
@@ -95,11 +107,14 @@ of 6.3, which are built from catalogue templates with values the view model alre
 
 1. Every visible text is a constant in `holm-view`, one file per area (architecture 2.6), and its **text id is the
    English text itself**, as in 2.10.1. Each file lists its constants in one list, so T3 can walk all of them.
-2. The five other languages are five JSON files, `English text -> translation`, parsed once when the language is set:
+2. The five other languages are five JSON files, each one flat object `{"English text": "translation"}` in UTF-8 (a
+   byte order mark is accepted), parsed once when the catalogue is loaded:
    `assets/lang/de.json`, `es.json`, `it.json`, `fr.json`, `gsw.json` (`assets/` as in `look.md` S12). They start as
    **unchanged copies of the five translation files of the tag `v2.10.1`** (1163 entries each; JSON files named French,
-   German, Italian, Spanish and SwissGerman, found with `git ls-tree -r v2.10.1` and read with `git show`), so a German
-   user reads the same words as before.
+   German, Italian, Spanish and SwissGerman, one of each; all five have the same keys), so a German user reads the same
+   words as before. Nobody translates them anew. The tag is in the public repository (`git fetch origin tag v2.10.1`); the
+   files are found by name with `git ls-tree -r --name-only v2.10.1`, read with `git show v2.10.1:<path>` and committed
+   under the new names by whoever writes the catalogue, as the first piece of that work.
    New entries are added to these files (conflict 2). That covers texts 2.10.1 showed in English in every language,
    templates for titles it joined from parts, and the new texts the design documents name.
 3. A template has numbered holes `{0}`, `{1}`, as in the chapters (`"{0} is taken by another app"`). Filling a hole
@@ -131,11 +146,17 @@ of 6.3, which are built from catalogue templates with values the view model alre
    dots, "Sky colours need a design with cover colours.", "Holm couldn't save the design.", "Replace the design
    “{name}”?", "Replace", "Cancel", and "An app is using the microphone" beside the camera line
    (`notifications.md`).
+8. New texts of `relay.md`. All four are *proposals* **awaiting the owner's wording**; each needs all six languages.
+   “Messages can't be sent right now. Please update Holm.” (`relay.stopped`); “Holm can't fetch your messages right
+   now. It tries again tomorrow.” (`relay.locked`); “The relay isn't letting messages from this network through.”
+   (`relay.cutoff`, chat); “Messages from this computer don't get through at the moment. Contact the Holm team:
+   holmnotch.ch” (`relay.cutoff`, friends page). The names `relay.…` are log causes, not catalogue keys.
 
 ### 3. The language list in Settings
 
-Seven entries, in this order and with these fixed labels, in every language: the translation of "System default",
-"English", "Deutsch", "Español", "Italiano", "Français", "Schwiizerdütsch". Choosing one sends
+Seven entries in this order. The first label is the catalogue text "System default", looked up like every text. The six
+others are not looked up and read the same in every language: "English", "Deutsch", "Español", "Italiano", "Français",
+"Schwiizerdütsch". Choosing one sends
 `Hub::SetLanguage(code)`; the restart banner is `hub.md`'s (HUB-019, OVL-043).
 
 ### 4. The widget set
@@ -163,6 +184,8 @@ architecture 5.4, so the choice of painter does not touch a widget. "Ink `NN`" i
 | Selectable text: read-only text that can be marked | label | the text of a chat bubble (`chat.md` P1) |
 | Link: underlined accent text that acts like a button | link | the release page on the Updates page (HUB-020) |
 | Text, scrolling list, menu, tooltip, picture | label; list; menu with menu items; tooltip; image (a clickable picture is a button with a name) | everywhere |
+| AI ring; cover and title that open the player (MED-028) | button; name of 6.3, or "Open the player" | notch |
+| Ring drawn around the update button (`update.md`) | no node of its own; it is part of that button | hub |
 
 A choice, a chip, a link and a sidebar entry are buttons to the pointer (state table S1). A **chat bubble** is not: a
 single click does nothing, a double click toggles the heart (`chat.md` P4; on a word it also marks the word), and a right
@@ -189,7 +212,8 @@ never scaled up.
 **Slider (DSN-034).** A rounded bar 4 px thick, 7 px while pointed at or dragged, in a control 16 px high, normally
 100 wide. Empty part ink `38`; filled part ink or the colour of its use. Value `v` from 0 to 1 =
 `clamp((x - left) / width, 0, 1)`. Pressing starts a drag and reports `v`; each move reports a changed `v`; letting go
-reports the final `v`, marked final, also when it equals the last one, and says whether the pointer moved. The owner of
+reports the final `v`, marked final, also when it equals the last one, and says whether the pointer moved, which means that some report during the drag had a `v` other than the one of the
+press. The owner of
 the use turns these into its intents (`media.md`: volume `VolumeDrag` for each report and
 `VolumeRelease` for the final one; seek `SeekDrag` while dragging, `SeekRelease` at the end, `SeekClick` without a move;
 mixer `MixerDrag` and `MixerRelease` the same way). While a drag runs, the bar shows the drag's own value and ignores the view's; after
@@ -223,7 +247,7 @@ accent colour with the text colour "on accent" of `look.md` (white if its contra
 Text field: hint in the faint colour, accent border while focused. Icon tile 30 px, corners 27 %, symbol 47 %. Face:
 picture or initials at 38 % of its size, black or `FFFFFF`, whichever contrasts more. Rank pill "Dev" (accent) or "Admin"
 (gold) beside the name, ring of a twentieth of the face size, at least 2 px. A long name is cut by visible characters
-(`unicode-segmentation`) where the space ends and then ends in "…"; the rank pill keeps its place. The fine measures are the chapter's.
+(a function of `holm-base`, which may use `unicode-segmentation`; `holm-ui` calls it) where the space ends and then ends in "…"; the rank pill keeps its place. The fine measures are the chapter's.
 
 **Menus** (colours and measures: DSN-011). A menu is a borderless window of its own, at the pointer (right click) or
 under its button, moved so that it stays on the screen; a submenu opens beside its entry on a click, or when the pointer
@@ -238,10 +262,14 @@ The program creates the `winit` window with the kinds of `overlay-window.md`, co
 anchor (beside it for a submenu; above or to the left where the screen ends), sends `WindowShowing(WindowId, Rect)`
 (`overlay-window.md`) in the same batch and before the first picture, and shows it. Its input goes to the UI like that of
 every window. A notch menu or panel also sends `Menu::Opened` when `open` succeeded and `Menu::Closed` when the last one
-closes. The effect `CloseMenu` (target `Program`) is carried out by calling `close_menus()` of `holm-ui`, which closes
+closes. Which window takes the keyboard follows from the owner, so `open` needs no flag: the first menu or panel whose
+owner is an ordinary window (the Holm window, a viewer, the call window) takes it; a submenu never takes it, and
+`holm-ui` passes the keys of the first menu on to the deepest open submenu; a menu or panel of the notch and a tooltip
+never take it (`overlay-window.md`). The effect `CloseMenu` (target `Program`) is carried out by calling `close_menus()` of `holm-ui`, which closes
 them all the same way. A menu closes on a pick, on Escape (one level), on a press outside it, when it loses the keyboard it had, and
-with its owner. A press on the button that opened a menu closes it and does not open it again. A menu opened in the Holm window takes the keyboard and gives the focus back on closing; a notch menu
-opened with the mouse takes none. Keys: Up and Down (wrapping, skipping separators and disabled entries), Home, End,
+with its owner. A press on the button that opened a menu closes it and does not open it again. A menu that took the
+keyboard gives the focus back on closing. While the notch itself holds the keyboard (only with `NOTCH_KEYBOARD`), the
+keys reach the notch window and `holm-ui` passes them to its open menu. Keys: Up and Down (wrapping, skipping separators and disabled entries), Home, End,
 Right or Enter opens a submenu, Left or Escape closes it, Enter or Space picks. On a focused control that has a
 right-click menu (a chat bubble, a chat in the list) the Menu key and Shift+F10 open it. A **panel** opened from a
 button (emoji picker, GIF picker, group panels of `chat.md`) behaves as a menu window, but holds ordinary controls: Tab
@@ -255,15 +283,22 @@ same menu with *Copy* only.
 window below the pointer, kept on the screen. It never takes the pointer or the keyboard, sends `WindowShowing` like a
 menu, and goes when the pointer leaves, on a press or a key, and when a menu opens. One at a time.
 
+**UI deadlines.** `holm-ui` owns three delays: tooltip, submenu and caret blink. `holm-ui::next_deadline()` returns the
+earliest one, or nothing. The program's event loop sleeps no longer than that and than the core's wake time, and then
+calls `holm-ui` again. With no pointer resting on a control or a submenu entry and no focused text field there is no
+deadline, so nothing wakes at rest.
+
 **Scrolling lists and pages.** The wheel scrolls what is under the pointer; a scroll bar shows while the content is
 higher than the space, and its thumb can be dragged. One wheel notch scrolls 50 px; the bar is 6 px wide, its thumb ink
-`38` and at least 24 px long (*proposals*). Focusing a control scrolls it into view. In the Holm window Up, Down, Page Up,
+`38` and at least 24 px long (*proposals*). A touchpad that reports pixels scrolls by those pixels. Focusing a control scrolls it into view. In the Holm window Up, Down, Page Up,
 Page Down, Home and End scroll the page, or the list the focus is in, while no text field has the focus (*proposal*).
 
 ### 5. Fonts and drawing text (DSN-039)
 
 1. Built-in, loaded from the program at start: Inter (`sans`) in Light, Regular, Medium, SemiBold and Bold, from the
-   official Inter release 3.19, static TrueType files (the version 2.10.1 got with its toolkit); IBM Plex Mono (`plex`)
+   official Inter release 3.19 (tag `v3.19` of `github.com/rsms/inter`), static TrueType files `Inter-Light.ttf`,
+   `Inter-Regular.ttf`, `Inter-Medium.ttf`, `Inter-SemiBold.ttf`, `Inter-Bold.ttf` (the version 2.10.1 got with its
+   toolkit); IBM Plex Mono (`plex`)
    and Spectral (`spectral`), Regular and SemiBold (`IBMPlexMono-Regular.ttf`, `IBMPlexMono-SemiBold.ttf`,
    `Spectral-Regular.ttf`, `Spectral-SemiBold.ttf`), and Holm Icons (`look.md`), taken byte for byte from the tag
    `v2.10.1` with their licence texts. All lie in `assets/fonts/`. A weight a family lacks takes the nearest
@@ -282,17 +317,19 @@ Page Down, Home and End scroll the page, or the list the focus is in, while no t
 
 ### 6. Screen reader (HUB-030, OVL-051, DSN-033..035)
 
-1. `holm-ui` builds an `accesskit` tree per window, **only after** the adapter reports that a screen reader asked for
+1. The program creates every window hidden and hands it to `holm-ui` before it first shows it; `holm-ui` attaches the
+   `accesskit_winit` adapter then, because the adapter cannot be attached to a shown window. `holm-ui` builds an
+   `accesskit` tree per window, **only after** the adapter reports that a screen reader asked for
    it. Without one no tree exists, so a normal user pays nothing at rest.
-2. Every control has a name. Order of sources: its label; else its tooltip text; else a name text id the view model
-   carries. The UI names fixed controls itself from the catalogue, without a view member: volume slider "Volume", seek
+2. Every control has a name. Order of sources: its label; else its tooltip text; else a name the view model
+   carries, finished and used as it is (it is never looked up again). The UI names fixed controls itself from the catalogue, without a view member: volume slider "Volume", seek
    bar "Playback position", timer progress bar "Timer"; a mixer slider and its mute button carry the app's name from the
    mixer view. A control with no name fails test T5; there is no run-time fallback. Every node also carries its rectangle
    in window coordinates, so a reader finds the control under the pointer.
-3. Names with values, all from the catalogue: slider "{name}" with value "{0}%"; switch name plus checked state, which
+3. Names with values, all from the catalogue: a slider has its name and the value "{0}%"; switch name plus checked state, which
    the reader says as on or off in its own language; play button "Play" or "Pause" by state; sidebar entry its page
    name, with the description "{0} unread" (Chat) or "{0} friend requests" (Add a friend, *proposal*) when it has a
-   badge, and the selected state for the open page; ring "{tool} usage {percent}" (AI-021, unknown: "–").
+   badge, and the selected state for the open page; ring "{0} usage {1}" (tool, percentage; AI-021, unknown: "–").
 4. The notch controls named (OVL-051), English texts; where 2.10.1 has a tooltip it is that text:
 
 | Control | Name |
@@ -336,18 +373,26 @@ Page Down, Home and End scroll the page, or the list the focus is in, while no t
 
 ### 7. Keyboard and focus (HUB-030; notch part of OVL-051)
 
-1. **Focus order** is the order of the view model: in the Holm window sidebar top to bottom, header buttons left to
-   right, page top to bottom and left to right, footer. Tab moves forward, Shift+Tab back, wrapping at the ends, and skips
+1. **Focus order** is the order on screen as `holm-ui` lays the controls out, also where one page is built from the
+   views of several areas: in the Holm window sidebar top to bottom, header buttons left to right, page row by row from
+   the top and left to right within a row, footer. The call window and stream viewers use the same row order and table S2.
+   The shortcut dialog gets every key press itself (`overlay-window.md`), and the picker windows have no focusable
+   controls. Tab moves forward, Shift+Tab back, wrapping at the ends, and skips
    disabled and hidden controls. A focused control that becomes disabled (a field while its job runs) keeps the focus.
-2. Space or Enter acts, on the key press and once per press, on a focused button, row, pill, switch, check box, choice,
-   chip or list item. Enter in a one-line field does what its view model says (for example *Apply* in Profile, HUB-005).
+2. Space or Enter acts, on the key press and once per press, on a focused button (sidebar entry and header button
+   included), link, row, pill, switch, check box, choice, chip or list item, and does what one left click does. Every
+   chat bubble is a focus stop (*proposal*). One click on a bubble does nothing, so Space and Enter do nothing either,
+   except where a click acts ("Not sent · Click to try again", `chat.md`); hearting, copying and the rest are in its
+   menu (Menu key, Shift+F10). Text is not marked by keyboard. Enter in a one-line field does what its view model says (for example *Apply* in Profile, HUB-005).
    The chat box and the note have several lines: in the chat box Enter sends and Shift+Enter breaks the line
    (`chat.md` P2), in the note Enter breaks the line.
 3. The focus ring is drawn only when the focus came from the keyboard (S2 `Keyboard`); a click focuses without a ring.
    The ring is 2 px in the accent colour outside the control, with the control's corners plus 2.
 4. An open question card or the lock screen keeps the focus inside itself: Tab wraps within it, and the page behind
-   cannot be focused. A question's focus starts on the button that changes nothing (*Cancel*, *Keep editing*), wherever
-   it stands among the buttons. The lock screen's focus starts in its password field. On closing, the focus goes back to the control that opened it, or to the
+   cannot    be focused. A question's focus starts on its safe button, the one that changes nothing (*Cancel*, *Keep editing*),
+   wherever it stands among the buttons. The question card takes from the code that builds it which button that is, or
+   none. With none (for example "Which friend code?") the card itself is focused: Space and Enter do nothing, and Tab
+   goes to the first button. `AskReplace` and every question with *Cancel* or *Keep editing* have one. The lock screen's focus starts in its password field. On closing, the focus goes back to the control that opened it, or to the
    first of the page if that is gone.
 5. When the page changes, the focus goes to the control the page names as its start (the message box when a chat opens,
    `chat.md` P2; the password field of a lock page), else to the first control of the new page, without a ring unless the
@@ -356,7 +401,7 @@ Page Down, Home and End scroll the page, or the list the focus is in, while no t
 6. Notch (only with `NOTCH_KEYBOARD`; the functions that depend on it take it as a parameter, the program passes the
    constant and tests pass `true`): when the shortcut opens the notch, `overlay-window.md` (step 8) sends `TakeKeyboard`
    and enters `Asked`, as for a clicked field. While it holds the keyboard, Tab and
-   Shift+Tab go through all controls of the open notch in view order, starting at the first tool button, wrapping; Space
+   Shift+Tab go through all controls of the open notch in view order, starting at the first tool button (no control has the focus until the first Tab), wrapping; Space
    or Enter acts; Left and Right
    move a focused slider by 0.05 and report it as a reader step does (6.6) (*proposal*). When the notch is
    opened by the mouse it never takes the keyboard for this.
@@ -365,11 +410,20 @@ Page Down, Home and End scroll the page, or the list the focus is in, while no t
 ### 8. Text fields and input methods
 
 1. A text field is `parley`'s `PlainEditor`: caret by click, selection by drag, word by double click, all by triple
-   click, word movement (Ctrl+Left/Right), Home/End, Ctrl+A, copy, cut and paste; in a field of several lines also Up
+   click, word movement (Ctrl+Left/Right), Shift with a movement key or a click extends the selection, Home/End, Ctrl+A, copy, cut and paste; in a field of several lines also Up
    and Down. A one-line field scrolls sideways to keep the caret visible; the chat box grows to 120 px and then scrolls.
-   Ctrl+Z and Ctrl+Y undo and redo, as in 2.10.1; the field keeps up to 100 earlier states (*proposal*).
+   Ctrl+Z and Ctrl+Y undo and redo, as in 2.10.1; the field keeps up to 100 earlier states, one for each change: a key
+   press that changes the text, a commit, a paste, a cut (*proposal*). The caret blinks, 500 ms on and 500 ms off, while
+   the field and its window have the focus, and is steady for 500 ms after a key or click. Line breaks pasted or typed
+   into a one-line field are removed at both ends; each run of them inside becomes one blank (*proposal*). Fields of
+   several lines keep them.
 2. While the field is focused the UI turns on input-method events of the window and tells the system where the cursor
-   is (`ime_cursor_area`), so the candidate window appears beside it.
+   is (`ime_cursor_area`), so the candidate window appears beside it. The `winit` events map to S3 like this:
+   `Ime::Enabled` does nothing (it only says that input methods are on); `Ime::Preedit` with a non-empty text is I1;
+   `Ime::Commit` is I2; `Ime::Preedit` with an empty text and `Ime::Disabled` are I3. `winit` sends an empty preedit just
+   before a commit, so the commit then arrives in `Plain` and is inserted. While `Composing`, key presses that still
+   reach the window do nothing. An Enter or Escape press that arrives in the same turn of the event loop as a `Commit`
+   does nothing either (*proposal*; T15 checks it on both systems).
 3. Composing text (S3) is shown underlined in the field, without the hint, and is **not** part of the draft: no
    `Notch::Typed`, no `Chat::Send`, no length check counts it. Enter while composing goes to the input method, not to the
    field's action. In a notch field the start of a composition sends `Notch::FieldFocused { by_user: true }`, so the
@@ -379,7 +433,7 @@ Page Down, Home and End scroll the page, or the list the focus is in, while no t
 5. Every draft change is sent to the owning area as its intent where that area lists one (`view-models.md` D2);
    otherwise it stays in the UI until it is sent. The length limits are the area's.
 6. **Clipboard.** There is one clipboard path, through the core; the UI has no clipboard of its own. Copy and cut send
-   `Clipboard::Put(text)`. Paste sends `Clipboard::PasteInto(field)`, where `field` is a `FieldId(u32)` of `holm-base` that the UI gives every
+   `Clipboard::Put(text)`, which has no answer; a cut removes the text at once. Paste sends `Clipboard::PasteInto(field)`, where `field` is a `FieldId(u32)` of `holm-base` that the UI gives every
    text field, password fields included, when it makes it; the core never reads it and only sends it back. The core reads the clipboard's text, also text
    marked private since the user asked for it, and answers once with `Pasted { field, text }`, which the UI inserts at
    the cursor if that field is still focused. A busy or empty clipboard pastes nothing.
@@ -403,23 +457,26 @@ slider sends as E6), E8 another mouse button pressed.
 | `Disabled` | `Disabled` | `Disabled` | `Disabled` | `Disabled` | `Disabled` | `Disabled` | stays; enabled again: `Hover` if the pointer is inside, else `Idle` | `Disabled` |
 
 **S2 focus of a window.** Events: F1 Tab or Shift+Tab, F2 click on a focusable control, F3 page change, F4 question
-opens, F5 question closes, F6 the focused control vanishes from the view model, F7 the window loses system focus. In F3,
+opens, F5 question closes, F6 the focused control vanishes from the view model, F7 the window loses system focus, F8 a
+press on empty space or on a control that takes no focus (the focus stays where it is, *proposal*; a text field thus
+"loses focus" only when another control or page takes it, or the window closes). "Safe button" is the one of 7.4;
+without one it means the card itself. In F3,
 "first of page" is `Keyboard` if the change came from a key, else `Pointer`.
 
-| State \ Event | F1 | F2 | F3 | F4 | F5 | F6 | F7 |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `None` | first control, `Keyboard` | that control, `Pointer` | first of page | first button of the question, `Pointer` | `None` | `None` | `None` |
-| `Pointer(c)` | next of `c`, `Keyboard` | that control, `Pointer` | first of page | first button of the question, `Pointer`, `c` remembered | — cannot happen outside a question; stays | next control after `c`'s place, `Pointer` | `Pointer(c)`, no ring drawn |
-| `Keyboard(c)` | next of `c`, `Keyboard` | that control, `Pointer` | first of page | first button of the question, `Keyboard`, `c` remembered | — as left | next control after `c`'s place, `Keyboard` | `Keyboard(c)`, ring hidden until the window has focus again |
-| inside a question | next inside the question | inside: that control; outside: ignored | ignored | — only one question at a time | remembered control, or first of page | next inside the question | kept |
+| State \ Event | F1 | F2 | F3 | F4 | F5 | F6 | F7 | F8 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `None` | first control, `Keyboard` | that control, `Pointer` | first of page | safe button of the question, `Pointer` | `None` | `None` | `None` | `None` |
+| `Pointer(c)` | next of `c`, `Keyboard` | that control, `Pointer` | first of page | safe button of the question, `Pointer`, `c` remembered | — cannot happen outside a question; stays | next control after `c`'s place, `Pointer` | `Pointer(c)`, no ring drawn | stays |
+| `Keyboard(c)` | next of `c`, `Keyboard` | that control, `Pointer` | first of page | safe button of the question, `Keyboard`, `c` remembered | — as left | next control after `c`'s place, `Keyboard` | `Keyboard(c)`, ring hidden until the window has focus again | stays |
+| inside a question | next inside the question | inside: that control; outside: ignored | ignored | — only one question at a time | remembered control, or first of page | next inside the question | kept | stays |
 
-**S3 composition of a text field.** Events: I1 input method starts, I2 preedit changes, I3 commit, I4 input method ends
-without commit, I5 the field loses focus, I6 Enter or Escape.
+**S3 composition of a text field.** Events (8.2): I1 preedit with text, I2 commit, I3 preedit empty or input methods
+off, I4 the field loses focus, I5 Enter or Escape.
 
-| State \ Event | I1 | I2 | I3 | I4 | I5 | I6 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `Plain` | `Composing("")` | `Composing(text)` | insert, `Plain` | `Plain` | `Plain` | field's action (Enter) or the window's (Escape) |
-| `Composing(t)` | `Composing(t)` | `Composing(new)` | remove `t`, insert committed, `Plain` | remove `t`, `Plain` | remove `t`, `Plain`, input method told to reset | to the input method, no field action |
+| State \ Event | I1 | I2 | I3 | I4 | I5 |
+| --- | --- | --- | --- | --- | --- |
+| `Plain` | `Composing(text)`; composition starts (8.3) | insert, `Plain` | `Plain` | `Plain` | field's action (Enter) or the window's (Escape) |
+| `Composing(t)` | `Composing(new)` | remove `t`, insert committed, `Plain` | remove `t`, `Plain` | remove `t`, `Plain`, input method told to reset | to the input method, no field action |
 
 ## When something goes wrong
 
@@ -427,14 +484,14 @@ without commit, I5 the field loses focus, I6 Enter or Escape.
 | --- | --- | --- | --- | --- |
 | 1 | The platform gives no system language | English | the setting as written | next start |
 | 2 | An entry is missing in a translation | the English text | — | never; T3 prevents it in a release |
-| 5 | A built-in font cannot be loaded (damaged program) | the program does not start; `holm-ui` returns the error and the program writes it: `Log::Error("ui", none, "HM-UI-FONT")` | everything on disk | next start |
+| 5 | A built-in font cannot be loaded (damaged program) | no window and no message (there is no font to draw one): the program does not start; `holm-ui` returns the error and the program writes it: `Log::Error("ui", none, "HM-UI-FONT")` | everything on disk | next start |
 | 5 | No `mono` or `serif` font installed | text in Inter | — | next start |
 | 5 | No system font has a character | the font's missing-glyph box for that character only | — | — |
 | 6 | The screen reader adapter fails to start (Linux: no accessibility bus) | Holm works without a reader; the program writes `Log::Diag("ui", "HM-UI-A11Y", code)` | — | next start |
 | 4 | A menu, panel or tooltip window cannot be made | it does not open; `Log::Diag("ui", "HM-UI-POPUP", code)`; no `Menu::Opened` | — | at the next click |
 | 7 | The focused control vanishes | focus moves as in S2 F6 | — | — |
-| 8 | The clipboard is busy or holds no text | nothing is pasted or copied | the draft, the clipboard | by the user |
-| 8 | The input method stops in the middle of a composition | the composed text vanishes (S3 I4), the draft is unchanged | the draft | — |
+| 8 | The clipboard is busy or holds no text | nothing is pasted or copied; a cut has still removed the text | the clipboard as it was; a cut text comes back with Ctrl+Z | by the user |
+| 8 | The input method stops in the middle of a composition | the composed text vanishes (S3 I3), the draft is unchanged | the draft | — |
 | 4 | A slider drag is cut by a hidden window | the last value is applied (S1 E6) | the value | — |
 
 ## Limits
@@ -444,6 +501,8 @@ without commit, I5 the field loses focus, I6 Enter or Escape.
 | Languages | 6 (`en`, `de`, `es`, `it`, `fr`, `gsw`) plus `system` | OVL-044, SET-027 |
 | Entries per language at the start | 1163 copied from 2.10.1, plus new ones | OVL-044 |
 | Tooltip delay | 400 ms | *proposal* |
+| Submenu delay | 400 ms | *proposal* |
+| Caret blink | 500 ms on, 500 ms off | *proposal*, the old toolkit's default |
 | Slider control | 16 px high, bar 4 px, 7 px active, normally 100 wide | DSN-034 |
 | Switch slide | 240 ms | DSN-035, HUB-005 |
 | Knob contrast threshold | 1.3 | DSN-035 |

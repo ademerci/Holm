@@ -67,13 +67,14 @@ is lost when Holm ends, including a running sleep timer (MED-024) and the lyrics
 
 | Name | Content | Start value |
 | --- | --- | --- |
+| `system` | `Windows` or `Linux`: a value the program hands to `Core::new` (chosen there by `cfg`). Every rule below that names a system reads it, so the core has no `cfg` and both tables are tested on either system | given at start |
 | `players` | the last snapshot per player (see `PlayerSnapshot` below) | empty |
 | `shown` | id of the chosen player (M2), or none | none |
 | `pressed` | play or pause shown before the player confirmed it (P3) | none |
 | `track` | the track key of the shown player: (app, title, artist) after text cleaning, and the time of the change | none |
 | `counted` | per player id, the last track key counted as a song (M6) | empty |
-| `cover` | `shown: Option<CoverPictures>`, `op: Option<OpId>`, the newest `CoverRef`, the next ask (1 to 4) | all none |
-| `web_covers` | the last 8 pictures loaded from web addresses, decoded (`CoverPictures`; *proposal*) and the addresses already asked in this run | empty |
+| `cover` | `shown: Option<CoverPictures>`, `op: Option<OpId>` (and the web address it loads, if it is a `FetchCover`), the newest `CoverRef`, the next ask (1 to 4) | all none |
+| `web_covers` | by address, the last 8 pictures loaded from web addresses, decoded (`CoverPictures`; *proposal*), and `web_failed`: the addresses that gave no picture in this run | empty |
 | `lyrics_cache` | up to 64 entries: (title, artist, album, length) → `Found(lines)` or `NotFound` | empty |
 | `lyrics` | `Off`, `Looking { op, phase: Exact or Search, exact_failed }`, `RetryWait`, `Shown(lines)`, `Nothing`; and whether the one retry of this track is used | `Off` |
 | `volume` | level 0..1 or unreadable, muted | unreadable |
@@ -84,10 +85,12 @@ is lost when Holm ends, including a running sleep timer (MED-024) and the lyrics
 | `bluetooth` | radio (none, on, off), paired devices with link and battery, a reading in progress, a further reading asked | none |
 | `device_peeks` | connected devices still waiting for a battery level, with the time of the connection | empty |
 | `power` | level (none without a battery), plugged in, last level seen | unknown |
+| `pending` | per `OpId` of a command still unanswered: player command (the player), raise (the player's name), output choice (the output's name), connect or disconnect (id, name, which), radio (on or off) | empty |
+| `connect_wait` | the connects answered ok whose device is not yet reported connected: id, name, time limit (B3) | empty |
 | `keys` | the set of keys Holm asked for; Linux: how many it got | empty |
 | `sleep` | `Off` or `Running { end: Wall, length }` | `Off` |
 | `call_pause` | `None` or `Paused { player, at }` | `None` |
-| `equalizer` | curve, curve history, peak, four bar heights, `Sound` or `Bounce` | `Sound` |
+| `equalizer` | curve, curve history (one value per 10 ms block, the last 13), peak, four bar heights, `Sound` or `Bounce` | `Sound` |
 
 Decoded pictures are `PixelsId` handles (`view-models.md`, view rule 4): the state holds the handle, not bytes, and a
 picture is freed with its last holder, so no release effect and no `discard` function is needed. Open menus are page state
@@ -103,7 +106,7 @@ an app or a device is an opaque text of the backend.
 `PlayerSnapshot`: `id`, `app_name`, `title`, `artist`, `album`, `length: Option<Ms>`, `position: Ms`, `at: Mono`,
 `speed`, `status` (`Playing`, `Paused`, `Stopped`), the offered buttons, `can_seek`, `can_raise`, `is_current` (Windows:
 the system's current player; Linux: false), `cover: Option<CoverRef>`. `id` on Linux is the bus name. The offered buttons
-are `play_pause`, `previous`, `next` (yes or no), `shuffle: Option<bool>` and `repeat: Option<Off, All or One>` (`Some`:
+are `play_pause` (Linux: `CanPlay` or `CanPause`), `previous` (`CanGoPrevious`), `next` (`CanGoNext`) (yes or no), `shuffle: Option<bool>` and `repeat: Option<Off, All or One>` (`Some`:
 offered, with its state). `can_seek` on Linux is true only if the player can seek and names a usable track id. `at` is the moment `position` was true: the backend
 turns Windows' "last updated" time into `Mono` (read time minus the age, never later than the read time); Linux uses the
 read time. `CoverRef` is `Url(text)` (Linux: the address the player names) or `Revision(n)` (Windows: the player has a
@@ -126,7 +129,7 @@ picture; `n` rises each time the system reports new media properties).
 | `LoudnessLost` | the sound cannot be read; the backend keeps trying (E4) |
 | `BluetoothChanged` | a system notice: radio, devices, links or a battery may have changed. It carries nothing |
 | `Radio(Option<bool>)` | radio present and on or off |
-| `BluetoothList(OpId, Vec<BtDevice>)` | answer to `ReadBluetooth` |
+| `BluetoothList(OpId, Option<Vec<BtDevice>>)` | answer to `ReadBluetooth`; none: the reading failed and the last list is kept |
 | `ConnectDone(OpId, ok)`, `RadioDone(OpId, ok)` | answers to B3 |
 | `Power { percent: Option<u8>, charging, on_mains }` | computer battery (`percent` none: no battery), on each change and as answer to `ReadPower` |
 | `MediaKey(key, repeat)` | a taken key was pressed |
@@ -143,11 +146,11 @@ picture; `n` rises each time the system reports new media properties).
 
 `Output { id, name, kind: Speakers, Headphones, Headset or Display, current }`. `BtDevice { id, name, kind, paired,
 connected: Option<bool>, can_connect, battery: Option<u8> }` (`platform-windows.md`; Linux: `can_connect` true), `kind`
-as the symbol list of MED-019 and *other*. `Command`: play, pause, next, previous, `Shuffle(bool)`, `Repeat(mode)`,
+as the symbol list of MED-019 and *other*. `MediaKey`: `VolumeUp`, `VolumeDown`, `Mute` (the three *volume keys*), `Next`, `Previous`, `Stop`, `PlayPause` (the four *media keys*); `KeySet` is a set of them. `Command`: play, pause, next, previous, `Shuffle(bool)`, `Repeat(mode)`,
 `Seek(Ms)`.
 
 Names are cleaned as *one clean line* (`formats-basics.md` 7.3): title, artist and album at most 200, app, device and
-output names at most 100 (*proposal*); no value is an empty text here.
+output names at most 100 (*proposal*). Where 7.3 gives no result, the value here is the empty text.
 
 **Facts from other areas** (same queue):
 
@@ -155,16 +158,19 @@ output names at most 100 (*proposal*); no value is an empty text here.
 | --- | --- | --- |
 | call started, call ended | `Calls` (CAL-026, and Holm's own calls, CAL-027) | A |
 | `NotchOpened`, `Closed(how)`, `NotchVisibility(..)` | `notch-cards.md` | opening reads, open-only timers, K1 |
-| `ClosedMediaShown(bool)` | `notch-cards.md` | "the pill shows" (E1, E3) |
-| `RunningLook { wash, accent, dark, instrument }`, once at `Started` | `look.md` | whether the design has a wash, the running accent, the pill's corners (M5) |
+| `ClosedMediaShown(bool)` | `notch-cards.md` | "the pill shows" (E1, E3) means: this is true **and** the last `NotchVisibility` is `Shown`; a notch hidden for fullscreen or by choice shows no pill |
+| `WinterColours(bool)` | `winter-and-verity.md`: December and `MediaColors`, on each change and once at start | C4 |
+| `RunningLook { wash, accent, dark, instrument, .. }`, once at `Started` | `look.md` | whether the design has a wash, the running accent, the pill's corners (M5) |
 | `PageShown(page)` | `notch-cards.md` | the mixer opens with `Tool(AppVolume)` and closes with any other page, also when the notch closes (X1) |
 | `ShapeMoving`, `ShapeAtRest` | `motion.md` | E1 and E3 |
 | `AnimationsInForce(bool)` | `motion.md` M8.4; wherever this document says "Animations" on or off, it means this value, not the stored setting | C3, E1, P1 |
 | `SourceChanged(Timer(..))`, `SourceChanged(FocumonLive(..))` | `tools.md`, `tools-outside.md` (the same facts `notch-cards.md` hears) | E1: a running or paused timer, else a Focumon session, stands in the bars' place |
 | settings changed | `Data` (also through the account, ACC-012) | |
 
-Also `System::Capability` (`Volume`: `Missing` only where the system has no volume control at all), `System::Timer`,
-`System::Resumed` and `System::ClockChanged`.
+Also `System::Capability` (`Volume`: `Missing` only where the system has no volume control at all; `Loudness`: `Missing`
+counts as `LoudnessLost`, E4), `System::WorkerDied`, `System::Timer`, `System::Resumed` and `System::ClockChanged`.
+`WorkerDied` ends each lost operation as its failure answer: cover `CoverFailed`, lyrics `Failed`, a Bluetooth reading
+`BluetoothList` none, a command, raise, output choice, connect or radio "not ok".
 
 **Intents** (`Event::Ui`): `Transport(Play|Pause|Next|Previous|Shuffle|Repeat)`, `SeekDrag(pos)`, `SeekRelease(pos)`,
 `SeekClick(pos)` (`pos` 0..1 of the length), `LyricsLineClicked(i)`, `OpenPlayer`, `VolumeDrag(level)`,
@@ -198,7 +204,6 @@ sends nothing to this area. A press on the button of an open menu closes it, and
 | `DecodeCover(OpId, CoverBytes)` | `Job` | C1 and C2 in `holm-media` |
 | `FetchCover(OpId, url)` | `Net` | Linux web cover through the dialler, kind *named* (`dialler.md`) |
 | `FetchLyrics(OpId, request: Get or Search)` | `Job` | the job builds the URL (`holm-tools`), asks lrclib.net through the dialler of `holm-net`, kind *fixed*, and parses the answer (`holm-tools`); `formats-neighbours.md` 7 |
-| `Play(Alarm)`, `Play(Chime)`, `StopSound` | `Sound` | N1, N2 |
 | `Cancel(OpId)` | the original target | a lookup, read or decode no longer needed |
 
 **View update** `ViewUpdate::Media(MediaView)`. All texts are finished (`view-models.md`, view rules); a member that is
@@ -223,28 +228,29 @@ sends nothing to this area. A press on the button of an open menu closes it, and
 | `SourceChanged(MediaPlaying(bool))` | `notch-cards.md` | "music plays" (M5) changes |
 | `SourceChanged(PlayerShown(bool))` | `notch-cards.md`, `tools.md` | a shown player (playing or paused, M7 allows) appears or goes: main is the player, today hides |
 | `SourceChanged(SliderDragged(bool))` | `notch-cards.md` | a volume, progress or mixer drag starts or ends |
-| `MediaState { song: Option<(title, artist)>, cover: bool, playing: bool }` | `look.md` | on each change |
 | `MusicPlaying(bool)`, `VolumeLevel { level, muted }` | `winter-and-verity.md` | M6; each change of the known level |
 | `NowPlaying(Option { title, artist, player })` | `friends.md` | M6 |
 | `VolumeChanged { level, muted }` | `notch-cards.md` | a volume pop-out is due (V2) |
 | `Popout(..)` | `notch-cards.md` | *Peeks* below |
 | `CloseNotch { stay_closed: false }` | `notch-cards.md` | P4 |
-| `SleepMenu` | `notch-cards.md` | S2 |
+| `SleepMenu(Option<{ left: Option<minutes>, chosen, moon }>)` | `notch-cards.md` | S2 |
 | `KeysHeld(Option<n>)` | `hub.md` | K3 |
 | the achievement and activity facts of M6 | `hub.md`, `friends.md` | M6 |
 
 `notch-cards.md` takes `PlayerShown` as "media is known" (its main part) and `MediaPlaying` as "media plays"; there is no
 third, combined `SourceChanged` variant, because `tools.md` hears `PlayerShown` alone and two facts already say both.
 
-**Peeks.** Default length; none while the notch is open or hidden (`notch-cards.md`). Texts are catalogue texts.
+**Peeks.** Default length; none while the notch is open or hidden (`notch-cards.md`). Texts are catalogue texts. A peek's
+look is `PeekLook { icon: Option, icon colour, text, value: Option, value colour, battery: Option<{ percent, charging }> }`.
+Colours are ink unless named. The battery symbol is green with a bolt if `charging`, else red at 20 % or less, else ink.
 
-| Peek | `PopoutKind` | Text, value | Symbol, colour |
+| Peek | `PopoutKind` | Text, value | Icon, colours, battery |
 | --- | --- | --- | --- |
 | call pause | `Status` | "Music paused for the call" | pause |
-| sleep started; ended | `SleepTimer` | "Sleep timer", "15 min"; "Sleep timer", "Music paused" | moon; orange at the start, quiet at the end |
-| player cannot be raised, Bluetooth failure | `ToolLine` | "Can't open <player>"; the texts of B3 | none (Bluetooth: the device's symbol) |
-| charging; low battery | `Status` | "Charging", "NN%"; "Low battery", "NN%" | battery glyph; green with bolt; red |
-| device connected; low device battery | `Status` | device name, "NN%" | device symbol; value plain; red |
+| sleep started; ended | `SleepTimer` | "Sleep timer", "15 min"; "Sleep timer", "Music paused" | moon, orange at the start, dim at the end |
+| player cannot be raised, Bluetooth failure | `ToolLine` | "Can't open <player>"; the texts of B3 | no icon (Bluetooth device: its symbol; no value) |
+| charging; low battery | `Status` | "Charging", "NN%"; "Low battery", "NN%" | no icon; battery (`charging` in the first); value green; red |
+| device connected; low device battery | `Status` | device name, "NN%" | device symbol; battery; value ink; red |
 
 ## Steps
 
@@ -266,8 +272,10 @@ letter (empty rest: empty name). Linux artists: a list is joined with ", " witho
 it is. Lengths and positions in any number type are read; text is not a time. Windows: without an artist, the album
 artist.
 
-**M2. Choice (core).** The result is `shown`; its app name, title and artist are the cleaned ones. It counts as a *shown player* for the pill and the open notch only while it
-plays or is paused. Order of checks:
+**M2. Choice (core).** The result is `shown`, the *chosen player*, in any status; its app name, title and artist are the
+cleaned ones. It is the *shown player* only while it plays or is paused. The pill, the open player, lyrics, raise, sleep
+timer and call pause speak of the shown player. Media keys, their "a player is known" (K1) and the clock's music bar (P5)
+speak of the chosen player. A player *has a track* if its cleaned title is not empty, whatever its status. Order of checks:
 1. Players with an empty title are passed over if any player has a title.
 2. Windows (`is_current`): the system's current player if it plays; else the first that plays; else the current one; else the first.
    If only players without a title are left, none is shown.
@@ -286,7 +294,8 @@ cover means: for `Url` with `https`, `FetchCover` (M4.5); otherwise `ReadCover`,
 (a player may deliver its picture after the title without saying so; the answer is then none). The bytes that come back go to `DecodeCover` under a new `OpId`; `cover.op` always holds the number of the step
 that runs.
 1. New key: the shown picture is dropped at once, a running step is cancelled, the asks start again, the cover is asked
-   for, and `Media(CoverRetry)` is armed (tolerance 0).
+   for, and `Media(CoverRetry)` is armed (tolerance 0). One exception, here and in rule 3: a running `FetchCover` of the
+   very address that would be asked again is kept, and its answer counts for the new track.
 2. No picture yet: `Media(CoverRetry)` fires 350, 900, 1800 and 3500 ms after the track change. Each time, if no step
    runs, the cover is asked for with the newest `CoverRef`.
 3. Same key, another `CoverRef`: a running step is cancelled and the cover is asked for again. The old picture stays
@@ -296,15 +305,19 @@ that runs.
    JPEG, PNG, GIF (first frame), WebP, BMP. Windows: a cover not delivered within 10 s is given up. Linux: a path is
    read only if it is a regular file (no link, folder or pipe); `data:` with base64 up to 8 MiB; reading ends after 6 s;
    a failed address is not read again for 3 s.
-5. Linux web cover (MED-031): only `https`, no user name in the address; `FetchCover` through the dialler as a *named*
-   host (public addresses only, no redirect, 6 s, 8 MiB). Each address is requested once per run; a picture still in
-   `web_covers` is used without a request. Behind a proxy the cover stays empty (`dialler.md`).
+5. Linux web cover (MED-031): only `https`, no user name in the address, and its host passes the host rules of `storage.md` S12
+   point 1 (dot in a name, no local ending; `dialler.md` step 4 applies them); `FetchCover` through the dialler as a *named*
+   host (public addresses only, no redirect, 6 s, 8 MiB). A picture in `web_covers` is used without a request. An
+   address in `web_failed` (no bytes, or bytes that `DecodeCover` refused) is not requested again in this run: asking does
+   nothing. A cancelled request is not a failure. An address is requested again only after its picture left
+   `web_covers`. Behind a proxy the cover stays empty (`dialler.md`).
 
 **M5. Pill.** Closed pill: the cover at the left, 20x20 px, corners 5 px (instrument layout 3 px), cropped to fill the
 square; four bars at the right; no title or artist. A paused player gives no pill. Size 220x32 and priority:
 `notch-cards.md`. "Music plays" means: the shown player is `Playing` and M7 allows it; then `pill` is present and
 `SourceChanged(MediaPlaying(true))` has been sent. What takes the bars' place (timer first, else Focumon) is decided by
-`notch-cards.md` 1. Without a cover the square is ink `26` (`look.md` S4, DSN-011).
+`notch-cards.md` 1. Without a cover the square is ink `26` (`look.md` S4, DSN-011: it follows the design, also where MED-001 names a fixed
+grey).
 
 **M6. Facts for others.** A song counts (`Counted("songs", 1)`, HUB-024) when the shown player is `Playing` a track key
 with a title that differs from the one in `counted` for that player; the key is then stored there. So pause and resume, and
@@ -321,8 +334,11 @@ on. Switched on during music, the pill is back in the same batch.
 
 ### C. Cover colours
 
-**C1. Wash** (in the job, `holm-media`): scale the cover to 24x24, linear with mipmaps, channels 0..1, transparent as
-black; three times a box blur across, then down, radius 2, edges repeated; gray = 0.2126 r + 0.7152 g + 0.0722 b; L =
+**C1. Wash** (in the job, `holm-media`): scale the scaled-down `cover` picture to 24x24, channels 0..1, transparent as
+black (premultiplied). "Linear with mipmaps" is this (*proposal*): level 0 is the picture; each next level is half as wide
+and high (floor, at least 1), each pixel the mean of its 2x2 block, in `f64` without rounding; lod = max(0, log2(max(width
+/ 24, height / 24))); each target pixel is sampled bilinearly at its centre, edges clamped, in the levels floor(lod) and
+ceil(lod), and the two are blended by the fraction of lod. C2 scales the same way to its size. Then three times a box blur across, then down, radius 2, edges repeated; gray = 0.2126 r + 0.7152 g + 0.0722 b; L =
 mean gray before saturation; channel = gray + (channel - gray) x 1.35, limited 0..1, x 255, rounded half to even, fully
 opaque; shade = 1 - 0.22 / max(L, 0.01), limited 0.25..0.8.
 
@@ -335,8 +351,8 @@ saturation below 0.18 gives (235, 235, 240); else saturation = min(s x 1.15, 0.8
 fades out in 500 ms (linear); the fade is run by the UI (`motion.md` M10). A newer cover during the fade replaces the target; the
 newest stays. "Animations" off: instant. The black layer is sent as `shade`, that of C1; the UI multiplies it by `LookView.shade` (`look.md` S9).
 
-**C4. Colour.** `colour.cover` is the cover accent, white until a cover is there. `colour.ice` is set in December with
-`MediaColors`: 35 % accent and 65 % ice, once with the ice `#C5E9F7` (`on_dark`) and once with `#286783` (`on_light`),
+**C4. Colour.** `colour.cover` is the cover accent, white until a cover is there. `colour.ice` is set while the last
+`WinterColours` is true: 35 % accent and 65 % ice, once with the ice `#C5E9F7` (`on_dark`) and once with `#286783` (`on_light`),
 bytes cut off; without a cover the plain ice colours (`winter-and-verity.md`). Bars, progress bar, lit shuffle and repeat,
 the volume bar of the pop-out while music plays, the lyrics card and the clock colour "Auto" use the ice colour that fits
 the design if `ice` is set, else `cover` in cover-colour designs and the design accent in all others (the UI picks: it
@@ -353,14 +369,16 @@ ends: `Want(Loudness, false)` in the same batch. At each start, curve, history a
 an 8 kHz mono mix) and sends it as `Loudness`. The core: v = RMS x 4, limited 0..1, not finite gives 0; peak = max(v,
 peak x 0.995, 0.02); level = 0 if v < 0.0005, else (v / peak)^0.8; the curve moves 0.7 of the way up or 0.15 down.
 
-**E3. Bars.** While the pill shows, `Media(Equalizer)` fires every 40 ms (tolerance 0); this is the only equalizer
-entry. Bar i shows the curve 40 ms x (3 - i) old; the rightmost is newest. Target = 0.22 + 0.78 x curve; per frame a bar
+**E3. Bars.** While the pill shows, the shape is at rest, "Animations" is on and no timer or Focumon session stands in the
+bars' place, `Media(Equalizer)` fires every 40 ms (tolerance 0); this is the only equalizer entry, and otherwise it is
+disarmed. Bar i shows the curve value 4 x (3 - i) blocks before the newest (40 ms per bar); the rightmost is newest. Target = 0.22 + 0.78 x curve; per frame a bar
 moves 1 - e^(-18 dt), dt limited 0.001..0.1 s; drawn height limited 0.05..1. Bars 3 px wide, 14 px high, radius 1.5,
 2 px apart, from the middle. Bounce (setting off or after `LoudnessLost`): low + (1 - low) x (0.5 - 0.5 cos(pi t / s)),
 low 0.3, 0.4, 0.25, 0.35, s 0.42, 0.55, 0.37, 0.49 s, t from the start of the bounce, same smoothing. Animations off or
 shape moving: 0.45, 0.85, 0.6, 0.75 and no timer.
 
-**E4. Errors and device change.** Only the backend retries. After `LoudnessLost` the bars bounce; the backend tries again
+**E4. Errors and device change.** Only the backend retries. After `LoudnessLost`, or `Capability(Loudness, Missing)`
+(which changes no `Want`), the bars bounce; the backend tries again
 (Windows: after 0.5 s, 1 s, 1.5 s and so on, at most every 5 s; Linux: the reconnect of V2). The first `Loudness` after
 that switches back to `Sound`. A new default output is followed by the backend, on Windows within 1.5 s.
 
@@ -377,9 +395,11 @@ weather place is chosen the player steps aside. The start page can put the cover
 
 **P2. Progress.** Position now = `position` + (now - `at`) x speed (speed ≤ 0 counts as 1), limited 0..
 length, only while `Playing`. `Media(Progress)` every 500 ms while the notch is open (tolerance 0). Format `m:ss` or
-`h:mm:ss`, remaining with "-". Hidden when the length is unknown or ≤ 1 s. Bar 4 px, 7 px under the mouse and while
+`h:mm:ss` (the longer form from one hour, chosen for each of the two texts alone; seconds cut off, not rounded; remaining
+is length minus position, then cut), remaining with "-". Hidden when the length is unknown or ≤ 1 s. Bar 4 px, 7 px under the mouse and while
 dragging. `SeekDrag` moves only `progress.fraction` and freezes position updates; `SeekRelease` (also a lost mouse) or `SeekClick` sends one
-`MediaCommand(Seek)`. No drag when the player cannot seek; on Linux also when it names no usable track id.
+`MediaCommand(Seek)`. After it the bar shows the computed position again, so it may stand at the old place until the player
+reports. A new track key during a drag ends the drag and sends no `Seek` (*proposal*). No drag when the player cannot seek; on Linux also when it names no usable track id.
 
 **P3. Buttons.** Shuffle 34, previous 42, play/pause 46, next 42, repeat 34 px. Repeat cycles off, all, one, off. The
 play symbol flips at once: `pressed` holds the new state until the next reading of that player or a
@@ -392,8 +412,8 @@ closes the notch. The cover has the tooltip "Open the player", cover and title a
 cannot be raised (`can raise` false), no hand cursor and no click.
 
 **P5. Clock music bar** (MED-012). Shown if `ClockShowMedia` and `MediaControls` are on: cover 38x38, title, artist,
-previous, play/pause, next. No chosen player (M2): "Not playing" / "No active media", buttons do nothing. No title: app name, then
-"Playing". No artist: app name.
+previous, play/pause, next. No chosen player (M2): "Not playing" / "No active media", buttons do nothing. No title: the app
+name, or "Playing" without one. No artist: the app name (also when there is no title), and no second line if that is empty.
 
 ### V. Volume
 
@@ -417,14 +437,15 @@ cannot be reached (`level` none): the slider is pale (35 % opacity), button and 
 
 ### K. Keys
 
-**K1. When taken.** `NotchOnlyPopups` on and the notch not hidden by choice; the core sends `TakeKeys(set)` on each change.
-Windows: volume keys while an output is readable, media keys only while a player is known, nothing while hidden for a
+**K1. When taken.** `NotchOnlyPopups` on and the last `NotchVisibility` not `HiddenByChoice` (a notch opened by the
+shortcut is `Shown`); the core sends `TakeKeys(set)` on each change.
+Windows: volume keys (with mute) while an output is readable, media keys only while a player is chosen (M2), nothing while hidden for a
 fullscreen app. Linux (X11 only, `DISPLAY` set; otherwise the switch is hidden): all seven grabbed, each also with Caps
 Lock and Num Lock, kept in fullscreen (decision MED-015 a). Switch off or notch hidden by choice: `TakeKeys(empty)`.
 
 **K2. Actions.** Volume up or down: mute off, then the next even percent above or below the current level rounded to a
-whole percent (41 → 42 up, 40 down; 42 → 44 up), limits 0 and 100 (level none: nothing happens and no pop-out); mute toggles; next, previous, play/pause to the shown
-player; stop pauses. Repeats arrive with `repeat` set and act the same.
+whole percent (41 → 42 up, 40 down; 42 → 44 up), limits 0 and 100 (level none: nothing happens and no pop-out); mute toggles; next, previous, play/pause to the chosen
+player; stop pauses it. Repeats arrive with `repeat` set and act the same.
 
 **K3. Report.** `MediaKeysHeld(n)` with `n` below seven sends `KeysHeld(Some(n))` to `hub.md`, which shows under the switch
 "Holm got {n} of the 7 keys. The others are held by another program." (*proposal* for the words); seven, or the switch
@@ -439,7 +460,9 @@ name of a system.
 `Want(AppVolume, true)`. Any other page or `Home` (also sent when the notch closes) sends a level not yet sent, then
 `Want(AppVolume, false)`, and drops the rows. Before the first `AppVolumes` the page is empty, without a note. The backend
 reads a burst of changes once, 150 ms after the last, and follows a change of the default output (it sends the rows of the
-new device). Rows that arrive during a drag are held and applied on `MixerRelease`.
+new device). The core writes every level and mute it sends (X3) into its own row at once, so it does not matter whether a
+backend reports Holm's own changes. Rows that arrive during a drag are held; on `MixerRelease` they are applied and then
+the released level is written over the dragged row.
 
 **X2. Rows.** The backend's pure part builds the rows by these rules. One per program file, letter case ignored; unknown
 files apart. Level = loudest of its sounds (Linux: a sound's level is its loudest channel, as for the output, V1); muted only if all are.
@@ -464,6 +487,7 @@ closed is only kept. A second click closes the menu (*Menus*).
 
 **O2.** The menu lists the outputs (names cut at 260 px) with a mark at the current one and keeps the notch open. Picking
 the current one does nothing; another sends `ChooseOutput`. Windows sets all three default roles; Linux the default sink.
+With `ChooseOutput` `Missing` the button and menu stay, and a pick is answered not ok (O3).
 
 **O3.** `OutputChosen` not ok: mark and symbol stay at the old device and the failure line shows: "Can't switch to <name>"
 (*proposal* for the words). On Windows the line carries "Sound settings"; a click sends `OpenSettings(Sound)` (WIN-017).
@@ -475,7 +499,12 @@ goes after 5 s (`Media(Message)`), with a newer failure, or when the notch close
 
 **B1. Button.** Only if `Radio` says a radio is there; pale with tooltip "Bluetooth is off" when off. The menu opens at once
 from the last known list (*Menus*), so there is no listing to wait for, and it goes with the notch. `ReadBluetooth` goes out on `Started`, on each opening of the notch and on each `BluetoothChanged`. Only one reading
-runs; a notice during a reading causes exactly one more after it.
+runs; a notice during a reading causes exactly one more after it. A reading that answers none changes nothing and ends the
+reading like any other.
+
+**Connected.** `connected: None` (the system does not say) counts as connected for chips and peeks, and as not connected
+in the menu (no tick, "Connect"). "A device connects" means: it was `Some(false)` or not listed in the reading before and
+is now `Some(true)` or `None`.
 
 **B2. Menu.** Switch "Bluetooth"; paired devices, connected first and ticked, then by name, with battery % if known,
 tooltip "Connect" or "Disconnect", names cut at 220 px; "Bluetooth settings" (Windows only, `OpenSettings(Bluetooth)`).
@@ -485,9 +514,13 @@ greyed out and cannot be clicked, with tooltip "Connects by itself when it's on 
 **B3. Commands.** A device click sends `ConnectDevice`, the switch `SetRadio`. An answer not ok shows the failure line in
 the open notch, or a peek when closed: "Can't connect <name>", "Can't disconnect <name>", "Can't turn Bluetooth on",
 "Can't turn Bluetooth off". After a link change the system's notice brings devices and batteries.
+A connect answered ok only says that the system took the request. The core puts it in `connect_wait` and arms
+`Media(Connect)` 10 s later (*proposal*). A reading with the device connected ends the wait. When the time is up and the
+last list says `Some(false)`, the failure "Can't connect <name>" shows as for an answer not ok; with `None` or `Some(true)`
+nothing shows. A new click on the device replaces its wait.
 
 **B4. Chips.** In the status row: the computer battery (red `#FF453A` at 20 % or less; green `#30D158` with a bolt while
-plugged in, also when full) and each connected device with a known battery (symbol, name up to 100 px, percent). The
+plugged in, also when full; green wins over red) and each connected device with a known battery (symbol, name up to 100 px, percent). The
 notch opens with the last values. The computer battery is also read (`ReadPower`) on opening and, on a computer with a
 battery, on each full minute (`Media(PowerRead)`, `Wall`, tolerance 5 s); a `Power` event updates it. "Plugged in" is
 `on_mains`, not `charging`. An unchanged result redraws nothing; a device that two adapters list is two chips, each with
@@ -553,8 +586,9 @@ layout none, else ink `14`; border: Frutiger Aero its edge colour, instrument la
 **S2. Display.** Moon orange `#FF9F0A`, minutes left rounded up ("29 min"; with 60 s or less "< 1 min"), tooltip "Pauses the
 music in …", entry "Sleep timer · 29 min", length ticked. `Media(SleepLabel)` fires 15 ms after the shown minute changes.
 `SleepTimer` switch (only in the right-click menu) shows or hides the moon at once, also after a sync; the entry and a
-running timer stay. The right-click menu is built by `notch-cards.md` 13: `Media` sends it the fact `SleepMenu`: none with
-`MediaControls` off, else (minutes left or none, chosen length, moon switch); the entries send `SleepPicked` and
+running timer stay. The right-click menu is built by `notch-cards.md` 13: `Media` sends it the fact `SleepMenu` at
+`Started` and whenever its content changes (also at each new minute label): none with
+`MediaControls` off, else (minutes left rounded up, 0 meaning "< 1 min", or none without a timer; chosen length; moon switch); the entries send `SleepPicked` and
 `MoonSwitch`.
 
 **S3. End.** On `Media(Sleep)` (also fired once after `Resumed` or `ClockChanged` if past): if the shown player plays,
@@ -574,6 +608,10 @@ either setting off during the call clears it. Works with `Calls` off.
 
 ### N. Sounds
 
+`Media` sends no sound effect and hears nothing for sounds: the area that has the cause sends `Play(Alarm)`,
+`Play(Chime)` or `StopSound` (target `Sound`) itself (`tools.md`, `transfer.md`, `streams-and-calls.md`, which also own the
+repeat while ringing and quiet hours). N1 and N2 say what the backends play.
+
 **N1. Alarm** for a timer end and a due reminder: Windows `%WINDIR%\Media\Alarm01.wav`, else the exclamation sound; Linux
 the first of `alarm-clock-elapsed`, `complete`, `bell` in the freedesktop theme, else three beeps of 880 Hz, 0.12 s each,
 0.10 s apart.
@@ -585,7 +623,7 @@ program: silent. No switch, no volume.
 ### State tables
 
 **Cover.** `Empty`: no picture, no step. `Asking`: no picture, a step runs. `Shown`: picture, no step. `Replacing`:
-picture, a step runs. "Ask" is the word of M4; a picture found in `web_covers` is shown at once (`Shown`). A snapshot whose `CoverRef` became none changes nothing. "Gone": no shown
+picture, a step runs. "Ask" is the word of M4; a picture found in `web_covers` is shown at once (`Shown`). An ask that does nothing (an address in `web_failed`) leaves `Empty`, or `Shown` where a cell says `Replacing`; a `FetchCover` kept by M4 rule 1 stands for "cancel, ask". A snapshot whose `CoverRef` became none changes nothing. "Gone": no shown
 player, or `MediaControls` off; it cancels a running step, drops the picture and disarms the retry. `MediaControls` on
 with a shown player counts as a new track key.
 
@@ -634,8 +672,8 @@ as "switch on" (with `Lyrics` on); another shown player is a track change:
 | V2 | sound server gone (Linux) | no pop-out; slider pale | last level | 2 s, doubling, at most 30 s apart, without end |
 | V2 | no `libpulse.so.0` (Linux) | no volume, no slider | | next start of Holm |
 | O3 | system refuses the output | old output stays ticked, failure line | old default | when the user picks again |
-| B1 | Bluetooth reading fails | last values | last list | next notice or opening |
-| B3 | connect, disconnect or radio fails | "Can't …" | old state | when the user clicks again |
+| B1 | Bluetooth reading fails (`BluetoothList` none) | last values | last list | next notice or opening |
+| B3 | connect, disconnect or radio fails, or a connect is not there after 10 s | "Can't …" | old state | when the user clicks again |
 | X1 | sound system not reachable | "This system doesn't let other apps change an app's volume." | | next opening, or the next rows |
 | L3 | service or network error | no card | cache untouched | once, 10 s later, same track |
 | P4 | player cannot be raised | peek "Can't open <player>" | | next click |
@@ -667,6 +705,7 @@ or device name goes into a log (architecture 9.3). Nothing in this area writes t
 | Sleep timer | 15, 30, 60 min; label 15 ms after the minute | MED-024 |
 | Call pause | late `Playing` ignored for 1 s | MED-025 (*proposal*: the chapter says "right after pausing") |
 | Bluetooth peek | reads again at 2, 5 and 10 s, then drops | MED-021 (*proposal*: the chapter says "a few seconds") |
+| Connect wait | 10 s | *proposal*; MED-018 wants a failure for a device that is off |
 | Low battery | 20, 10, 5 %; device 15 % | MED-020, MED-021 |
 | Alarm beeps | 3 x 880 Hz, 0.12 s, 0.10 s apart | MED-026 |
 | Chime for a call | every 3 s | MED-026, CAL-013 |
@@ -728,7 +767,11 @@ Core tests feed events and check effects and views, with a test clock; no real p
 | T24 counter once, not on resume; activity with "Spotify" | MED-027 |
 | T25 click raises and closes; failure peek | MED-028 |
 | T26 UI test: second click closes for all three menus and does not reopen | MED-029 |
-| T27 refused web cover addresses (no request leaves); HTTPS cover shown with a local test server | MED-031 |
+| T27 refused web cover addresses (no request leaves); HTTPS cover shown: a test `wire` (`dialler.md`) answers the lookup with a public address and connects to a local test server whose test root certificate is on the runner (as `dialler.md` T7) | MED-031 |
+
+| T32 | a failed Bluetooth reading does not block the next; `connected` none in chips and menu; connect answered ok, still off after 10 s | MED-018, MED-019 |
+| T33 | `Loudness` `Missing` bounces; hidden notch reads no sound; mixer mute and release show at once | MED-008, MED-016 |
+| T34 | two tracks with one web address: one request, kept while it runs; a failed address is not asked again | MED-031 |
 
 Needs a real system, in the platform test jobs: player sessions and MPRIS, loopback and PulseAudio streams, default
 output change, Bluetooth connect and notices, key grabs under X11, raising a player, playing sounds. These use test

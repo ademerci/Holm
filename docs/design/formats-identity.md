@@ -16,6 +16,8 @@ Words used below, beyond those of `formats-basics.md`:
 - **SPKI** is the DER `SubjectPublicKeyInfo` of the public key; **PKCS#8** the DER `PrivateKeyInfo` of the private key.
 - **ASCII bytes** and **UTF-8 bytes** of a text: its encoding as bytes; every label in this file is ASCII, so both give the
   same bytes for labels.
+- **White space**, and *trim white space*, mean the white space of `formats-basics` 7.3 step 2 (`char::is_whitespace`), everywhere in
+  this file.
 - **The relay** is `https://relay.holmnotch.ch`. **ntfy** is `https://ntfy.sh`, the inbox server of Holm before 1.18.
 
 ## 1. Who reads and writes it
@@ -174,13 +176,13 @@ parses it. Vector: *missing* (section 10).
 | 0 | 1 | version, always `01` |
 | 1 | 12 | nonce, random |
 | 13 | 16 | AES-256-GCM tag |
-| 29 | n | AES-256-GCM ciphertext of the 138 bytes of 2.1 (so n is 138) |
+| 29 | n | AES-256-GCM ciphertext of the private key's DER (2.1); n is 138 in every value new Holm writes |
 
 The AES key is the whole content of `secret.key` in the data folder: exactly 32 random bytes, nothing else. The associated
 data is the ASCII bytes of `WinNotch friends key`. Note the order: the tag comes **before** the ciphertext.
 
 Reading: a value shorter than 29 bytes or with a first byte other than `01` is refused before `secret.key` is read; a
-failed tag is refused. Both mean "cannot be opened" (CRY-004). The same layout with other purpose texts seals other
+failed tag is refused. Opening takes any n; the plain bytes then go to *Reading* of 2.1, which sets the limit and the shapes. Both mean "cannot be opened" (CRY-004). The same layout with other purpose texts seals other
 secrets; those purposes are in `formats-files` and `formats-account`. Where `secret.key` is, its file checks, and how it is
 made once are in `formats-files` (CRY-003).
 
@@ -233,6 +235,9 @@ A library that accepts compressed points or trailing bytes must have its answer 
 | P7 | any P-384 key (a 160-character text) | refused |
 | P8 | 201 characters of `A` | refused (rule 2) |
 | P9 | `not a key` | refused |
+| P10 | P1 with the last character `Q` changed to `A` (a point that is not on the curve): `MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVtxLOuqW7V9elCLImX1GvnSHoe6aeEVkvzYK6sVFqeqe-2xjwNLnXx9UnKgUUYLF4pfcFKHkHTZfTR0hjoM1tA` | refused (rule 4) |
+| P11 | an RSA SPKI (126 characters): `MFwwDQYJKoZIhvcNAQEBBQADSwAwSAJBAMHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcECAwEAAQ` | refused (rule 4) |
+| P12 | key A with explicit curve parameters (longer than 200 characters) | refused (rule 2) |
 
 ## 4. Read token and inbox name
 
@@ -313,6 +318,7 @@ Vector H1 (*computed*), key A: `C70F50DE4ECA8D6191BA34A8FA8D57292BD8FE18A808F85B
 
 ### 5.3 Not here
 
+The GIF cache key is derived from the chat file key, not from D directly; it is in `crypto.md` D.4.
 The keys of the Beam code and the encrypted channel, the nearby key exchange (`formats-channel`), the account vault
 (`formats-account`) and the settings password do not come from the identity and are in those contracts.
 
@@ -338,13 +344,17 @@ letter, in this order:
 
 1. `n`: the user's profile name as one clean line of at most 40 characters (`formats-basics` 7.3); if that is empty, the
    computer account's name cleaned the same way. The account's name is the full name the system holds for the user, else
-   the sign-in name (the suggested user name of `platform-windows.md` and `platform-linux.md`). Then, because old Holm cuts
+   the sign-in name (the suggested user name of `platform-windows.md` and `platform-linux.md`). The platform hands that text over trimmed and cut to at most 40 units without splitting a surrogate pair
+   (`platform-windows.md` 19); cleaning works on what it hands over, so characters removed here are not made up from the
+   part cut off. Then, because old Holm cuts
    every name it reads at 40 units (6.3), cut to at most 40 units between whole grapheme clusters as in 6.3 step 8
    (FRD-005) and trim white space again. If the result is now empty, `n` holds the text `Friend`.
 2. `t`: the own inbox name.
 3. `k`: the own canonical key text.
 4. `s`: always written. It is `FriendsServer` from the settings (trimmed, every `/` at the end removed) when it is set and
-   passes 6.4, else the relay address `https://relay.holmnotch.ch`. A `FriendsServer` that fails 6.4 counts as not set. New Holm writes `s` also in the very first code of a new identity
+   passes 6.4, else the relay address `https://relay.holmnotch.ch`. A `FriendsServer` that fails 6.4, or that counts as not set by `formats-relay.md` 7.1 (the relay itself, or ntfy.sh while `AllowLegacyNtfy` is off), counts as not set, here and for every
+   other use. Reading a code or making one changes nothing stored; the stored text is replaced only by the tidying at
+   start (`storage.md` S3 step 9, SET-015). New Holm writes `s` also in the very first code of a new identity
    (CRY-008, FRD-032); it never leaves `s` out.
 
 Vector F1 (*computed*): name `Lena 😀 <x>`, key A, inbox R2, the relay. JSON:
@@ -394,14 +404,18 @@ The result is a friend card: name, inbox name, canonical key, server (or none).
 ### 6.4 Server check
 
 A server is accepted when all of these hold (CRY-026). The checks are on the text after 6.3 step 7. The parser is written
-out here: no URL library decides, and nothing is decoded or normalised first. It is one function in `holm-wire`; every
-other place that judges a server uses it.
+out here: no URL library decides, and nothing is decoded or normalised first. It is one function in `holm-base`, so that
+`holm-account`, which has no edge to `holm-wire` (`crates.md`), can call it too:
+`check_server(text, dev_relay: Option<&str>)`, where `dev_relay` is the `Relay` dev address of `dialler.md` in a `dev` build
+that has one, and `None` otherwise. Every place that judges the server of an inbox or of a card uses it; for a server in a
+friend card it is the whole rule (it accepts nothing, dev exception aside, that `storage.md` S12 point 1 refuses).
 
 1. At least 8 and at most 2048 units, each a printable ASCII character (21-7E), none of them `@ ? # % \`.
-2. It starts with `https://`, in any case. One exception, only in a `dev` build (`dialler.md`), never in a release: a text
-   with `http://` or `https://` whose host and port are those of the `Relay` dev address (the local test relay, on
-   loopback) is accepted when rules 1, 3 and 8 hold; rules 2, 4, 6 and 7 are not applied to it. No other loopback address
-   or spelling is taken.
+2. It starts with `https://`, in any case. One exception, only in a `dev` build (`dialler.md`), never in a release: with a
+   `dev_relay`, a text that passes rules 1, 3 and 8, starts with `http://` or `https://`, and has the host and port of that
+   address is accepted; rules 4 to 7 are then used only to split host and port (any decimal port; without one 80 for
+   `http`, 443 for `https`; hosts compared without case, `[ ]` included) and refuse nothing. So a dev relay on this computer
+   (`[::1]` too) or on its network (`dialler.md`, step 1) is taken, and no other host or port that the ordinary rules refuse.
 3. The *authority* is what follows up to the first `/`. After the authority comes nothing, or one `/`.
 4. The authority is a host, optionally followed by exactly `:443`. A host that starts with `[` ends at the first `]` (without a `]` the text is refused);
    any other host ends at the first `:`.
@@ -453,8 +467,10 @@ reading the card (CRY-026, `dialler.md`).
 | F17 | text of 10,001 units holding F2 | no code |
 | F19 | `WNF1.` and 41 times `A` | no code (step 3: the length leaves a remainder of 1) |
 | F20 | `WNF1.` and 40 times `A` (30 bytes `00`) | no code (step 4) |
+| F21 | the JSON of F7 behind a byte order mark `EF BB BF`, as a code | no code (step 4) |
+| F22 | `[`, the JSON of F7, `]`, as a code | no code (step 4: not an object) |
 
-Server texts (*computed*), each as `s` of F7, or alone for the server check:
+Server texts (*computed*; U13 to U21 follow from the rules by hand and are not yet run), each as `s` of F7, or alone for the server check:
 
 | ID | Server text | Result |
 | --- | --- | --- |
@@ -471,6 +487,15 @@ Server texts (*computed*), each as `s` of F7, or alone for the server check:
 | U10 | `https://[::1]`, `https://[fc00::1]`, `https://[::ffff:192.168.1.5]`, `https://[2001:db8::1]` | refused (rule 7) |
 | U11 | `https://holynotch.example.com`, `https://x.elifox.ch`, `https://ELIFOX.CH.` | refused (rule 8) |
 | U12 | `https:/` (7 units), and `https://` followed by 2041 times `a` (2049 units) | refused (rule 1) |
+| U13 | `https://[2606:4700::1111` (no `]`), `https://[example.org]`, `https://[2606:4700::g]` | refused (rules 4, 5) |
+| U14 | `https://`, 64 times `a`, `.org` | refused (rule 6) |
+| U15 | `https://`, 63 times `a`, `.org` | accepted |
+| U16 | `https://` and a host of 63 `a`, `.`, 63 `b`, `.`, 63 `c`, `.`, 61 `d` (253 characters) | accepted |
+| U17 | the same with 62 `d` (254 characters) | refused (rule 6) |
+| U18 | `https://nas.home`, `https://a.test`, `https://a.invalid`, `https://a.localhost`, `https://a.lan`, `https://a.internal` | refused (rule 6) |
+| U19 | dev build, `dev_relay` = `http://[::1]:8787`: `http://[::1]:8787` | accepted |
+| U20 | the same `dev_relay`: `http://[::1]:8788`, `http://127.0.0.1:8787` | refused |
+| U21 | no `dev_relay`: `http://[::1]:8787` | refused (rule 2) |
 
 ## 7. Invite code
 
@@ -618,7 +643,8 @@ Each entry of `FriendInvites` in `settings.json` (member types and file form in 
 
 Old and new Holm write all three. The keys and the proof of an entry are derived from `Code` again after a start; a
 request is compared with the derived proof, which is the stored `Proof` in every entry Holm wrote. An entry whose `Code` is
-not in that form exactly is not used. How long an entry is kept and when it counts is in `friends.md`.
+not in that form exactly is not used and is not changed: it stays in the file until the tidying at start drops it by its
+`Expires`, as every entry (`storage.md` S3 step 9). How long an entry counts is in `friends.md`.
 
 ## 8. Safety numbers
 
@@ -670,15 +696,15 @@ Vector Y2 (*computed*), group id `g1`, members B, A, A:
 2. A private key sealed by new Holm opens in old Holm on the same system and user, and the reverse (CRY-002, CRY-003).
 3. Every friend code, invite card, proof and safety number of old Holm reads back to the same values (CRY-008, CRY-009,
    CRY-019, CRY-020). The deliberate exceptions are exactly those that 6.3 and 6.4 state: a server text the check of 6.4
-   refuses (then the card holds no code, and an own `FriendsServer` counts as not set), and a name cut between grapheme
-   clusters (F16).
+   refuses (then the card holds no code, and an own `FriendsServer` counts as not set and is replaced by the relay at the
+   tidying of SET-015), and a name cut between grapheme clusters (F16).
 
 ## 10. Open points
 
 | Point | Test that settles it |
 | --- | --- |
 | Vector of the Windows seal (2.2) is *missing* | CI job *reference data* on Windows (`ci.md`): new Holm seals K1, 2.10.1's call opens it to the same 138 bytes, and the reverse, under one test user; a blob with another entropy is refused. Until then this contract counts as unfinished |
-| All other vectors are *computed*, none *recorded* | The same job runs 2.10.1's own code on the inputs of sections 2 to 8 and compares |
+| All other vectors are *computed*, none *recorded* | The same job runs 2.10.1's own code on the inputs of sections 2 to 8 and compares. Results must be equal, except where this file states a difference: F16, and server texts that 6.4 refuses and 2.10.1 accepts (also inside F vectors). The `dev_relay` rows U19 to U21 are not compared |
 | PKCS#8 forms other than 2.1 that old Holm took in (2.1 Reading) | A fixture of the same key A from OpenSSL (with `[0]` parameters, without `[1]`) read by 2.10.1 in CI |
-| 6.4 was compared with 2.10.1's check on Windows only | CI job *reference data*: a table of server texts with U1 to U11 read by 2.10.1 and by new Holm on both systems; a text new Holm accepts and 2.10.1 refuses is a failure |
+| 6.4 was compared with 2.10.1's check on Windows only | CI job *reference data*: U1 to U18 and at least 200 generated server texts, read by 2.10.1 and by new Holm on both systems; a text new Holm accepts and 2.10.1 refuses is a failure |
 | Group id text form | Laid down in `formats-notes`; Y2 uses `g1` only as a text |

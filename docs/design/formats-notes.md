@@ -157,7 +157,7 @@ The value of `K`, exactly as written here (lower case, ASCII). There are 22.
 | Picture `P` | a JPEG (starts FF D8 FF) or PNG (starts 89 50 4E 47) of 9 to 1500 bytes |
 | Message text | the text after basics 7.2 with *keep line breaks* and *allow joiner*, trimmed; 1 to 1500 bytes of UTF-8; at most 40 LF |
 | Reaction | one emoji, section 6.5 |
-| GIF link | `https://` on one of `media.giphy.com`, `media0.giphy.com` to `media4.giphy.com`, `i.giphy.com`, `media.tenor.com`, `c.tenor.com`, `media1.tenor.com`, `media2.tenor.com`; at most 600 units (basics 7.1); it is written in the clean form of `formats-neighbours` 8.1. The 600 counts the text that is checked: what the user typed, and at the receiver the link as it came. So a clean form of more than 600 units is read as plain text, and new Holm sends such a link with `G` `null` |
+| GIF link | `https://` on one of `media.giphy.com`, `media0.giphy.com` to `media4.giphy.com`, `i.giphy.com`, `media.tenor.com`, `c.tenor.com`, `media1.tenor.com`, `media2.tenor.com`; at most 600 units (basics 7.1); it is written in the clean form of `formats-neighbours` 8.1. The 600 counts the text that is checked: what the user typed, and at the receiver the link as it came. So a sender never sends a clean form of more than 600 units as a GIF: the typed text then goes as an ordinary message (`G` `null`), split like any other (5, item 7) |
 | Achievement count `Q` | 0 to 10,000 |
 
 ### 4.3 Group list part
@@ -192,7 +192,7 @@ New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 s
 
 1. Build the object of section 4 with all 25 members in the order of the table. Members the kind does not use are `null`.
 2. `F`: the user's profile name as one clean line (basics 7.3) of at most 40 grapheme clusters **and** at most 40 UTF-16
-   units, cut between whole clusters. Without a profile name (none, or empty after cleaning) it is the computer account's
+   units, cut between whole clusters, then trimmed again. Without a profile name (none, or empty after cleaning) it is the computer account's
    name (`formats-identity` 6.2 says which name that is), cleaned and cut the same way. If nothing is left after the cut, also
    when the first cluster of a profile name is over 40 units, `F` is `Friend`. In own notes (`device`, own `files`, every echo of item 9) it is the computer's name
    instead, not cleaned: the name .NET's `Environment.MachineName` gives, which is the NetBIOS computer name on Windows and
@@ -204,13 +204,15 @@ New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 s
 6. `G` is `true` or `null`, never `false`. `H` is `true` or `null`, never `false`.
 7. Texts are cleaned before writing: names, status and activity texts by basics 7.3 with the limits of 4.2 and item 2; a group
    name by basics 7.3 with 40 (and then by 5.1); a message by the message rule of 4.2; a reaction must pass the reaction rule of
-   6.5 and the cleaned text is written, else no note is made (taking a reaction away writes `M` `null`). A text longer than 1500 bytes or with more than 40 LF goes as several messages
+   6.5 and what is written is the text as that rule leaves it, only trimmed, with no character removed (so tag characters stay), else no note is made (taking a reaction away writes `M` `null`). A text longer than 1500 bytes or with more than 40 LF goes as several messages
    (`docs/features/chat.md`, CHT-003). An edit is never split.
 8. `S`, `P`, `M`: standard Base64 with padding (basics 6.1).
 9. **Echoes.** A `chat`, `react` or `chat-edit` to a friend (not to the user's own key) has an echo: an own note with the
    same `K`, `T`, `M`, `I` and `G`, a new `J` and a new GCM nonce, `F` = the computer's name, `C` = the friend's public key
    text and `D` = this computer's device id. Each group action has an echo with the same `K`, `T`, `M`, `I`, `E` and `G`,
    `F` = the computer's name and `D`: one per action, not one per member, except that a group list has one echo per part.
+   An echo's `T` is the `T` item 3 gave when the action was done, the same as in the notes to the others; an echo posted late
+   or again keeps it (with a new `J` and nonce). This is the one exception to item 4 and to 5.1 item 4.
    When an echo is sent is decided in `docs/features/friends.md`, FRD-020.
 10. Serialize with the relaxed encoder (basics 3.2), seal (section 3) with a fresh random nonce, write the outer text (section 2).
 11. A note whose outer text has more than 4096 characters is not sent. With the limits of 4.2 and item 2, a chat, reaction,
@@ -236,7 +238,9 @@ New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 s
 
 ## 6. Reading
 
-The checks run in this order. Each one that fails makes the note unopened; nothing else happens and nothing is written.
+A note opens by 6.1, 6.2, 6.3 and 6.5, in this order; 6.4 comes after that. A check of 6.1 to 6.3 or 6.5 that fails makes the
+note unopened; nothing else happens and nothing is written. A group list part (6.7) is read after the note has opened and has
+its own rule for failure.
 
 ### 6.1 Outer text and sealing
 
@@ -275,7 +279,7 @@ New Holm writes none of these.
 
 ### 6.4 Time
 
-After opening, and after the check whether the sender is blocked (`docs/features/friends.md`, FRD-012, order in
+After the note has opened (6.1 to 6.3 and 6.5), and after the check whether the sender is blocked (`docs/features/friends.md`, FRD-012, order in
 `docs/architecture.md` 4.2), a note is dropped unless `now - 605,100 <= T <= now + 300` (seconds; 605,100 is 7 days plus
 5 minutes). How fresh each kind must be to be acted on is in the feature chapters (FRD-012, FRD-013, CHT-006); the table in 6.6
 names the numbers 2.10.1 uses.
@@ -296,10 +300,10 @@ and case included, not changed. A device id (6.2) allows no white space.
 | `removed`, `wave`, `waiting` | always | nothing more |
 | `ping`, `here` | always | activity and count below |
 | `profile` | always | profile below |
-| `chat` | `M` gives a message (below) and `I` is a GUID "N" | text, `I`; `C` only if at most 200 units, kept as written (matched to a friend by the key it holds, in canonical form); `G` = `true` makes it a GIF if the text is a GIF link of 4.2 |
+| `chat` | `M` gives a message (below) and `I` is a GUID "N" | text, `I`; `C` only if at most 200 units, kept as written (matched to a friend by the key it holds, in canonical form); `G` = `true` makes it a GIF if the message text passes checks 1 to 3 of `formats-neighbours` 8.1; the GIF's link is then the clean form of it, else the message is plain text |
 | `react` | `I` is a GUID "N", and `M` is null or gives a reaction | emoji or none; `C` as in `chat` |
 | `device` | `D` is a device id | `H` = `true` is a question |
-| `group-invite` | `E` is a GUID "N" and `M` decodes to 1 to 1600 bytes | the part's text, read by 6.7 |
+| `group-invite` | `E` is a GUID "N"; `M` has at most 2136 units, is standard Base64 (basics 6.2) and decodes to 1 to 1600 bytes | the part's text, read by 6.7 |
 | `group-chat` | `E` and `I` are GUID "N" and `M` gives a message | as `chat`, with `E` |
 | `group-react` | as `react`, and `E` is a GUID "N" | as `react`, with `E` |
 | `group-leave` | `E` is a GUID "N" | `E` |
@@ -330,7 +334,9 @@ else none. A bad picture does not refuse the note. An empty name leaves the frie
 ### 6.6 Freshness used by 2.10.1
 
 *Age* is the smaller of "now minus `T`" and the age by the relay's clock, as long as now minus `T` is at most 645 s; beyond
-that, now minus `T`. The numbers belong to the friends and chat designs; they are here because a writer must know them.
+that, now minus `T`. A negative "now minus `T`" counts as 0. The *age by the relay's clock* (also *relay age*) is the age of
+`formats-relay` 4.3, never below 0; *arrival* is now minus the relay age, the time the note reached the relay, not the time
+this computer got it. The numbers belong to the friends and chat designs; they are here because a writer must know them.
 
 | Kind | Acted on if age at most |
 | --- | --- |
@@ -362,11 +368,18 @@ The wave limit is owned by FRD-017.
 7. `c` is kept only if a valid colour, upper-cased.
 
 Parts of one list are put together by sender, `id` and `v`; how long they wait and how many are kept is owned by CHT-013.
+Within one such list, as 2.10.1 does it:
+
+- a part with a `p` already there takes the earlier one's place; the list keeps the time of its first part;
+- a part whose `q` differs from the list's starts the list again with this part alone, and with its time;
+- the list is complete when every `p` from 0 to `q - 1` is there. Name and colour are those of part 0. The members are
+  those of the parts in the order of `p`; of two with the same key the first is kept, and only the first 16 are kept;
+- a complete list with fewer than 2 members is ignored.
 
 A part that fails these checks is thrown away. 2.10.1 does not put its replay id (6.8) in the stored list, except for an own
 note, whose id is stored before anything else is looked at. New Holm changes nothing for such a part and answers the note as
-any ignored note (`docs/design/friends.md`, step D5): from a friend or own computer `NoteDone`, so the id is stored; from
-anyone else `NoteDropped`, so it is not.
+any ignored note (`docs/design/chat.md`, step I9): from a friend, own computer or group member `Relay::Done(ticket)`, so the
+id is stored; from a stranger `Relay::Drop(ticket)`, so it is not.
 
 ### 6.8 Replay id
 

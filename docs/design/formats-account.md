@@ -152,22 +152,27 @@ Test data key `00 01 02 … 1F` (32 bytes counting up), uid `TESTUID0001`, nonce
 
 The service is project `holm-accounts`. Its web API key names the project and is public by design (it is no secret; the
 server rules of section 6 protect the data). It is a constant in the source of `holm-account`, as in 2.10.1, whose public
-source holds it beside the project name; whoever builds that crate copies it from there once, with
-`git grep -h "const string ApiKey" v2.10.1` in this repository. The value is the text between the quotes: 39 ASCII
+source holds it beside the project name; whoever builds that crate copies it from there once. The new code is written in the
+repository that carries the tag `v2.10.1` (commit `575524cac9b09bf85e5816e0dd70369c7547bafd`, public); in its root,
+`git grep -h "const string ApiKey" v2.10.1` prints the one line that holds it. A clone without the tag gets it first with
+`git fetch origin tag v2.10.1`. The value is the text between the quotes: 39 ASCII
 characters whose SHA-256 is `b180e526562e73acb56dc8d7f88a3d6028d2130dfb05862db6859f2b388ea199`; a test compares. It is
 not repeated in these documents, and no build step or workflow secret supplies it. A build with an empty constant and a self-test never
 contact the service (ACC-001). An automated test never contacts the live service; the account fake and a local emulator (`ci.md`) are not
 the service.
 
+`holm-account` only builds requests and reads answers; the account job of the program crate sends them
+(`account-sync.md`).
+
 ### 4.1 Every request
 
 | Property | Value |
 | --- | --- |
-| Scheme | HTTPS only; no redirect is followed |
+| Scheme | HTTPS only in a release build (a `dev` build uses plain `http` where the `Account` dev address of `dialler.md` starts with it); no redirect is followed |
 | `User-Agent` | `Holm-Account/1` |
 | Body | JSON with the default encoder (`formats-basics` 3.1), compact, `Content-Type: application/json; charset=utf-8`; the token refresh is the exception (4.3) |
 | `Authorization` | `Bearer ` + ID token, on every Firestore request |
-| Time limit | 30 s per request |
+| Time limit | 30 s per request: one deadline for connecting, sending and the whole answer |
 | Answer | read at most 2,097,152 bytes; more is an error "The Holm account service answered with too much data." |
 | Refused | any HTTP status outside 200 to 299 (a redirect included); its code is found by 4.6 |
 
@@ -184,8 +189,9 @@ POST https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key={
 body: {"email":"<normalized email>","password":"<sign-in secret>","returnSecureToken":true}
 ```
 
-Taken from the answer. `localId`, `idToken` and `refreshToken` must be texts; one that is missing or not a text is the
-error "Firebase's answer is missing <name>." (also when a 2xx answer is not a JSON object):
+Taken from the answer. `localId`, `idToken` and `refreshToken` must be non-empty texts; one that is missing, empty or not
+a text is the error "Firebase's answer is missing <name>.", with `<name>` the first such member in this order (also when a
+2xx answer is not a JSON object, which gives `localId`):
 
 | Member | Use |
 | --- | --- |
@@ -193,7 +199,7 @@ error "Firebase's answer is missing <name>." (also when a 2xx answer is not a JS
 | `email` | not used and not required; `account.json` keeps the email that was sent (normalized, 2.1) |
 | `idToken` | Bearer token for Firestore |
 | `refreshToken` | kept sealed in `account.json` |
-| `expiresIn` | text with whole seconds; if it is missing or not such a text, 3600. The token counts as expired 2 minutes before |
+| `expiresIn` | text of 1 to 9 ASCII digits, the seconds the token lasts; if it is missing or anything else, 3600. The token counts as expired 2 minutes before |
 
 ### 4.3 Renewing the ID token
 
@@ -205,8 +211,8 @@ body: grant_type=refresh_token&refresh_token=<refresh token, form-escaped>
 
 *Form-escaped* is the usual `application/x-www-form-urlencoded` form: a blank is `+`, every other character outside
 `A-Z a-z 0-9 - _ . ~` is `%XX` of its UTF-8 bytes. A successful answer without a JSON body is an error "Firebase gave no
-answer." (a refused one goes by 4.6). A missing `user_id`, `id_token` or `refresh_token` is the error of 4.2 with its
-name. From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
+answer." (a refused one goes by 4.6). A `user_id`, `id_token` or `refresh_token` that is missing, empty or not a text is
+the error of 4.2 with its name (checked in this order). From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
 `refresh_token`, `expires_in` (as `expiresIn`). The email is not taken from this answer; the one in `account.json` stays. A new refresh token is sealed and saved in `account.json` at once
 (ACC-008).
 
@@ -236,7 +242,7 @@ that fails is not sent.
 **Read:** `GET {base}/{path}`. Answer: a Firestore document. Only `fields.<name>.stringValue` texts are taken; other
 field kinds are ignored. `updateTime` (a text such as `2026-12-27T08:05:03.123456Z`) is kept exactly as received for the
 next write. An error with code `NOT_FOUND` (4.6) means "no document". A successful answer that is not such a document
-(no JSON object, or no `updateTime` text) is an error of the request. A document without its field (`vault` or `data`, as
+(no JSON object, or no `updateTime` text) is an error of the request, "Firebase gave no answer.". A document without its field (`vault` or `data`, as
 a text) counts as no vault or a missing section, and the next write of it uses that document's `updateTime`. The same
 holds for a section whose plain JSON is `null` (section 5): its next write uses `currentDocument.updateTime`, never
 `exists=false`.
@@ -252,8 +258,9 @@ field only. The precondition is:
 - `currentDocument.updateTime=` + the `updateTime` of the last read, percent-escaped (`:` is `%3A`), otherwise.
 
 The error codes `FAILED_PRECONDITION`, `ALREADY_EXISTS` and `NOT_FOUND` mean "someone else wrote it meanwhile": read
-again, merge, write again (ACC-010). On the **vault** write, `PERMISSION_DENIED` means the same: the rules refuse to
-replace a stored vault, and the service may answer a second writer so (ACC-005). The PATCH has no update mask, so it
+again, merge, write again (ACC-010). On the **vault** write, a `PERMISSION_DENIED` that stays after the one renewal and
+repeat of `account-sync.md` P4 means the same: the rules refuse to replace a stored vault, and the service may answer a
+second writer so (ACC-005). The PATCH has no update mask, so it
 replaces the whole document.
 
 **Delete:** `DELETE {base}/{path}`. `NOT_FOUND` counts as done.
@@ -267,6 +274,10 @@ The code of a refused request is found in this order:
    by ` : ` and words);
 2. else `error.status` is a text: that is the code (Firestore answers `{"error":{"status":"FAILED_PRECONDITION"}}`);
 3. else HTTP 404 gives `NOT_FOUND`, any other status its number as text (`"500"`).
+
+The errors that are not a refused status have no code: "Firebase's answer is missing <name>.", "Firebase gave no
+answer.", "The Holm account service answered with too much data." and, for a path that is not sent, "Invalid account
+document path.". The user reads these texts as written here.
 
 An answer that is not JSON counts as having no `error`. No connection or a time-out has no code. The texts the user
 reads for each code are owned by ACC-018 and `account-sync.md`; 2.10.1 uses:
@@ -291,7 +302,7 @@ The steps and what the user sees are `account-sync.md`'s; this table is the orde
 | Action | Requests, in order |
 | --- | --- |
 | Sign-up | `signUp`; new data key; write vault with `exists=false`; if that write is not confirmed, read the vault and use a stored one that opens; then a first sync. With no confirmed vault, nothing else is sent |
-| Sign-in | `signInWithPassword`; read vault. A `vault` field: open it (3.3), then a first sync. None: read the five sections. None of them there: new data key, write vault with the precondition of the vault read, on a collision read the vault again (at most 4 times). Some there: ask the user first; only after *Start afresh* delete the five sections and write the new vault |
+| Sign-in | `signInWithPassword`; read vault. A `vault` field: open it (3.3), then a first sync. None: read the five sections. None of them there: new data key, write vault with the precondition of the vault read, on a collision read the vault again and take the stored one, at most 4 writes in all (`account-sync.md` B4). A section is *there* when its read gives a document with a `data` text (4.5), whether or not it opens. Some there: ask the user first; only after *Start afresh* read the vault again and, only if there is still none, delete the five sections and write the new vault |
 | Sync | read the vault and the five sections (in parallel); merge (`account-sync.md`); write each changed one in the order `identity`, `friends`, `profile`, `settings`, `achievements`, each with the precondition of its own read; a refused precondition starts the whole round again, at most 4 rounds per sync. With no vault nothing is written |
 | Delete account | `signInWithPassword` with the password asked again; delete the five sections in the order above; delete the vault; `accounts:delete` |
 
@@ -316,25 +327,36 @@ The steps and what the user sees are `account-sync.md`'s; this table is the orde
 | Q13 | HTTP 404 with body `x`; HTTP 500 with `{}` | codes `NOT_FOUND`; `500` |
 | Q14 | paths accepted | `users/TESTUID0001`, `users/TESTUID0001/sync/settings` |
 | Q15 | paths refused, not sent | empty, `users//x`, `users/..`, `users/a%2Fb`, `users/a%2`, `users/a%25`, `users/a b`, `users/a?b`, `users/a#b`, `users/a\b`, 1,025 units |
+| Q16 | sign-up answer as Q2 with `expiresIn` missing, `"abc"` or `-1` as a text | accepted, 3600 s |
+| Q17 | sign-up answer `{"localId":"","idToken":"T","refreshToken":"R"}`; 2xx answer `[]` | refused: "Firebase's answer is missing localId." |
+| Q18 | renewal answer 200 with an empty body | refused: "Firebase gave no answer." |
+| Q19 | renewal answer as Q5 with `user_id` `TESTUID0002`, for the account `TESTUID0001` | signed out, nothing saved |
+| Q20 | an answer of 2,097,153 bytes (one of 2,097,152 is read) | refused: "The Holm account service answered with too much data." |
+| Q21 | HTTP 302 with a `Location` and an empty body | not followed; code `302` |
+| Q22 | read answer 200 with body `[]` | error of the request: "Firebase gave no answer." |
 
 ## 5. Section JSON
 
 Every section is written with the **relaxed encoder** (`formats-basics` 3.2), compact, members in the order given,
 `null` written out, names exactly as below (case-sensitive). The plain bytes are UTF-8 without a byte order mark; a byte order mark in the plain bytes is
 refused (vector J-BOM below). Reading follows `formats-basics` section 5: unknown members are ignored, a missing member
-keeps the default given here.
+keeps the default given here. A section that is written anew has only the members shown here; unknown ones are not carried
+over (as 2.10.1). A friend entry that stays unchanged or is skipped keeps its raw text (5.4).
 
 **Order in objects and lists** (`Values`, `Stamps`, `Counters`, `Unlocked`, `Friends`, `Removed`): the order of the
 section as it was read is kept; names or entries it does not hold are added after them. New settings names come in the
 order of the table in 5.1 (so a new section has exactly that order, which is also what 2.10.1 writes), new friends in this
-computer's order. Order alone is never a difference (ACC-020).
+computer's order, new `Counters` and `Unlocked` names in the order of this computer's `achievements.json`, new `Removed`
+keys in the order of `State.FriendsRemoved` followed by the removals made since the last sync. Order alone is never a difference (ACC-020).
 
 **Wrong forms.** The section's plain bytes are read as a network body (`formats-basics` 2.2): a byte that is not valid
 UTF-8 in a text that is read refuses the section. A `null` where this section shows an object or a list, a `null` list
 entry, or a value of another kind than shown (`formats-basics` 5) makes the whole section **unreadable**: nothing is
 taken from it and nothing is written over it (ACC-018). `null` is allowed only where a member below says so. 2.10.1 never
 writes these forms. **Not covered by this rule:** the values under `Values` of `settings`. Each may be any JSON, `null` included; one of the
-wrong kind concerns only its own name and does not make the section unreadable (5.1, `account-sync.md` M1.3).
+wrong kind concerns only its own name and does not make the section unreadable (5.1, `account-sync.md` M1.3). The same
+holds for a lone surrogate escape inside such a value. A byte that is not valid UTF-8 refuses the section also inside such
+a value. Plain bytes that are empty or not one JSON value make the section unreadable.
 
 A section whose plain JSON is the single value `null` reads as "the account does not have this section".
 
@@ -480,6 +502,9 @@ A `StreakDay` that is a text but not such a date does not make the section unrea
 | `Picture` | standard Base64 of a picture, checked as in 5.6; else `null` | `null` |
 | `Stamp` | Unix ms of the last profile edit | `0` |
 
+This computer's profile is written with each of the four texts exactly as `settings.json` holds it: `null` stays `null`,
+an empty text stays `""`. The same holds for the members of a friend entry written from this computer's friends list.
+
 **Profile hash**: SHA-256 of the UTF-8 of `Name + LF + Status + LF + Color + LF + Picture` (a `null` member is the empty
 text), written as 64 **capital** hex digits. It is taken over the four texts exactly as they stand in the profile meant:
 
@@ -505,6 +530,9 @@ text), written as 64 **capital** hex digits. It is taken over the four texts exa
 | entry `Picture`, `Status`, `Color` | text or `null` | `null` |
 | entry `Added` | Unix ms when the friend was last added on any computer | `0` |
 | `Removed` | object: friend key → Unix ms of the removal; when written, an entry is left out if it is not later than now minus 365 days (365 × 86,400,000 ms) or if that friend is in `Friends` | empty |
+
+The age of a removal matters only when writing: every removal that is read counts in the merge, however old.
+`State.FriendsRemoved` is stored with the same entries left out.
 
 An entry read from the account is used only after these checks, in this order; an entry that fails one of the first two
 is skipped and the others still count (ACC-015). Any text member of an entry may be `null` or missing: a `null` `Key` or
@@ -552,7 +580,12 @@ Two identities are the same when their fingerprints are equal. A section whose t
 key is not a valid P-256 private key (empty included), is refused: it counts as unreadable, so nothing is taken from it and
 nothing is uploaded over it (`account-sync.md` I2). It has no fingerprint.
 
-An unsafe relay taken from the account becomes `null` (`account-sync.md` I2), and is written as `null`.
+A relay taken from the account is judged like this: `null` stays `null`; a text that is empty or only white space means
+ntfy.sh and is kept; any other text is trimmed, every `/` at its end removed, and the result checked by `formats-identity`
+6.4. If it passes, the text is kept **as received**; else it becomes `null` (`account-sync.md` I2), and is written as
+`null`.
+
+`Key` is read by `formats-basics` 6.2; the DER forms accepted are those of `formats-identity` 2.1.
 
 `Server` as written by 2.10.1 is the `FriendsServer` of `settings.json` exactly as stored: `null` for a user on Holm's
 relay (or ntfy), else the own relay's address. New Holm writes the same and never puts Holm's relay address there itself.
@@ -609,6 +642,9 @@ of `formats-identity`, not produced by a serializer (section 10).
 | W4 | friends `{"Friends":[null],"Removed":{}}` | section unreadable |
 | W5 | friends `{"Friends":[{"Name":null,"Topic":null,"Key":null}],"Removed":{}}` | entry skipped; section read |
 | W6 | achievements `{"Counters":{},"Unlocked":{},"StreakDay":"abc"}`; the same with `5` | read, day unusable; unreadable |
+| W7 | settings `{"Values":{"QuietFrom":"\ud800"},"Stamps":{}}` (the six characters of the escape) | section read; `QuietFrom` not used here, kept in the account |
+| W8 | settings with the byte FF inside that text; plain bytes empty; plain bytes `{` | section unreadable |
+| R7 | vault `v1.AAECAwQFBgcICQoLmSePbcjyromgbtNCwApZmaFJngCzPvPsm9Piy-_8-zi2102jdEbIzoAbMydpNic` (31 bytes sealed as in S1) | refused, damaged (3.3 check 5) |
 | T1 | friend topics `abc_DEF-123`, 64 times `a` | accepted |
 | T2 | topics empty, 65 times `a`, `a b`, `ä` | entry skipped (friends); the same as the identity's `Topic`: section unreadable |
 | V1 | friend server `https://relay.holmnotch.ch/` | `https://relay.holmnotch.ch` |
@@ -622,7 +658,8 @@ of `formats-identity`, not produced by a serializer (section 10).
 
 ## 6. Server rules
 
-The rules of 2.10.1's repository, which the service is believed to run (owner's *Check 1* in the account chapter):
+The rules of 2.10.1's repository, which the service is believed to run (owner's *Check 1* in the account chapter); the
+two tables below are the whole of them:
 
 | Document | Allowed for the signed-in owner only (uid 1 to 128 characters, equal to the token's) |
 | --- | --- |
@@ -692,6 +729,9 @@ is kept. A `Uid` that is `null`, missing or empty means signed out.
 When new Holm saves the file again, unknown members (also in `State`) and unknown names in `SettingsValues` and
 `SettingsStamps` are kept with their raw text (`architecture.md` 7.3).
 
+New Holm writes all six members and all nine of `State`, also at their defaults: the "empty `State`" of
+`account-sync.md` is the nine defaults, not `{}`.
+
 Reading: unknown members are ignored; a missing or `null` `State`, and a missing or `null` member of `State`, give the
 default. A file that is not JSON, or a member of another kind than shown, refuses the whole file, not only that member
 (as 2.10.1; `formats-basics` 5.13); what the user then sees is ACC-008 and SET-017.
@@ -702,12 +742,12 @@ default. A file that is not JSON, or a member of another kind than shown, refuse
 | --- | --- | --- |
 | AJ1 | signed in, two synced settings, sealed members replaced by the test text `AAAA` | `{"Email":"test@example.com","Uid":"TESTUID0001","RefreshToken":"AAAA","DataKey":"AAAA","LastSync":1767000000,"State":{"SettingsValues":{"Bounce":true,"BounceLevel":1.5},"SettingsStamps":{"Bounce":0,"BounceLevel":1767000000000},"ProfileHash":"4BCC1A51E9148CF5E5384C8E10A583D25433B7801D77808B24BBC59C0AB79802","ProfileStamp":0,"FriendsAdded":{},"FriendsKnown":[],"FriendsRemoved":{},"IdentityFingerprint":null,"IdentityStamp":0}}` |
 | AJ2 | `SettingsValues` holds `"SearchEngine":"\u0067oogle"` and the setting is `google` | counts as a change in 2.10.1; new Holm never writes this form |
-
 | AJ3 | file `{"Uid":5}`; file `[1]` | whole file refused |
 | AJ4 | file `{}`; file `null` | signed out |
 | AJ5 | file `{"Uid":"TESTUID0001","RefreshToken":"AAAA","DataKey":null}` | sealed member does not open |
 
-A complete `account.json` with real sealed members needs the user seal of `formats-files` and is *missing*.
+A complete `account.json` with Linux-sealed members is computed in `formats-files` (A2 with the `DataKey` of A3). One
+sealed by the Windows user seal, and any *recorded* file, is *missing* (section 10).
 
 ## 8. Limits
 
@@ -747,5 +787,5 @@ form.
 | Accepted and refused WebP pictures (5.8) | the same job runs 2.10.1's picture check on one of each kind |
 | Every BMP unit where the invariant simple upper case differs from the unit; `same_name` in `holm-base` carries the table (`crypto.md` H) | the same .NET 10 program writes the table with `char.ToUpperInvariant` on every unit 0000 to FFFF; a test compares |
 | The live server rules equal section 6 | the owner compares them in the Firebase console (account chapter, *Check 1*); no test may contact the service |
-| Exact answers of the service for each error code | recorded once against the Firebase emulator, not the live service |
+| Exact answers of the service for each error code | job *interop* (`ci.md`) records the emulator's answers for a taken email, a wrong password and a refused precondition; until then, and for the other codes, the account fake's answers are written by hand from 4.6 (*computed*) |
 | Whether a section document can carry fields other than `data` written by some earlier version | not found in 2.10.1; the rules allow only `data`. Reading takes only `data` |

@@ -7,7 +7,8 @@ that runs on top of all of them (section 7). Text, Base32 and hex rules come fro
 finished as far as a script can check. Every vector is *computed*: made on 2026-12-27 by a throwaway Python program
 (library `cryptography` 51.0.1) and checked where marked by a second throwaway program on .NET 10, the runtime 2.10.1
 ships with, using the same library calls. S1 to S9, C1, C2, N1 to N7 and F1 to F3 were *computed* again on 2026-12-28
-by a second reader with an independent program and agree. No vector is *recorded* from a running 2.10.1; section 9 names the job.
+by a second reader with an independent program and agree. S10 to S13 and A6 were added on 2026-12-29 (S10 to S13 computed
+in Python and on .NET 10, A6 tried on .NET 10), and N14 is N1 with one byte changed. No vector is *recorded* from a running 2.10.1; section 9 names the job.
 
 Words used below:
 
@@ -41,7 +42,7 @@ reconnect of section 3 exists since 2.9.0 (`formats-streams.md`). Which earlier 
 | Call, also every reconnect | the caller | the person called, also when it declines | transit relay |
 | Beam to someone nearby | the side that opens the TCP connection (the sender) | the side that accepts it | direct TCP, section 6 |
 
-The role is not who speaks first; which message comes first is in `formats-transfer` and `formats-streams`.
+Which crate holds what is in `crypto.md` F15 to F17. The role is not who speaks first; which message comes first is in `formats-transfer` and `formats-streams`.
 
 ## 3. Secret, channel key and meeting token
 
@@ -68,6 +69,10 @@ Vectors (*computed*):
 | S7 | S1's secret, `holm-call-reconnect:1` | `7F699244207D5AA255452C2F4047A04470F25D270AEB6281EC50381CA07EABDA` |
 | S8 | S1's secret, `holm-call-reconnect:2` | `144BAF33B6672E1F5D39698AD2E316194E2B58BF353C9EA4C8491D465636E0C9` |
 | S9 | secret `000102…1F` (32 bytes), `holm-call-reconnect:1` | secret `94DBC9614D7AE4F7AE5EB89B1B72F3B8F5C697222BD8CD22EC49867CD1B94537`, its token `2192982D77AB712304E5C1275896DEDAE1B46C19ECA8169C4BAFAFDD7F5C3FA2`, its key `CEB4C7264D322F2FDB119877C9CA73276751DB40F6DF14252A039CC6050F398A` |
+| S10 | S1's secret, `holm-stream-reconnect:4` | `396871F2D1033E7EFF680F2E56D044F6BCF7F9F64587DBAE3BAEEE7D8EFB9D7B` |
+| S11 | S1's secret, `holm-stream-reconnect:10` | `37C6AB3A182409C562DCC781A03B777CEFF828BACC37C188AE71B8A6EDD5E81D` |
+| S12 | S1's secret, `holm-call-reconnect:4` | `155DF892E12B43DA1DA4F3832CBA82CD41F27F987536A7AB4EF6AC21E5242C95` |
+| S13 | S1's secret, `holm-call-reconnect:10` | `58777896019AE9EDF7B0F02D87C85EF9AB66B31A8507A763F661ED9D7FA76E1F` |
 
 A stream reconnect and a call reconnect of the same secret and attempt never give the same result (S5 against S7).
 
@@ -133,13 +138,16 @@ is in `docs/architecture.md` 8.1.
       (leading zeros allowed) with a value of 1 to 65535, with an optional leading `+` directly before the digits.
       Around this, and nowhere inside it, any number of the characters U+0009 to U+000D and U+0020 are ignored.
    3. A value that does not split like this is unreadable and counts as none: use the default.
-   4. The host is taken as it stands (no trimming). One pair of `[ ]` around an IPv6 address is removed; other brackets
-      stay (the host of `[]:4001` is `[]`, which resolves to nothing).
+   4. The host is taken as it stands (no trimming). If it starts with `[`, ends with `]` and what stands between them is an
+      IPv6 address (a `%zone` included), that one pair is removed. Every other host keeps its brackets (the host of
+      `[]:4001` is `[]`, which resolves to nothing).
 2. Connection rules, the same for the default and for `Relay`: plain TCP, never TLS, never through a system proxy. Resolve
-   the host once. Only the **addresses** are checked, not the form of the host name (`relay` or `box.home` with a public
+   the host once in each try, anew for the next one. Only the **addresses** are checked, not the form of the host name (`relay` or `box.home` with a public
    address is allowed). Every address must be public (the list in `dialler.md`, *Limits*), also if only one of several is
    not; else nothing connects, the meeting ends at once and is not retried, and the user of every use (files, code, stream,
-   call) is told "this relay address is not allowed". A readable but refused `Relay` never falls back to the default. Try
+   call) is told "this relay address is not allowed". A readable but refused `Relay` never falls back to the default. The words are these; the capital first letter and the place on
+   the card are set by `transfer.md` M.6 and `streams-and-calls.md`. The one exception to the public rule is the test
+   address of a development build (`dialler.md` step 1); a release build has no such path. Try
    IPv4 addresses before IPv6, 5 s for each, every address in turn; there is no other time limit for a try than the wait of
    the use (5.2 step 5), which also ends a name lookup that hangs. Set TCP keep-alive with an idle time of 60 s; probe
    interval and probe count stay the system's. A name that does not resolve or an address that cannot be reached is a
@@ -154,6 +162,7 @@ would be refused there).
 | A2 | `relay.example.org:4001`, `relay.example.org: +4001 ` | host `relay.example.org`, port 4001 |
 | A3 | `[2001:db8::1]:4001`, `2001:db8::1:4001` | host `2001:db8::1`, port 4001 |
 | A5 | `relay.example.org:0004001` | host `relay.example.org`, port 4001 |
+| A6 | `[1.2.3.4]:4001`, `[relay.example.org]:4001` | the host keeps its brackets, port 4001; it resolves to nothing (a failed try) |
 | A4 | `10.0.0.5:4001`, `127.0.0.1:4001` | read as host and port, then refused by step 2: "this relay address is not allowed" |
 
 3. Send, in ASCII, exactly: `please relay ` || the 32-byte meeting token as 64 lower-case hex digits || ` for side ` ||
@@ -173,8 +182,9 @@ would be refused there).
    have paired an own lost connection), so each use limits the wait for the first message: `transfer.md` M.7 (10 s for a
    Beam receiver, then a new try within the same wait), `streams-and-calls.md` for streams and calls. A side that has
    already written a frame does not try again with the same secret (7.5).
-4. Any other answer, also `ok` with a CR before the LF, means the try failed. The answer is never shown to the user and
-   never written to a log (BEA-024); a log line says only that the try failed.
+4. Any other answer, also `ok` with a CR before the LF, means the try failed. The answer is never shown to the user, and new
+   Holm never writes it to a log (BEA-024 would allow a cleaned, short form; none is kept); a log line says only that the
+   try failed.
 5. A failed try is repeated after 3 s with a new connection, until the wait of that use is over (the waits are in the
    chapters: BEA-028, CAL).
 
@@ -254,6 +264,7 @@ were made on 2026-12-29 and not fed to .NET):
 | N11 | `00 5C`, then N1 and one byte `00` | refused (L is not 91) |
 | N12 | a P-384 key: `00 78`, then `3076301006072A8648CE3D020106052B8104002203620004386E767EA5CB716C9CD620FF7342129C892A6FCCEFE612140C80BFF59E943468019DDA16E5079B0C1D9001D23A624B6DD088D0C3826394194787403E8A7D07E5E22F7E9C0B8E80FA1FAFF5D28B4BB597B267F0B87023CA61FC8454BDDEFD2E0E` | refused (L is not 91) |
 | N13 | A's key with the curve written out instead of named: `01 4F`, then the 335 bytes below | refused (L is not 91) |
+| N14 | `00 5B`, then N1 with its 23rd byte, the last of the curve's OID, changed from `07` to `06` | refused (the 27 fixed bytes differ) |
 
 N13's bytes (made with OpenSSL 3.5.8, `-param_enc explicit`):
 `3082014B3082010306072A8648CE3D02013081F7020101302C06072A8648CE3D0101022100FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF305B0420FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC04205AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B031500C49D360886E704936A6678E1139D26B7819F7E900441046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C2964FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5022100FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551020101034200040217E617F0B6443928278F96999E69A23A4F2C152BDF6D6CDF66E5B80282D4ED194A7DEBCB97712D2DDA3CA85AA8765A56F45FC758599652F2897C65306E5794`
@@ -296,9 +307,11 @@ reverse. Each direction counts its frames from 0. A message is 0 to 1,048,576 by
    covers a length changed on the way that is still in range but larger than what follows.
 6. Once a direction is closed, every later send or receive on it fails at once.
 
-"Closing a direction" is a state of the channel only: the channel does not touch the connection under it. When a
-direction closes, or the user cancels, the owner of the connection shuts the TCP socket down in both directions, which
-also ends a read or write blocked on another thread (`architecture.md` 4.3).
+"Closing a direction" is a state of the channel only: the channel does not touch the connection under it. After a closed
+direction or a cancel, the owner of the connection ends by shutting the TCP socket down in both directions, which also ends
+a read or write blocked on another thread (`architecture.md` 4.3). What the owner still does first is its chapter's: on a
+cancel it may send a goodbye over a send direction that is still open, and after a failed send it may read what has
+already arrived (`transfer.md` C.1 and the table of outgoing transfers, `streams-and-calls.md`).
 
 ### 7.4 Vectors (*computed*)
 
@@ -337,8 +350,12 @@ the same secret uses the same nonces again. Therefore:
 1. A side that has written a frame, or started to (7.2 step 4), **never meets again with that secret**. This binds the
    initiator from its first message on, also when the connection closes a moment after `ok` and nothing came back: the try
    is over, and any further send, stream or call uses a new secret (or the next reconnect secret of section 3).
-2. A side that has written nothing may meet again within the same wait: the Beam receiver of 5.2 step 3, and every
-   failed try before `ok`.
+2. A side that has written nothing may meet again within the same wait in these two cases and no other: every failed try
+   before `ok`, and the Beam receiver of 5.2 step 3 (`transfer.md` M.7). A stream or call link whose connection ends after
+   `ok` does not meet again with the same secret, also if it has written nothing; what follows is the reconnect of
+   `streams-and-calls.md` R, with the next reconnect secret, or the end of the stream or call.
+3. "A side" here is one running Holm and its own connections. This contract asks it to keep no record of used secrets
+   across a restart.
 
 ## 8. Things new Holm must not change
 

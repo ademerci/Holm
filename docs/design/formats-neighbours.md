@@ -92,7 +92,7 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
 3. Each reader checks the JSON kind of a member before it takes it. **Unless a section says otherwise**, a member of
    the wrong kind counts as missing; where an object is needed and something else stands there, all its members are
    missing; a list item of the wrong kind is skipped; none of this fails the line or the document. A text that is read
-   and holds a lone surrogate escape (`\ud800`) is of the wrong kind.
+   and holds a lone surrogate escape (`\ud800`) is of the wrong kind; a member whose name holds one matches no name and is ignored.
    New Holm reads all JSON of this file with its own small reader of these rules: a library reader that refuses
    comments or a number such as `1e400` does not do (vectors DE1, DE22).
 4. A whole number is taken where the section says *whole*: a JSON number without fraction or exponent that fits a
@@ -100,14 +100,18 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
    64-bit float; a number beyond the float range reads as infinity (vector FO14 shows where that is refused).
 5. A *time text* is read by the .NET rule "parse with invariant culture, assume UTC when no offset is given, convert
    to UTC". New Holm takes: RFC 3339 with `Z` or an offset, the same without an offset (UTC), with 0 to 7
-   decimals, and a date alone (`2027-01-15` is midnight UTC). Any other text is not a time; if the table of open point 4
+   decimals, and a date alone (`2027-01-15` is midnight UTC). `t`, `z` and a space in place of `T` are taken, as are
+   hours and minutes without seconds, more than 7 decimals (rounded to 7), offsets written `+0100` or `+01`, and white
+   space at both ends (*computed*). Any other text is not a time; if the table of open point 4
    shows that 2.10.1 takes a further form a neighbour sends, it is added here.
 6. **Network bodies** of Open-Meteo, LRCLIB, GIPHY, Anthropic, GitHub and Cursor, and the body of a Focumon request,
    are turned into a text before they are parsed, every bad UTF-8 sequence becoming U+FFFD (the exception of
    `formats-basics.md` 2.2); a byte order mark at the start makes them refused (vector J18). The Antigravity desktop
    answer, the lines of a log, the sign-in files, `cli-config.json` and the Antigravity descriptor are read from their
    bytes by the default of `formats-basics.md` 2.2; a byte order mark at the start of one of these files makes it
-   unreadable. **Imported designs, authenticator files and a Gemini `.json` log** are decoded by their byte order mark
+   unreadable (in a log read line by line it spoils only the line it stands before, which is then not JSON). Cursor's
+   `Local State` and the middle part of its token are read from their bytes in the same way. **Imported designs,
+   authenticator files, a Gemini `.json` log, Handy's `settings_store.json` and the output of `agy`** are decoded by their byte order mark
    (UTF-8, UTF-16 LE or BE, UTF-32 LE or BE; UTF-32 is more than DSN-007 names), else as UTF-8; damaged bytes become
    U+FFFD.
 
@@ -125,15 +129,21 @@ Used for the Focumon picture address (3.6) and GIF links (8.1). The address is p
    (`@` directly before the host) stays;
 2. an empty path becomes `/`; in the path `\` becomes `/`; then the segments `.` and `..` (also written `%2e`) are
    resolved, `..` never above the root; empty segments stay (`a//b/.` gives `a//b/`);
-3. in path, query and fragment: every non-ASCII character, the space, and `"` `<` `>` `^` `` ` `` `{` `|` `}` become
+3. in path, query and fragment: every control character (00-1F, 7F), every non-ASCII character, the space, and `"` `<` `>` `^` `` ` `` `{` `|` `}` become
    `%XX` of their UTF-8 bytes, capital hex; in query and fragment `\` becomes `%5C`; dot segments there stay;
 4. a `%` not followed by two hex digits becomes `%25`;
 5. an escape of an unreserved ASCII character (`A-Z a-z 0-9 - . _ ~`) is decoded; escapes that together form a valid
-   UTF-8 non-ASCII character are rewritten with capital hex; every other escape stays as written (`%2f` stays `%2f`).
+   UTF-8 non-ASCII character other than U+FFFD are rewritten with capital hex; every other escape stays as written
+   (`%2f` stays `%2f`, `%ff` stays `%ff`).
 
 A host with any non-ASCII character is in no list of this file (no conversion of full-width letters or other dots).
 The checks of 3.6 and 8.1 compare the host with fixed names, so any other odd form (an IP address, a percent escape, a
 character other than ASCII letters, digits, `-`, `.`, `_`) or an address that does not parse is simply refused.
+An `https` address parses only if it is the scheme (any case), `://`, the host, then optionally `:` and a port, then
+`/`, `?`, `#` or the end. So `https:\\host`, `https:/host`, `https:host`, `https:///host`, `//host`, a `\` or a tab
+directly in or after the host, and `..` at the end of the host are refused. A port is ASCII digits of a value up to
+65535 (leading zeros allowed); an empty port means the default. All of 2.3 applies to the `otpauth` path of 5.4 too
+(vector UR7).
 As in .NET, white space (09, 0A, 0D, 20) at both ends of an address is ignored by the parser.
 
 | ID | Input | Normalised (*computed*, .NET 10) |
@@ -143,6 +153,8 @@ As in .NET, white space (09, 0A, 0D, 20) at both ends of an address is ignored b
 | UR3 | `https://media.giphy.com/%c3%bc%41%2f%2F%20\|{}.gif` | `…/%C3%BCA%2f%2F%20%7C%7B%7D.gif` |
 | UR4 | `https://media.giphy.com/%zz%4.gif`, `…/%2e%2e/x.gif` | `…/%25zz%254.gif`, `…/x.gif` |
 | UR5 | `HTTPS://media.giphy.com:443`, `…/a?b/../c\d` | `https://media.giphy.com/`, `…/a?b/../c%5Cd` |
+| UR6 | `…/%e2%80%ae%ef%bf%bd.gif`, `…/%ff%c3%28.gif` | `…/%E2%80%AE%ef%bf%bd.gif`, unchanged |
+| UR7 | `otpauth://totp/a\b`, `otpauth://totp/x/%2e%2e/y`, `otpauth://totp/A%c3%bc%ff%41 b` | paths `/a/b`, `/y`, `/A%C3%BC%ffA%20b` |
 
 ## 3. Focumon
 
@@ -196,7 +208,7 @@ connection; after the reply the connection is closed.
 2. **Request line.** The head is split at `0D 0A`. The first line split at single spaces must give exactly three
    parts, and the third must start with `HTTP/1.` (vector FO-H9: `HTTP/2` gives 400).
 3. **Header lines.** Each further line with a colon at position 1 or later: name = text before the first colon,
-   value = text after it, both with white space trimmed at both ends. Names are compared without regard to letter
+   value = text after it, both with white space (in this Latin-1 text 09-0D, 20, 85, A0) trimmed at both ends. Names are compared without regard to letter
    case; values exactly. A later line of the same name replaces an earlier one. Lines without a colon are ignored.
    `Content-Length` must be one or more ASCII digits and fit a signed 32-bit integer; else it counts as malformed.
 4. **Judgement**, first failing check wins:
@@ -330,7 +342,7 @@ unknown members ignored). The root must be an object.
 | Member | Kind | Allowed | When wrong | When missing |
 | --- | --- | --- | --- | --- |
 | `name` | text | cleaned (4.5) to at most 40 units, not blank | refused | refused |
-| `description` | text | cleaned to at most 80 units | `Imported` | `Imported` |
+| `description` | text | cleaned to at most 80 units; blank after cleaning gives `Imported` | `Imported` | `Imported` |
 | `base` | text | one of the 25 ids below, exact spelling | unknown text refused; other kind: `classic` | `classic` |
 | `layout` | text | `classic`, `instrument` | unknown text refused; other kind: as base | as base |
 | `font` | text | `sans`, `mono`, `serif`, `plex`, `spectral` | as `layout` | as base |
@@ -408,7 +420,7 @@ failed write change nothing, and `look.md` shows "Holm couldn't save the design.
 **Loading the folder** happens at start only if the saved `Design` starts with `custom-` (that exact case), and when
 the Design page is first opened (`look.md`). The
 folder is skipped if it is a link. Its `*.json` files (the pattern matches without regard to case on Windows and with it on Linux) are taken in the order of their names compared unit by unit
-without regard to letter case (ordinal, upper-case folding). A file that is a link or larger than 65,536 bytes is
+without regard to letter case (ordinal: each unit is upper-cased on its own by the invariant rule, no full case mapping). A file that is a link or larger than 65,536 bytes is
 skipped; a file that is refused by 4.4 is skipped. At most 128 files are looked at and at most 64 designs loaded.
 The chosen design is the first, among built-in then loaded designs, whose id equals the saved `Design` without regard
 to letter case; none gives `classic`.
@@ -613,6 +625,8 @@ No key and no account. Only these two addresses are asked.
 `https://geocoding-api.open-meteo.com/v1/search?count=<n>&language=en&format=json&name=<escaped trimmed text>`,
 with n = 5 for suggestions and 1 for Enter (clamped to 1..10). Answer, read with the document reader:
 
+- A body that is not JSON is a failure. A number that reads as infinity (`1e400`) counts as of the wrong kind,
+  here and in 6.2.
 - The root must be an object (else failure); `results` missing, not a list or empty: no place.
 - Each item must be an object (else failure): `name`, `latitude` and `longitude` must be present, else the item is skipped. `name` must be a text or
   `null` (empty or `null`: skipped); `latitude` and `longitude` must be numbers; `admin1` and `country`, if present,
@@ -631,10 +645,10 @@ decimal is rounded half away from zero (.NET 10, *computed*: 0.00015, stored bel
 zeros and a trailing point are dropped, invariant (`.`), a negative value that rounds to zero written `-0`. A place from the system position was
 already rounded to 1 decimal before it was stored (TLB-004); there 2.10.1 rounds half to even, and so does new Holm.
 
-Answer: `current` must be an object with `temperature_2m` (number) and `weather_code` (whole, *int*); `is_day`
+Answer: a body that is not JSON or not an object is a failure. `current` must be an object with `temperature_2m` (number) and `weather_code` (whole, *int*); `is_day`
 missing counts as day, present it must be whole and day is `1`. An answer without `current`
-counts as a success that brings no reading: the last reading stays (TLB-005 drops it after 3 hours) and the next
-request is due in 30 minutes. A missing or wrong `temperature_2m` or `weather_code`, a wrong `is_day`, or any other
+is well formed and brings no reading: the last reading stays (TLB-005 drops it after 3 hours). When the next request
+is due is `tools-outside.md` W4's (30 minutes with a reading in memory; 2.10.1 waits 30 minutes without one too). A missing or wrong `temperature_2m` or `weather_code`, a wrong `is_day`, or any other
 wrong kind is a failure (retry in 5 minutes).
 `minutely_15`, if present, must be an object. If it has both `time` and `precipitation`, both must be lists (else
 failure); if one is missing there is no rain. For each index below both lengths, a
@@ -673,7 +687,9 @@ so `(Liverpool)` and `(Cleaning Day)` go too) `feat`, `feat.`, `ft`, `ft.`, `rem
 `live`, `deluxe`, `radio edit`, `bonus track`, `explicit`, `clean` or `version` (with the white space before it,
 up to the first `)` or `]`), and everything from a ` - ` (white space, `-`, white space) followed by `remaster`,
 `remastered`, `live`, `single version`, `radio edit`, `feat` or `feat.`; The same prefix test holds after
-` - `. A bracket with no later `)` or `]` stays. Then trims; an empty result gives the
+` - `. Both removals are one pass from left to right over the title (at each place the first form that matches is
+taken and the walk goes on behind it); the ` - ` form removes to the end of the text. Nothing may stand between the
+bracket and the word: `Song ( Live)` stays. A bracket with no later `)` or `]` stays. Then trims; an empty result gives the
 original title trimmed.
 
 *Nothing found* (remembered, MED-023): 404, or a 2xx body that is JSON without usable lyrics. *Failure* (not
@@ -717,7 +733,8 @@ least 2, else no lyrics. Sorted by time, stable. Tags like `[ar:…]` and `[offs
 A link may travel in a chat message (`formats-notes.md`) only in this clean form, and is fetched only if it passes:
 
 1. trimmed; 1 to 600 units; no control character and no white space;
-2. an absolute `https` address, host a DNS name (not an IP address), default port, no user name;
+2. an absolute `https` address, host a DNS name (not an IP address), default port (none written, or `:443`; this is
+   what CHT-020's "with a port" leaves open), no user name;
 3. host, with one trailing `.` removed, equal without regard to case to one of `media.giphy.com`,
    `media0.giphy.com` to `media4.giphy.com`, `i.giphy.com`, `media.tenor.com`, `c.tenor.com`, `media1.tenor.com`,
    `media2.tenor.com`.
@@ -726,15 +743,15 @@ The clean form is the address as .NET's `Uri.AbsoluteUri` writes it (*computed* 
 trailing `.` of the host stays), `:443` removed, an empty path written `/`; in the path `\` becomes `/`, escapes of
 unreserved characters are decoded, then `.` and `..` segments are removed (so `%2e%2e` counts as `..`); a space, `"`,
 `<`, `>`, `^`, a backtick, `{`, `|`, `}` and every non-ASCII character are written as `%XX` of their UTF-8 bytes in
-capitals, and a `%` not followed by two hex digits as `%25`; `[` and `]` stay; other escapes stay as written (those of
-non-ASCII bytes in capitals); query and fragment are kept. The length of item 1 is that of the trimmed input; new Holm also
+capitals, and a `%` not followed by two hex digits as `%25`; `[` and `]` stay; other escapes stay as written (only those
+that form whole non-ASCII characters are put in capitals, 2.3 step 5); query and fragment are kept. The length of item 1 is that of the trimmed input; new Holm also
 refuses a clean form over 600 units, which the receiver would refuse. A received link is checked by items 1 to 3 and
 then used in this form. This is a summary of 2.3; for the query and fragment (where `\` becomes `%5C`, vector UR5) and every other
 detail 2.3 applies, because it is what 2.10.1 does.
 
 A typed or pasted text: the same checks 1 and 2; then, if the host is exactly `giphy.com` or `www.giphy.com` (any case,
 no trailing `.`) and the normalised path (2.3) starts with `/gifs/`: the last path segment (trailing `/` removed), after its last `-` if it has one, is the id; an id
-of 5 to 39 units, each a letter or digit (per unit), gives `https://media.giphy.com/media/<id>/giphy.gif`, else
+of 5 to 39 units, each a letter or digit (per unit; in a normalised path these are ASCII), gives `https://media.giphy.com/media/<id>/giphy.gif`, else
 nothing; any other host goes through check 3.
 
 ### 8.2 Fetching and checking a GIF file
@@ -756,7 +773,7 @@ Before any decoder sees the bytes, the structure is walked (little-endian 16-bit
    own. The picture is good only if, with n its number counted from 1, the total of width × height over pictures 1
    to n and n × effective width × effective height both stay at most 40,000,000 (so 38 full 1024×1024 pictures, not 39). Anything else stops the walk;
 4. no good picture: refused. A clean end after the last good picture with fewer than 1000 pictures: the bytes are
-   used as they are. Otherwise the bytes up to the end of the last good picture plus one `3B` are used.
+   used as they are, anything behind the `3B` included. Otherwise the bytes up to the end of the last good picture plus one `3B` are used.
 
 | ID | Bytes (hex) | Result (*computed*, 2.10.1's walk run unchanged) |
 | --- | --- | --- |
@@ -766,6 +783,17 @@ Before any decoder sees the bytes, the structure is walked (little-endian 16-bit
 | GF4 | GF1 with canvas 0×0 | 1×1 |
 | GF5 | GF1 with a second identical picture block before `3B` | 2 pictures, used as is |
 | GF6 | header, canvas 1×1, no table, picture 1×1 with code size 12 | refused |
+
+Link vectors (*computed*, 2.10.1's link functions run unchanged; "checked" is items 1 to 3, "typed" a pasted text):
+
+| ID | Kind | Input | Result |
+| --- | --- | --- | --- |
+| GL1 | checked | `https://MEDIA.GIPHY.COM./media/a/giphy.gif` | `https://media.giphy.com./media/a/giphy.gif` |
+| GL2 | checked | `https://media.giphy.com:443/a.gif`, ` https://c.tenor.com/a.gif ` | `https://media.giphy.com/a.gif`, `https://c.tenor.com/a.gif` |
+| GL3 | checked | `https://media.tenor.com/x/%2e%2e/y.gif?%ff` | `https://media.tenor.com/y.gif?%ff` |
+| GL4 | checked | `:8443`, `http://`, `u@`, host `media5.giphy.com`, `media3.tenor.com` or `1.2.3.4`, a space inside | refused |
+| GL5 | typed | `https://giphy.com/gifs/cat-funny-3o7TKSjRrfIPjeiVyM`, `https://WWW.GIPHY.COM/gifs/3o7TKSjRrfIPjeiVyM/` | `https://media.giphy.com/media/3o7TKSjRrfIPjeiVyM/giphy.gif` |
+| GL6 | typed | `https://giphy.com./gifs/3o7TKSjRrfIPjeiVyM`, `https://giphy.com/gifs/cat-abcd`, `https://giphy.com/stickers/3o7TKSjRrfIPjeiVyM` | nothing |
 
 ### 8.3 GIPHY search
 
@@ -781,9 +809,15 @@ link to send (each only if a text). Both must pass 8.1, else the item is skipped
 `images.fixed_height_small.width` and `.height`, each a number or a text holding a decimal number (white space at the
 ends, a sign, a point and an exponent allowed); a finite value above 0 is used, fractions kept, and everything else gives
 100.
-A body that is not JSON gives no results. 2.10.1 fails the whole answer if `images` or a size member is not an
-object, or `data` is missing on a non-object root; new Holm must skip such an item and treat such a root as no
-results.
+A body that is not JSON gives no results. A root that is not an object gives no results; an item or an `images` that
+is not an object skips the item; `fixed_height`, `downsized` or `fixed_height_small` of another kind counts as missing
+(2.2 item 3), so the fallback named above applies (2.10.1 fails the whole answer for some of these).
+
+| ID | Items of `data` | Result (*computed*, 2.10.1's reading function run unchanged) |
+| --- | --- | --- |
+| GS1 | `{"images":{"fixed_height":{"url":"https://media.giphy.com/a.gif"},"fixed_height_small":{"url":"https://media.giphy.com/s.gif","width":"150","height":100.5}}}` | link `…/a.gif`, preview `…/s.gif`, 150 × 100.5 |
+| GS2 | `{"images":{"downsized":{"url":"https://media1.giphy.com/b.gif"},"fixed_height_small":{"width":"0","height":"x"}}}` | link and preview `…/b.gif`, 100 × 100 |
+| GS3 | `{"images":{"fixed_height":{"url":"https://evil.example/c.gif"}}}`, `{"id":"none"}` | skipped |
 
 ## 9. AI tools
 
@@ -814,10 +848,11 @@ As AI-002: files not written for 7 days (Claude, Codex) or 24 hours (the others)
 unchanged length and write time is not read. A changed file not longer than at the last read is read from the start (so is
 every Antigravity file that changed), and everything counted from that file before is forgotten first (tokens, ids,
 limits, step, events), so nothing counts twice. From the start and longer than 8 MiB: only the last 8 MiB, without the first
-partial line; for Codex the first 64 KiB are read as well, and every complete line there counts like any other (a first line
+partial line; for Codex the first 64 KiB are read as well, before the tail (where the two overlap, the lines are applied twice, which changes nothing), and every complete line there counts like any other (a first line
 longer than 64 KiB is lost, and the folder stays unknown until another line names it). A line is the bytes up to LF, one CR before it removed; a
 last line without LF waits (Antigravity: counts). Lines are UTF-8 JSON; a line that is not JSON is skipped. Each
-tool first looks for marker texts in the raw bytes and skips lines without them:
+tool below first looks for marker texts in the raw bytes and skips lines without them; every line of a Gemini CLI or
+Pi log is parsed:
 
 | Tool | Line is looked at only if it contains |
 | --- | --- |
@@ -876,6 +911,8 @@ negative gives 0.
 
 ### 9.5 Gemini CLI
 
+The 8 MiB rule of 9.2 is for logs read line by line; a `.json` snapshot is never cut.
+
 `.jsonl`: each line: the messages of root `$set.messages` (a list), then the root itself as a message. `.json`: the
 whole file (only if at most 32 MiB), its events replaced by those of root `messages`. `$set.messages` adds to and replaces earlier messages by id and never removes one. A `.json` file read again replaces
 everything counted from it; over 32 MiB or not JSON it is left as last counted. A message counts if `type` =
@@ -908,7 +945,7 @@ For 9.5 to 9.8 an event counts if its time is within the last 24 hours and not i
 **Sign-in file**: in the Claude Code folder (9.1), `.credentials.json`, else `credentials.json`. Skipped if a link,
 empty, over 64 KiB, unreadable or not JSON. The object is root `claudeAiOauth` if present, else the root.
 A file that is missing or unusable (also without a usable token) leads to the second one; a usable but expired token
-does not. `accessToken` must be a non-blank text without CR or LF (AI-004); `expiresAt`, if a number, is unix **milliseconds**. 2.10.1 fails the whole
+does not. `accessToken` must be a non-blank text without CR or LF (AI-004); `expiresAt`, if present, is a number of unix **milliseconds**; absent means no expiry, and `null` is not a number. 2.10.1 fails the whole
 pass when the root is not an object, `accessToken` is not a text or `expiresAt` is not a number; new Holm must count
 the file as not signed in (AI-004). Expired = the expiry is within one minute from now. The refresh token and every
 other member are never read.
@@ -920,6 +957,8 @@ other member are never read.
 
 1. `limits`, a list: each item that is an object with `kind` a text, `percent` a finite number and `resets_at` a time
    text gives a limit (percent clamped 0..100); other items are left out.
+   AI-005's "without a kind, percentage or reset" is about these items, which carry a kind. The two named windows of
+   step 2 need no reset.
 2. Then `five_hour` (id `session`, also matched by `session`, `five_hour`) and `seven_day` (id `seven_day`, also
    matched by `seven_day`, `weekly_all`, `weekly`): each, if an object with `utilization` a finite number, gives a
    limit (clamped) with the optional reset `resets_at`, unless a twin exists (items of `limits` themselves are never merged, also two equal ones; AI-005's "reported twice" is this twin rule): a limit from step 1 whose kind is one
@@ -956,7 +995,9 @@ numbers are finite numbers; window unknown.
 else `<home>/.config`)`/Cursor/User/globalStorage/state.vscdb`. Missing: Cursor is not installed (no card). A link is refused, as for a missing file (AI-018). It is an
 SQLite file, opened read only (`file:` URI with `mode=ro`, never created or changed, 500 ms busy wait) with the
 system's SQLite. The value is `SELECT "value" FROM "ItemTable" WHERE "key" = 'cursorAuth/accessToken' LIMIT 1`,
-its bytes as UTF-8, 1 to 65,536 bytes; it must be longer than 20 units, else "Not signed in to Cursor".
+its bytes as UTF-8, 1 to 65,536 bytes; it must be longer than 20 units, else "Not signed in to Cursor". A database
+that cannot be opened or read (locked past the wait, damaged, no such table or row, no SQLite library) gives the same
+reason. The limits read before stay, as after any failure.
 
 **Sealed value**: if the trimmed value split at `:` gives exactly three parts and the first ends in
 `-safe-storage` (Cursor writes `cursor-safe-storage:v1:<Base64>`), the third part is standard Base64 of 19 to
@@ -995,7 +1036,7 @@ the nearest whole day (half to even) once it is a day or more; unknown if either
 (1: `planUsage`; 2: `individualUsage.plan`): total = `totalPercentUsed`, else the larger of `autoPercentUsed` and
 `apiPercentUsed` when either exists; none: no limits from it. Limits: `Included usage` (total, paused when `enabled`
 is `false`), and, only when both parts exist, `Auto and Composer` and `API models` in group `By model`; all clamped,
-reset = end. Answer 2 without a plan: `individualUsage.overall` with `limit` above 0 and `used` gives
+reset = end. Answer 2 whose plan gives no limits (no plan object, or one without percentages): `individualUsage.overall` with `limit` above 0 and `used` gives
 `Included usage` = used × 100 / limit.
 
 ### 9.12 Antigravity desktop app
@@ -1012,10 +1053,10 @@ at most 128 KiB is a report; the first descriptor that gives limits wins.
 **Report** (also 9.13 with other names): the object is root `response` if it is an object, else the root; `groups` a
 list; each group's `buckets` a list. A bucket counts if `remainingFraction` is a number from 0 to 1 and `bucketId` a
 non-empty text not seen before. Group name: ids `gemini-weekly`, `gemini-5h` give `Gemini Models`; `3p-weekly`,
-`3p-5h` give `Claude and GPT models`; else the group's `displayName` (missing or not a text: no group), decided for each bucket by its own id. A bucket
+`3p-5h` give `Claude and GPT models`; else the group's `displayName` (missing or not a text: the limit is shown without a group), decided for each bucket by its own id. A bucket
 refused above does not count as seen. Window: `window` = `weekly` 10080;
-`five_hour`, `five-hour`, `5h` 300; else an id ending `-weekly` 10080, `-5h` 300; else unknown. Name: `Weekly limit`,
-`5-hour limit`, else the bucket's `displayName` (missing or not a text: the limit has no name of its own and is named
+`five_hour`, `five-hour`, `5h` 300; else an id ending `-weekly` 10080, `-5h` 300; else unknown. Name, by the window
+so found: `Weekly limit` (10080), `5-hour limit` (300), else the bucket's `displayName` (missing or not a text: the limit has no name of its own and is named
 by its window as AI-006 does). Used = 100 × (1 − fraction), not rounded. Reset `resetTime` (time
 text). Paused when `disabled` is `true`.
 
@@ -1038,6 +1079,7 @@ children are ended. Exit code 0 and fewer than 131,072 units of output (as decod
 | AI4 | Codex call `{"payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"npm test\"]}"}, …}` | step `shell: bash -lc npm test` |
 | AI5 | windows 10080, 1440, 300, 90, unknown | `weekly limit`, `daily limit`, `5-hour limit`, `90-minute limit`, `reported limit` (shown capitalised, AI-006) |
 | AI6 | Anthropic `{"five_hour":{"utilization":42.5,"resets_at":"2026-12-27T14:00:00.123456+00:00"},"seven_day":{"utilization":17,"resets_at":"2027-01-01T00:00:00Z"},"seven_day_opus":{"utilization":3}}` | Current session 42.5 (300, 14:00:00.123456); Weekly · all models 17 (10080); `seven_day_opus` not read |
+| AI17 | Anthropic `{"five_hour":{"utilization":5}}` | Current session 5 (300), no reset (from the reading rule, not run) |
 | AI7 | Anthropic `{"limits":[{"kind":"weekly_opus","percent":120,"resets_at":"2027-01-01T00:00:00Z"},{"kind":"session","percent":10,"resets_at":"2026-12-27T14:00:00Z"},{"kind":"extra_thing","percent":5,"resets_at":"2027-01-01T00:00:00Z"},{"kind":"weekly","percent":5}],"five_hour":{"utilization":11,"resets_at":"2026-12-27T14:00:00Z"},"seven_day":{"utilization":20,"resets_at":"2027-01-02T00:00:00Z"}}` | Current session 10; Weekly · Opus 100; Extra Thing 5 (window unknown); Weekly · all models 20 |
 | AI8 | Copilot `{"quota_reset_date_utc":"2027-01-01T00:00:00Z","quota_snapshots":{"premium_interactions":{"percent_remaining":62.5,"unlimited":false},"chat":{"unlimited":true},"completions":{"entitlement":2000,"remaining":500}}}` | Premium requests 37.5; Code completions 75 |
 | AI9 | Copilot `{"limited_user_reset_date":"2027-01-15","monthly_quotas":{"chat":50,"completions":2000},"limited_user_quotas":{"chat":40,"completions":1990}}` | Chat 20; Code completions 0.5; reset 2027-01-15 00:00 UTC |
@@ -1075,7 +1117,8 @@ absolute folder of `PATH` (`/usr/bin` if `PATH` is unset) that has it; else the 
 
 ### 10.3 Starting Handy
 
-Only if no process named `handy` runs, and the path found again right before the start equals the one to start
+Only if no process named `handy` runs (on both systems only this name counts, also for a Handy started from an
+AppImage), and the path found again right before the start equals the one to start
 (Windows: full paths without regard to case; Linux: exactly). Command line: the program with the one argument
 `--start-hidden`, no shell.
 
@@ -1089,7 +1132,7 @@ Not built: by decision 21 of `docs/open-decisions.md` new Holm downloads and sta
 | # | Point | Test or job that settles it |
 | --- | --- | --- |
 | 1 | No vector is *recorded*. The vectors of sections 3 to 10 must be replayed against the unchanged 2.10.1 functions | CI job *reference data* (`ci.md`) runs the 2.10.1 readers on every input above and compares; until then this contract is unfinished |
-| 2 | Missing vectors: a Handy window session (10.1), a Windows `v10` Cursor value (needs DPAPI of a test user), a Gemini `.json` snapshot, Pi, Antigravity and Copilot transcripts, GIPHY answers, GIF link checks (8.1), the log reading rules (9.2), the Handy paths (10.2) | the same job, on a Windows runner for the first two; sample files made for it, never real ones |
+| 2 | Missing vectors: a Handy window session (10.1), a Windows `v10` Cursor value (needs DPAPI of a test user), a Gemini `.json` snapshot, Pi, Antigravity and Copilot transcripts (until then the made-up lines under the test table of `ai-usage.md` serve), further GIPHY answers, the log reading rules (9.2), the Handy paths (10.2) | the same job, on a Windows runner for the first two; sample files made for it, never real ones |
 | 3 | That 2.10.1 really sends `Holm/1.0.0` (2.1) | a recorded request of 2.10.1 against a local test server |
 | 4 | The full set of time texts .NET's invariant parse accepts (2.2 item 5) | a table of 200 forms parsed by .NET and by new Holm, compared in CI |
 | 5 | Whether new Holm keeps the .NET white-space tolerance of colour texts (4.3) | none needed: it must, for `AccentColor` texts written by old Holm; a vector table in CI keeps it |

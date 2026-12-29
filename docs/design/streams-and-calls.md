@@ -113,20 +113,24 @@ The Desk decides what happens; it does not handle single pictures or sound piece
 - **Viewer link:** after it has read Watch with receipts it sends Paced by itself. It keeps the viewer's *busy* flag, last
   sent bytes and the 3 s Alive clock (streams 3.3). The capturer reads the busy flags of all viewer links and hands each new
   picture to the free ones. A tick with no free viewer takes nothing.
+- **Closing time:** a session thread that registers its socket gives this document's goodbye cap as the closing time
+  (`events-and-effects.md` E.6): 2 s, for the viewer's End 350 ms.
 - **Watch link:** sends one Ack per Frame after Paced.
 - **Call link:** sends Alive and Receipt by itself, keeps the send queues and patience clocks of S and R. It writes nothing
   but End, no Alive either, before its first `Send State` on a connection (that effect is its sign that the devices have
   opened or failed, S.8), and no Sound or Video before it has read the first message of the other side on that connection
   (streams 4.3). It holds the smoothed `rtt` and the camera quality of S.6 and hands the quality to the camera thread through a
   shared value of `holm-base`; neither passes through the core.
-- **Sound and camera** do not pass through the core. The microphone thread puts 10 ms blocks on a bounded queue
-  (20 blocks, the oldest dropped); the call link writer joins four into one 640-sample piece. Received sound goes from the
-  link reader to the speakers thread through a second queue, with the 240 ms and 60 ms rules of S.3. Microphone queue: blocks of 160 samples, 16 kHz mono 16-bit.
-  The camera thread calls a function handed in by `holm` with each newest frame (top-down BGRA, width, height, at most every
-  66 ms); that function scales, encodes and fills the waiting place and the preview queue. Its JPEG goes to the link writer's one waiting place and the same picture, decoded, to the own-preview queue of
-  the window. The friend's picture is decoded on the link reader and put on a picture queue of 2. All queues are types of
-  `holm-base`, made by `holm` and given to both ends. The UI is the reading end of the two picture queues of a call: a push
-  wakes the main loop, and the call window takes the newest picture from the queue and draws it.
+- **Sound and camera** do not pass through the core. The microphone thread puts 10 ms blocks on a bounded queue; four blocks
+  are joined into one 640-sample piece as they arrive, without waiting for the writer, and put on the call link's queue of at
+  most 6 pieces (the oldest dropped, streams 4.4). Received sound goes from the link reader to the speakers thread through a
+  second queue, with the 240 ms and 60 ms rules of S.3. Microphone queue: blocks of 160 samples, 16 kHz mono 16-bit.
+  The camera thread calls a function handed in by `holm` with each newest frame (top-down BGRA, width, height); that function
+  takes a frame only when the link is ready (S.5), scales, encodes and fills the waiting place and the preview queue. Its
+  JPEG goes to the link writer's one waiting place and the same picture, decoded, to the own-preview queue of the window. The
+  friend's picture is decoded on the link reader and put on a picture queue of 2. All queues are types of `holm-base`, made by
+  `holm` and given to both ends. The UI is the reading end of the two picture queues of a call: a push wakes the main loop,
+  and the call window takes the newest picture from the queue and draws it.
 - **Clocks in a link** (silence, Ack and send patience, Alive) start only when the exchange has begun: on the viewer when it
   has sent Watch, on the streamer when it has read Watch, on the caller when it has read Accept, on the callee when it has
   sent Accept, on a reconnected call when the relay has paired both. Before that a link waits and only the Desk's timers
@@ -145,11 +149,12 @@ The Desk decides what happens; it does not handle single pictures or sound piece
 | `watching` | `Vec<Watch>` | one per viewer window: `window` (a new `WindowId` each time), `friend`, `op`, `secret`, `attempt`, `attempts_left`, `state`, `fps`, `size`, `last_picture` handle |
 | `call` | `Option<Call>` | the one Holm call: `friend`, `role` (caller, callee), `secret`, `op`, `state` (state table *Call*), `attempt: u32`, `tries_left` 3..0, `mic_on`, `camera` (off, opening, on), `friend_mic`, `friend_camera`, `window`, `started: Mono`, `problems: Vec<DeviceProblem>`, `held: Option<Held>` (the crossing call of C.9) |
 | `app_call` | `Option<AppCall>` | the call in another app now shown: `app`, `kind` (call app, browser), `since: Mono`, `muted: Option<bool>` |
-| `cancel_guard_until` | `Mono` | 600 ms after the user clicked *Accept*, *Watch* or *Share* on a card of this area; *Cancel* and *Hang up* on a card do nothing before it. Beam keeps its own |
+| `cancel_guard_until` | `Mono` | 600 ms after the user clicked *Accept*, *Watch* or *Share* on a card of this area; *Cancel* and *Hang up* on a card do nothing before it. Beam has its own guard of the same length (`transfer.md`); CAL-001's "shared with Beam" is the same behaviour, not one value |
 
 ### On disk
 
-Nothing of this document is on disk. Settings read here: `AirDrop` (*Beam*), `Relay`, `Calls`, `PauseForCalls`,
+Nothing of this document is on disk, except that `pacing::ask` and `pacing::no` change the pace record, after which the Desk asks
+for `Save(Holm3)`. Settings read here: `AirDrop` (*Beam*), `Relay`, `Calls`, `PauseForCalls`,
 `MediaControls`, `ShareActivity`, `QuietHours`, `QuietFrom`, `QuietUntil` (`formats-files.md`, owned by `storage.md`).
 Achievement counters (going live, whole minutes streamed, first picture watched) are written by `hub.md` (HUB-024) from
 the facts of H.13. The pause and the offer pace per friend are in `holm3.json` `Pace` and `LastNo`, owned by `relay.md`.
@@ -163,10 +168,17 @@ All types are in area `Calls` of `events-and-effects.md`. `OpId` ties every answ
 
 **Intents** (from the UI): `StreamTo(friend)`, `StopStreaming`, `StopWatching(window)`, `ToggleFullScreen(window)`,
 `CallFriend(friend)`, `HangUp`, `ToggleMic`, `ToggleCamera`, `AppCallMute(bool)`, `DragWindow(window, Move or edge)` (the top bar or
-an edge of a viewer or call window). A system close request of such a window is `StopWatching(window)` or `HangUp`. A button on a notch card is not an intent;
+an edge of a viewer or call window), `BadgeMeasured(window, width, height)` (H.7; sent by the UI after it has laid out the badge,
+at first and at each change of size; it needs no `UserAct`). A system close request of such a window is `StopWatching(window)` or `HangUp`. A button on a notch card is not an intent;
 it arrives as `CardAnswered`.
 
 **Cards** (`notch-cards.md`). Each card has one `(kind, id)`; a new request with the same pair replaces its content.
+`id` is a number the Desk counts up and never reuses: one for each attempt (asking, calling), each invitation, each ringing
+call, the Wayland warning and each result that belongs to none of these. When an attempt's card changes kind (`CallWait` to
+`CallInfo`), the Desk sends `CardDone` for the old one and the new request in the same turn. Where a text in this document is
+written "A / B", A is the card's `title` and B its `line`. The `icon` of a card about a friend is their picture or initials,
+except these, each on red `#FF453A`: "You're live" U+E93E, "Cancelled" U+E711, "Call cancelled" U+E717, the HM-S01 card,
+"Couldn't stream to" and "Couldn't call" U+E783. The pop-outs about calls have the icon U+E717, the other pop-outs none.
 
 | Card | Kind | Flags | Buttons (`Button(n)`) |
 | --- | --- | --- | --- |
@@ -182,8 +194,12 @@ choice, in quiet hours and with *Mute pop-outs*, like the card of an own transfe
 **When a card does not show or goes away.** `CardRefused` on the ringing card or the stream invitation: C.6 and V.1. On a
 `CallWait` card of an invitation or call (the slot is taken): the attempt goes on and ends by its own times, without a card;
 *Accepted* still opens the call window. On the Wayland warning: nothing is sent, and the pop-out "Busy with another transfer /
-Try again in a moment" shows. On a result card: nothing. `CardDismissed` (a drag of the notch) on the ringing card, the stream
-invitation or a running `CallWait` card: the Desk asks for the same card again at once, without a second chime start; on the
+Try again in a moment" shows. (`CallWait` always takes the card slot, so these two come only if `notch-cards.md` cannot show
+it at all.) On a result card: nothing. `CardDismissed` (a drag of the notch) on the ringing card, the stream
+invitation: the Desk asks for the same card (same `id`) again at once, without a second chime
+start and without a second link: the watch link (V.1) and the callee link (C.5) start at the first `CardShown` of that `id`
+only. A `CardRefused` for the ringing card or the invitation asked for again is answered as C.6 and V.1 say, on the link that
+exists. On the
 Wayland warning it counts as *Cancel*. `CardTimedOut` comes only for cards that hide by themselves and is ignored.
 
 Short messages are pop-outs: the P.1 refusals, "Stream ended" and "Couldn't reach {name}" as `Status`; "Call ended",
@@ -208,13 +224,16 @@ Short messages are pop-outs: the P.1 refusals, "Stream ended" and "Couldn't reac
 | `Capability(name, Available, Missing(reason) or Limited(what))` | platform (`System`) | `ScreenShare`, `CallSound` (microphone and speakers), `Camera` |
 | `NetworkChanged`, `Resumed` | platform | addresses changed, the computer woke: `Nudge(op)` for every link that has not met yet |
 | `WindowCreated(op, ok)`, `WindowLost(window)` | `OverlayWindow` | viewer, call and badge windows. Lost: `Destroy`, `Create`, then place and show again. A failed create is logged; for a viewer or call window it stops watching or hangs up |
-| `CaptureResult` | `overlay-window.md` | exclusion worked or was refused, per window |
 | facts `CardShown`, `CardRefused(kind, id, verdict)`, `CardAnswered(kind, id, Button(n))`, `CardTimedOut`, `CardDismissed` | `notch-cards.md` | the answers to this area's cards |
 | `DeclineGranted(bool)` | `transfer.md` | answer to `TakeDecline` (conflict 3) |
-| facts `BeamOff`, `BeamOn`, `Busy(bool)`, `UpdateInstalling(bool)` | core fact table | `Busy` is `transfer.md`'s "the Beam slot is taken". `UpdateInstalling(true)` refuses new streams and calls (steps 10, 11); `UpdateInstalling(false)` ends that refusal |
+| facts `Busy(bool)`, `UpdateInstalling(bool)` | core fact table | `Busy` is `transfer.md`'s "the Beam slot is taken". `UpdateInstalling(true)` ends streams and calls (H.11, C.10) and refuses new ones (P.1, V.1, C.6); `UpdateInstalling(false)` ends that refusal |
 | fact `BlackRects(Vec<Rect>)` | `overlay-window.md` step 12 | desktop device px, replaces the current list. It arrives in the same batch as `ShareStarted`, also when empty |
 | fact `NotchScreen { id, rect }` | `overlay-window.md` | the monitor the notch is on: its id and its box in desktop device px |
 | fact `NotchAnchor { cx, top, scaling }` | `overlay-window.md` | the notch's centre and top edge in desktop device px and the scaling there, after each placement; for the badge and for new windows |
+| facts `FriendsChanged(snapshot)`, `IdentityHeld(Option<the identity>)` | `friends.md` | the Desk keeps the latest of each. From the snapshot: friend name, face, public key and card (inbox, server, trusted or not), own name, public key and device id. The identity handle (`crypto.md`) is what seals a note; `SendNote`'s `base` and `friend_on_relay` follow from the card as for chat (`chat.md`) |
+| `Started`, `SettingsChanged(names, origin)` | program, `hub.md` | the values of *Settings read here*. "Beam" in this document is the setting `AirDrop`; the facts `BeamOff` and `BeamOn` of `transfer.md` are not used, because `BeamOff` also comes with an update |
+| `DiskEvent::PermitChanged` | disk | P.1 |
+| `MicMuteDone { op, result }` | platform `AudioControl` | answer to `MuteMic`; nothing is done with it, `MicMuted` carries the state really read |
 | `Timer(Calls(key))` | scheduler | keys: `AskEnd`, `InviteEnd`, `Ring`, `RingEnd`, `AnswerEnd`, `BusyHold`, `Devices` (10 s), `Repost(op)`, `Reconnect(op)`, `Fps(window)`, `GuardEnd`, `CloseWindow(window)`, `Second` (every 1 s with no tolerance while a Holm call is InCall or Reconnecting: rebuilds `CallView`) |
 | `Ending` | system | |
 
@@ -224,12 +243,14 @@ Short messages are pop-outs: the P.1 refusals, "Stream ended" and "Couldn't reac
 | --- | --- | --- |
 | fact `SendNote { from: Calls, post, note, class, .. }` (below also `Relay::Post`) | `relay.md` | `stream` or `video-call` note with a fresh 16-byte secret |
 | `Relay::Done(ticket)` | `relay.md` | the note is handled |
-| `Start { op, link, meeter, secret, attempt, wait }` | Session | `link` is `Viewer`, `Watch`, `Call(role)` or `AutoNo(reason)` |
+| `Save(Holm3)` | `storage.md` | after every `pacing::ask` and `pacing::no`, which change the pace record (`relay.md` P2) |
+| fact `IdentityNeed` | `friends.md` | P.1 without an identity handle |
+| `Start { op, link, meeter, secret, attempt, wait }` | Session | `link` is `Viewer`, `Watch`, `Call(Caller, Callee or Echo)` or `AutoNo(reason)`. `op` is one per viewer, watch window and call and stays over reconnects |
 | `Send { op, what }` | Session | `Watch`, `NotNow`, `Answer(Accept / Decline(reason))`, `State`, `End`. A `Watch`, `NotNow` or `Answer` given before the relay paired both is sent as soon as it has |
 | `Cancel(op)` | Session | shut the socket at once (after the message being written, channel 7) |
 | `Nudge(op)` | Session | drop the open try to the relay and start a new one at once (`transfer.md` M.5) |
 | `CaptureStart { op, screen: ScreenId, monitor: Rect }` / `CaptureMask(Vec<Rect>)` / `CaptureQuality(q)` / `CaptureStop(op)` | Capturer | it takes no picture before its first `CaptureMask`. It calls `grab_frame(screen)`; `monitor` places the black areas, scaled like the picture |
-| `OpenCallDevices(OpId, devices, queues)` / `CloseCallDevices(devices)` | Devices | `devices` is any of microphone, speakers, camera; also how the camera is switched off and on |
+| `OpenCallDevices(OpId, devices, queues)` / `CloseCallDevices(devices)` | Devices | `devices` is any of microphone, speakers, camera; also how the camera is switched off and on. The program `holm` makes one set of queues and one shared quality value for each call `op` at its first `Start`, hands them to the devices and to every later link of that `op`, and drops them when the call ends |
 | `MuteMic(OpId, bool)` | `AudioControl` | X.4 |
 | `Create(op, window, kind: Badge, Viewer or Call)`, `Place`, `Show`, `Activate`, `SetFullscreen(window, bool)`, `BeginDrag(window, Move or edge)`, `Destroy(window)` | `overlay-window.md`'s window trait | LIVE badge, viewer windows, call window. A viewer or call window is placed in the middle of the `NotchScreen` box; every new one gets a new `WindowId` |
 | fact `WindowShowing(WindowId, Rect)` | `overlay-window.md` | sent in the same batch as each `Show` above |
@@ -253,7 +274,7 @@ inside the core, not effects. A refusal by this side's user is not one of them: 
 **Views.** `StreamView`: the badge (text and tooltip of H.7, or none) and for each viewer window its title, face, latest
 picture, fps line, the text over the picture, the picture's opacity and *full screen*. `CallView`: name, face, *friend muted*,
 duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*, the device lines of S.8 and
-*full screen*. The call's pictures are not in the view: the UI takes them from the two queues and chooses the text of W.3.
+*full screen*. The badge window exists whenever the view has a badge (H.7). The call's pictures are not in the view: the UI takes them from the two queues and chooses the text of W.3.
 
 ## Steps
 
@@ -261,11 +282,14 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
 
 1. **Sending gate (CAL-031).** While the write permit is not `Open` (`PermitChanged`) calls and streams are off and nothing is
    sent to friends: `StreamTo`, `CallFriend`, *Watch* and *Accept* show `first.not-yet` (`first-start.md` P2, step 3).
-   `StreamTo` and `CallFriend` then check, in this order: Beam off ("Turn on Beam to stream" /
+   Without an identity handle nothing is sent: the Desk sends the fact `IdentityNeed`, `friends.md` does what its I1 and I3
+   say, and the user clicks again. `StreamTo` and `CallFriend` then check, in this order: Beam off ("Turn on Beam to stream" /
    "Turn on Beam to call"); for a stream, the friend already watches, a reconnecting viewer included ("{name} is watching already"), 16 viewers (H.12), an
    invitation to the same friend still waits (nothing happens), or screen capture is not available (H.4, G.4); for a call, a
    call exists ("You're in a call already"); `Busy(true)`, an invitation of this side that waits, or a call before its answer
-   ("Busy with another transfer / Try again in a moment"). So only one invitation or call waits at a time. Then
+   or an update installs ("Busy with another transfer / Try again in a moment"). These are what "another task card is running"
+   means in CAL-001 and CAL-012; a card that only waits for a click (a stream invitation, a friend request) is not one. So only
+   one invitation or call waits at a time. Then
    `pacing::ask(to, class)`. On `Wait(at)` the friend's Holm would ignore the offer (15 s between offers, on average one per
    30 s, plus 2 s reserve; the pause after a refusal of 30, 60, 120, 240, 300 s): nothing is sent and the user reads "You can
    call {name} again in {n} s" (CAL-031; for a stream "You can stream to {name} again in {n} s", *proposal*). Offers are not
@@ -295,8 +319,11 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
    the link reports 1 s before the Desk's 70 s timer; viewer 25 s; callee 20 s; reconnects as in R. If `Posted` has not come when
    the 70 s end, the user reads "didn't answer". `Later` without a status arms `Repost` for `at` within the same 70 s; `Later`
    with a status, or `PostFailed`, ends the attempt with "Couldn't stream to {name}" / "Couldn't call {name}" and its code.
-   A link that ends with `NobodyCame { reached_relay: false }` is shown as "Couldn't reach the relay" with
-   `HM-R01` (storage S10 order 4), never as "didn't answer" (CAL-029 a).
+   `Repost` follows `relay.md` P3: the Desk calls `pacing::ask` again; `Go` sends the `SendNote` again with the same secret,
+   `Wait(at)` arms `Repost` for `at` if that is still within the 70 s, else nothing more is sent and the 70 s end the attempt.
+   A streamer's or caller's link that ends with `NobodyCame { reached_relay: false }` is shown as "Couldn't reach the relay" with
+   `HM-R01` (storage S10 order 4), never as "didn't answer" (CAL-029 a). For a watch link this is V.2 and R.1; for a callee it is
+   a missed call while ringing and "Couldn't reach {name}" after *Accept* (C.5).
    A link that ends `AddressRefused` ends the attempt at once, is not reconnected, and shows "Couldn't stream to {name}" /
    "Couldn't call {name}" (viewer and callee: in place of the card that was waiting) with the line "this relay address is
    not allowed" (BEA-024); never "didn't answer" and never `HM-R01`. A failed post or link also gives `SendFailed(key)`.
@@ -320,8 +347,9 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
    with its code, 10 s. A friend older than 1.9 never answers: "didn't answer".
 4. **Wayland warning (CAL-005).** When the capability `ScreenShare` is `Limited("X11 windows only")` (Linux under
    Wayland) and no stream is live, `StreamTo` shows, after the local checks of P.1 and before `pacing::ask`: "Only some windows
-   will be visible to {name} on this desktop" (*proposal* for the text) with *Share* and *Cancel*. *Share* continues at
-   `pacing::ask`; *Cancel*, or the card being replaced, sends nothing.
+   will be visible to {name} on this desktop" (*proposal* for the text) with *Share* and *Cancel*. *Share* runs the local checks of
+   P.1 again and continues at `pacing::ask`; *Cancel* sends nothing. A ringing or invitation card puts the warning back in the
+   queue of `notch-cards.md`, from where it returns.
 5. **Going live.** At the first `Watching`: the monitor is fixed (the last `NotchScreen`), `black` is emptied, fact
    `ShareStarted` (H.8), `CaptureStart`, fact `WentLive`, `since` = now, badge window. The first `CaptureMask` goes out only
    when the `BlackRects` that answers `ShareStarted` arrives, so no picture is taken with an old or missing list. From here the stream is *live* until it is
@@ -330,11 +358,16 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
    runs H.1 to H.3 into the same `host`.
 7. **Badge (CAL-003).** A window of its own, centred on `NotchAnchor.cx`, top 40 units (times `scaling`) below
    `NotchAnchor.top`, moved when the anchor changes, always
-   on top, without system title bar, not in the task bar, never taking the keyboard. A rounded box (radius 16, fill `#141416`
+   on top, without system title bar, not in the task bar, never taking the keyboard. It shows also while the notch is hidden. The window is exactly
+   as large as the box: after `Create` succeeded the UI lays the box out from `StreamView` and sends `BadgeMeasured` (width and
+   height in device-independent units); only then the Desk sends `Place` (size times `scaling`) and `Show`, and `Place` again
+   at each new size or anchor. A rounded box (radius 16, fill `#141416`
    at 95 %, 1-unit edge `#FF453A` at 40 %, padding 6 by 5) holding: "● LIVE" 11 bold on a red pill (radius 5, padding 7, 2,
    7, 3); the text, 12, with 8 units before and 10 after; *Stop*, 12 semibold, on a pill of radius 10 (padding 10, 2, 10, 3).
+   The red is `#FF453A`, all text is white, the *Stop* pill has the running design's `selected` fill (`look.md`).
    The text is
-   "{name} is watching", "{n} watching" (names in the tooltip), "Waiting for viewers…" while only invitations run,
+   "{name} is watching", "{n} watching" (names in the tooltip;
+   names and `n` count connected viewers only), "Waiting for viewers…" while only invitations run,
    "Reconnecting…" when nobody is connected and a viewer reconnects. *Stop* ends the stream (H.11).
 8. **Holm windows out of the picture (CAL-004).** `ShareStarted` makes `overlay-window.md` exclude every Holm window from
    capture, and every window opened while live from its first picture. Where exclusion is refused or the system has none
@@ -388,14 +421,15 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
 
 1. **Invitation (CAL-002).** After P.2: automatic Not now (C.6 says how) when Beam is off, `Busy(true)`, an invitation of
    this side waits, a call is before its answer, or an update installs. Otherwise, if `invitation` exists, the older one gets
-   an automatic Not now and is replaced (same card, new content; no pause). The card is "{name} is streaming / Watch their
+   an automatic Not now and is replaced (no pause): the Desk sends `CardDone` for its card and asks for a new card with a new
+   `id` in the same turn, so the newer invitation gets its own `CardShown` or `CardRefused` and its own link. The card is "{name} is streaming / Watch their
    screen?" with *Watch* and *Not now*, no sound, also in quiet hours and with *Mute pop-outs*. It shows during a Holm call and
-   and while streaming or watching. The Desk asks for the card first; `notch-cards.md` answers in the same turn of the core.
+   while streaming or watching. The Desk asks for the card first; `notch-cards.md` answers in the same turn of the core.
    On `CardShown` a watch link starts (meeting 25 s), so the streamer sees "{name}'s notch is open". On `CardRefused` (full
    screen, hidden by choice) no watch link starts and the answer is an automatic Not now.
 2. **The card holds** while it waits: a file offered meanwhile gets the automatic no of `transfer.md` A (CAL-002 a). The card
    goes, without a window, when: 45 s pass (Not now if the link lives; `OfferDeclined`); the streamer's End or close arrives
-   (CAL-002 a); Beam is switched off (Not now is sent, at once or when met, at most the rest of the 25 s; CAL-002 a). A link
+   (CAL-002 a); Beam is switched off (Not now is sent, at once or if met within 5 s; CAL-002 a). A link
    that ends `NobodyCame` or `Lost` while the card waits sets `link_gone` and leaves the card.
 3. ***Watch*** sends Watch `57 52` (at once, or when met) and opens the viewer window with "Connecting to {name}…". ***Not
    now*** sends Not now and gives `OfferDeclined`. If the watch link is gone, or ends `NobodyCame` or `Lost` after *Watch*, the
@@ -418,7 +452,11 @@ duration or reconnect text, *friend camera*, *connected*, *mic on*, *camera on*,
 7. **Stop watching** (Esc outside full screen, the button, closing the window): `Send End` (finish the message being written,
    End given 350 ms), shut, and destroy the window. The first `Picture` of each window gives fact `FirstPictureWatched`.
 8. **Look of the window:** background `#101012`; top bar 44 high, `#18181A`, with the face, the name, "LIVE" 11 bold on a red
-   box (radius 4), the fps line 11 faint, and the two buttons (30 high, label 12).
+   box (radius 4), the fps line 11 faint, and the two buttons (30 high, label 12). The face is 26 and sits 12 from the left;
+   the name is semibold with 10 units on each side; 10 units before the fps line. The buttons have radius 6, padding 10 at the
+   sides, glyph 12 (U+E740 *Full screen*, U+E711 *Stop watching*), 6 units, the label; white at 13 % under the pointer; 2
+   apart, 6 from the right. All text on the window is white unless named otherwise; the text before and over the picture is
+   15, `dim`, centred.
 
 ### R. Reconnecting
 
@@ -430,7 +468,8 @@ Stream (CAL-008):
    sends Watch first. Up to 5 attempts per window in all; a success gives none back. Then V.6 "Lost connection".
 3. **Streamer:** starts at once with `attempt` = the number of the attempt on which it last read Watch (0 for the first
    connection) + 1; 1 s pause after each failed one; 5 in all per viewer. Each attempt has a meeting wait of 12 s; Watch must
-   have been read within 15 s of the attempt's start (streams 5). The viewer stays in `host` as *reconnecting*; the badge
+   have been read within 15 s of the attempt's start (streams 5).
+   The link keeps both times itself from `wait` and ends `Lost` or `NobodyCame`; the Desk has no timer for them. The viewer stays in `host` as *reconnecting*; the badge
    counts it as H.7 says.
 4. Every attempt, also a failed one, uses up its number; the numbers never start again. A new viewer link after a
    reconnect starts at streams 3.2 step 1 (Watch, Paced).
@@ -441,7 +480,8 @@ Call (CAL-023):
 6. A call link ends `Lost` after 12 s without a message, a send over 8 s, a read or write failure, a decryption failure,
    or a limit of streams 4.6.
 7. Both sides: `attempt` += 1 and start at once (no pause) a call link on `reconnect_secret(attempt)` with an 18 s meeting
-   wait; 20 s is the outer limit of the whole attempt. A reconnect is *successful* as soon as the relay has paired both,
+   wait (the link keeps it itself and ends `NobodyCame`); 20 s is the outer limit of the whole attempt up to pairing, which the
+   18 s always reach first. A reconnect is *successful* as soon as the relay has paired both,
    before any message (streams 5). Up to 3 tries in a row; a successful one gives 3 new tries, `attempt` keeps counting
    (4, 5, …).
 8. While reconnecting: microphone and camera stay open; the window shows "Reconnecting (n/3)…" in place of the duration
@@ -470,8 +510,9 @@ Call (CAL-023):
    45 s. If `CardShown` says `sound`, the chime plays at once and every 3 s (never in quiet hours); *Mute pop-outs* has no
    effect; no other card can replace it. On `CardShown` a call link starts as callee (meeting 20 s). *Accept* sends Accept once met
    and opens the devices; before `Met` it waits for the rest of the 20 s with no window; then "Couldn't reach {name}", 4 s.
-   The first message read after Accept belongs to the call. Ringing stops as a missed call (C.8) when: any message or a close
-   arrives while ringing; the link does not meet within 20 s; the link is lost. 45 s without a click: Decline with reason "no
+   The first message read after Accept belongs to the call. Before *Accept* was sent the callee link takes any message as the caller
+   hanging up: it ends itself (`Clean` for End, else `Lost`), as it does on a close. Ringing stops as a missed call (C.8) on
+   any `LinkEnded` while ringing (except `AddressRefused`, M.2): a message or close, no meeting within 20 s, the link lost. 45 s without a click: Decline with reason "no
    answer" (`02`), `OfferDeclined`, and the missed call of C.8.
 6. **Automatic answers (CAL-014),** in this order: Beam off, or the capabilities `CallSound` and `Camera` are both
    `Missing` → Decline `02`; busy (a call exists in any state, `Busy(true)`, an invitation of this side waits, an update
@@ -480,8 +521,10 @@ Call (CAL-023):
    another app, streaming and watching do not either. An automatic answer first sends fact `TakeDecline`; with
    `DeclineGranted(false)` nothing is answered (at most two at once, together with files and streams). It runs as link
    `AutoNo(reason)`: one try, meet, send the Decline (Not now for a stream), shut, all within 5 s. On its `LinkEnded` the
-   Desk sends `ReturnDecline`, once for every place granted. A clicked *Decline* or *Not
-   now* takes a place the same way; without one its link is cancelled and nothing is sent. A refusal with no or an unknown
+   Desk sends `ReturnDecline`, once for every place granted. Every other *Decline* or *Not now*
+   of this side takes a place the same way, whatever its cause (a click, 45 s, Beam off, a replaced or refused invitation);
+   without one its link is cancelled and nothing is sent. With one, the link has 5 s from then to meet, send and shut, and
+   the Desk sends `ReturnDecline` on its `LinkEnded`. A refusal with no or an unknown
    reason is read as "declined".
 7. **Beam off while ringing:** the ringing stops, no missed call shows, the link sends Decline `02`.
 8. **Missed call (CAL-015).** "Missed call from {name}" on a card for 10 s, *OK* closes it. Nothing is kept: no chat line,
@@ -498,11 +541,14 @@ Call (CAL-023):
 
    An End, a close, `NobodyCame` or `Lost` on the held link before it is accepted drops `held` and shows nothing. *Cancel* or
    *Hang up* of the own call makes the held link answer busy. A friend's busy answer can arrive before their note: after
-   `Answer(Busy)` the Desk arms `BusyHold` for 3 s (*proposal*) and keeps the calling card; a `video-call` note from that
-   friend in this time is accepted at once; when it fires, "{name} is busy" shows. Neither side reads "is busy". A note from
+   `Answer(Busy)` with no `held` the Desk drops its own call link (every later event of it is late), arms `BusyHold` for 3 s
+   (*proposal*) and keeps the calling card (state *Busy hold* of the call table); a `video-call` note from that friend in this
+   time is accepted at once; when it fires, "{name} is busy" shows. The same holds for `declined` and "didn't answer" answers:
+   once an answer is read that is not Accept, the link's later events are late. Neither side reads "is busy". A note from
    anyone else is answered busy as before.
 10. **Hanging up (CAL-024).** The button, closing the window, Beam off, `UpdateInstalling(true)` and `Ending` hang up: the link
-    finishes the message it is writing, sends End (at most 2 s in all), shuts; the devices close, the camera even while
+    finishes the message it is writing, sends End (at most 2 s in all: every stream and call link registers this closing time
+    with its socket, `events-and-effects.md` E.6, so it also holds at `Ending`), shuts; the devices close, the camera even while
     opening. Both notches show for 4 s "Call ended" (this side) or "{name} hung up" (End read), "The connection was lost" or
     "The call stopped because of an error" (`WorkerDied` naming the call link or a device thread), with the length as m:ss,
     from an hour h:mm:ss. Hanging up while reconnecting cannot be told to the friend.
@@ -511,13 +557,23 @@ Call (CAL-023):
 
 1. Dark, 960 × 620, at least 480 × 360, titled "Video call with {name}", centred, in front, not always on top. The friend's
    picture large keeping its shape; the own picture 208 × 128 at the bottom right, mirrored, only shown locally.
+   Look: background `#101012`, white text. "Overlay" below is `#101012` at 60 %, the red is `#FF453A`, "faint" and "dim" are
+   the running design's colours (`look.md`). Top left a pill: overlay, radius 16, padding 6, 5, 14, 5, 14 from the edges, with
+   the face 24, 8 units, the name 13 semibold, the muted mark (glyph U+EC54, 13, red), 10 units, the duration 12 faint. Top
+   right: a round button of 34 (glyph U+E740, 13), 14 from the edges. Bottom centre, 22 from the edge: three round buttons of
+   54, 18 apart: microphone (U+E720, muted U+EC54, 20), camera (U+E714, 20), hang up (U+E717, 22, turned by 135 degrees, on
+   red). Round buttons are white at 20 %, at 33 % under the pointer; an off button is white at 93 % with `#101012` glyph.
+   The own picture: radius 12, a 1-unit edge of white at 25 %, 16 from the right, 92 from the bottom, on overlay; camera off:
+   glyph U+E714, 22, faint. The device lines of S.8: white 12, wrapped at 460 wide, on overlay (radius 10, padding 12, 6, 12,
+   7), centred, 92 from the bottom. The placeholder of step 3 is centred: the face 112, the name 20 semibold, the line 13
+   faint, 12 apart.
 2. Top left: name, a red mark when the friend is muted, the duration (or the reconnect text of R.8). Bottom: *Mute*, *Camera*, *Hang up*;
    top right: *Full screen*. Keys M, V, F11, double-click; Esc leaves full screen, else nothing. Tooltips "Mute (M)" /
    "Unmute (M)", "Turn camera off (V)" / "Turn camera on (V)", "Hang up", "Full screen (F11)". *Mute* and *Camera* turn
    white with a crossed-out sign while off. Two quick clicks on a button are not a double-click on the picture.
 3. Without a friend picture: their face with "Connecting…", "Waiting for their camera…" (camera on, no picture yet) or
    "Camera off".
-4. Pictures over 4096 on a side or over 33 554 432 pixels are not shown, but receipted. At the end the reason shows and the
+4. Pictures over 4096 on a side are not shown, but receipted (streams 6.3; its pixel limit is never reached). At the end the reason shows and the
    window closes after 3 s. Closing the window hangs up.
 5. **Microphone and camera (CAL-019).** Both start on. *Mute* stops sending Sound (the device stays open) and sends State.
    *Camera* off closes the camera (its light goes out), on opens it again; while opening it counts as off. A camera that
@@ -531,12 +587,15 @@ Call (CAL-023):
 2. Sending: at most 6 Sound messages wait; a 7th pushes out the oldest. Sending order State, Receipt, oldest Sound, Video
    (streams 4.4). Nothing is sent while muted.
 3. Playing: a piece that would leave more than 240 ms waiting is dropped; after a gap 60 ms of silence first (streams
-   4.5).
+   4.5). Waiting sound counts the queue between link reader and speakers thread and the device buffer together (streams 4.5).
 4. A device unplugged: the device thread reopens the new default device (Windows by itself; Linux leaves it to the sound
    server).
 5. **Pictures (CAL-021).** Camera frames scaled by streams 6.1 (within 640 × 480, even sides, never enlarged), unmirrored,
-   at most every 66 ms. One Video on the way; free at its Receipt or after 4 s; one waiting; while one waits, a newer picture is dropped (streams 4.4).
-6. Quality 55 at the start and when the camera is switched on, 30..70, stepped by the call link before each picture by the smoothed `rtt`:
+   One Video on the way; free at its Receipt or after 4 s. A camera picture is scaled and encoded only when none waits and none
+   is on the way, and 66 ms or more after the last one taken (streams 4.4).
+6. Quality 55 at the start and when the camera is switched on, 30..70, stepped by the call link before each picture by the smoothed `rtt`
+   (one step each time the link says it is ready for a picture; the camera thread then encodes the next frame with that
+   quality):
    over 500 ms −10, over 250 ms −4, under 150 ms +2; kept over a reconnect. The call link holds `quality` and steps it; camera pictures do not pass through the core.
 7. Camera choice: the front camera if the system names one, else the first usable; on Windows shared with another app if
    possible.
@@ -590,8 +649,9 @@ Call (CAL-023):
    the same Holm, `HOLM_DEV_CALL=1` a call to an echo. `Start` then carries the meeter `Pipe(op of the other end)` (an
    in-memory byte pipe that is paired at once) in place of `Transit`; the secret is fresh as always. The friend is a made-up
    one named "Test" with no key; no network, note or pacer. Stream: a viewer link and a watch link, Watch sent without a
-   card. Call: a caller link and a second call link that the Desk runs as the echo: it answers Accept and State with camera
-   on, sends every Video it reads back unchanged, receipts it, drops Sound and opens no device. Release builds do not read the
+   card. Call: a caller link and a second call link of role `Call(Echo)`, which does all of this by itself in the link, nothing through
+   the core: it answers Accept and State with camera on, sends every Video it reads back unchanged, receipts it, drops Sound
+   and opens no device. Release builds do not read the
    variables.
 
 ### State table: Stream host
@@ -610,6 +670,9 @@ After H.11 the links still writing their goodbye are no longer part of the host;
 
 ### State table: Viewer on the streamer
 
+*Meeting* is the asking link, before the Desk holds a viewer. *Pacing*, *Free* and *Busy* are states of the viewer link in
+`holm-net`; the Desk only knows a viewer as connected or reconnecting.
+
 | State \ Event | Watching | Frame sent | Ack | 15 s no Ack / send | `Lost` / `Dropped` | End read | Stop | first message not Watch |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Meeting | → Pacing (paced) or Free | n/a | n/a | n/a | asking failure | n/a | `Cancel` | "can't watch now", removed |
@@ -622,7 +685,7 @@ After H.11 the links still writing their goodbye are no longer part of the host;
 
 | State \ Event | `Met` | *Watch* | *Not now* | 45 s | streamer ends | `NobodyCame` / `Lost` | newer invitation | Beam off |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Shown, not met | → Shown, met | window, Watch once met | Not now when met; card goes | card goes; Not now if met later | card goes | → Link gone | Not now; replaced | card goes; Not now if met within 25 s |
+| Shown, not met | → Shown, met | window, Watch once met | Not now when met; card goes | card goes; Not now if met within 5 s | card goes | → Link gone | Not now; replaced | card goes; Not now if met within 5 s |
 | Shown, met | n/a | Watch; window | Not now; card goes | Not now; card goes | card goes | → Link gone | Not now; replaced | Not now; card goes |
 | Link gone | n/a | window; R.2 | card goes | card goes | n/a | n/a | replaced | card goes |
 
@@ -640,16 +703,17 @@ Beam off and closing the Holm window change nothing here (CAL-007).
 ### State table: Call
 
 States: **None**; **Calling** (note, meeting); **Ringing out** (met, waiting for the answer); **Ringing in**; **Accepting**
-(clicked, not met); **InCall**; **Reconnecting**. When a call ends the state is None at once; the cards, and the call window
+(clicked, not met); **Busy hold** (C.9); **InCall**; **Reconnecting**. When a call ends the state is None at once; the cards, and the call window
 with its reason for 3 s (`CloseWindow`), run out by themselves.
 
-| State \ Event | `CallFriend` | note from friend | `Met` | answer read | *Accept* / *Decline* | message while ringing | 20 s / 45 s / 60 s | *Hang up* / *Cancel* / window closed | `Lost` | Beam off / update / `Ending` | End read |
+| State \ Event | `CallFriend` | note from friend | `Met` | answer read | *Accept* / *Decline* | link ends while ringing | 20 s / 45 s / 60 s / 3 s | *Hang up* / *Cancel* / window closed | `Lost` | Beam off / update / `Ending` | End read |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | None | P.1 → Calling | P.2, C.6 → Ringing in or auto answer | late | late | late | late | nothing | nothing | late | nothing | late |
 | Calling | refused | C.9 | → Ringing out | n/a | n/a | n/a | 70 s: "didn't answer" → None | `Cancel`, "Call cancelled" → None | failure text → None | `Cancel` → None | n/a |
 | Ringing out | refused | C.9 | n/a | C.2 → InCall or None (busy: C.9) | n/a | Alive counted (C.4) | 60 s: End → None | End → None | failure text → None | End → None | "didn't answer" → None |
 | Ringing in | refused | busy | stays (link waits) | n/a | *Accept*: → InCall if met, else Accepting. *Decline*: `00` → None | missed → None | 20 s not met: missed; 45 s: missed, `02` → None | n/a | missed → None | Beam off: `02` → None; else no card → None | missed → None |
 | Accepting | refused | busy | Accept sent → InCall | n/a | n/a | n/a | 20 s: "Couldn't reach {name}" → None | link cancelled → None | "Couldn't reach" → None | → None | n/a |
+| Busy hold | refused | from that friend: accept → InCall or Accepting; else busy | late | n/a | n/a | n/a | 3 s: "{name} is busy" → None | "Call cancelled" → None | late | → None | late |
 | InCall | refused | busy | n/a | n/a | n/a | n/a | n/a | C.10 → None | R.7 → Reconnecting | C.10 → None | "{name} hung up" → None |
 | Reconnecting | refused | busy | → InCall, State first | n/a | n/a | n/a | try over: next try or "connection lost" → None | shut, not told → None | next try | shut → None | "{name} hung up" → None |
 
@@ -671,14 +735,15 @@ Reconnecting goes to None; on a reconnect no further attempt is made. The card e
 | G.5 | picture over 1 MiB | nothing; quality 30 | the stream | next tick |
 | H.8 | exclusion refused | nothing; all Holm windows painted black | the stream | at each `ShareStarted` |
 | H.10, V.5 | partner over a limit | viewer: "Stopped watching {name}'s stream"; streamer: badge count drops | the rest of the stream | streamer: R.3; viewer: never |
-| R.2, R.7 | attempts used up | "Lost connection to {name}'s stream · Error HM-R03 · reason" / "The connection was lost" | window with last picture | no |
+| R.2, R.7 | attempts used up | "Lost connection to {name}'s stream · Error HM-… · reason" (code and reason by `storage.md` S10 for how the last attempt ended) / "The connection was lost" | window with last picture | no |
 | S.8 | device missing, blocked, in use, failed | the device line in the call window | the call | at camera *on* only |
 | C.10, H.11 | goodbye cannot be written in 2 s | nothing more; the other side reconnects and ends with its own text | nothing | no |
 | V.5 | picture damaged or too large | nothing | the stream | next picture |
-| any | a session thread dies (`WorkerDied`) | a stream: as `Lost` of that link; a call: it ends with "The call stopped because of an error" | Desk state | stream: by R; call: no |
+| any | a session thread dies (`WorkerDied`) | a stream: a link as `Lost` of that link; the capturer as G.3 (HM-S01, the stream ends); a call: it ends with "The call stopped because of an error" | Desk state | stream: by R; call: no |
 | any | sleep (`Resumed`) | links read silence as `Lost` | Desk state | by R |
 
-Codes and their order are `storage.md` S10. No step writes a file; a full disk changes nothing here.
+Codes and their order are `storage.md` S10. The only thing saved for this area is the pace record in `holm3.json` (`Save(Holm3)`, `relay.md`); a full disk changes nothing in a running
+stream or call.
 
 ## Limits
 
@@ -710,7 +775,6 @@ Codes and their order are `storage.md` S10. No step writes a file; a full disk c
 | Message limits | streams 7.2 | CAL-011, CAL-025 |
 | Device opening | 10 s (*proposal*, under the partner's 12 s) | CAL-022 |
 | Picture queue | 2 per stream | `events-and-effects.md` |
-| Microphone queue | 20 blocks of 10 ms, the oldest dropped (*proposal*) | - |
 | Picture sizes | sent: stream 1280 px, camera 640 × 480; accepted from a friend: more, as above (older and other Holms) | streams 6 |
 | Threads | capturer 1; 2 per viewer (32 at most); 2 per watch; 2 per call plus 1 per open device | architecture 3.2 |
 | Offer pace | 15 s, one per 30 s, 2 s reserve; pause 30, 60, 120, 240, 300 s in 10 min | CAL-017, CAL-031 |

@@ -72,13 +72,14 @@ private functions of the core area. The platform backends only report.
 | Unread messages | per `MessengerKey`: list of `Unread { id, app_id, sender, text, ticks, site: Option<web address> }` | no | yes |
 | Last badges | app id → `(Option<u32>, at)` as last reported, also for badges that are ignored (N4) | no | yes |
 | Badge state | per `MessengerKey`: `Badge { app_id, last: Option<u32>, seen: u32, extra: u32, at: Option<Wall> }` (N4) | no | yes |
-| Last message time | per `MessengerKey`: `Mono` of the last message added to the unread list | no | yes |
-| Notification reading | `watch_since` (when the watch was turned on), a read in flight, "read again", "asked by the user" | no | yes |
+| Last message time | per `MessengerKey`: `Mono` of the last message added to the unread list (for note 1 of N4) | no | yes |
+| Newest activity | per `MessengerKey`: `Wall` of the newest text added (arrival) or badge rise (first number included, the badge's `at`, on Linux the arrival); orders logos and rows | no | yes |
+| Notification reading | `watch_since` (when the watch was turned on), a read in flight, "read again", "asked by the user", "asked for the start", "*All notifications* came on by sync" | no | yes |
 | Waits for a click (ACC-025) | `AllNotifications` came on by sync and access is missing (Windows) | `Answers` † in `holm3.json`, not synced | no |
 | Toast waiting for its logo | one `OpId` and the pop-out it belongs to | no | yes |
-| Cards | a `u64` counter for card ids; card id → `{ final path, dangerous }` of a finished download; drive id → card id | no | yes |
+| Cards | `u64` card ids: the disk warning always uses 0; downloads and drives draw from one counter that starts at 1, a drive keeps its id while it is plugged in, so a repeated request replaces its card; card id → `{ final path, dangerous }` of a finished download; drive id → card id | no | yes |
 | Notifications seen in this run | set of `(id, app_id, ticks, hash of the lines)` | no | yes |
-| Running downloads | map path → `Download { shown_name, size, speed, began: Wall, first_seen: Mono }` | no | yes |
+| Running downloads | map path → `Download { shown_name, size: Option, speed, began: Wall, first_seen: Mono }` | no | yes |
 | Download leftovers | set of temporary file paths present at the start | no | yes |
 | Recording apps | per sensor: list of `Recorder { name, key, since }`; new apps not yet announced; `CallApp`; Handy busy | no | yes |
 | Online state | `Start`, `Online`, `GoneUnsaid { since }`, `GoneTold { since }`, `Silent`, `Quiet { offline }` (S2), and the last verdict | no | yes |
@@ -98,29 +99,30 @@ All messages are variants of `Event::Notify`, `Effect::Notify`, `Intent::Notify`
 
 | Event | From | Carries |
 | --- | --- | --- |
-| `Notifications(op, Result<Vec<SystemToast>, AccessRefused or NoListener>)` (Windows) | `platform-windows.md` | the whole list, answer to `ReadNotifications`. `SystemToast { id: u32, app_id, app_name, lines, ticks†: i64 }`; `ticks` is the creation time in .NET UTC ticks (100 ns), the unit of `ReadToasts` |
+| `Notifications(op, Result<Vec<SystemToast>, AccessRefused or NoListener>)` (Windows) | `platform-windows.md` | the whole list, answer to `RefreshNotifications`. `SystemToast { id: u32, app_id, app_name, lines, ticks†: i64 }`; `ticks` is the creation time in .NET UTC ticks (100 ns), the unit of `ReadToasts` |
 | `NotificationsChanged` (Windows) | `platform-windows.md` | read again; † sent after every change of the database, also when the badges cannot be read |
 | `Notification(SystemToast)` (Linux) † | `platform-linux.md` N | one `Notify` call. `id` is its `replaces_id` (0 means none), `ticks` the arrival time in the same .NET UTC ticks |
-| `NotifyAccess(Capability)` † (Linux) | `platform-linux.md` N | whether notification texts can be read. Windows says it with the capability `NotificationTexts` |
-| `NotificationAccess(op, granted)` † (Windows) | `platform-windows.md` | answer to `AskNotificationAccess` |
+| `NotifyAccess(Capability)` † (Linux) | `platform-linux.md` N | whether notification texts can be read; † sent at every start of the topic `Notifications` and at each change. Windows never sends it and says it with the capability `NotificationTexts` |
+| `NotificationAccess(op, granted)` † | platform | answer to `AskNotificationAccess`; † Linux answers `granted: true` at once, so the core never asks which system it runs on |
 | `Badges(Vec<(app_id, Option<u32>, at: Wall)>)` (Windows) | `platform-windows.md` | the whole set, one entry per app. † `None` is a badge that is only a symbol; an app without any badge is not in the set; nothing is sent while the database cannot be read. † Sent once at every start of the topic (also if empty) and after each change |
 | `Badge(app_id, count: u32)` (Linux) † | `platform-linux.md` N.4 | one app; `count-visible` false arrives as 0 |
 | `Logo(op, Option<picture>)` | platform | answer to `AppLogo`, on both systems † |
 | `Capability(name, ..)` for `NotificationTexts`, `Notifications`, `BadgeCounts`, `DiskEject`, `MicMute` | `System` | as the platform documents say |
 | `FolderListing(Vec<path>)` †, `FileAppeared(path)` †, `FileRenamed(from, to)` †, `FileDeleted(path)` † | platform folder watch | the files directly in the Downloads folder: the list when the watch starts, then each change. † If the folder is missing at the start, the list is empty and sent at once; when the folder appears, each file in it comes as `FileAppeared` |
 | `FileFacts(op, Vec<Option<{ size, modified: Wall, head: Option<first 256 bytes>, link: bool, folder: bool }>>)` † | job | answer to `ReadFileFacts`; `head` serves SET-024 and is absent if the content could not be read (`storage.md` S11 rule 5), empty for a folder or a link; `link` † says the path is a link (links are not followed) |
-| `Recording(Vec<{ name, key, since }>)` (microphone), `Camera(Vec<{ name, key, since }>)` † | `Privacy` | the full list of one sensor, once when the topic starts (also if empty) and at each change. `key` is the program or package name, `name` the shown name (empty if the app cannot be named). † Holm's own process is left out |
+| `Recording(Vec<{ name, key, since }>)` (microphone), `Camera(Vec<{ name, key, since }>)` † | `Privacy` (both systems) | the full list of one sensor, once when the topic starts (also if empty) and at each change. `key` is the program or package name, `name` the shown name (empty if the app cannot be named). † Holm's own process is left out |
 | `MicMuted(Option<bool>)` | `AudioControl` | `None`: it cannot be muted or there is no microphone |
 | `MicMuteDone { op, result }` | `AudioControl` | answer to `MuteMic` |
 | `CapsLock(bool)` † (area `Notify` on both systems) | `Keyboard` | one per press, already debounced |
-| `Online(bool)` | `Connectivity` | the system's verdict, † at every start of the topic and at each change |
+| `Online(Online, Offline or Unknown)` † | `Connectivity` | the system's verdict (`Unknown` is ignored: it changes neither the state nor the last verdict), † at every start of the topic and at each change |
 | `Adapters(Vec<Adapter>)` † | `Connectivity` | the adapters that are up, † at every start of the topic and at each change. `Adapter { name, description, windows_vpn: bool, tunnel: bool, addresses, default_route: bool }`; `windows_vpn` is a connection made in Windows' own VPN settings, `name` then the user's name for it |
 | `Link(op, Option<LinkInfo>)` | `Connectivity` | answer to `ReadLink`, within 3 s with what is known; `None` is no network. † `LinkInfo { wifi: bool, name: Known, Hidden or none, bars, link_bps, addresses with a temporary flag, gateways, dns, dhcp: Option<bool>, dns_suffix, mac, adapter }`, all of one adapter |
 | `DriveArrived(Drive)`, `DriveGone(id)`, `Ejected(op, Ok or Err(reason))` | `Drives` | `Drive { id (drive letter or mount folder), label, free, total, at_start†: bool }` |
 | `SystemDisk(op, Option<{ free, total }>)` † | job | the system drive: `%SystemDrive%` on Windows, `/` on Linux |
 | `Opened(op)`, `OpenFailed(op)` | `Shell` | answer to `Open`, `Activate`, `ShowInFolder` |
 | `ClipboardWritten(op, Ok(seq) or Busy)` | platform | answer to `WriteClipboard` (names of `tools.md`) |
-| `SpeedProgress(op, { phase, ping, down, up, ip, colo })`, `SpeedDone(op, result)` | job, `Net` | |
+| `SpeedProgress(op, { phase, ping, down, up, ip, colo })`, `SpeedDone(op, Result<{ ping, down, up, ip: Option, colo: Option }, ()>)` | job, `Net` | progress at each new phase and about four times a second during download and upload |
+| `Loaded(Holm3)`, `LoadFailed(Holm3, reason)` | `Disk` (`storage.md`) | the stored wait for a click (N7) is known, or cannot be read |
 | `Timer(..)`, `Started`, `Resumed { slept }`, `WorkerDied`, `Ending` | `System` | as in `events-and-effects.md` |
 
 **Facts in:** `SettingsChanged(names, origin: User or Synced)` (`hub.md`, `Data`, this area); `NotchOpened` † (`notch-cards.md`, add this
@@ -139,7 +141,7 @@ hears their `SettingsChanged`. A menu switch sends `Setting::Set(TeamsMessages o
 
 **Effects out** (all to target `Platform` unless said): `Want(topic, bool)` for `Notifications`, `Privacy`, `CapsLock`,
 `Connectivity`, `Drives` (this area is their only wanter for `Connectivity`; it never wants `Front`, which `overlay-window.md`
-keeps on); `ReadNotifications(op)`, `AskNotificationAccess(op)`, `AppLogo(op, app_id)`; `WatchFolder†(Downloads, on)`,
+keeps on); `RefreshNotifications(op)` (Windows answers it; Linux ignores it), `AskNotificationAccess(op)`, `AppLogo(op, app_id)`; `WatchFolder†(Downloads, on)`,
 `ReadFileFacts†(op, paths)`; `Open(op, target)`, `Activate(op, app_id)`, `ShowInFolder(op, path)`, `OpenStorage†(op)`;
 `MuteMic(op, bool)`; `Eject(op, drive)`; `ReadSystemDisk†(op)`; `ReadLink(op)`; `WriteClipboard(op, Text(text), None)`;
 `Net(SpeedTest(op))`; `Cancel(op)`; `Setting::Set(..)` to `Disk` (`ReadToasts`, `DiskWarned`, `TeamsMessages`, `MutedApps`,
@@ -147,7 +149,7 @@ keeps on); `ReadNotifications(op)`, `AskNotificationAccess(op)`, `AppLogo(op, ap
 
 **Facts out:** `Popout(Request { kind, look, length, sender })` for lines, `Card(Request { kind, id, line, .. })` and
 `CardDone(kind, id)` to `notch-cards.md`, which decides whether and where they show; `SourceChanged` for `download`, `unread`
-(the number of unread messages without the update, † with their senders, newest first, for the menu of its 15.4), `mic_in_use`,
+(the number of unread messages without the update, the number of messengers with unread, † their senders, newest first, for the menu of its 15.4), `mic_in_use`,
 `camera_in_use`; `SettingsChanged` (menu switches); `CloseNotch { stay_closed: false }` † (`OpenRow`, `OpenDrive` from the open
 notch's row); `MessagesMenu { shown: bool, muted: Vec<MessengerKey>, hint: Option<{ text, clickable }> }` † to
 `notch-cards.md`, at `Started` and at each change; `MicUse(list)` † (the microphone list only) to `streams-and-calls.md`;
@@ -207,12 +209,13 @@ The pure function `plain(text)` does this.
 
 ### N3. A notification arrives (NTF-002, NTF-007, NTF-009)
 
-**Reading (Windows).** `ReadNotifications` is sent when the watch is turned on, on `NotificationsChanged`, and at each
+**Reading (Windows).** `RefreshNotifications` is sent when the watch is turned on, on `NotificationsChanged`, and at each
 `NotchOpened` while *Messages* is on (WIN-037). Only one read is in flight; a request that comes meanwhile sets "read again". The answer is handled
 toast by toast, oldest first. A toast that is no longer in the list changes nothing (NTF-004). `AccessRefused` or `NoListener`:
-empty every unread list (not the badge state, not the read marks) and set the hint of N7. On Windows a `NotificationTexts`
-that is not `Available` does the same: all notification texts go, counts stay. So withdrawn texts are gone at the
-next opening. On Linux each `Notification` is one toast.
+empty every unread list (not the badge state, not the read marks) and set the hint of N7. `NotificationTexts`
+`Limited("no access")` (only Windows says this text) does the same: all notification texts go, counts stay. So withdrawn texts
+are gone at the next opening. On Linux each `Notification` is one toast, and a `NotifyAccess` that is not `Available` keeps the
+texts already received: nothing was withdrawn, and they could not be read again.
 
 **Reading anew.** When *Messages* goes on or off, a messenger is muted or unmuted, or access is lost, the seen set is emptied,
 `watch_since` is set to now and, while the topic is wanted, the list is read again (lost access: at the next successful read).
@@ -228,7 +231,12 @@ For each toast:
    name and there is no second line.
 5. **Messenger** (`key` is some): if *Messages* is off or `key` is in `MutedApps`, drop it. If a read mark has the same id, `key`
    and ticks, drop it (NTF-007). If the messenger is in front (N4), add a read mark and drop it. Else add it to the unread list
-   of `key` (an entry with the same id is replaced, not added; Windows), note the message time of `key`, disarm `Notify(BadgeWait(key))` and, unless `old`, send `Popout { Message }`.
+   of `key` (replacing: on Windows an entry with the same id is replaced, not added; on Linux, where the id is `replaces_id`, an entry
+   of the same app id with the same id is replaced if the id is not 0, and one of the same app id with the same lines is replaced
+   whatever the id; else the toast is added. So a replacement of a toast that came with id 0 and other lines counts anew, as in
+   2.10.1), note the message time and newest activity of `key`, disarm `Notify(BadgeWait(key))` and, unless `old`, send `Popout { Message }`.
+   The Linux backend sends one `Notification` per `Notify` call and keeps no list; on Linux the unread lists together hold at most 60 texts,
+   the oldest goes first (LNX-023). Only messenger texts fill the 60, so no text is dropped for another app's toast.
 6. **Other app** (`key` is none): if `AllNotifications` is off, or `old`, drop it. If it is Teams and `TeamsPopups` is off, or its
    app id (or name) contains `Spotify` in any case and `SpotifyPopups` is off, drop it. If it replaces one, drop it: on Windows an
    earlier toast of the same app and id was seen in this run; on Linux its id is not 0. Join the lines after the title with " · ", cut that at 200 characters
@@ -238,8 +246,9 @@ For each toast:
    counted. On Linux they come one by one and `notch-cards.md` keeps only the newest in its one slot.
 
 **Logos.** The six messenger marks are drawn from outlines (`look.md` S12 step 5), white on the brand colour with corners of 0.28 × size; they are never
-asked from the system. For another app, `AppLogo(op, app_id)` is sent first and the `Popout` goes out with the `Logo` answer,
-without a picture if the answer is none or the worker dies. A later toast of another app that pops out cancels the waiting
+asked from the system. The `logo` of a `MessageLook` † is one of `Mark(MessengerKey)`, `Picture(decoded pixels)` or `ChatSign`
+(U+E8BD on `#5B5FC7`); the UI draws all three. For another app, `AppLogo(op, app_id)` is sent first and the `Popout` goes out with the `Logo` answer,
+with `ChatSign` if the answer is none or the worker dies. A later toast of another app that pops out cancels the waiting
 operation and replaces it.
 
 ### N4. Badges and the look at the app (NTF-005, NTF-006)
@@ -274,8 +283,8 @@ needs no timer of its own. A browser tab never counts as the app.
 
 ### N5. Count and rows (NTF-003, NTF-004)
 
-The view model `NotifyCounts { total, apps }` holds the sum of `unread`, plus 1 while an update is offered, and the messengers
-by newest message first; the update's logo goes last, and first with a progress ring while it installs. It is drawn so: in the
+The view model `NotifyCounts { total, logos }` holds the sum of `unread`, plus 1 while an update is offered, and the messengers
+by newest activity first (a messenger with only a badge takes part with the time of its last rise); the update's logo goes last, and first with a progress ring while it installs. It is drawn so: in the
 closed badge the red number pill, then the logos (20 px, 3 px apart); beside music the number first, then the logos (18 px),
 before the timer and the equalizer (decision of NTF-003). The instrument layout shows only the number. Above 99 the text is
 `99+`, also per row. With `ClosedNotchMessages` off, the closed notch gets no count; if an update waits (UPD-005) it shows `1` and the
@@ -303,22 +312,28 @@ because nothing comes back after a restart.
 1. The topic `Notifications` is wanted while *Messages* or `AllNotifications` is on. Badges are used while *Messages* is on.
 2. *Messages* switched off: empty every unread list and badge state at once, also while `AllNotifications` stays on. A
    messenger added to `MutedApps` loses its texts and badge state the same way.
-3. Windows: `AskNotificationAccess` when the topic is first wanted (not for `AllNotifications` alone while it waits for a click,
-   point 7) and when *Messages* or `AllNotifications` is switched on here (`origin: User`). `NotificationAccess(granted: true)` reads at once. `granted: false` after such a switch:
-   `Open("ms-settings:privacy-notifications")`. While access is missing and *Messages* is on, each `NotchOpened` reads again
-   (N3), without a question to the user.
+3. `AskNotificationAccess` is sent in two cases only. (a) `SettingsChanged` with `origin: User` switched *Messages* or
+   `AllNotifications` on. (b) One of them was on at `Started` (or at the settings retry): once, when `Loaded(Holm3)` or
+   `LoadFailed(Holm3, ..)` arrives, and not if only `AllNotifications` is on and it waits for a click (point 7) or `holm3.json`
+   cannot be read. A synced change never sends it, also when it is what first wants the topic; reading then answers
+   `AccessRefused` where access is missing, and the menu hint of point 5 is the way in. `NotificationAccess(granted: true)` reads
+   at once. `granted: false` after case (a): `Open("ms-settings:privacy-notifications")`. While access is missing and *Messages*
+   is on, each `NotchOpened` reads again (N3), without a question to the user. (Linux answers `granted: true`.)
 4. A change with `origin: Synced` takes effect at once and never asks or opens a page.
 5. Hints in the menu: refused on Windows "Allow notification access…" (opens the page); not offered on Windows "Windows doesn't
    share notification text here – app badge counts only"; Linux bus refused "Session D-Bus monitoring is unavailable – app badge
    counts only". The last two cannot be clicked. No hint while *Messages* is off. "Refused" is `NotificationTexts`
-   `Limited("no access")`, "not offered" is `Missing`, the Linux case is a `NotifyAccess` that is not `Available`. The hint and
+   `Limited("no access")`, "not offered" is `Missing`, the Linux case is a `NotifyAccess` that is not `Available`. Once a
+   `NotifyAccess` has arrived in this run, only it decides the hint. The hint and
    the check marks reach the menu as the fact `MessagesMenu`; `OpenAccessSettings` sends `Open` of the page.
 6. Linux: the backend reconnects a broken bus connection by itself (`platform-linux.md`); new messages then show again.
-7. ACC-025, Windows: if `AllNotifications` comes on with `origin: Synced` and `NotificationTexts` is not `Available`, store that
-   it waits for a click (`Answers["all-notifications"]` † with `Yes: false`, so it lasts over a restart) and send
-   `NeedsClick(AllNotifications, true)`. The click (*Allow here*, or switching it on) is
+7. ACC-025 (Windows in effect): when `AllNotifications` comes on with `origin: Synced`, remember that in memory until a read
+   succeeds. While remembered, if a read answers `AccessRefused`, or `NotificationTexts` is or becomes `Limited("no access")`,
+   store that it waits for a click (`Answers["all-notifications"]` † with `Yes: false`, so it lasts over a restart) and send
+   `NeedsClick(AllNotifications, true)`. At `Loaded(Holm3)` with `AllNotifications` on and a stored `Yes: false`, send
+   `NeedsClick(AllNotifications, true)` again. The click (*Allow here*, or switching it on) is
    `SettingsChanged(AllNotifications, User)`: it does the steps of point 3, ends the waiting (`Yes: true`) and sends
-   `NeedsClick(AllNotifications, false)`. Access becoming `Available` or the switch going off ends it too.
+   `NeedsClick(AllNotifications, false)`. A successful read or the switch going off ends it too.
 
 Quiet hours and *Mute pop-outs* (NTF-010, NTF-011) belong to `notch-cards.md`, with their menu notes and time parsing. This
 area only gives `sender { app, title }` with each request and the unread senders.
@@ -328,13 +343,15 @@ area only gives `sender { app, title }` with each request and the unread senders
 1. **D1 Start.** With `Downloads` on, send `WatchFolder(Downloads, true)`. The backend finds the folder (Windows: the one set in
    Windows, else `Downloads` in the user's folder; Linux: `user-dirs.dirs`, else `~/Downloads`), waits for it if it is missing
    (NTF-012 fix), and sends `FolderListing` (empty if the folder is missing, so files that come with the folder are new and no
-   leftovers). Every temporary file in a listing that is not already a running download is a leftover. A running download
+   leftovers). Every temporary file in a listing that is not already a running download is a leftover. A path leaves the leftovers
+   when it is deleted or renamed, or another file is renamed onto it, so a later download with that name is seen. A running download
    that a new listing (after a worker restart) no longer holds is handled as `FileDeleted`.
 2. **D2 Recognise.** A file directly in the folder whose name ends in `.crdownload`, `.part`, `.partial`, `.opdownload` or
    `.download` (any case) and is not a leftover is a download. The shown name is the name without that ending; a name without a
    dot whose last word is only digits shows "Downloading…". Each new one sets `SourceChanged(download { started })`.
-3. **D3 Tick.** While a download runs, `Notify(DownloadTick)` every 500 ms sends `ReadFileFacts` for the temporary files (none
-   while one is unanswered): `new` is the growth in bytes (never below 0) over the `Mono` time since the last answer; speed = `new` on the first sample
+3. **D3 Tick.** A new download sends `ReadFileFacts` at once; then, while a download runs, `Notify(DownloadTick)` every 500 ms
+   does (none while one is unanswered). The first answer for a download only stores its size (until then the info has no size and
+   no speed); from the second on, `new` is the growth in bytes (never below 0) over the `Mono` time since the last answer; speed = `new` on the first sample
    that has grown, later 0.6 × old + 0.4 × new, shown from 1024 B/s; a size that did not change with a speed under 1024 B/s
    sets it to 0. One download: "<name> · 12.4 MB · 3 MB/s";
    several: "{0} downloads" with the sums. The same text is in the closed view and in the open notch row (U+E896, blue; name
@@ -347,7 +364,7 @@ area only gives `sender { app, title }` with each request and the unread senders
      Finished if that file exists, is not empty and was changed no earlier than `began - 2 s`; else cancelled, and the row goes
      without a message.
    - Finished: `ReadFileFacts` gives size and `head` of the final file (if the facts are already there, use them). Send
-     `Card { DownloadDone }`: title "Downloaded" (check U+E73E, green), "<name> · <size>", `line` "Downloaded <name>", buttons Open and Show, or Show and OK
+     `Card { DownloadDone }`: title "Downloaded" (check U+E73E, green), "<name> · <size>", `line` "Downloaded <name>" (peek with U+E896 and no value, 3 s), buttons Open (id 1) and Show (id 2), or Show (id 2) and OK (id 3)
      if SET-024 (`storage.md` S11, with `link` for its rule 4) calls the file dangerous, 6 s. `CardAnswered`: Open sends `Open(path)`,
      Show `ShowInFolder(path)`, both with the path kept under the card id. If `Open` or `ShowInFolder` fails, nothing shows.
      Arm `Notify(DiskCheck)` 10 s.
@@ -363,10 +380,11 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
 2. **P2 Line.** A `key` that is in the new list and was not in the old one is noted, and `Notify(SensorLine)` is armed 300 ms
    (if not armed). The first report of each sensor after the topic was turned on notes nothing. When the timer fires, drop from
    the noted ones: those no longer recording; the microphone of the program named by `CallApp`; `handy` (any case) while
-   `MicIsHandy` is true. With `Privacy` on, one line for what is left, camera before microphone and of one sensor the first
+   `MicIsHandy` is true. Recorders without a name share the empty `key`, so they are one app here. With `Privacy` on, one line for what is left, camera before microphone and of one sensor the first
    in its list: `Popout { Status }` "{app} is
    using the camera" (U+E714) or "… the microphone" (U+E720). An empty `name` gives "An app is using the …" (decision of
-   NTF-015). The backend gives the user-facing name and never reports Holm.
+   NTF-015). The backend gives the user-facing name and never reports Holm; on Linux the backend also brings `key` and `name` to
+   one spelling † (`google-chrome` is `chrome`, shown "Chrome"), so the core shows and compares them as they come.
 3. **P3 Rows.** One row per sensor with `Privacy` on: names (each once, joined with ", "; an empty name is "An app"), "· microphone · for 12 min" or
    "· camera · …" ("just now" under one minute, "for {0} h {1} min" from 60), the longest time of the apps. While a row exists,
    `Notify(SensorAge)` is armed for the next full minute of that time, and each firing rebuilds the view. The app whose `key` is
@@ -376,12 +394,15 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
 
 ### S1 to S7. Status notices
 
-1. **S1 Caps Lock (NTF-017).** The topic is wanted while `CapsLock` is on. `CapsLock(true)`: peek "Caps Lock on", "ABC" in
-   orange, 2 s; `false`: "Caps Lock off", dimmed "abc", 1.5 s. None before the first press.
+1. **S1 Caps Lock (NTF-017).** The topic is wanted while `CapsLock` is on. `CapsLock(true)`: peek without an icon, text "Caps Lock on",
+   value "ABC" in orange, 2 s; `false`: "Caps Lock off", value "abc" dimmed, 1.5 s. None before the first press.
 2. **S2 Internet (NTF-018).** The topic `Connectivity` is wanted while `Connectivity` or `Vpn` is on or the "Wi-Fi" page is open.
    The last verdict is always kept. `Resumed { slept: false }` (screen unlocked) changes nothing. While `Connectivity` is off
    the state stays `Start`: `Online`, `Resumed` and the timers change nothing, only the verdict is kept. In the table
-   `Offline` is `Online(false)` and `Online` is `Online(true)`.
+   `Offline` is `Online(Offline)` and `Online` is `Online(Online)`.
+   Two guards against sleep, whatever order the reports of a wake come in: `Suspending`, in every state while `Connectivity` is
+   on, gives `Quiet`, disarms `OutageGrace` and arms `WakeQuiet` 45 s; and an `OutageGrace` that fires 10 s or more after the
+   `Offline` verdict (`Mono` counts sleep) says nothing and does the same.
 
    | State \ Event | `Offline` | `Online` | `Timer(OutageGrace)` | `Resumed { slept: true }` | `Timer(WakeQuiet)` | `Connectivity` off |
    | --- | --- | --- | --- | --- | --- | --- |
@@ -402,14 +423,14 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
    decides: `wg…` is WireGuard, `ppp…` is "VPN", and `tun…` and `utun…` are "VPN" with an IPv4 address and no VPN without one
    (their `tunnel` flag does not count); else `tunnel` gives "VPN". Of several VPNs the first in list order is named.
    Tailscale is "Tailscale · exit node" when its adapter has `default_route`, and then wins over any other VPN; without it any other VPN wins over it. A change of
-   the name sends peek "VPN connected" (green lock U+E72E) with the name, none if it is only "VPN", or "VPN disconnected" (plain
+   the name sends peek "VPN connected" (green lock U+E72E) with the name (if the name is only "VPN", the line still shows, without a name), or "VPN disconnected" (plain
    lock). The first value after `Started` or after switching `Vpn` on sets the lock only; if `Connectivity` was already wanted at the
    switch, that value is made at once from the kept list, without the settle wait. While connected the view shows a dim
    10 px lock at the right of the idle notch and a green lock beside the battery chips, tooltip "VPN connected: {name}" (without
    a name "VPN connected"). `Vpn` off: no lock, timer disarmed.
 4. **S4 USB (NTF-020).** The topic `Drives` is wanted while `UsbDrives` is on. `DriveArrived` adds a row (no Eject button, here or on the card, while `DiskEject` is `Missing`): name, "29.8 GB · 12 GB
    free", buttons Open and Eject. Unless `at_start`, it also sends `Card { Usb, id of the drive }` with U+E88E, the same texts
-   and buttons, 8 s. A card refused (another card shows) leaves the row. Open (button or row) sends `Open(drive root or mount
+   and buttons, 8 s. Card buttons: Open (id 1), Eject (id 2, `stays`, so S5 replaces the card in place). A card refused (another card shows) leaves the row. Open (button or row) sends `Open(drive root or mount
    folder)`; from the row it also sends `CloseNotch`; a failed `Open` shows nothing. `DriveGone`: the row goes, and `CardDone` unless the drive is being ejected. Size text, base 1024, rounded, decimal point
    always: under 1 GB in "MB" without decimals, from 100 GB "GB" without decimals, else at most one. A full drive shows only its size; an
    unknown size "Removable drive"; an empty label "USB drive". `UsbDrives` off: rows and card go.
@@ -417,17 +438,21 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
    `Card { Usb }` "Ejecting <name>…", `running`, so it stays. `Ejected(Ok)`: the same card becomes "Safe to remove" with the
    name, 5 s. `Err(reason)`: "Can't eject <name>" (red) with the reason, 8 s. Each request carries the same words as its `line`,
    shown if the card slot is busy. The backend checks that the drive is still removable and gives the reason texts of NTF-021.
+   If the worker dies the reason is "It didn't let go".
 6. **S6 Disk (NTF-022).** With `DiskWarning` on, `Notify(DiskCheck)` fires 10 s after `Started`, after each finished download
    and after `Resumed { slept: true }`, and then every hour. It sends `ReadSystemDisk`. Low if free < 10 % or free < 10 GiB; an
    unknown or zero total is never low. If low and `DiskWarned` is false: `Card { DiskWarning }` (U+EDA2) "Your drive is almost
-   full", "8.4 GB free · 6 %", buttons "Clean up" and OK, 20 s. `notch-cards.md` keeps it waiting while it cannot show. Only on
+   full", "8.4 GB free · 6 %", buttons "Clean up" (id 1) and OK (id 2), 20 s. `notch-cards.md` keeps it waiting while it cannot show. Only on
    `CardShown(DiskWarning)` set `DiskWarned = true` and save. "Clean up" sends `OpenStorage`; if that fails, nothing shows. If free ≥ 12 % **and** ≥ 12 GiB, set
    `DiskWarned = false` and send `CardDone(DiskWarning)`. Text: below 10 GB one decimal, rounded; from 10 GB cut to whole GB;
    percentage cut; decimal point always. Switching `DiskWarning` on arms the check 10 s later; switching it off disarms it and
    sends `CardDone(DiskWarning)`; `DiskWarned` stays.
 7. **S7 Battery and Bluetooth (NTF-023, NTF-024).** Built once, in the `Media` area: `media.md` B4 (chips), B5 ("Charging",
    "Low battery" at 20, 10 and 5 %, reading on change, every minute and on opening) and B6 (device connected, device at 15 %).
-   This area holds no battery state and sends no battery line.
+   This area holds no battery state and sends no battery line. In short, so
+   that the two features are whole here: each system or device battery with a known level is a chip in the open notch; peeks say
+   "Charging NN%" when mains power comes on, "Low battery" when the level passes down to or over 20, 10 or 5 %, and name a
+   Bluetooth device and its level when it connects and when it falls to 15 % or less. `media.md` holds the exact texts and order.
 
 ### W1 and W2. The "Wi-Fi" page (NTF-025, NTF-026, HUB-022)
 
@@ -453,7 +478,8 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
    "Via Cloudflare (ZRH) · public IP <address>" (each part left out if unknown). The button is then "Again", or "Start" while no
    test was ever completed. Mbps: no decimals from 100, one from 10, two below. Ping in ms: one decimal below 10, else none. All rounded.
 
-   The worker: 9 requests `GET /__down?bytes=0`, the first not counted, each with 5 s limit; ping is the median of 8; the public
+   The worker is a job of `holm-net` (module `speed`, *proposal*). Upload bytes count when written to the connection, download
+   bytes when read. The worker: 9 requests `GET /__down?bytes=0`, the first not counted, each with 5 s limit; ping is the median of 8; the public
    address is the `cf-meta-ip` header if it is an IP address; the location is the last part of `cf-ray` after `-` if it is 3 or 4
    capital letters. Then download (`GET /__down?bytes=25000000`) and upload (`POST /__up` with 8,000,000 zero bytes), each 7 s or
    300 MB, four connections. A speed, live or final, is taken over the time since the first 1.5 s ended, if that is at least 1 s;
@@ -480,6 +506,9 @@ also passed on as `MicUse`. A recorder without a `since` from the backend counts
 | W2 | no data, no ping answer for 5 s | the error text of W2 | last complete result | on the user's click only |
 | any | worker dies (`WorkerDied`) | as for a failure of that step | everything in the core | worker restart, `events-and-effects.md` part E; after it the wanted topics and the folder watch are sent again |
 
+No text of this area carries an `HM-` error code (`storage.md` S10 covers transfers, streams and calls); a failure that is
+logged writes one `diag.log` line.
+
 No message text, sender, file name, drive name or VPN name is written to a log (`docs/architecture.md` 9.3).
 
 ## Limits
@@ -495,6 +524,7 @@ No message text, sender, file name, drive name or VPN name is written to a log (
 | Badge wait | 1.5 s; not armed within 3 s after a text | NTF-006 (seen within about 3 s) |
 | Linux badge values / apps | 0 to 9999 / 256 | NTF-006 |
 | Read marks | 256 newest | NTF-007 |
+| Unread texts, Linux | 60 newest, all messengers together | LNX-023 |
 | Sensor line collects | 300 ms | one line, camera first (NTF-015) |
 | Download tick, smoothing, minimum speed | 500 ms, 60/40, 1024 B/s | NTF-012 |
 | Download line over music | 4 s | NTF-012 |
@@ -538,18 +568,18 @@ All core tests run on `ScriptedPlatform` (`docs/architecture.md` 6.4) and need n
 | Acceptance | Test |
 | --- | --- |
 | NTF-001 (all three) | `messengers::match_app` table test with the ids, a browser last line, Teams, unsafe ids, Linux markup |
-| NTF-002 | scripted notifications: one Slack, three in one answer, one without text, the same list read twice (no second pop-out); a Linux replacement; *Messages* off and on (counted, silent) |
+| NTF-002 | scripted notifications: one Slack, three in one answer, one without text, the same list read twice (no second pop-out); a Linux replacement (same lines: count stays; a matching non-zero id: replaced; otherwise added); *Messages* off and on (counted, silent) |
 | NTF-003 | view model test: 2 + 1 gives `3` and two logos; music layout number first; 100 gives `99+`; switch off keeps rows |
 | NTF-004 | intents `OpenRow`, `DismissRow`, `ClearAll` on scripted rows; no effect towards the system's centre |
 | NTF-005 | `FrontWindow` fact for Slack on the notch display clears within one tick |
 | NTF-006 | badge state table, one test per cell, with the four acceptance lines; toast before badge gives one pop-out; same set read twice; *Messages* off and on with a kept badge |
 | NTF-007 | start with three toasts older than the watch; restart with a read mark; `settings.json` text has no sender or text |
-| NTF-008 | muted Discord; refused access hint and texts gone; sync change without opening a page; switch off clears; Linux bus reconnect |
+| NTF-008 | muted Discord; refused access hint and texts gone; sync change without a question or a page, also as the first want; the wait restored from `holm3.json` after a restart; switch off clears; Linux bus reconnect |
 | NTF-009 | calendar pop-out without count; Spotify held back; local switch opens the page, synced does not |
 | NTF-012, NTF-013 | scripted folder events for Chrome (placeholder renamed to another temporary name), Firefox, a copying browser, a cancel, a leftover, a late folder, a new listing after a worker restart |
 | NTF-014 to NTF-016 | scripted `Recording` and `Camera` lists; a call app; an unnamed app; mute label follows `MicMuted`; the backends' own-process filter and both microphones on a real system |
 | NTF-017 | two `CapsLock` events give two lines; none at start |
-| NTF-018 | S2 table, one test per cell, with the 1 s, 3 min, wake and unlock cases |
+| NTF-018 | S2 table, one test per cell, with the 1 s, 3 min, wake and unlock cases; a late grace timer and `Suspending` say nothing; `Unknown` ignored |
 | NTF-019 | `vpn::name` table: WireGuard, Hyper-V, unconnected, Tailscale with and without exit node, NordVPN with Tailscale, a Linux `tun` without IPv4; `Vpn` switched on with a VPN up |
 | NTF-020, NTF-021 | scripted drives; eject success and failure |
 | NTF-022 | sizes 9 of 500, 13 of 500, 13 % and 12 GiB; `DiskWarned` only after `CardShown` |

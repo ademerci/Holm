@@ -76,25 +76,29 @@ a running timer and a copy are kept until the user is done with them.
 
 All state below lives in the core, area `Tools`, on the main thread, except the picker's pointer (F3). The rules (parsers,
 formatters, the keypad machine) are pure functions in `holm-tools`, one module per tool (`calculator`, `notes`, `reminders`,
-`timers`, `clipboard`, `picker`, `shelf`, `clock`); a module uses no other tool (architecture 2.4).
+`timers`, `clipboard`, `picker`, `shelf`, `clock`); a module uses no other tool (architecture 2.4). `holm-tools` may not use `holm-view` (`crates.md` E1), so it returns values (a
+`When`, a length in minutes, a date) and the core builds the texts with the catalogue and the day and month names of `holm-view`.
 
 | What | Type | On disk | Lost at the end |
 | --- | --- | --- | --- |
 | Tool switches: `Notes`, `Reminders`, `Calculator`, `ColorPicker`, `ClipboardHistory`, `ClearPasswords`, `CalculatorKeypad`, `CalculatorScientific` | settings | `settings.json`, synced (ACC-012) | no |
 | Clock look: `ClockShowSeconds`, `ClockShowDate`, `ClockShowMedia`, `ClockStyle`, `ClockColor` | settings | `settings.json`, synced | no |
 | Page the open notch shows | copy of the last `PageShown`; `notch-cards.md` owns the page, the pin and customising | no | yes |
+| Open clipboard operations | map `OpId` → `Formats(seq, Password or Read)`, `Read(seq)`, `Paste(field)`, `CopyAgain(entry id)`, `Put`, `Sum`, `Colour`, `Clear` | no | yes |
+| Open path operations | map `OpId` → `Start`, `Add` or `Drag`, each with the paths asked, in the order asked | no | yes |
+| Last removal in the reminder list | `Option<Mono>` | no | yes |
 | Note text | `String`, at most 4000 UTF-16 code units | `NoteText` in `settings.json`, never synced | no |
 | Note dirty flag and last saved text | `bool`, `String` | no | yes |
 | Timer | `TimerState` (timer state table) | `Timer` in `holm3.json` | no (TLA-004 default: it survives) |
 | Reminders | list of `Reminder { id: [u8;16], text, due: Wall }` sorted by `due`, then `id` | `ReminderList` in `settings.json` (item layout in `formats-files.md`), never synced | no |
 | Reminders that rang in this run and are not answered | set of ids | no | yes: they ring again at the next start (TLA-026) |
-| Cards asked for | map card id (`u64`, a counter) → timer done or reminder id. The queue of waiting cards is `notch-cards.md`'s (its step 4.7) | no | yes; reminders are safe on disk, the timer done card is not repeated |
+| Cards asked for | map card id (`u64`, a counter) → timer done, reminder id or failed wipe. The queue of waiting cards is `notch-cards.md`'s (its step 4.7) | no | yes; reminders are safe on disk, the timer done card is not repeated |
 | Calculator text and keypad machine | `String`, `Keypad` | no | yes; kept while the notch is closed |
-| Clipboard history | at most 20 `ClipEntry { id, seq, time: Mono, content: text or picture (file name, width, height, digest, thumbnail with its longest side 72 px) }`, newest first; `time` is when the entry last reached the top | picture files only, in the private temp folder of `storage.md` (SET-020) | yes; the folder is emptied at start and end |
+| Clipboard history | at most 20 `ClipEntry { id, seq, time: Mono, content: text or picture (file name, width, height, digest, thumbnail with its longest side 72 px) }`, newest first; `time` is when the entry last reached the top; each entry also keeps the earlier numbers it was listed under (at most 4, for C6) | picture files only, in the private temp folder of `storage.md` (SET-020) | yes; the folder is emptied at start and end |
 | Clipboard notice | last `seq` and its `Mono` time; `own: Option<seq>` of the last history entry Holm put back; open reads by `OpId` | no | yes |
 | Password wipe | `Wipe` (wipe state table); `wipe_failed: bool` | no | yes; a wait at the end wipes first (C3) |
 | Last picked colour and whether it was copied | `Option<(Rgb, bool)>` | no | yes (TLA-021) |
-| Picker | `Picker` (picker state table) with its purpose (`Colour` or `Accent`, F5), the notch's `ScreenId`, the picture handle, the window id | no | yes |
+| Picker | `Picker` (picker state table) with its purpose (`Colour` or `Accent`, F5), `from_hub` (set by `PickStart`), the notch's `ScreenId`, the picture handle, the window id `WindowId::Picker` | no | yes |
 | Shelf | list of paths, oldest first, at most 30 | `Shelf` in `settings.json`, never synced | no |
 | Shelf folders | the shelf paths that the last `PathExists` named as folders | no | yes |
 | Settings not read | `bool`: `Started` carried a failure and no `Loaded(Settings)` came yet | no | yes |
@@ -120,7 +124,9 @@ use.
 | `System::Resumed`, `System::ClockChanged` | backend | re-check reminders and the timer; the clock minute is armed again |
 | `System::Ending` | program | save the note, wipe a waiting password, write the timer, empty the picture folder |
 | `Timer(Tools(k))` | scheduler | keys in *Limits* |
-| `Data::SettingsChanged(set)` | `storage.md` / account sync | switches, clock look, `Reminders` |
+| Fact `SettingsChanged(names, origin)` | `hub.md` (also after a sync) and whoever changes a setting | switches, clock look |
+| Fact `SourceChanged(PlayerShown(bool))` | `media.md` | a player shows or goes: the today cards are hidden while it shows |
+| `WindowLost(WindowId::Picker)` | platform `OverlayWindow` | the picker window was destroyed from outside |
 | `ClipboardChanged { seq, owner }` | platform `Clipboard` | the clipboard changed; `seq` grows with each change; `owner` is the program name on Windows, empty elsewhere |
 | `ClipboardFormats(OpId, Ok(names, can_include) or Unreadable)` | platform `Clipboard` | names of the formats and the raw bytes of `CanIncludeInClipboardHistory` |
 | `ClipboardRead(OpId, Text(String) or Picture(handle, w, h) or Nothing or Busy)` | platform `Clipboard` | content of ordinary data |
@@ -130,16 +136,16 @@ use.
 | `WindowCreated(OpId, WindowId, Ok or Err)`, `KeyboardGone` | platform `OverlayWindow` | the picker window |
 | `PictureSaved(OpId, Ok(file, thumbnail, digest) or Err)` | job | PNG written; `digest` is SHA-256 over the decoded pixels |
 | `DropDone { taken, accepted }` | platform `DragDrop` | a drag out ended. `DragEntered`, `DropOffered`, `DragOver` and `DragLeft` go to `transfer.md`, which owns the drop view |
-| `PathExists(OpId, list of (path, Present { folder } or Missing or Unreachable))` | platform `Shell` or `Drives` | answer to `CheckPaths`; `Unreachable` means its drive or share does not answer |
+| `PathExists(OpId, list of Present { folder } or Missing or Unreachable)`, in the order asked | platform `Shell` or `Drives` | answer to `CheckPaths`; `Unreachable` means the path's drive or share is not there or does not answer (also when the system says so at once, as for a removed USB drive); `Missing` only if the drive or share is there and the file is not. The platform documents own the error codes |
 | `FileFacts(OpId, list of Option<{ head, link, folder }>)` | job | answer to `ReadFileFacts` (I3); `head` is the first 256 bytes, absent if they could not be read |
 | `Opened(OpId)`, `OpenFailed(OpId)` | platform `Shell` | answer to `Open` and `ShowInFolder` |
-| Facts `ShelfDrop(paths)`, `ShelfAdd(paths)` | `transfer.md` (the "Shelf" chip), `tools-outside.md` (screenshot card) | put these on the shelf (I1, both alike) |
+| Fact `ShelfAdd(paths)` | `transfer.md` (a drop on *Shelf* or its chip), `tools-outside.md` (screenshot card) | put these on the shelf (I1) |
 | Fact `KeyTaken(seq)` | `tools-outside.md` | the setup key that came with clipboard change `seq` was added (C6) |
 | Fact `PickAccent` | `look.md` | pick a colour for the accent (F5) |
 | Facts `PageShown(Page)`, `Closed(how)`, `StartPicker` | `notch-cards.md` | which page shows (sent on every change); the notch closed; *Color* was clicked |
 | Facts `CardShown(kind, id, sound)`, `CardAnswered(kind, id, Button(n))`, `CardTimedOut(kind, id)`, `CardDismissed(kind, id)`, `CardRefused(kind, id, why: Refusal)` | `notch-cards.md` | what happened to a tool card |
 | Facts `SourceChanged(Typing(false))`, `NotchScreen(ScreenId)` | `overlay-window.md` | typing ended; the display the notch is on, at start and on each change |
-| Intents `Tools::NoteEdited(text)`, `TimerStart(min)`, `TimerPause`, `TimerResume`, `TimerAdd(min)`, `TimerStop`, `ClockCustomize(change)`, `CalcText(text)`, `CalcCopy`, `KeypadKey(key)`, `ClipCopyAgain(id)`, `ClipRemove(id)`, `ClipClear`, `PickStart` (hub page), `PickDone(rgb)`, `PickCancel`, `ReminderText(text)`, `ReminderAdd`, `ReminderRemove(id)`, `ShelfOpen(path)`, `ShelfDragStart(One(path) or All)`, `ShelfDragEnd`, `ShelfClear`, `Clipboard::Put(text)`, `Clipboard::PasteInto(field: FieldId)` (text fields, C7) | UI | what the user did. Tool buttons, the large clock and the pin are intents of `notch-cards.md` |
+| Intents `Tools::NoteEdited(text)`, `TimerStart(min)`, `TimerPause`, `TimerResume`, `TimerAdd(min)`, `TimerStop`, `ClockCustomize(change)`, `CalcText(text)`, `CalcCopy`, `KeypadKey(key)`, `ClipCopyAgain(id)`, `ClipRemove(id)`, `ClipClear`, `ClipBeam(id)`, `PickStart` (hub page), `PickDone(rgb)`, `PickCancel`, `ReminderText(text)`, `ReminderAdd`, `ReminderRemove(id)`, `ShelfOpen(path)`, `ShelfDragStart(One(path) or All)`, `ShelfDragEnd`, `ShelfClear`, `Clipboard::Put(text)`, `Clipboard::PasteInto(field: FieldId)` (text fields, C7) | UI | what the user did. Tool buttons, the large clock and the pin are intents of `notch-cards.md` |
 
 **Effects and facts out**
 
@@ -153,34 +159,37 @@ use.
 | `WatchClipboard(bool)` | `Platform` | the topic of `WantedEvents` (architecture 6.1) |
 | `GrabScreen(OpId, ScreenId)` | `Capture` | TLA-023 |
 | `Create(OpId, WindowId, Picker)`, `Place`, `SetHitRect`, `Show`, `TakeKeyboard`, `Destroy` | `Platform` | the picker window (F3), as `overlay-window.md` defines these effects |
-| `Job::SavePicture(OpId, handle)`, `Job::DeleteFiles(list)` | `Job` | clipboard pictures in the private temp folder |
+| `Job::SavePicture(OpId, handle)`, `Job::DeleteFiles(list)`, `Job::DropPicture(handle)` | `Job` | clipboard pictures in the private temp folder (C2); `DropPicture` releases decoded pixels that nothing will use |
 | `Play(Alarm)` | `Sound` | TLA-033; built by `media.md` N1 |
 | `ReadFileFacts(OpId, paths)`, `Open(OpId, path)`, `ShowInFolder(OpId, path)`, `CheckPaths(OpId, paths)`, `StartDrag(paths)` | `Platform` | shelf; `platform-windows.md` and `platform-linux.md` own the calls |
-| Facts `Card(Request { kind: TimerDone or Reminder, id, look, buttons, auto_hide, waits: false, running: false, line })`, `CardDone(kind, id)` | core | to `notch-cards.md` |
+| Facts `Card(Request { kind: TimerDone, Reminder or WipeFailed, id, look, buttons, auto_hide, waits: false, running: false, line })`, `CardDone(kind, id)` | core | to `notch-cards.md` |
 | Facts `Popout(Request { kind: ToolLine, look, length })`, `CloseNotch { stay_closed: false }` | core | a line in the notch; something was opened from it |
 | Facts `SourceChanged(Timer(Option<{ paused, remaining }>))`, `SourceChanged(PickerOpen(bool))` | core | what `notch-cards.md` ranks and blocks on |
 | Fact `WindowShowing(WindowId, Rect)` | core | to `overlay-window.md`, in the batch of the picker's `Show` |
 | Fact `HideHub(bool)` | core | to `hub.md`, which owns its window |
 | Facts `ClipboardCopy(seq, text)`, `ClipboardCode(text)`, `ClipboardText(ClipText { seq, text })`, `SnipDue(seq)` | core | checks 3, 4 and 5 of C1: `friends.md`, `transfer.md`, `tools-outside.md` |
+| Fact `BeamEntry(text)` | core | to `transfer.md`: the text of the history entry whose Beam button was pressed (C4) |
 | Fact `AccentPicked(colour)` | core | to `look.md` (F5) |
 | `Pasted { field: FieldId, text }` | UI | the answer to `PasteInto` (C7) |
-| Facts `Counted(name, n)`, `TimerActivity(Option<rest>)` | core | to `Hub`, `Friends` (FRD-014) |
+| Fact `SettingsChanged([name], User)`, after `Setting::Set` | core | a setting changed here (D3) |
+| Facts `Counted(name, n)`, `TimerActivity(Option<ends: Mono>)` | core | to `Hub`, `Friends` (FRD-014) |
 
 **View.** The area sends `ToolsView`, and `OverlayPickerView` while the picker window exists (rules of `view-models.md`; texts are finished). The views of the note, the
 calculator sum and the reminder field carry `text_rev`, raised only when the area changes the text itself
-(`view-models.md` D2). `ViewUpdate::Tools` carries either the `ToolsView` or one `Pasted`, which is appended without dirty
-mark or comparison. The UI puts it together with the
+(`view-models.md` D2). `ViewUpdate::Tools(ToolsUpdate)`: `ToolsUpdate` is
+`Views { tools: Option<ToolsView>, picker: Option<OverlayPickerView> }` or `Pasted(Pasted)`; a `Pasted` is appended without
+dirty mark or comparison (`view-models.md`, *One-shot values*). The UI puts it together with the
 views of `Overlay` (card, page, sections) and of `Media` and `Outside`.
 
 | Part | Content |
 | --- | --- |
-| `page` | only for the page that shows: `Note { text, unavailable }`; `Reminders { field, live line, rows { id, text, when }, unavailable }`; `Calculator { typed: field, result, hint; or keypad: shown, lit, AC or C; scientific: bool }`; `Clipboard { rows { id, text or thumbnail, label, age }, empty text, hint: "Copied – paste it with Ctrl+V" or "Clipboard busy, try again", note: capability or failed wipe }`. The messages of a click on a page are these `hint` lines: a pop-out is not shown while the notch is open |
+| `page` | only for the page that shows: `Note { text, unavailable }`; `Reminders { field, live line, rows { id, text, when }, unavailable }`; `Calculator { typed: field, result; or keypad: shown, lit, AC or C; in both: hint, scientific: bool }`; `Clipboard { rows { id, text or thumbnail, label, age }, beam: bool, empty text, hint: "Copied – paste it with Ctrl+V" or "Clipboard busy, try again", note: capability or failed wipe }`. Reminder rows, the today cards and the idle item are built again on every `ClockMinute` and change, so "in N min" moves; clipboard ages are not. The messages of a click on a page are these `hint` lines: a pop-out is not shown while the notch is open |
 | `timer` | `Option<{ time, length or "Paused", paused }>`: row, menu title, closed view |
 | `idle` | `Option<Bell(time) or Shelf(count)>` (H1) |
 | `today` | `reminder: Option<(title, line)>`, `note: Option<(title, line)>`; absent if the switch is off. `notch-cards.md` hides the section while a player shows, as told by `SourceChanged(PlayerShown(bool))` of `media.md` |
 | `shelf` | `Option<{ title, chips { path, name, tooltip, folder }, more }>` |
 | `clock` | `{ time, date, short date }`; with the large clock: `{ time (`HH:mm:ss` while seconds are on), date, style, colour, show_seconds, show_date, show_media }` |
-| `color_page` | last colour and whether it was copied (F4) |
+| `color_page` | last colour and whether it was copied, or the failure text of a pick begun on the page (F4) |
 
 `OverlayPickerView` for the picker is `{ picture, window id, notice }`.
 
@@ -204,7 +213,9 @@ under *Calls and privacy*. A `false` from an old file or a sync is respected. A 
 **A3. Note (TLA-003).**
 1. `NoteEdited(text)`: cut to 4000 UTF-16 code units at the last whole character (extended grapheme cluster,
    `unicode-segmentation`). Mark dirty, arm `Tools(NoteSave)` 800 ms from now (re-armed by every edit).
-2. On `Tools(NoteSave)`: if the text differs from the last saved text, set `NoteText` and send `Save(Settings)`, due at once.
+2. On `Tools(NoteSave)`: if the text differs from the last saved text, `Setting::Set(NoteText, text)` (`hub.md` S5.5: it writes the
+   core's one copy of the settings and saves the whole part, due at once). `ReminderList` and `Shelf` are changed the same way;
+   `Save(Settings)` in this document means this.
 3. On `SourceChanged(Typing(false))`, `Closed(how)`, a `PageShown` that leaves the note, and `Ending`: disarm and do step 2
    at once.
 4. Each save of a text that is not blank sends `Counted("notes", 1)`. `hub.md` keeps this counter at 1 ("the first note that
@@ -215,8 +226,11 @@ under *Calls and privacy*. A `false` from an old file or a sync is respected. A 
 **A4. Settings that could not be read (`storage.md` SET-002).** Until `Loaded(Settings)` comes, note, reminders and shelf are
 unknown, not empty: their pages are `unavailable` (the field takes no input, no list and no empty text), `idle`, `today` and
 `shelf` are absent, intents and facts that would change them are dropped, nothing of the three is saved, and nothing of
-`holm3.json` is acted on (a `Loaded(Holm3)` is held back). The user reads the message of `storage.md`. On
-`Loaded(Settings)`, do what `Started` does with them.
+`holm3.json` is acted on (a `Loaded(Holm3)` is held back). The user reads the message of `storage.md`. The switches, whose
+saved values are unknown, count like this (*proposal*): `ClearPasswords` on, so a copied password is still wiped;
+`ClipboardHistory`, `AirDrop`, `Screenshots` and `Totp` off for the clipboard order, so nothing is read, kept or offered; the
+tool switches and the clock look at their defaults. On `Loaded(Settings)`, do what `Started` does with note, reminders and
+shelf, and work out the watch again (C1).
 
 ### B. Timer
 
@@ -224,8 +238,10 @@ unknown, not empty: their pages are `unavailable` (the field takes no input, no 
 `Running { length, ends: now.mono + length }`, writes `Timer` to `holm3.json` with `EndsAt = now.wall + length`, `Rest = null`,
 and arms `Tools(TimerEnd)` at `ends` with tolerance 0. A length of zero or less never enters.
 
-**At start of Holm,** on `Loaded(Holm3)` with settings read: a stored `Timer` with `EndsAt` gives `rest = EndsAt − now.wall`; `rest > 0` gives `Running`, else it
-goes off at once (B4). A stored `Rest` gives `Paused` with that rest. A `Timer` dropped because an old Holm wrote last
+**At start of Holm,** on `Loaded(Holm3)` with settings read. A stored `Timer` with `Length` of 0, or with neither `EndsAt` nor
+`Rest`, is dropped. A stored `Rest` (it wins if both are there) gives `Paused` with `min(Rest, Length)`, at least 1 ms.
+Else `rest = min(EndsAt − now.wall, Length)`, so a clock set back never makes the timer longer than it was: `rest > 0` gives
+`Running`, else it goes off at once (B4). A `Timer` dropped because an old Holm wrote last
 (`storage.md`, `holm3.json`) is gone, as in 2.10.1.
 
 **B2. Display (TLA-005).** Time left = `max(0, ends − now.mono)`, shown `m:ss` below one hour, `h:mm:ss` from one hour on,
@@ -254,8 +270,9 @@ While `Running` or `Paused`, and on each change of the shown second, send `Sourc
 4. "+5 min" starts a 5-minute timer if the state is `None`; if the user has started another meanwhile it does nothing. "OK",
    time-out and dismissal change nothing.
 
-**B5. Activity (TLA-008).** While `Running`, send fact `TimerActivity(Some(rest))` on each change of the minute of the time left and of the
-state; `Paused` and `None` send `TimerActivity(None)`. `friends.md` decides rank and wording ("On a timer", "4:59 left").
+**B5. Activity (TLA-008).** On each change of the timer state or of its end, send the fact `TimerActivity(Some(ends))` while
+`Running`, else `TimerActivity(None)`. `friends.md` decides rank and wording ("On a timer", "4:59 left") and works out the time
+left from `ends` when it sends.
 
 **Timer state table**
 
@@ -269,7 +286,8 @@ state; `Paused` and `None` send `TimerActivity(None)`. `friends.md` decides rank
 
 **C1. One notice, one order (TLA-017; conflict 2).** Holm watches the clipboard while any of `ClipboardHistory`,
 `ClearPasswords`, `Beam`, `Screenshots`, `Totp` is on: `WatchClipboard(true)` when the first goes on, `false` when the last
-goes off, at once, never twice (TLA-016, TLA-020). This is worked out at `Started` and on each `SettingsChanged`.
+goes off, at once, never twice (TLA-016, TLA-020). This is worked out at `Started` and on each `SettingsChanged`. `Beam` is the
+member `AirDrop`; the other four have the names written here.
 
 | After the change | Check | Runs if | Owner |
 | --- | --- | --- | --- |
@@ -292,7 +310,8 @@ goes off, at once, never twice (TLA-016, TLA-020). This is worked out at `Starte
    are compared exactly, letter case included: **Private** if `ExcludeClipboardContentFromMonitorProcessing` or
    `x-kde-passwordManagerHint` is present (the KDE hint counts by being there); else **Skip** if `Clipboard Viewer Ignore` is
    present, or `CanIncludeInClipboardHistory` is present and its first 4 bytes, little-endian, are 0, or it is shorter than 4
-   bytes or unreadable (any other value is ordinary); else **Ordinary**. Private wins. An answer for a `seq` that is no longer
+   bytes or unreadable (any other value is ordinary); else **Ordinary**. Private wins. The function that classes format names (Private, Skip, Ordinary) is a
+   pure function in `holm-base`; `transfer.md` P.5 uses it too. An answer for a `seq` that is no longer
    the last is dropped: the newer change has its own timer.
    `Unreadable` is treated like that: nothing is read, and a waiting wipe stays (it clears only its own `seq`).
 4. **Read.** Only for Ordinary, and only after `ClipRead`: `ReadClipboard(TextOrPicture)` once. An answer for a `seq` that is no
@@ -305,23 +324,31 @@ goes off, at once, never twice (TLA-016, TLA-020). This is worked out at `Starte
 6. A log line holds only the kind of an error, never content.
 
 **C2. Recording (TLA-016).** For an Ordinary read with `ClipboardHistory` on:
+0. A read that answers a picture that is not recorded (history off, too large, a late answer) sends `DropPicture`. The area's
+   `discard` (`events-and-effects.md` A.4) gives `DropPicture` for a late `ClipboardRead(Picture)` or `ScreenGrabbed` ok, and
+   `DeleteFiles` for a late `PictureSaved` ok.
 1. Text wins over a picture; files are not recorded. Blank text, text over 200 000 UTF-16 code units and pictures over
    40 000 000 pixels are left out.
 2. If `seq` equals `own` (C4), record nothing. `own` is never cleared by a later notice: the numbers only grow, so a lost
    notice cannot swallow a real copy. Holm's other copies (calculator, colour code) are recorded like any copy.
 3. Same text (character by character) moves to the top and takes the new `seq` and `time`. Else insert at the top; above 20 the oldest goes and its file is
    deleted.
-4. A picture goes to `SavePicture` and enters the list when `PictureSaved` arrives, at the place its `seq` gives, with its
+4. A picture goes to `SavePicture` (the job writes a new file `<12 hex>.png` in the purpose `Clipboard` of `formats-files.md`
+   10.4, makes the thumbnail, in the same type as that of `ShotReady` in `tools-outside.md`, and releases the pixels) and enters
+   the list when `PictureSaved` arrives, at the place its `seq` gives, with its
    thumbnail. An entry with the same width, height and `digest` is replaced by the newer one, so two quick copies of one
    picture are listed once. If the history was switched off or cleared meanwhile, the file is deleted.
 5. If the backend reports the capability `Clipboard` as `Missing`, the page says that copies cannot be noticed.
 
 **C3. Password wipe (TLA-018).** The line is a `ToolLine` with icon U+E77F. Check 1: Private starts or restarts the wait: `Tools(Wipe)` at 30 s after that change, and
 remember its `seq`. Any other content, Skip included, cancels a waiting wipe. When it fires: `ClearClipboard(if_seq = seq)`;
-the backend does the 3 tries. `Cleared` shows the line "Password cleared from the clipboard". `Busy` shows the failure text
-(*Limits*) and sets `wipe_failed`, which the clipboard page shows until the next change. `Moved` says nothing. Switching
+the backend does the 3 tries. `Cleared` shows the line "Password cleared from the clipboard". `Busy` sets `wipe_failed`
+and asks for a card of kind `WipeFailed` (icon U+E783, the failure text of *Limits*, button "OK", `waits` true, no `line`), since
+a line would be lost while the notch is open, hidden or behind a fullscreen app, and the history page may be off. The page
+shows the text too. The next `ClipboardChanged` and switching `ClearPasswords` off end both (`CardDone`). `Moved` says nothing. Switching
 `ClearPasswords` off cancels. On `Ending` with a waiting wipe, send `ClearClipboard` and wait for no answer: the program
-carries out all platform effects before `Exit`. Holm never reads the password.
+carries out all platform effects before `Exit`. Holm never reads the password. A quit within the 120 ms before check 1 has
+its answer knows of no password and leaves it on the clipboard.
 
 **Wipe state table**
 
@@ -329,49 +356,57 @@ carries out all platform effects before `Exit`. Holm never reads the password.
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Idle` | Waiting(seq) | nothing | cannot happen | dropped | dropped | dropped | nothing | nothing |
 | `Waiting(seq)` | Waiting(new seq) | Idle | Clearing(seq) | cannot happen | cannot happen | cannot happen | Idle | send clear |
-| `Clearing(seq)` | Waiting(new seq), old answer dropped | nothing: the answer decides | cannot happen | Idle, "Password cleared from the clipboard" | Idle | Idle, failure text | Idle, answer dropped | nothing: already sent |
+| `Clearing(seq)` | Waiting(new seq), old answer dropped | nothing: the answer decides | cannot happen | Idle, "Password cleared from the clipboard" | Idle | Idle, failure card | Idle, answer dropped | nothing: already sent |
 
 
-**C4. Page (TLA-019).** Rows: text preview of 90 characters (each run of white space, line breaks and control characters is
+**C4. Page (TLA-019).** Rows: text preview of 90 UTF-16 code units (each run of white space, line breaks and control characters is
 one space, trimmed, cut at a whole character, "…" without a space) or a thumbnail 28 px high, at most 64 px wide, with
 "Picture · W × H"; age since `time`: "now", "N min", "N h", "N d", cut not rounded, fixed while the page is open. Click: `WriteClipboard` (text, or the entry's
 picture file); on success set `own` and the entry's `seq` to the returned `seq`, set its `time`, move it to the top and set the page's `hint` to
 "Copied – paste it with Ctrl+V"; a missing picture file or `Busy` sets it to "Clipboard busy, try again". The hint goes when the
-page is left. Only plain text and pictures are written. Remove deletes
+page is left. Only plain text and pictures are written. With `Beam` on (`beam` in the view), each text row has a Beam button
+(BEA-032): `ClipBeam(id)` sends the fact `BeamEntry(text)` to `transfer.md`; the clipboard is not touched. Remove deletes
 the entry and its file; Clear empties the list and the files. Empty list: "Copy a text or a picture: the last 20 show up
 here. Passwords marked by a
 password manager are left out." The list is at most 236 px high.
 
 **C5. Lifetime (TLA-020).** Texts only in memory. The picture folder is the private temp folder of `storage.md` (SET-020),
 readable only by this user; links in it are skipped, never followed; `Disk::EmptyTemp(Clipboard)` empties it at `Started` and
-at `Ending`, where only disk effects are still carried out in full. Switching
+at `Ending`, where it is carried out before `Exit` (`events-and-effects.md` F). Switching
 `ClipboardHistory` off clears list and files at once and stops recording, not watching (C1). Clipboard content never enters
 `settings.json`.
 
 **C6. 2FA codes and setup keys (TLA-035, TLB-017; decided: keep out and wipe).** `tools-outside.md` copies a code with
 `WriteClipboard(.., Private)`: C1 reads nothing, the history lists nothing, C3 wipes it after 30 s. After a setup key was
-added it sends `KeyTaken(seq)`, the number that came with the text: remove the history entry of that `seq` and send
-`ClearClipboard(if_seq = seq)`, so that a later copy is not touched. Its answer says nothing to the user; `tools-outside.md`
-sends no clear of its own.
+added it sends `KeyTaken(seq)`, the number that came with the text: remove the entry that has or had that `seq` (the same text
+copied again, or put back from the page, has a new one) and send `ClearClipboard(if_seq = seq)` and, if the entry's `seq` is
+newer, a second one with that. A clear only acts while the clipboard still has that number, so a later copy of something else
+is not touched. The answers say nothing to the user; `tools-outside.md` sends no clear of its own.
 
 **C7. Copy and paste of text fields.** `Clipboard::Put(text)` writes like any own copy: `WriteClipboard(Text, None)`.
 `Clipboard::PasteInto(field)` sends `ReadClipboard(op, PasteText)`; on `ClipboardRead(op, Text(t))` the area sends
 `Pasted { field, text: t }` to the UI. `field` is a `FieldId` (`view-models.md`, *Field ids*; taken from there rather than
-a plain number in `holm-base`, so there is one definition), which the core only hands back. `Picture`, `Nothing` and `Busy` send nothing. Text marked private is pasted too,
+a plain number in `holm-base`, so there is one definition), which the core only hands back. `Picture` (released with `DropPicture`), `Nothing` and `Busy` send nothing. A
+`ClipboardWritten(Busy)` for a `Put` shows the `ToolLine` "Clipboard busy, try again". Text marked private is pasted too,
 since the user asked for it; it is neither kept nor logged.
 
 ### D. Clocks
 
 **D1. Small clocks (TLA-009).** `Tools(ClockMinute)` is armed at the next whole wall minute + 50 ms, tolerance 0, and again
-after `Resumed` and `ClockChanged`. Time `HH:mm`, 24 hours, separator always `:`. Date patterns by language: German and Swiss
+after `Resumed` and `ClockChanged`. On home the new time rolls in when the minute turns, if `Animations` is on and the open
+notch is not changing shape: the UI moves it up by 9 px in 420 ms (curve Bouncy) and fades it from 0.2 to 1 in 260 ms
+(linear). A click on a today card sends `Notch::ToolButton` (`notch-cards.md`). Time `HH:mm`, 24 hours, separator always `:`. Date patterns by language: German and Swiss
 German `dddd, d. MMMM`; Spanish `dddd, d 'de' MMMM`; Italian and French `dddd d MMMM`; others `dddd, MMMM d`. Short date
 beside the player: `ddd, d. MMM`; `ddd, d MMM`; `ddd d MMM`; `ddd, MMM d`. Names in Holm's language (`widgets-and-text.md`).
 
 **D2. Large clock (TLA-010).** `notch-cards.md` step 12 opens it, goes back, pins it and customises it (tooltips "Large
 clock", "Back to notch", "Pin clock open", "Unpin clock"). While `PageShown(BigClock)` holds and seconds are on,
-`Tools(ClockSecond)` is armed for each next whole second.
+`Tools(ClockSecond)` is armed for each next whole second. Only the left button sends `Notch::ClockClicked`; a right click on
+the clock opens the menu and nothing else.
 
-**D3. Look (TLA-011).** Each change in the customize panel sets its member and saves at once. `ClockStyle` read ignoring case:
+**D3. Look (TLA-011).** The panel sends `ClockCustomize(change)`, `change` being `ShowSeconds(bool)`, `ShowDate(bool)`,
+`ShowMedia(bool)`, `NextStyle` or `Colour(name)`. Each sets its member with `Setting::Set` (saved at once, and stamped for sync
+by its `KeptChanged`) and raises `SettingsChanged([name], User)`. `ClockStyle` read ignoring case:
 `light`, `bold`, `mono`, else light; the button cycles light → bold → mono → light. `ClockColor` read ignoring case and
 outer blanks: `white` (design ink), `sky` (cover accent, else sky colour, else ink; dot #5E9EFF), `amber` #FF9F0A, `cyan`
 #64D2FF, `green` #30D158, `rose` #FF375F; unknown is white. `SettingsChanged` updates an open clock and its buttons at once.
@@ -386,7 +421,7 @@ table, the percent rule, display as below). The evaluator is a pure function
 `calc(text) -> Option<f64>` with no other effect; typed text is never run as code. Refusals: those listed in the chapter,
 with an input over 300 UTF-16 code units refused before reading, and a factorial over 170, negative or not whole refused before
 counting. Display: "= <value>", "…" when there is no result, nothing for an empty field. `CalcCopy` (Enter or a click on the
-result) writes the value without "= " and sets the page's `hint` to "<value> copied", or "Clipboard busy, try again". The next
+result) with no result does nothing; else it writes the value without "= " and sets the page's `hint` to "<value> copied", or "Clipboard busy, try again". The next
 edit puts the usual hint back.
 **Shown value.** A magnitude below 1e-12 is `0` (never `-0`). Else round to 12 significant digits, half to even on the exact
 binary value, and take the decimal exponent `X` of the rounded number. With `-5 < X < 12`: plain digits, `.` as separator, no
@@ -395,7 +430,8 @@ trailing zeros. Otherwise the digits without trailing zeros, `E`, the sign and a
 rule around both switch points; where they differ, the vectors win and this text is corrected.
 
 **E2. Keypad (TLA-014).** A pure state machine `Keypad { shown: f64, typed: Option<String>, counts: bool, waiting: Vec<Token>,
-last: Option<(Op, f64)>, error: bool, lit: Option<Op> }`, one transition per key, exactly the table of TLA-014. The sum keeps
+last: Option<(Op, f64)>, error: bool, lit: Option<Op> }` with `Token = Value(f64) | Op(Op) | Open` and `Op = Add, Sub, Mul,
+Div, Pow`; `counts` says whether the shown number counts when `(` follows (E3), one transition per key, exactly the table of TLA-014. The sum keeps
 exact `f64` values, never the shown digits. Ranks: `xʸ` above `×` `÷` above `+` `−`, and `xʸ` groups from the right, as `^` does. "Error" accepts only a digit, `.` or C.
 The shown number uses the typographic minus; a copy uses `-`. A click on the number sends `CalcCopy`, which writes it to the
 clipboard.
@@ -414,7 +450,8 @@ Radians.
 **F1. Start (TLA-021).** In `Idle` only (a second start does nothing). From the notch: the fact `StartPicker`;
 `notch-cards.md` has closed the notch. From the hub page: the intent `PickStart`; send `HideHub(true)`. Then
 `SourceChanged(PickerOpen(true))`, arm `Tools(PickDelay)` 250 ms, state `Waiting`. Every way back to `Idle` sends
-`PickerOpen(false)` and, if the pick began on the hub page, `HideHub(false)`.
+`PickerOpen(false)` and, if `from_hub`, `HideHub(false)`. The text "Can't pick colors right now" of a failed pick with
+`from_hub` also stands on the colour page until the next pick, since the line is lost while the notch is open or hidden.
 
 **F2. Capture (TLA-023).** On `PickDelay`: `GrabScreen(the notch's ScreenId)`, state `Capturing`. The backend returns one still
 picture of that display in real pixels, cut from a whole-desktop picture when needed, and refuses rather than return the
@@ -422,7 +459,7 @@ wrong area. Linux limits for a picture delivered as a file (32 MiB, 16384 px a s
 helpers are `platform-linux.md`'s (LNX-027). The picture is never saved; a temporary file is deleted after reading. Error:
 "Can't pick colors right now", state `Idle`.
 
-**F3. Window (TLA-022).** On `ScreenGrabbed` ok: `Create(op, id, Picker)`, state `Opening`. The kind `Picker` is a borderless
+**F3. Window (TLA-022).** On `ScreenGrabbed` ok: `Create(op, WindowId::Picker, Picker)`, state `Opening`. The kind `Picker` is a borderless
 window above all others, not in the task bar, that may take the keyboard; its place and its hit area are the whole display
 rectangle. On `WindowCreated` ok: `Place`, `SetHitRect`, `Show` with `WindowShowing`, `TakeKeyboard`, state `Picking`. The
 answer to `TakeKeyboard` is not waited for: if the system refuses, a left click still picks and a right click cancels, and
@@ -435,7 +472,8 @@ background #F0101012. `w` and `h` are its measured size. Magnifier box of width 
 pointer `(px, py)` on a display `[L, R) × [T, B)`: `x = px + 24`, and if `x + w > R` then `x = px − 24 − w`; the same for `y`
 with `T`, `B`, `h`. Arrows move 1 pixel, with Shift 10, clamped to the picture; pixels outside show black. Left click or
 Enter sends `PickDone(rgb)` of the middle pixel; Escape or right click sends `PickCancel`; `KeyboardGone` while `Picking`
-cancels. With `x11_only` the window also shows the notice of *Limits*. Every end sends `Destroy` and releases the picture.
+cancels. With `x11_only` the window also shows the notice of *Limits*. Every end sends `Destroy` and releases the picture
+(`DropPicture`).
 
 **F4. Result (TLA-021, HUB-023).** A pick formats `#RRGGBB` in capital hex and sends `WriteClipboard`. On `Ok`: a `ToolLine`
 of 4 s with a dot of that colour, the code and "copied"; the hub page shows the 56 px swatch, the code and "Copied to the
@@ -452,7 +490,8 @@ changes nothing; a failed capture shows F2's error text.
 The "Can't pick colors right now" line has the icon U+E783.
 
 **Picker state table** (`Cancel` is `PickCancel` or `KeyboardGone`; `WorkerDied` naming the operation counts as its error answer:
-the error text in `Capturing` and `Opening`, the result "(clipboard busy)" in `Writing`)
+the error text in `Capturing` and `Opening`, the result "(clipboard busy)" in `Writing`. `WindowLost(Picker)` is an error in
+`Opening`, a `Cancel` in `Picking` and nothing in every other state)
 
 | State \ Event | `PickStart` or `StartPicker` | `PickDelay` | `ScreenGrabbed` ok / err | `WindowCreated` ok / err | `PickDone` | Cancel | `ClipboardWritten` | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -481,10 +520,10 @@ change skips `L`. Two valid: the first one still ahead. Relative times add elaps
 names come from Holm's language. The fallback text "Reminder" is translated. A new id is 16 bytes from `Seed`, written as 32
 lower-case hex.
 
-**G2. List (TLA-025).** Sorted by due time, then id. "When": below 60 min, "in N min" with N rounded up, at least 1; else
+**G2. List (TLA-025).** Sorted by due time, then id. `holm-tools` returns the `When` value; the core writes the text. "When": below 60 min, "in N min" with N rounded up, at least 1; else
 "today at HH:mm", "tomorrow at HH:mm", or short weekday "at HH:mm" (seven days ahead: today's weekday name); overdue: "today
-at HH:mm" or, from an earlier day, the short weekday with the time. All six languages have these texts. Two clicks on remove
-within 400 ms remove one. No limit on the number; scrolls from 168 px. No editing.
+at HH:mm" or, from an earlier day, the short weekday with the time. All six languages have these texts (*Limits*, *New texts*).
+Two clicks on remove within 400 ms remove one, whichever rows they hit, since the list moves up under the pointer. No limit on the number; scrolls from 168 px. No editing.
 
 **G3. Ringing (TLA-026, TLA-033).** Reminders are due when `due <= now.wall`.
 1. While `Reminders` is on and the settings are read: arm `Tools(ReminderDue)` as a `Wall` entry at the earliest due time of a
@@ -500,7 +539,8 @@ within 400 ms remove one. No limit on the number; scrolls from 168 px. No editin
 5. Answers: "OK" removes the reminder and saves; "+10 min" removes it and adds a new one with the same text due 10 minutes
    from now, saved in the same write. Remove in the list ends it too and sends `CardDone`.
 6. `CardTimedOut` (also when another card took its place), `CardDismissed` or `CardRefused`: the reminder stays in the list as
-   overdue; it does not sound again in this run.
+   overdue; it does not sound again and its card does not come back in this run. A replaced timer card does not come back
+   either. A card that waits behind a busy slot is not replaced: it has not shown yet.
 7. Quiet hours and mute do not stop reminders. A crash between the sound and the answer loses nothing: the reminder is still
    in `ReminderList` and rings at the next start.
 
@@ -530,13 +570,14 @@ the row. Section order and sides: `hub.md` (Start page).
 
 **I1. Put on (TLA-028).** `transfer.md` owns the drop view (BEA-002): its refusals (a transfer runs, hidden for fullscreen,
 phone page, a drag off the shelf), "A text can't go on the shelf", "Drop it on “Shelf” to keep it here" with Beam off, and,
-with `notch-cards.md`, the closing times. What reaches this document is `ShelfDrop(paths)` or `ShelfAdd(paths)`:
+with `notch-cards.md`, the closing times. What reaches this document is `ShelfAdd(paths)`:
 1. Send `CheckPaths`. Blank and `Missing` paths are skipped; `Unreachable` ones are kept. Paths equal to one already there or
-   earlier in the list (Windows ignoring case, Linux exactly) are skipped.
+   earlier in the list (Windows: each character compared by its simple upper-case form, as an ordinal comparison that ignores case; Linux exactly;
+   separators are not rewritten) are skipped.
 2. Append the rest; above 30 the oldest leave. Save.
 3. One `ToolLine` (icon U+E7B8): nothing added and at least one path missing or blank: the missing text of *Limits*; nothing added and all
    were already there: "Already on the shelf"; else "On the shelf" or "N items on the shelf", with " · the oldest left" when
-   old items left. The line's value is the total ("1 item", "N items").
+   old items left. N counts the new paths that are on the shelf afterwards. The line's value is the total ("1 item", "N items").
 
 **I2. Row (TLA-029).** "Shelf · N items" ("1 item"), the 8 newest as chips, newest first, with icon (U+E8B7 for a folder, else U+E8A5, from `PathExists`) and name (trailing
 separators removed, then the last part split at `\` and `/`; a drive shows as `D:\`), then "+N". The cross clears with the
@@ -580,13 +621,13 @@ follows.
 | B4, G3 | notch hidden or another card waits | the line, or the card later | the card in `notch-cards.md`'s queue; the reminder on disk | when the notch shows |
 | C1 | the system offers no clipboard watch | the clipboard page says copies cannot be noticed | nothing | when the capability changes |
 | C1 | format names cannot be read | nothing; the copy counts as not readable and is left out | history as it was | next change |
-| C1, C4, E | a clipboard worker dies (`WorkerDied`) | a read or names: nothing; a write: "Clipboard busy, try again"; a clear of the wipe: the failure text of C3 | history as it was | next change, or by the user |
+| C1, C4, E | a clipboard worker dies (`WorkerDied`) | a read or names: nothing; a write: "Clipboard busy, try again"; a clear of the wipe: the failure card of C3 | history as it was | next change, or by the user |
 | C2 | the job that saves a picture dies | no entry appears | other entries | next copy |
 | I1 | the job of `CheckPaths` dies | the paths are kept unchecked, as if `Unreachable` | the shelf | next start |
 | I3 | the job of `ReadFileFacts`, `Open` or `ShowInFolder` dies | "Can't open" and the name | the item | by the user |
 | C2 | the picture cannot be saved (disk full) | no entry appears | other entries | next copy |
 | C1 | the read answers `Busy` or `Nothing` | nothing | history as it was | next change |
-| C3 | clipboard busy three times | the failure text, also on the clipboard page | nothing | never by itself |
+| C3 | clipboard busy three times | the failure card of C3, also on the clipboard page | nothing | never by itself |
 | C4, E1, E2 | clipboard busy when writing | "Clipboard busy, try again" | the entry | by the user |
 | F2 | screen not readable, wrong area, helper timeout | "Can't pick colors right now" | nothing | by the user |
 | F3 | the picker window cannot be made | "Can't pick colors right now" | nothing | by the user |
@@ -624,20 +665,24 @@ follows.
 `ReminderDue` (Wall, 0), `ReminderCheck` (every 15 min, tolerance 5 s by rule C.9, only with reminders and `Reminders` on). At rest with no
 timer and no reminder only `ClockMinute` exists: one wake-up a minute.
 
-**New texts** (conflict 4; translated into all languages)
+**New texts** (conflict 4; `assets/lang/` of `widgets-and-text.md`; the translations are *proposals*, German is `de`, Swiss German `gsw`)
 
-| Where | English text |
-| --- | --- |
-| C3, three failures | "Couldn’t clear the password – it is still on the clipboard" |
-| C2, no clipboard watch | "Copies can’t be noticed on this computer" |
-| C4, empty list, second sentence | "Passwords marked by a password manager are left out." |
-| F3, `x11_only` | "Windows of native Wayland apps may be missing in this picture" |
-| G1, `Passed` | "That time has already passed today" |
-| G1, `NoSuchTime` | "There’s no such time" |
-| G1, `TooFar` | "At most 7 days ahead" |
-| G1, `Skipped` | "The clock change skips that time" |
-| I1, nothing added, missing or blank | "Nothing to put on the shelf – the files aren’t there" |
-| I1, old items left | " · the oldest left" |
+| Where | English | `de` | `fr` | `es` | `it` | `gsw` |
+| --- | --- | --- | --- | --- | --- | --- |
+| C3, three failures | "Couldn’t clear the password – it is still on the clipboard" | "Passwort nicht gelöscht – es ist noch in der Zwischenablage" | "Impossible d’effacer le mot de passe : il est encore dans le presse-papiers" | "No se pudo borrar la contraseña: sigue en el portapapeles" | "Impossibile cancellare la password: è ancora negli appunti" | "S Passwort laht sich nöd lösche – es isch no i de Zwüscheablag" |
+| C2, no clipboard watch | "Copies can’t be noticed on this computer" | "Kopien können auf diesem Computer nicht erkannt werden" | "Les copies ne peuvent pas être détectées sur cet ordinateur" | "En este equipo no se pueden detectar las copias" | "Su questo computer non è possibile rilevare le copie" | "Kopie chönd uf däm Computer nöd erkannt werde" |
+| C4, empty list (one text) | "Copy a text or a picture: the last 20 show up here. Passwords marked by a password manager are left out." | "Kopier einen Text oder ein Bild: Die letzten 20 erscheinen hier. Von einem Passwortmanager markierte Passwörter werden ausgelassen." | "Copiez un texte ou une image : les 20 derniers apparaissent ici. Les mots de passe marqués par un gestionnaire de mots de passe sont exclus." | "Copia un texto o una imagen: los últimos 20 aparecen aquí. Las contraseñas marcadas por un gestor de contraseñas se omiten." | "Copia un testo o un’immagine: gli ultimi 20 appaiono qui. Le password contrassegnate da un gestore di password sono escluse." | "Kopier Text oder es Bild. Da gsehsch die letschte 20. Passwörter, wo en Passwort-Manager markiert hät, sind nöd debii." |
+| F3, `x11_only` (also TLB-011) | "Some windows may be missing from this picture. Install a screenshot portal, grim or Spectacle." | "In diesem Bild können Fenster fehlen. Installiere ein Screenshot-Portal, grim oder Spectacle." | "Des fenêtres peuvent manquer sur cette image. Installez un portail de capture d’écran, grim ou Spectacle." | "Puede que falten ventanas en esta imagen. Instala un portal de capturas, grim o Spectacle." | "In questa immagine potrebbero mancare finestre. Installa un portale per schermate, grim o Spectacle." | "Uf däm Bild chönd Fänschter fehle. Installier es Screenshot-Portal, grim oder Spectacle." |
+| G1, `Passed` | "That time has already passed today" | "Diese Zeit ist heute schon vorbei" | "Cette heure est déjà passée aujourd’hui" | "Esa hora ya ha pasado hoy" | "Quell’ora di oggi è già passata" | "Die Ziit isch hüt scho verbii" |
+| G1, `NoSuchTime` | "There’s no such time" | "Diese Uhrzeit gibt es nicht" | "Cette heure n’existe pas" | "Esa hora no existe" | "Quest’ora non esiste" | "Die Ziit git’s nöd" |
+| G1, `TooFar` | "At most 7 days ahead" | "Höchstens 7 Tage im Voraus" | "7 jours à l’avance au maximum" | "Como máximo con 7 días de antelación" | "Al massimo con 7 giorni di anticipo" | "Höchstens 7 Täg im Voruus" |
+| G1, `Skipped` | "The clock change skips that time" | "Diese Zeit fällt durch die Zeitumstellung aus" | "Le changement d’heure saute cette heure" | "El cambio de hora se salta esa hora" | "Il cambio dell’ora salta quell’orario" | "Die Ziit fallt wäg de Ziitumstellig uus" |
+| I1, nothing added, missing or blank | "Nothing to put on the shelf – the files aren’t there" | "Nichts für die Ablage – die Dateien sind nicht da" | "Rien à mettre dans le Shelf : les fichiers sont introuvables" | "Nada para la Bandeja: los archivos no están" | "Niente da mettere nello Shelf: i file non ci sono" | "Nüt für d Ablag – d Dateie sind nöd da" |
+| I1, old items left | " · the oldest left" | " · die ältesten entfernt" | " · les plus anciens retirés" | " · los más antiguos han salido" | " · i più vecchi rimossi" | " · di eltischte sind wäg" |
+| G2, below 60 min | "in {0} min" | "in {0} min" | "dans {0} min" | "en {0} min" | "tra {0} min" | "i {0} min" |
+| G2, today | "today at {0}" | "heute um {0}" | "aujourd’hui à {0}" | "hoy a las {0}" | "oggi alle {0}" | "hüt am {0}" |
+| G2, tomorrow | "tomorrow at {0}" | "morgen um {0}" | "demain à {0}" | "mañana a las {0}" | "domani alle {0}" | "morn am {0}" |
+| G2, later (weekday, time) | "{0} at {1}" | "{0} um {1}" | "{0} à {1}" | "{0} a las {1}" | "{0} alle {1}" | "{0} am {1}" |
 
 ## Windows and Linux
 
@@ -694,7 +739,7 @@ Core and `holm-tools` tests are event lists with a fake `Now`; no test sleeps.
 | Due an hour ago at start; three due while off; fullscreen; crash between alarm and answer; +10 min and OK | TLA-026 lines | no |
 | Idle: 13 h and 3 items, 5 h, overdue, neither | TLA-027 lines | no |
 | 30 + 2; duplicate; `a.txt` and `A.txt` on Linux; `C:\A.TXT` on Windows | TLA-028 lines | no (path rule per system) |
-| 10 items show 8 and "+2"; deleted file at start; unplugged USB; `Photos`, `D:\` | TLA-029 lines | USB case on both |
+| 10 items show 8 and "+2"; deleted file at start; unplugged USB (answered at once and after a time-out); `Photos`, `D:\` | TLA-029 lines | USB case on both |
 | `setup.exe` shows in folder; `report.pdf` opens | TLA-030 lines | both |
 | Chip into a folder; Escape; unplugged item stays; `a.txt` leaves `A.txt` | TLA-031 lines | both for the drop |
 | Note cards for four lines, a blank line, only blanks; no reminder; overdue first | TLA-032 lines | no |

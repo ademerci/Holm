@@ -4,7 +4,7 @@ Every other format contract (`formats-identity`, `-notes`, `-channel`, `-files`,
 `-streams`, `-update`, `-neighbours`) refers to this file for text, JSON, numbers, times, Base64 and text cleaning,
 and does not repeat it. **State:** finished as far as a script can check. Every vector below is *computed*: made on
 2026-12-27 and 2026-12-29 by a throwaway program on .NET 10 (SDK 10.0.402, Windows), the runtime 2.10.1 ships with, using the same
-library calls 2.10.1 uses. No vector is *recorded* from a running 2.10.1; section 9 names the job that will record them.
+library calls 2.10.1 uses (not by a script written from this text). No vector is *recorded* from a running 2.10.1; section 9 names the job that will record them.
 
 Words used below:
 
@@ -15,7 +15,8 @@ Words used below:
   Base64, text cleaning, UTF-16 order); every crate that needs one calls it. There is one writer, Holm's own code in
   `holm-base`. It may implement `serde_json`'s formatter trait (`docs/architecture.md` 7.3) or put out the bytes
   itself; either way it takes each value by its kind (3.4), so Base64 of bytes and times are not escaped, and a NaN or
-  infinity is an error, not `null`. The reader splits a document into members with their raw text, using a `serde`
+  infinity is an error, not `null`. How a caller states a value's kind, the member order, the names and the leaving out
+  of nulls is `holm-base`'s own choice. The reader splits a document into members with their raw text, using a `serde`
   visitor (which sees every member in order, also a repeated name) over `serde_json` (feature `raw_value`), and checks
   each value by section 5 itself. A reader derived with `serde` on a record type does not follow section 5 (it refuses a repeated
   name, for one) and is not used for these formats.
@@ -51,9 +52,12 @@ Words used below:
      it stands in a text or dictionary key that is read; in a member that is skipped (rule 5.5), or in its name, it is
      ignored; outside a string it is a syntax error like any other byte (vectors J33 to J35). `serde_json` cannot split
      such a body. The reader therefore hands it a copy in which each bad byte is `?`, notes the positions, and refuses a
-     read text or dictionary key that covers one of them.
+     read text or dictionary key that covers one of them. A member's raw text that the reader hands out is cut from the
+     original bytes, each bad sequence as U+FFFD, never with the `?`.
    - Exception: where old Holm turns the bytes into a text before it parses them, every bad sequence becomes U+FFFD and
      the text is read as usual. The contract says where (`formats-relay` 4.2, `formats-neighbours` 2.2).
+   - The plain content of a sealed file is not read as a file. That of `chats.json` is turned into a text first, as in the
+     exception above; a byte order mark in it is not skipped and refuses it. That of `totp.json` is read as a network body.
 3. New Holm never writes a lone surrogate. Old Holm writes a lone surrogate unit as `\uFFFD` in both encoders (vector E14).
    New Holm holds U+FFFD itself in such a place and writes it by the rules of section 3: `\uFFFD` under the default
    encoder, the raw character under the relaxed one (E18). The value read back is the same; only the bytes differ from
@@ -83,7 +87,7 @@ Only these code points stay as they are, all others are escaped:
 ```
 
 So `"` is `\u0022`, `&` `'` `+` `<` `>` and the backtick are `\u0026 \u0027 \u002B \u003C \u003E \u0060`, `\` is `\\`,
-the six controls with short forms use them, every other control and every code point from 7F upward is `\u` escaped.
+the five controls with short forms use them, every other control and every code point from 7F upward is `\u` escaped.
 
 ### 3.2 Relaxed encoder
 
@@ -141,7 +145,10 @@ library, because a newer Unicode version would change it.
    - otherwise plain decimal: `0.1`, `0.0001`, `0.30000000000000004`.
 3. A `float` follows the same rules with its own shortest digits and an exponent from `1E+09` upward and below `0.0001`:
    `100000000`, `1E+09`, `0.1`, `9E-05`, `-0`.
-4. NaN and the infinities are never written; old Holm fails to write them. New Holm must not produce them.
+4. NaN and the infinities are never written; old Holm fails to write them. New Holm must not produce them. A value read
+   as infinity (5, item 9) does not reach the writer: an unchanged member keeps its raw text, and the contract or design
+   says which value is used instead (`storage.md` S3 step 8). If one reaches the writer all the same, the writer returns
+   an error and nothing of that file or message is written (a settings file: `storage.md` S5 first replaces the value).
 
 Rust's own float printing gives other forms (`1e17`, `9e-5`); new Holm needs a writer that produces exactly the
 forms above. The shortest digits are those of Ryū or Grisu with round trip; only the layout (where the point and the
@@ -208,13 +215,16 @@ Times appear in two forms. Each contract says which form and which unit a member
 | T6 | 08:05:03 at offset +01:00 | `"2026-12-27T08:05:03+01:00"` |
 
 The finest unit is 100 ns (one tick). A time read from text is a value of `holm-base` holding the clock time in whole
-ticks and its zone (UTC, an offset in minutes, a local time with the offset it was given, or none). Finer digits are cut,
-never rounded. A text in the form of item 2 writes back unchanged; other accepted forms are written in that form. The
-program's clock `Wall` (`events-and-effects.md`) is milliseconds; turning a time into `Wall` cuts to milliseconds. The
-computer's offset comes from the platform layer as a function `offset_at(Wall) -> minutes` that is handed to the
+ticks and its zone: UTC; an offset in minutes (`DateTimeOffset`); local, with this computer's offset at that instant
+(`DateTime`); or none. Finer digits are cut, never rounded. A value writes the clock time and zone it holds, in the form
+of item 2. So a text in that form writes back unchanged when it is read into the type that writes it (`Z` or no zone into
+`DateTime`, an offset into `DateTimeOffset`, this computer's own offset into a local `DateTime`); reading converts the
+others (R9, R10, R12). The program's clock `Wall` (`events-and-effects.md`) is milliseconds as a signed 64-bit number;
+turning a time into `Wall` rounds down, towards the past. The computer's offset comes from the platform layer as a function `offset_at(Wall) -> minutes` that is handed to the
 functions of `holm-base`; they make no system call.
 
-**The offset of a clock time `L`** (needed when a text without a zone becomes an instant or a local time): take
+**The offset of a clock time `L`** (needed when a text without a zone becomes an instant, or a clock time without a zone
+is used as local time; not for a text that carries an offset): take
 `a = offset_at(L − 1 day)` and `b = offset_at(L + 1 day)`, `L` read as if it were UTC. An offset `o` of the two fits if
 `offset_at(L − o) = o`. If exactly one offset fits, it is the answer. If none fits (the hour a clock change skips) or two
 do (the repeated hour), the answer is the smaller one, the standard time (vector R7).
@@ -225,23 +235,29 @@ do (the repeated hour), the answer is the smaller one, the standard time (vector
    optionally a point and 0 to 16 digits, of which the first 7 count and the rest are cut; then optionally a zone:
    `Z`, `+hh`, `+hh:mm`, `-hh` or `-hh:mm`, at most 14:00, minutes below 60. `T` and `Z` are capitals. Every field has
    exactly the digits shown, the date and clock time must exist (no hour 24, no second 60, year from 0001), there is no
-   other character before or after, and the time converted to UTC must stay inside years 0001 to 9999. Anything else is
-   refused.
+   other character before or after, and for a text with a zone the time converted to UTC must stay inside years 0001 to
+   9999. Both rules on the zone hold for both target types. A text without a zone read into a `DateTimeOffset` must stay
+   inside those years with the computer's offset; into a `DateTime` it has no such limit. Anything else is refused.
 2. Into a `DateTimeOffset`: the offset as written, `Z` is `+00:00`, no zone means the computer's offset at that time.
-3. Into a `DateTime`: `Z` gives a UTC time; an offset gives the same instant as a local time of this computer; no zone
-   gives an unspecified time with the clock time as written. A member a contract calls *local time* is used as local
+3. Into a `DateTime`: `Z` gives a UTC time; an offset (also `+00:00` and `-00:00`) gives the same instant as a local time
+   of this computer: the clock time is the instant plus `offset_at(instant)`, and that offset is kept, so in the repeated
+   hour it may be the larger one. No zone gives an unspecified time with the clock time as written. A member a contract calls *local time* is used as local
    time in the last two cases.
 
-| ID | Text | Read (*computed*, computer at +01:00) |
+| ID | Text | Read (*computed*, computer in Europe/Zurich, +01:00 in January) |
 | --- | --- | --- |
 | R1 | `2027-01-15`, into `DateTime` | 2027-01-15 00:00:00, unspecified |
 | R2 | `2027-01-15T08:05`, into `DateTimeOffset` | 2027-01-15T08:05:00+01:00 |
 | R3 | `2027-01-15T08:05:03.123456789Z` | ticks `1234567`, UTC |
 | R4 | `2027-01-15T08:05:03+14:00`, into `DateTime` | 2027-01-14 19:05:03, local |
 | R5 | `...T08:05:03+0100`, `...t08:05:03Z`, `...T08:05:03z`, `2027-01-15 08:05:03`, `2027-01-15Z`, `...T08:05:03,5Z` | refused |
-| R6 | `2027-01-15T24:00:00`, `2027-01-15T08:05:60`, `2027-02-29`, `0000-01-15`; into `DateTimeOffset` also `2027-01-15T08:05:00+14:01` and `0001-01-01T00:00:00+01:00`, `9999-12-31T23:59:59-01:00` | refused |
-| R7 | `2027-03-28T02:30:00` and `2027-10-31T02:30:00`, into `DateTimeOffset`, computer in Europe/Zurich | both `+01:00` |
-| R8 | `2027-01-15T08:05:03.99999999Z` | written back as `2027-01-15T08:05:03.9999999Z` |
+| R6 | `2027-01-15T24:00:00`, `2027-01-15T08:05:60`, `2027-02-29`, `0000-01-15`, `2027-01-15T08:05:00+14:01`, `0001-01-01T00:00:00+01:00`, `9999-12-31T23:59:59-01:00`, into either type; `0001-01-01T00:00:00` into `DateTimeOffset` | refused (`0001-01-01T00:00:00` into `DateTime` is taken) |
+| R7 | `2027-03-28T02:30:00` and `2027-10-31T02:30:00`, into `DateTimeOffset` | both `+01:00` |
+| R8 | `2027-01-15T08:05:03.99999999Z`, into `DateTime` | written back as `2027-01-15T08:05:03.9999999Z` |
+| R9 | `2027-01-15T08:05:03+05:00`, into `DateTime` | written back as `2027-01-15T04:05:03+01:00` |
+| R10 | `2027-01-15T08:05:03Z`, into `DateTimeOffset` | written back as `2027-01-15T08:05:03+00:00` |
+| R11 | `2027-10-31T02:30:00+02:00` and `2027-10-31T02:30:00+01:00`, into `DateTime` | each written back unchanged |
+| R12 | `2027-03-28T02:30:00+01:00`, into `DateTime` | written back as `2027-03-28T03:30:00+02:00` |
 
 ## 5. Reading JSON
 
@@ -255,16 +271,18 @@ any member is used. A member the record does not have is *skipped*: only its JSO
    contract or design says what that means.
 2. No comments, no comma at the end of a list or object, no single quotes, no leading zeros (J13, J14, J22, J23). The
    only exceptions are the readers a contract marks as *lenient*: `formats-neighbours` uses a lenient reader for
-   imported designs (comments and a trailing comma allowed, depth at most 8) and for the Focumon extension (depth 4).
+   imported designs (comments and a trailing comma allowed, depth at most 8) and for the Focumon extension, which differs
+   only in its depth of at most 4 (no comments, no trailing comma).
 3. Member names are compared **case-sensitively** and exactly; a member called `a` does not fill `A` (J7).
 4. When a name appears twice, the **last** one wins (J1). Every appearance of a known name is checked, also one that is
-   replaced later: one that would be refused alone refuses (J24). A member name with a lone surrogate escape is refused
+   replaced later: one that would be refused alone refuses (J24). A file saved again holds a repeated name once: the last
+   value, at the place of the first. A member name with a lone surrogate escape is refused
    in every object that is read, at any depth, also for an unknown member (J25, J29); inside a skipped value, names and
    texts with a lone surrogate are accepted (J26, J30). Dictionary keys follow the same rules as names: case-sensitive,
    the last one wins, every value is checked (J31), and a lone surrogate or bad UTF-8 in a key refuses.
 5. Unknown members are ignored (J2).
 6. A member that is missing keeps its default, as the contract states it.
-7. `null` for a text, a list, a record (C# class), bytes or a member declared *or null* gives null, not the default
+7. `null` for a text, a list, a dictionary, a record (C# class), bytes or a member declared *or null* gives null, not the default
    (J6, J15). `null` for a whole number, a boolean, a `double`, a `float`, an enum, a Guid, a time or a value record
    (C# struct) is refused unless declared *or null* (J16). Inside a list the same rules hold for each element: `null` is
    an element of a list of texts and refused in a list of whole numbers (J27).
@@ -276,13 +294,18 @@ any member is used. A member the record does not have is *skipped*: only its JSO
     refused (J20).
 11. An enum written as a number takes any number in range, also one that names no value (J12); written as text
     (`"Two"`), it is refused unless the contract says "enums as text" (J11). Where it does, the reader takes the name in
-    any ASCII case with white space around it ignored, a number, and a number inside a string (J28); any other text is
-    refused. Old Holm writes the exact name, or the number for a value without a name.
+    any ASCII case, a number, and a number inside a string (an optional `+` or `-` and decimal digits, leading zeros
+    allowed); around a name or a number in a string, white space (7.3, item 2) is ignored (J28). A number in either form
+    must fit a signed 32-bit integer. Any other text is refused, also a comma list of names, which old Holm never writes.
+    Old Holm writes the exact name, or the number for a value without a name.
 12. A bytes member takes standard Base64 with correct padding; white space inside the JSON string is skipped; bits after
     the last whole byte must be zero (section 6.1, vectors B12 to B15). Base64url is refused.
-13. The reader reports which member it refused. Old Holm then refuses the whole value. What new Holm does (only that
-    member takes its default, copy aside, failed load) is in `docs/architecture.md` 7.3, `storage.md` S3 and the
-    contract; where they say nothing, the whole value is refused.
+13. The reader reports every refused member of the record it reads, not only the first, each by its name in that record;
+    a fault deeper inside counts for the member that holds it. A fault of the document itself (items 1 and 2, a lone
+    surrogate in a member name) is reported apart and refuses the whole value. For a refused member old Holm refuses the
+    whole value. What new Holm does (only that member takes its default, copy aside, failed load) is in the contract,
+    `docs/architecture.md` 7.3 and `storage.md` S3; which members of `settings.json` make a load fail is the list of
+    `storage.md` S3 step 6, which is the longer one and holds. Where they say nothing, the whole value is refused.
 14. A boolean member takes only `true` or `false`; a list member only an array; a record or dictionary member only an
    object. `null` follows rule 7. Any other kind is refused (J36). A Guid member takes only a JSON string in the form
    8-4-4-4-12 with hyphens, hex digits of either case, nothing around it (J37). (A contract that calls a *text* member a
@@ -319,7 +342,7 @@ Vectors (*computed*), read into a record `{ A: text?, L: list of int?, N: int, D
 | J25 | `{"\ud800":1}` | refused |
 | J26 | `{"Z":"\ud800","N":1}` | N = 1 |
 | J27 | `{"L":[null]}` | refused |
-| J28 | `{"E":" two "}`, `{"E":"1"}`, read with enums as text | E = 1 |
+| J28 | `{"E":" two "}`, `{"E":"1"}`, `{"E":" +01 "}`, read with enums as text | E = 1 |
 | J29 | member `S` is a record `{ X: int }`: `{"S":{"\ud800":1}}` | refused |
 | J30 | `{"Z":{"\ud800":1},"N":1}` | N = 1 |
 | J31 | member `M` is a dictionary of int: `{"M":{"a":1,"a":2,"A":3}}`, then `{"M":{"a":"x","a":2}}` and `{"M":{"a":null}}` | `a` = 2, `A` = 3; refused; refused |
@@ -329,6 +352,9 @@ Vectors (*computed*), read into a record `{ A: text?, L: list of int?, N: int, D
 | J35 | network body `{"N":1}?`, the same byte | refused |
 | J36 | member `B` is a boolean: `{"B":"true"}`, `{"B":1}`, `{"L":5}`, `{"S":[]}` | refused |
 | J37 | member `G` is a Guid: upper-case hyphen form; the 32-digit form, `{…}`, a blank before it | taken; refused |
+| J38 | `[]`, `5`, `"x"`, `true` where a record is read; `null` | refused; no record |
+| J39 | `{"M":null}` | M = null |
+| J40 | read with enums as text: `{"E":"-1"}`; `{"E":"2147483648"}`, `{"E":""}` | E = -1; refused |
 | F1 | file: `{"A":"`, byte FF, `"}` | A = U+FFFD |
 | F2 | file in UTF-16 LE with its mark: `{"A":"é"}` | A = "é" |
 | F3 | bytes `E2 82 61` as a file | U+FFFD, `a` |
@@ -339,7 +365,8 @@ Vectors (*computed*), read into a record `{ A: text?, L: list of int?, N: int, D
 **Raw text matters.** Some readers compare the text of a value, not only the value. Old Holm compares the raw text of
 each entry of `State.SettingsValues` in `account.json` with the text it would write itself; a different escape or number
 form counts as a change by the user and overwrites the account. So new Holm writes every entry there in exactly the
-relaxed form of section 3, also one it read in another form (`formats-account` section 7 names them). Every other
+relaxed form of section 3, also one it read in another form; an entry under a name it does not know keeps its raw text
+(`formats-account` section 7 lays both down). Every other
 unchanged member of a file keeps its text as read (`docs/architecture.md` 7.3).
 
 ## 6. Base64, base64url and Base32
@@ -353,7 +380,7 @@ bytes is the empty text.
 
 1. Blank (20), tab (09), CR (0D) and LF (0A) are skipped anywhere.
 2. What is left must be a multiple of four characters, with `=` only as the last one or two; anything else is refused.
-3. `-` and `_` are refused.
+3. Every other character is refused, `-` and `_` among them.
 4. Bits after the last whole byte may be anything and are dropped (B7, B9). New Holm must accept this, because old Holm
    accepts it; it must never write it.
 5. The empty text gives no bytes.
@@ -473,7 +500,8 @@ U+1D173 stays (vector C8). New Holm must reproduce this exactly, not remove all 
 ### 7.4 Letters and other classes
 
 Where a contract says *letter*, it means the general categories Lu, Ll, Lt, Lm and Lo (Unicode 16.0, as .NET 10; new
-Holm takes them from `unicode-general-category`, and the job of section 9 compares all 65,536 units) of the character (*per unit* in
+Holm takes them from `unicode-general-category`; the job of section 9 records the category of all 65,536 units, and a
+test of `holm-base` compares the crate with that record, so a crate update that changes a unit fails and is not taken) of the character (*per unit* in
 old Holm, so a character beyond U+FFFF is never a letter there unless the contract says otherwise). Rust's
 `char::is_alphabetic` is wider (it also takes Nl and Other_Alphabetic, including some emoji) and must not be used for it.
 *Control* means 00-1F and 7F-9F, the same in .NET and Rust.
@@ -489,7 +517,7 @@ old Holm, so a character beyond U+FFFF is never a letter there unless the contra
 
 | Point | Test that settles it |
 | --- | --- |
-| All vectors are *computed* with the .NET 10 library, not *recorded* from 2.10.1 | CI job *reference data* (`ci.md`) runs 2.10.1's serializer options and text functions on the inputs of every vector here (O, E, T, R, J, F, B, U, W, L, C) and compares; until then this document counts as unfinished for step 3 of the onboarding |
+| All vectors are *computed* with the .NET 10 library, not *recorded* from 2.10.1 | CI job *reference data* (`ci.md`) runs 2.10.1's serializer options and text functions on the inputs of every vector here (O, E, T, R, J, F, B, U, W, L, C) with the runner's time zone set to Europe/Zurich and compares; until then this document counts as unfinished for step 3 of the onboarding |
 | The relaxed list depends on the Unicode tables of the .NET runtime that 2.10.1 carries | The same job serializes every BMP code point with the relaxed encoder on the shipped runtime and compares with section 3.2 |
 | The Cf list of 7.2 and the letters of 7.4 match the shipped runtime | The same job lists the category of every BMP unit |
 | Float forms beyond the examples in 3.3 | A table of 10,000 random doubles and floats written by .NET and by new Holm, compared in CI |
