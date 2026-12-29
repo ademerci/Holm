@@ -104,7 +104,7 @@ impl Painter for SkiaPainter {
             let (w, h) = { let s = self.surface.as_ref().unwrap(); (s.width() as f32, s.height() as f32) };
             let mut b = sk::PathBuilder::new();
             b.add_rect(sk::Rect::from_xywh(-w, -h, 3.0 * w, 3.0 * h), None, None);
-            b.add_path(&shape);
+            b.add_path(&shape, None);
             b.set_fill_type(sk::PathFillType::EvenOdd);
             shape = b.detach();
         }

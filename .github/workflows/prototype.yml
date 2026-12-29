@@ -186,7 +186,11 @@ jobs:
         env:
           FORCE_SKIA_BUILD: "1"
         run: |
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y ninja-build clang fonts-noto-color-emoji; else choco install ninja -y --no-progress; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y ninja-build clang fonts-noto-color-emoji; else
+            # The runner's MSVC STL asks for Clang 22 (STL1000) and Skia's sources have paths over 260 characters.
+            choco install ninja -y --no-progress; choco upgrade llvm -y --no-progress; clang-cl --version
+            git config --global core.longpaths true
+          fi
           if cargo tree --locked -p shell --features paint-skia -e features --target all | grep -E 'skia-(bindings|safe) feature "(gl|vulkan|d3d)"'; then
             echo "::error::graphics-card feature in the skia build"; exit 1
           fi
