@@ -31,7 +31,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-003`
 
 ### OVL-004 Placement and DPI
-- **Behaviour:** The notch sits at the very top of the chosen display's full area (not the work area), centred by default. A stored fraction 0..1 (`NotchPosition`, default null = 0.5) places it between the leftmost and rightmost possible position. If the shape is wider than the display, its scale is reduced: `min(scale, max(1, available - 2) / shapeWidth)`. It fits itself again when displays or their scaling change.
+- **Behaviour:** The notch sits at the very top of the chosen display's full area (not the work area), centred by default. A stored fraction 0..1 (`NotchPosition`, default null = 0.5) is the place of the notch's centre across the whole display width, clamped so that the window stays on the display. If the shape is wider than the display, its scale is reduced: `min(scale, max(1, available - 2) / shapeWidth)`. It fits itself again when displays or their scaling change.
 - **Edge cases:** A fraction that is not a finite number counts as 0.5; one out of range is clamped. The window never leaves the display. The usable display width is `max(3, floor(width in device px / scaling))`.
 - **Platform:** both
 - **Acceptance:** Given a 400 px wide display, when the notch opens, then all of it is inside the display. Given `NotchPosition` is not a number, when Holm starts, then the notch is centred.
@@ -166,7 +166,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 ### OVL-016 Click-away
 - **Behaviour:** A click outside Holm closes the open notch, a peek or message, the volume view, and a task card whose auto-hide is running. Cards that wait for a decision stay. A click in any window of Holm (settings, chats, stream, picker) is not a click outside, and turning the wheel is not a click.
 - **Edge cases:** Nothing happens while a Holm menu is open or when the pointer is over the notch. A pinned large clock stays. Clicks are watched only while something closable is open.
-- **Platform:** both. Windows: button state checked every 35 ms. Linux: button presses reported by X11.
+- **Platform:** both. Windows: button presses reported by a mouse hook; checked every 35 ms only if the hook cannot be installed. Linux: button presses reported by X11.
 - **Acceptance:** Given the open notch, when the user clicks the desktop, then it closes. Given an incoming file card waiting for Accept, when the user clicks elsewhere, then the card stays. Given the open notch on Linux, when the wheel is turned over another window, then it stays open.
 - **Old behaviour:** On Linux a wheel turn, and a click in a stream or picker window, closed the notch. On Windows clicks shorter than 35 ms could be missed.
 - **Status:** keep, fix (Linux wheel and Holm's other windows; very short clicks on Windows)
@@ -185,14 +185,14 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 
   "To slim" applies when the notch shrinks into the slim bar. Hover growth: width .28/.62, height .30/.62, radius .28/.65, scale .28/.62. An open notch that only changes its height uses damping 1.0 (no overshoot). Drag lean: .18/.65.
 - **Edge cases:** Step time is clamped to 1..50 ms, so a stall does not make it jump. At rest means within tolerance of value and speed: width and height .25 / 3.0, radius .15 / 2.0, ear .1 / 1.5, scale .0008 / .015, lean .08 / .5. Reporting the same shape again does not restart the motion. Height while moving is at least 12 px, 1 px in the slim shape.
-- **Platform:** both. Windows raises the system timer resolution for the length of the motion only.
+- **Platform:** both. A finer system timer on Windows is not built unless a measurement shows a need (WIN-007, rule R9).
 - **Acceptance:** Given the closed notch, when it opens, then its width first exceeds the target and settles on it exactly. Given it is opening, when it is closed half way, then the motion reverses without a jump.
 - **Status:** keep
 - **Source:** `analysis/overlay.md OVL-017` (`AGENTS.md` says five springs, the code has six)
 
 ### OVL-018 View transitions
 - **Behaviour:** The old view fades out while the new one pops in. Show: opacity 180 ms (open view 220), quadratic ease-out, after 95 ms (open 35; 0 when reversing); scale .84 to 1 (open .91) in 420 ms after the same 95 ms (open 480 ms, no delay) with the Bouncy curve. Hide: opacity 100 ms (open 110) and scale to .9 (open .95) in 150 ms (open 190), both quadratic ease-in. Reversing starts from the opacity and scale reached. The open view grows from its top centre, small ones from the middle. On opening, up to 8 rows unfold: each starts `min(8+5i, 34)` px higher, 480 ms Bouncy, delay `min(i,6)*14` ms; the parts of the bar, of a tool page and of the status line unfold in the same way. Switching a tool page: opacity .15 to 1 in 180 ms, slide 12 to 0 px in 340 ms (Bouncy); the change between home and the large clock looks the same. A pressed icon pulses .90 to 1 in 280 ms (Snappy). Curves: a unit-time damped spring from 0 to 1, Bouncy damping .64, Snappy .58, Smooth 1; `omega = 9.23` for damping 1, else `ln(1000 / sqrt(1 - d^2)) / d`, after the bounce scaling of OVL-019.
-- **Edge cases:** A new transition on the same property replaces the old. Reopening in the middle of a motion starts each row from its own place; offsets never add up. If the open view had not yet faded out completely, the rows do not unfold again. Hidden views take no room. Player and clock cross-fade in the open notch (220 ms, slide 10 px in 360 ms).
+- **Edge cases:** A new transition on the same property replaces the old. Reopening in the middle of a motion starts each row from its own place; offsets never add up. If the open view had not yet faded out completely, the rows do not unfold again. Hidden views take no room. When the open notch changes between player and clock, the incoming one fades and slides in (220 ms, 10 px in 360 ms); the outgoing one is gone at once.
 - **Platform:** both
 - **Acceptance:** Given animations on, when a peek replaces the clock, then both are never fully opaque together. Given animations off, then the change is complete in one frame. Given the notch is opened, closed and opened within 300 ms, when it rests, then every row is at its normal place.
 - **Status:** keep
@@ -241,7 +241,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 
 ### OVL-024 Task card
 - **Behaviour:** Icon (or initials, picture, GIF), two lines, optional progress bar, up to two buttons and an optional third. It stays until answered or hidden, or hides itself after a time (default 5 s, values from 4 to 60 s; timer done 30 s, download finished 6 s, phone files 8 s). If the pointer is on the card when the time runs out, the whole time runs once more. A card closes the open notch by the common rule (OVL-050), also under the pointer, and replaces a peek, message or volume view. Layout: 12 px margins, a round 34 px icon with a 15 px symbol, title 13 px semibold, second line 12 px dimmed, progress bar 4 px below; buttons 6 px apart, from left to right: third, second, main. The finished timer: "Timer done", "{length} is up" or "are up", buttons "+5 min" and "OK".
-- **Edge cases:** One card at a time. A card that waits for a decision or shows a running transfer is never silently replaced: a finished timer then shows as an 8 s peek. No card shows over a fullscreen app or a notch hidden by choice; whether it waits, runs out unseen or is declined depends on its kind and stands in the table of the notifications chapter (NTF-028).
+- **Edge cases:** One card at a time. A card that waits for a decision or shows a running transfer is never silently replaced: a finished timer then shows as an 8 s peek. No card shows over a fullscreen app or a notch hidden by choice, except the user's own transfer; whether it waits, runs out unseen or is declined depends on its kind and stands in the table of the notifications chapter (NTF-028).
 - **Platform:** both
 - **Acceptance:** Given a card with a 5 s auto-hide, when the pointer is on it after 5 s, then it stays for another 5 s, and it goes at the first end of a period at which the pointer is elsewhere. Given a friend request card is waiting, when the timer ends, then the request is still there and the timer is announced.
 - **Old behaviour:** A finished timer replaced any card except a running transfer, so a waiting friend request could vanish. The open tool and large clock were left behind when a card closed the notch.
@@ -273,7 +273,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-027`
 
 ### OVL-028 Additions at the ends of the closed notch
-- **Behaviour:** AI usage rings: with `AiUsage` and `AiRings` (default true) on and data present, 48 px are added per ring in Idle, Media, Badge, Timer, Focumon, Call and Dictation. The first two present of Claude, Codex, Cursor get a ring, the first on the left, the second on the right; a single one is on the right. Hovering (140 ms) or left-clicking a ring opens the AI page, also if its button is hidden from the bar. Verity: with `ShowVerity` and `VerityInClosedNotch` on, 24 px more in Idle and Media.
+- **Behaviour:** AI usage rings: with `AiUsage` and `AiRings` (default true) on and data present, 48 px are added per ring in Idle, Media, Badge, Timer, Focumon, Call and Dictation. The first two of Claude, Codex, Cursor that are listed on the AI page get a ring, the first on the left, the second on the right; a single one is on the right. Hovering (140 ms) or left-clicking a ring opens the AI page, also if its button is hidden from the bar. Verity: with `ShowVerity` and `VerityInClosedNotch` on, 24 px more in Idle and Media, not while a timer shows (DSN-019).
 - **Edge cases:** Neither in the slim shape. Cursor counts only once it has a percentage; Claude and Codex also without one (shown as "–"). With Claude and Codex both present, Cursor never has a ring; Copilot never has one. One ring makes the content off-centre in the wider notch. Rings are also hidden in fullscreen. A right click on a ring opens the menu (AI-012).
 - **Platform:** both
 - **Acceptance:** Given data for Claude and Codex and nothing going on, then the idle notch is 246 px wide. Given data for Codex and Cursor, then Codex is left and Cursor right.
@@ -290,7 +290,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-029`, P2C-024; details NTF-014
 
 ### OVL-030 No work while nothing moves
-- **Behaviour:** Frames are drawn only while something moves; at rest none are requested. Continuous animations exist only for: the equalizer (every 40 ms; only in Media, no timer showing, shape at rest), the AI ring (one turn in 1.4 s while a session is working), the dictation dot (550 ms per half while listening) and Verity. All stop with animations off, and the ring also in the slim shape and in fullscreen. The open notch refreshes every 500 ms only while open; the idle clock once a minute; timer, call and countdown texts when the shown second changes; a live Focumon session every 500 ms.
+- **Behaviour:** Frames are drawn only while something moves; at rest none are requested. Continuous animations exist only for: the equalizer (every 40 ms; only in Media, no timer showing, shape at rest), the AI ring (one turn in 1.4 s while a session is working), the dictation dot (550 ms per half while listening) and Verity. All stop with animations off, and the ring also in the slim shape and in fullscreen. The open notch refreshes every 500 ms only while open; the idle clock once a minute; timer, call and countdown texts when the shown second changes; a live Focumon session when its shown second changes (at most once a second, TLB-023).
 - **Edge cases:** What else runs at rest is in `architecture.md` 3.5. Whether Holm hands memory back at rest is UPD-015.
 - **Platform:** both
 - **Acceptance:** Given the idle notch untouched for 10 s with no AI session working, then no animation frames are requested. Given music pauses, then the equalizer stops. Given an AI session ends, then its ring stops turning and frames stop.
@@ -355,7 +355,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-037`, P2C-016
 
 ### OVL-038 Global shortcut
-- **Behaviour:** `HotKey` (default true) with `HotKeyCombo` (default `Ctrl+H`) opens and closes the notch from anywhere. Opened this way it stays until the shortcut is pressed again, the pointer enters and leaves, or a click elsewhere. If another program owns the shortcut, Holm tells the user once and names the combination.
+- **Behaviour:** `HotKey` (default true) with `HotKeyCombo` (default `Ctrl+H`) opens and closes the notch from anywhere. Opened this way it stays until the shortcut is pressed again, the pointer enters and leaves, or a click elsewhere (a notch hidden by choice does not close by leaving, OVL-014, OVL-040). If another program owns the shortcut, Holm tells the user once and names the combination.
 - **Edge cases:** Active also when `HotKey` is off but `HideNotch` is on. The default takes Ctrl+H (browser history, replace dialogs) from every other program. Nothing opens while a fullscreen app, the phone view or the colour picker shows. It opens over a task card; the card returns on closing. It also opens over the share view. Holding the keys does not repeat.
 - **Platform:** both. Linux: works through X11; on Wayland only while an X11 window has the keyboard (LNX-008). One refused key on Linux affects only that shortcut, Holm keeps running.
 - **Acceptance:** Given the closed notch, when Ctrl+H is pressed in another app, then the notch opens; pressed again, then it closes. Given another program owns the combination, when Holm starts, then the user sees that the shortcut is not available.
@@ -382,7 +382,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 
 ### OVL-041 Only one Holm at a time
 - **Behaviour:** Holm holds `holm-app.lock` in its data folder open without sharing. A second start that finds it held wakes the first one and exits. Any other problem with the file or folder (disk full, folder cannot be created) is not mistaken for a running Holm: Holm says what is wrong, and starts if it can.
-- **Edge cases:** The lock ends with the process, also after a crash; the file itself stays. Without rights to the file, Holm starts anyway. Different data folders mean different instances. On a fresh Linux account the missing `~/.config` is created; the data folder is never a relative path. Versions up to 1.12 used other locks and can run beside a new one.
+- **Edge cases:** The lock ends with the process, also after a crash; the file itself stays. Without rights to the file, Holm starts anyway. Different data folders mean different instances. On a fresh Linux account the missing `~/.config` is created; the data folder is never a relative path. A version up to 1.12 that already runs is detected; the new Holm says so and ends (SET-007).
 - **Platform:** both. On Unix the folder is 0700 and the file 0600.
 - **Acceptance:** Given Holm runs, when it is started again, then no second notch appears. Given Holm was killed, when it is started, then it starts normally. Given the disk is full and no Holm runs, when it is started, then the user gets a message or a notch, not silence.
 - **Old behaviour:** Every other read/write error on the lock file counted as "already running", and Holm quit without a word.
@@ -416,7 +416,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-044`, DLT-012; also SET-027, HUB-019
 
 ### OVL-045 Software rendering
-- **Behaviour:** Drawn on the CPU by default; `HOLM_GPU=1` switches the graphics card on in any build. Text is greyscale-antialiased, unhinted, in Inter; icons come from the bundled icon font, so both systems look alike.
+- **Behaviour:** Drawn on the CPU by default; `HOLM_GPU=1` is not built unless a measurement shows a need (R9). Text is greyscale-antialiased, unhinted, in Inter; icons come from the bundled icon font, so both systems look alike.
 - **Edge cases:** none found
 - **Platform:** both
 - **Acceptance:** Given `HOLM_GPU` unset, when Holm idles, then the graphics card is not used. Given the same view on both systems, then text and icons look alike.
@@ -437,7 +437,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Source:** `analysis/overlay.md OVL-046`, P2F-006, `analysis/delta-2.10.1.md` (Cursor section in `ai-usage.png`)
 
 ### OVL-047 Comparing the pictures of both systems
-- **Behaviour:** The automatic checks run the self-test on Linux (virtual display 1920x1080x24) and Windows, then compare only `closed.png` and `open.png`. A pixel differs if a channel is off by more than 24; more than 1 % such pixels, another size or a missing file fails. Differences are saved as pictures, amplified 4 times.
+- **Behaviour:** The automatic checks run the self-test on Linux (virtual display 1920x1080x24) and Windows, then compare only `closed.png` and `open.png`. A pixel differs if a channel is off by 24 or more; more than 1 % such pixels, another size or a missing file fails. Differences are saved as pictures, amplified 4 times.
 - **Edge cases:** Folders must be called `selftest-<System>`.
 - **Platform:** CI
 - **Acceptance:** Given both folders with the same pictures, then the comparison exits 0; given one with another size, then 1.
@@ -474,7 +474,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Behaviour:** Every icon-only control in the notch has a name a screen reader can read, in the chosen language: the tool buttons, sleep, shuffle, previous, play or pause, next, repeat, clear notifications, timer pause and stop, clear shelf, clear clipboard list, Bluetooth, output, mute, AI button, "Remove reminder: …". Previous, play and next also have tooltips. Extension beyond the old app: opened by shortcut, the notch can be operated with Tab, Enter and Space, with a visible focus frame.
 - **Edge cases:** Keyboard operation must not take the keyboard from other apps when the notch is opened with the mouse (OVL-001).
 - **Platform:** both
-- **Acceptance:** Given a screen reader is on, when the pointer rests on the notes button, then its name is read. Given the notch was opened by shortcut, when Tab and Enter are pressed, then the first tool opens.
+- **Acceptance:** Given a screen reader is on, when the pointer rests on the notes button, then its name is read. Given the notch was opened by shortcut, when Tab and Enter are pressed, then the first tool opens (after the first version, R7).
 - **Old behaviour:** Versions up to 1.12.11 had names for 21 icon-only notch buttons. In 2.10.1 only the AI rings have a name, and no notch button can be reached by keyboard.
 - **Status:** restore? (names were lost in the move to the new toolkit; keyboard operation never existed in the notch)
 - **Source:** P2C-006, P2S-012; also DSN-033, DSN-034, HUB-005, AI-021
@@ -483,7 +483,7 @@ Features: 54 (5 from the delta or the second pass). Owner decisions: 27.
 - **Behaviour:** Quit in the right-click menu ends Holm. If something keeps the process alive, it is ended after 10 s and `error.log` gets one line saying so. The same holds for a restart and an update.
 - **Edge cases:** A second start right after quitting must not find the lock still held for longer than that. The update helper waits up to 90 s for the old process.
 - **Platform:** both
-- **Acceptance:** Given a background task that never ends, when Quit is chosen, then no Holm process is left after 10 s and `error.log` names the forced end.
+- **Acceptance:** Given a background task that never ends, when Quit is chosen, then no Holm process is left at the latest 10 s after Quit (and not before 6 s after the start, UPD-027) and `error.log` names the forced end.
 - **Old behaviour:** Present up to 1.12.11, missing since: a hanging part leaves an invisible Holm that blocks the next start.
 - **Status:** restore? (lost in the move to the new toolkit)
 - **Source:** P2C-002; also WIN-049

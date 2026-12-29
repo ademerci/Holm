@@ -173,7 +173,7 @@ Features: 32 (4 new: CAL-029 to CAL-032, from the analysis, the verifications an
 ### CAL-011 Protection from a hostile streamer or viewer
 - **Behaviour:** Both sides limit what the other may send. A streamer who sends too much, or something invalid, ends watching for good with "Stopped watching {name}'s stream". A viewer who sends too much is dropped.
 - **Edge cases:**
-  - A viewer accepts per second at most 45 pictures, 20 other messages (signs of life, empty and unknown ones together) and 24 MiB; a control message has at most 16 bytes, any message at most 1 MiB. One more ends watching.
+  - A viewer accepts per second at most 45 pictures, 20 other messages (signs of life, the request for receipts, empty and unknown ones together) and 24 MiB; the end, a sign of life and the request for receipts have at most 16 bytes, any message at most 1 MiB. One more ends watching.
   - A streamer accepts per second from each viewer at most 45 messages of at most 16 bytes, of which 15 that nobody asked for (unknown, empty, or a confirmation without a picture waiting for it).
   - Seconds are counted in blocks: a new block starts with the first message after the last one is over.
   - Confirmations nobody asked for don't count for the quality.

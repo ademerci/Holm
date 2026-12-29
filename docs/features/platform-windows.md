@@ -424,7 +424,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 - **Source:** `analysis/platform-windows.md WIN-037`; P2C-009, P2C-018; P2T N-030; P2S T323; old code `Holm.Platform.Windows/WindowsNotificationsPlatform.cs` (reading skips the access check while the fingerprint of the notifications is unchanged)
 
 ### WIN-038 App badge counts, and noticing new notifications
-- **Behaviour:** The app asks for the numbers on other apps' taskbar icons, and to be told when notifications change. The old app uses **no documented way** for either in the portable version. It reads a copy of Windows' own notification database `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`, without a permission. Every 2 s (poll) it compares a small fingerprint (about 0.2 ms by the old code's comment); a folder watcher makes it faster (700 ms after the last write). Both run only with `Messages` or `AllNotifications` on, also if access is refused. Only after a change is the database copied and read.
+- **Behaviour:** The app asks for the numbers on other apps' taskbar icons, and to be told when notifications change. The old app uses **no documented way** for either in the portable version. It reads a copy of Windows' own notification database `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`, without a permission. The new app compares a small fingerprint 0.7 s and 2.5 s after a folder event, and a safety look runs once a minute (2.10.1 polled every 2 s). Both run only with `Messages` or `AllNotifications` on, also if access is refused. Only after a change is the database copied and read.
 - **Edge cases:**
   - The fingerprint is size and time of the database and of its `-wal` file, plus the first 48 bytes of its `-shm` file. Those bytes are needed: Windows keeps that file in memory, so its time never moves, and the folder watcher can miss a write.
   - Windows' file is never opened as a database, only copied, together with its `-wal` file. The copy lies in a private temporary folder and is deleted at once, also after an error.
@@ -528,7 +528,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 
 ### WIN-048 Known folders
 - **Behaviour:** The app asks where Downloads and Screenshots are, which drive is the system drive, and for Windows' storage page. Windows: the shell's known folders (call), so moved folders are found.
-- **Edge cases:** Downloads falls back to the folder in the user profile. No screenshots folder: nothing is watched. If it is missing at the start, nothing is watched until a restart or until the switch is turned off and on. Every PNG created or renamed directly in the screenshots folder counts as a screenshot, not in its subfolders.
+- **Edge cases:** Downloads falls back to the folder in the user profile. No screenshots folder: nothing is watched. If it is missing at the start, it is watched once it exists (TLB-008). Every PNG created or renamed directly in the screenshots folder counts as a screenshot, not in its subfolders.
 - **Platform:** both.
 - **Acceptance:** Given the Screenshots folder was moved to another drive, then a new screenshot is still noticed.
 - **Status:** `keep`
@@ -642,7 +642,7 @@ This is the one chapter that names operating-system interfaces, because the rewr
 | Privacy record (WIN-035) | registry change notice | event + poll 5 s while in use | yes | none |
 | Mute the microphone (WIN-036) | Core Audio | call | yes | none |
 | Notification texts (WIN-037) | WinRT listener | event for packages; portable through WIN-038 | with the user's permission | see WIN-038 |
-| Badge counts, new notifications (WIN-038) | copy of an **undocumented** database | poll 2 s + folder watcher | yes | **30 wake-ups a minute**, about 0.2 ms each |
+| Badge counts, new notifications (WIN-038) | copy of an **undocumented** database | event + safety look 60 s | yes | **30 wake-ups a minute**, about 0.2 ms each |
 | App logos (WIN-039) | WinRT app information | call | yes | none |
 | Secrets, user name (WIN-040) | DPAPI; account name | call | yes | none |
 | Follow Handy (WIN-041) | window events | event + poll 1 s while dictating | yes | off by default; when on, every window shown or hidden on the PC |

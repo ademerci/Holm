@@ -207,7 +207,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
 
 ### SET-016 The chat file is protected and never lost
 - **Behaviour:** `chats.json` is encrypted with a key that comes from the friend identity. A plain file of an older version is read and encrypted on the way. Without an identity it stays plain. If the file cannot be opened or understood, it is kept, and chats from then on never overwrite it.
-- **Edge cases:** Encrypted, but the identity is not available: the file stays untouched; new messages are merged in once it is. A read error: the file stays where it is and is tried again. Wrong key, damaged or invalid content: it is kept under a new name each time. The user is told in every case. Identity change: the chats are readable at every moment, also if Holm is killed in the middle. Missing or `null` lists count as empty. Old Holm keeps only the first 64 groups and the last 500 left groups of a file.
+- **Edge cases:** Encrypted, but the identity is not available: the file stays untouched; new messages are merged in once it is. A read error: the file stays where it is and is tried again. Wrong key, damaged or invalid content: it is copied aside under a new name each time, the user is told, and Holm goes on with an empty list; the copy is never overwritten. The user is told in every case. Identity change: the chats are readable at every moment, also if Holm is killed in the middle. Missing or `null` lists count as empty. Old Holm keeps only the first 64 groups and the last 500 left groups of a file.
 - **Platform:** both.
 - **Acceptance:**
   - Given `chats.json` and settings from 2.10.1, when the new Holm starts, then every message, reaction, group and unread count is there.
@@ -352,7 +352,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
 - **Edge cases:**
   - Data of every version since 1.5.1 counts, not only of 2.10.1. For older data see SET-006, for the Store version SET-035.
   - Linux, up to 2.10.0 without `~/.config`: the data may lie in a folder `Holm` below the place Holm was started from. It cannot be found reliably and is not searched for.
-  - Whatever cannot be taken over stays where it is, and the user is told what it is; the rest is taken over.
+  - Whatever cannot be taken over stays where it is, and the user is told what it is; the rest is taken over. If a file cannot be opened or read, no backup is possible: everything readable is shown, and nothing is saved until the file can be read.
   - Friends notice nothing: same friend code, same inbox, no new friend request. Messages that arrived while Holm was closed are delivered once.
   - Computers that still run old Holm on the same account keep working beside it.
   - GIFs already downloaded are only a cache and may be fetched again.
@@ -373,7 +373,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
   - The copy cannot be made or does not match (disk full, no rights): Holm writes nothing to the old files, tells the user and tries again later.
   - The copy is as private as the original (0600 and 0700 on Linux); what is sealed stays sealed.
   - A second start never overwrites the first backup, also when the first start was stopped in the middle; an incomplete copy is never taken for a complete one.
-  - Whoever goes back to old Holm by hand and later comes to the new one again gets another complete copy beside the first, because old Holm has written meanwhile. If nothing has changed, the copy that is there counts.
+  - Whoever goes back to old Holm by hand and later comes to the new one again gets another complete copy beside the first, because old Holm has written meanwhile. If nothing has changed, the copy that is there counts. An old Holm that never saved `settings.json` leaves no sign of a change, so no second copy is made.
   - A new user without data gets no backup.
 - **Platform:** both.
 - **Acceptance:**
@@ -428,7 +428,7 @@ Words used below. *Data folder*: the one folder with Holm's lasting data (SET-00
 
 ### SET-035 Data of the Microsoft Store version
 - **Behaviour:** A user of the Store version keeps settings, friends and chats when the Store version becomes the new Holm. If someone moves from the Store version to the portable one, Holm finds the Store version's data and offers to take it over.
-- **Edge cases:** Windows may keep the Store version's data in a place of its own (`%LOCALAPPDATA%\Packages\HolmTeam.HolmforWindows_2jmhnt2pkv2gj\LocalCache\Roaming\Holm`) instead of `%APPDATA%\Holm`, depending on whether the normal folder existed before; both places must be looked at. If both hold data, the user is asked; nothing is mixed or overwritten. The Store version 2.4.2 has a plain `chats.json` (read and then encrypted, SET-016). The two versions do not run side by side (SET-007). The Store version starts at sign-in through its own startup task (SET-008) and is updated by the Store, so there is no rollback by the old updater.
+- **Edge cases:** Windows may keep the Store version's data in a place of its own (`%LOCALAPPDATA%\Packages\HolmTeam.HolmforWindows_2jmhnt2pkv2gj\LocalCache\Roaming\Holm`) instead of `%APPDATA%\Holm`, depending on whether the normal folder existed before; both places must be looked at. If both hold data, the user is asked which to use; the other is first kept as a checked backup, so nothing is mixed or lost. The Store version 2.4.2 has a plain `chats.json` (read and then encrypted, SET-016). The two versions do not run side by side (SET-007). The Store version starts at sign-in through its own startup task (SET-008) and is updated by the Store, so there is no rollback by the old updater.
 - **Platform:** Windows.
 - **Acceptance:** Given an installed Store version 2.4.2 with friends and chats, when it is updated to the new Holm, then both are there. Given Store data and no portable data, when the portable Holm starts for the first time, then it offers the take-over and leaves the Store data unchanged.
 - **Old behaviour:** Two separate Holms without a word about it.

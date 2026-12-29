@@ -28,7 +28,7 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
   - The answer holds for this computer only: it is kept in `holm3.json` and never syncs. Below the numbers the page says "Allowed on this computer" with *Stop here*: the reading ends at once, everything read is forgotten, the rings go and the question is back on the page.
   - First pass 8 s after start, then every minute; every 5 minutes while no tool was found and the page is closed. Opening the page or switching `AiUsage` on starts a pass at once.
   - Limits of Claude, Antigravity, Cursor and Copilot are asked for at the same time as the logs are read, without blocking the notch.
-  - A tool is listed if it has a percentage, a session at work, activity in the last 24 hours or limits. Cursor is also listed when it only has a reason why there are none; so are Claude and Copilot when a stored sign-in exists but gave no numbers *(proposal; in 2.10.1 only Cursor is; decided with AI-013)*.
+  - A tool is listed if it has a percentage, a session at work, activity in the last 24 hours or limits. Cursor is also listed when it only has a reason why there are none; so are Claude and Copilot when they only have a reason why there are none and the tool is here (as AI-013) *(proposal; in 2.10.1 only Cursor is; decided with AI-013)*.
   - Nothing read is written to disk. Reading positions, token counts, project folder, latest step and the last limits stay in memory until Holm ends, also after `AiUsage` is switched off. With diagnostics on, `diag.log` gets the reasons for missing limits and error messages, never a token or session content.
   - Settings, help texts and the privacy texts name every tool that is read, every vendor that is asked, and `AiUsage` as the switch that stops it.
 - **Edge cases:**
@@ -109,7 +109,7 @@ Features: 21 (5 from the delta or the second pass). Owner decisions: 21.
   - 429: "Asked too often · trying again later". The wait doubles with each refusal up to 15 minutes; in effect 5 minutes for the first three, then 8, then 15. A longer `Retry-After` wins.
   - No answer within 15 s, network error or an answer over 256 KiB: "Offline". Other status: "Claude answered {code}".
   - A failure, also signing out, keeps the last limits until Holm ends. They are dimmed once older than 10 minutes (a passed reset alone does not dim them, it reads "Resetting") and never replaced by an invented number.
-  - A limit without a kind, percentage or reset is left out, one reported twice shows once, percentages are clamped to 0–100.
+  - An item of `limits` without a kind, percentage or reset is left out; a window reported both there and as `five_hour` or `seven_day` (these two need no reset) shows once; percentages are clamped to 0–100.
   - An answer without limits: back to the estimate.
   - Redirects are refused. Anthropic's address must be a public one; a proxy set in the system is not subject to that check.
 - **Platform:** both.
