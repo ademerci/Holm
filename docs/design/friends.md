@@ -9,11 +9,10 @@ CRY-022 to CRY-025, CRY-028, CRY-029 of `docs/features/crypto.md`, HUB-026 to HU
 
 **Conflicts for the planner**
 
-1. **Who runs the checks of FRD-012.** `architecture.md` 4.2 puts the order of checks into `holm-social`; `chat.md` (I1) says
-   the relay area runs them up to "rate allowed" and hands chat only notes that passed. `relay.md` is not written. This
-   document lays down the order and the sorting (step D1 to D4) as the function `door` in the shared folder `inbox` of
-   `holm-social` (`crates.md` M1); the relay area calls it for every opened note and routes the result. `relay.md` owns the
-   position, the gatekeeper and the replay list on disk; it must call `door` and not repeat it.
+1. **Who runs the checks of FRD-012.** `relay.md` R6 runs the chain up to "replay id known" and calls this area's `door` (shared
+   folder `inbox`, `crates.md` M1) for the two parts that need the Book and the gate: the sender checks of R6 step 4 and the sorting
+   and rate of step 6. The replay id is remembered only on `NoteDone` (R6 step 7). `relay.md` R6 makes the call of `door` and takes
+   the fact `NoteDropped(ticket)` for a note that must leave no write.
 2. **One receiving table.** FRD-025 (here) and CHT-007 (`chat.md`) ask for one rule. `chat.md` lays down the classes `msg`,
    `group`, `small`, `list` and the sender gate. This document adds the classes `offer`, `card`, `talk`, `stranger` to the same
    table in the shared folder `pacing` (*Limits*, table L2) and `chat.md` shows the same gate for its classes. The full queue
@@ -46,8 +45,8 @@ Holm keeps working with the new app.
 
 ## Features
 
-The area rests on nine parts, all in the `friends` area of `holm-social` on the main thread, except `door` and `pacing`, which
-are shared folders.
+The area rests on nine parts, all in the `friends` area of `holm-social` on the main thread, except the function `door` of the
+shared folder `inbox` and the shared folder `pacing`.
 
 | Part | What it is |
 | --- | --- |
@@ -109,7 +108,7 @@ are shared folders.
 
 | What | Part | In memory | On disk | Lost at the end |
 | --- | --- | --- | --- | --- |
-| Identity state (`Absent`, `Opening`, `Loaded`, `Busy`, `Unopenable`, `Replacing`) | Book | yes | `FriendsKey`, `FriendsTopic` (`crypto.md` A) | the state yes, the members no |
+| Identity state (`Absent`, `Opening`, `Loaded`, `Busy`, `Unopenable`, `Replacing`; table of `crypto.md`), driven by this area | Book | yes | `FriendsKey`, `FriendsTopic`: part `Identity` of `storage.md` (`crypto.md` A) | the state yes, the members no |
 | Friends: key → card (`formats-files.md` 5.3 `Friends` item) | Book | yes, in file order | `settings.json` `Friends` | no |
 | Friends whose key is invalid | Book | kept as raw entries, never used | `Friends`, unchanged | no |
 | Own open requests | Book | `OutRequest { id, card, sent, by_invite, state }` | `PendingFriendRequests` | no |
@@ -121,6 +120,8 @@ are shared folders.
 | Profile: name, status, colour, picture | Profile | yes | `ProfileName`, `ProfileStatus`, `ProfileColor`, `ProfilePicture` | no |
 | Profile delivered per friend | Profile | the card's `ProfileSent` (hash of the delivered profile) | `Friends` item `ProfileSent` | no |
 | Profile or inbox address still owed to a friend | Pace | yes | `holm3.json` `Owed` kinds `profile`, `inbox-move` | no |
+| `card` notes on the way to a friend not heard from (P3) | Pace | count per friend | `holm3.json` `Unheard`, class `card` | no |
+| The inbox move of S5 is queued: when, and whether older invite codes are hidden | Book | yes | `holm3.json` `InboxMove` {`At`, `HideInvites`} | no |
 | Presence per friend: last sign of life, activity, achievement count | Presence | yes | no | yes (FRD-013, FRD-014) |
 | Asking and answering times per friend | Presence | yes | no | yes |
 | Waves sent and shown: times | Presence | yes, last hour | no | yes (a restart allows waving again, as in 2.10.1) |
@@ -130,7 +131,7 @@ are shared folders.
 | Pause after "Decline" (received side) | Gate | per friend | no | yes |
 | Sent times and last "no" (sent side) | Pace | yes | `holm3.json` `Pace`, `LastNo` (`relay.md`) | no |
 | Last copied code offered | Cards | text of the code | no | yes (FRD-030) |
-| Card on screen and its attempt | Cards | `AddAttempt { op, code or card, state }` | no | yes; an attempt that sent a request is withdrawn at the next start (step N4) |
+| Card on screen and its attempt | Cards | `AddAttempt { op, code or card, state }` | no | yes; an own entry that was sent stays and is listed with *Withdraw* (step N4) |
 | Switches `AirDrop` (Beam), `ShareActivity`, `Waves`, `FriendsServer`, `AllowLegacyNtfy`, `FriendsRelay`, `FriendsSince`, `FriendsRelaySince` | Book | snapshot of settings | `settings.json` | no |
 
 **Card** means the friend card of `formats-identity.md` 6: name, inbox name, canonical key, server or none. **Friend** means a
@@ -148,35 +149,45 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 
 | In | From | Meaning |
 | --- | --- | --- |
-| fact `NoteOpened { relay_id, sender, own: bool, device, kind, note, relay_age, arrival }` | relay area, after opening | one opened note; step D1 |
-| `Relay::Posted`, `Relay::Later`, `Relay::PostFailed` | relay gatekeeper | answer to a post (`relay.md` *Inputs and outputs*) |
+| `Opened(NoteForArea)`: sender key, device, kind, note, relay age, `waited`, `ticket` | relay area (`relay.md` R6), or this area's gate after a wait (G2) | one note that passed the chain; answered as in step D5 |
+| `Posted`, `Later`, `PostFailed`, `Cards { op, cards }` | relay gatekeeper | answer to a post (`relay.md` *Inputs and outputs*) |
 | `Friends::IdentityMade(op, Identity, SealedKey)`, `IdentityFailed(op, cause)` | job (`crypto.md`) | step I2 |
 | `Friends::InviteDerived(op, InviteKeys)` | job | steps C2, C6 |
-| `Friends::CardFetched { op, texts }`, `Friends::CardOpened(op, FriendCard)`, `Friends::CardRefused(op)` | net worker, job | step C6 |
+| `Friends::CardOpened(op, FriendCard)`, `Friends::CardRefused(op)` | job | step C6 |
 | `Friends::PictureMade { op, result }` | job | step F2 |
-| `Friends::Timer(key)` | scheduler | `InviteRenew`, `CardLookupAgain`, `RequestTimeout(id)`, `Asking`, `ActiveRound`, `DeviceHello`, `Owed(item)`, `GateRelease(sender)`, `FeedbackBack`, `CardEnd`, `ExpireLists` |
-| `Data::Loaded(Settings)`, `Data::Written(Settings)`, `Data::Failed(Settings)`, `Data::Loaded(Own)` | disk | Book, step K1 |
-| fact `Clipboard::Copied(text)` | platform, after TLA-016's order | step N3 |
-| fact `Activity(Now)` | media, calls, streams, tools, overlay | step O6 |
-| fact `RelayUp`, `RelayDown` | relay area | steps O4, V2, S5 |
+| `Friends::Timer(key)` | scheduler | `InviteRenew`, `CardLookupAgain`, `OwedAsk(friend)`, `RequestTimeout(id)`, `Asking`, `ActiveRound`, `DeviceHello`, `Owed(item)`, `GateRelease(sender)`, `FeedbackBack`, `CardEnd`, `ExpireLists` |
+| `Data::Loaded(Settings)`, `Data::Written(Settings)`, `Data::Failed(Settings)`, `Data::Loaded(Holm3)` | disk | Book, step K1 |
+| `DiskEvent::Loaded(Identity, value)`, `DiskEvent::LoadFailed(Identity, reason)`, `Written` | disk | identity state (`crypto.md` A) |
+| fact `ClipboardCopy(seq, text)`: arrives when the text is read, only for an invite or long friend code, with no delay of its own | core clipboard order, check 3 (`tools.md` C1) | step N3 |
+| facts `Activity(Streaming { viewers })`, `Activity(InCall { app })`, `Activity(None)`; `FrontWindow { fullscreen, program }`; `NowPlaying(Option { title, artist, player })`; `TimerActivity(Option<rest>)` | streams and calls; `Screens`; `media.md`; `tools.md` | step O6 |
+| facts `RelayState(..)`, `CaughtUp` | relay area | steps O4, V2, S5 |
+| facts `SwitchChanged` (Beam, `ShareActivity`, `Waves`, *Calls*), `SettingsSynced(names)`, `SignedIn(bool)`, `AchievementCount(n)` | Hub, account, hub | steps O6, V2, V5; a synced profile is sent as after *Apply* (F3) |
+| facts `NotchCanShow(bool)`, `CardAnswered(kind, id, Button(n))`, `CardTimedOut(kind, id)`, `CardDismissed(kind, id)` (handled like `CardTimedOut`), `CardRefused(kind, id, verdict)` | `notch-cards.md` | step N1 |
 | fact `WantsToKnow(friend, waiting: bool)` | chat | something of chat waits for this friend, or a note is about to go to a friend not heard from since the last one; step O2 |
 | fact `AskFriend(key)`, `TellWaiting(key)` | Beam (`transfer.md` L.3) | ask a friend for whom files wait; post the `waiting` note (P5); step O2 |
-| fact `OfferDeclined(key)` | Beam | the user declined a friend's file, or its 60 s ran out; step G3 |
+| fact `ShareViewOpened` | Beam (`transfer.md` D.1: opened by a drop or by files dragged over the notch) | steps O2, V3 |
+| fact `OfferDeclined(key)` | Beam, streams, calls | the user declined a friend's file, stream or call, or its question ran out; step G3 |
 | fact `DevicesWanted` | Beam (`transfer.md` S.9) | an own computer did not come; step O2 |
+| fact `ProfileApplied(ProfileDraft)`: `{ picture: Option<Use(candidate number) or Remove>, name, status, colour }` | hub (`hub.md` S5) | steps F1 to F3 |
+| `ClipboardWritten(OpId, Ok(seq) or Busy)` | platform `Clipboard` | step C3 |
 | fact `Account::IdentityOffered`, `Account::FriendsMerged` | account area | step V6 |
 | `System::Resumed`, `System::Ending` | system | steps I3, N4 |
-| intents `Friends::OpenAddFriend`, `CopyCode`, `CopyInviteMessage`, `RevokeAndRenew`, `Add(text)`, `Accept(id)`, `Decline(id)`, `Withdraw(id)`, `AddBack(key)`, `NotNow(key)`, `Remove(key)`, `Block(key)`, `Unblock(key)`, `MarkVerified(key)`, `Wave(key)`, `WaveBack(key)`, `ApplyProfile(draft)`, `ChoosePicture(path)`, `OpenActive`, `CloseActive`, `IdentityChoice(..)`, `CardAdd`, `CardCancel`, `CardNotNow` | UI | steps below |
+| intents `Friends::OpenAddFriend`, `CopyCode`, `CopyInviteMessage`, `RevokeAndRenew`, `Add(text)`, `Accept(id)`, `Decline(id)`, `Withdraw(id)`, `AddBack(key)`, `NotNow(key)`, `Remove(key)`, `Block(key)`, `Unblock(key)`, `MarkVerified(key)`, `Wave(key)`, `WaveBack(key)`, `ChoosePicture(path)`, `OpenActive`, `CloseActive`, `IdentityChoice(..)`, `CardAdd`, `CardCancel`, `CardNotNow`, `UnblockAndAdd(bool)` | UI | steps below |
 
 | Out | To | Meaning |
 | --- | --- | --- |
-| `Relay::Ask`, then `Post { op, topic, note, live, class }`; the area builds and seals the note (`relay.md` P1) | relay area | one note leaves; same as `chat.md` |
-| `Friends::FetchCard { op, invite_inbox }`, `Friends::PostCard { op, invite_inbox, text }` | relay gatekeeper | steps C2, C6 |
+| `pacing::ask(to, class)` (a call), then `Post { op, base, topic, note, live, class }` with `base` = `Relay`, `Own(address)` or `Ntfy` (`relay.md` O1); the area builds and seals the note (`relay.md` P1) | relay area | one note leaves; same as `chat.md` |
+| `Post { op, base: Relay, topic: invite inbox, note: card, live: false, class: profile }`, `PollInvite { op, topic }` | relay area (`relay.md` V1 to V3) | steps C2, C6 |
+| facts `NoteDone(ticket)`, `NoteHeld(ticket)`, `NoteDropped(ticket)` | `relay` only (no core area calls another) | step D5 |
+| `Disk::Load(Identity)`, `Disk::Retry(Identity)`, `Disk::SaveTogether(order)` | disk | identity (`crypto.md` A) |
 | `Job(Derive / Seal / Open / Picture)` | job | steps C2, C6, F2 |
-| `Data::Save(Settings)`, `Data::Save(Own)` | disk | after every change of the Book; `Own` = `holm3.json` |
-| fact `FriendHeard(key)`, `FriendOnline(key)`, `FriendOffline(key)`, `FriendRemoved(key, by_me)`, `FriendBlocked(key)`, `IdentityChanged`, `DeviceGone(id)` | chat, Beam, calls, hub | steps O3, B1, B2, I2, V4 |
-| fact `CardWanted(card)`, `LineWanted(line)` | notch cards | steps N1 to N4 |
+| `Data::Save(Settings)`, `Data::Save(Holm3)` | disk | after every change of the Book; `Holm3` = `holm3.json` |
+| fact `FriendHeard(key)`, `FriendOnline(key)`, `FriendOffline(key)`, `FriendRemoved(key, by_me, name)` (chat keeps the name of a former friend), `FriendBlocked(key)`, `IdentityChanged`, `DeviceGone(id)` | chat, Beam, calls, hub | steps O3, B1, B2, I2, V4 |
+| facts `RequestsWaiting(n)`, `FriendsChanged`, `ProfileNameChanged` (also heard by `winter-and-verity.md`, greeting); view updates of the friends pages | hub, Beam, UI | sent on every change of the list, the requests or the own name |
+| facts `FriendsCount { n, quiet }` (quiet at start and after `FriendsMerged`, loud on every other change), `ProfilePictureSaved { quiet }` (quiet at start when a picture exists), `WaveCounted` (a delivered wave) | hub | achievement counters (`hub.md`) |
+| `Card(Request { kind: FriendRequest, id, .. line })` for every friend card, `CardDone(FriendRequest, id)`, `Popout(Request { kind: FriendLine })`, for waves `kind: Wave` (`notch-cards.md`) | notch cards | steps N1 to N4 |
 | fact `NoteForArea { area, note }` | chat, Beam, calls | step D4 routes kinds that are not friends' |
-| `Ui(Clipboard::Put)` | platform | step C3 |
+| `WriteClipboard` (answered by `ClipboardWritten`; kept over a second `Put` / `Copied` pair, as `tools.md` and both platform documents use this one) | platform | step C3 |
 | `Log { level, area: "friends", code, number }` | log | no name, no key (`architecture.md` 9.3) |
 
 ## Steps
@@ -184,36 +195,37 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 ### Identity (FRD-001)
 
 **I1. Need.** An identity is needed only on a user intent: opening *Add a friend* with Beam on, *Copy my long friend code*,
-`Add`, `Accept`, `AddBack`, and every send (wave, profile *Apply*, chat, file, stream, call). Background work (connecting,
+`Add`, `Accept`, `AddBack`, and every send (wave, profile *Apply*, chat, file, stream, call; also to an own computer). Background work (connecting,
 presence, devices, profile sync, the move of step S5) only asks whether one is `Loaded` and never makes one.
 
 **I2. Making.** In `Absent` the need starts `crypto.md` A.3. While it runs the page shows "No code yet" with the reason "Getting
-ready…" (*text wanted*). On `IdentityMade` and `Written(Settings)` the state is `Loaded`; the inbox is followed (step S3); the
+ready…" (*text wanted*). On `IdentityMade`, then `Disk::SaveTogether` and `Written`, the state is `Loaded`; the inbox is followed (step S3); the
 action that caused the need goes on. On `IdentityFailed` nothing is stored; the page shows the failure line of `crypto.md` W3
 and *Try again*.
 
 **I3. Unopenable.** In `Unopenable` no identity is made (`crypto.md` A.4). Opening *Add a friend*, and every send to friends,
-shows the choice page: "Holm can't open your friend identity on this computer." (*text wanted*), the cause in words, and *Try
+shows the choice page (at start the message of `crypto.md` W2 is shown once per cause; in `Busy` the pages say "not ready, trying
+again"; an account that holds the same identity restores it without a question, `crypto.md` A.6): "Holm can't open your friend identity on this computer." (*text wanted*), the cause in words, and *Try
 again*, *Take the identity from my Holm account* (only when signed in and the account holds one) and *Make a new identity…*;
 while the key file itself is refused (`Unopenable(KeyFileRefused)`, `crypto.md` A.1) only *Try again* is offered.
 The last one asks once more, saying that every friend must add the user again and that old chats can't be read without the old
 key. The stored key stays in the file byte for byte until the user agrees. A new identity (by `crypto.md` A.7) keeps the friend
-list, clears `IncomingFriendRequests`, removes all `FriendInvites`, `FriendsSeen`, `FriendsSeenTimes`, voids every verified mark (B5) and sends `IdentityChanged`.
+list, clears `IncomingFriendRequests`, removes all `FriendInvites`, `FriendsSeen`, `FriendsSeenTimes`, voids every verified mark (B5) and sends `IdentityChanged`. Own open requests stay listed until R8 drops them.
 
 ### Codes (FRD-002 to FRD-004)
 
-**C1. Which code is shown.** On opening *Add a friend*: the newest live entry of `FriendInvites` with more than 1 hour left, not
-used, and whose card names the relay (an entry taken over from settings with `FriendsRelay` false is honoured for requests but
-never shown, step S5). Otherwise a new code is made (C2).
+**C1. Which code is shown.** On opening *Add a friend*: the newest entry of `FriendInvites` with more than 1 hour left (a used code
+is removed, C7). If `InboxMove.HideInvites` is set (S5), an entry with `Expires` before `InboxMove.At` + 43,080 s is from before the
+move: it is honoured for requests but never shown. With no entry to show, a new code is made (C2).
 
 **C2. Making a code.** `crypto.md` F.2: code from random bytes, `InviteDerived` in a job, card sealed, `PostCard` through the
 gatekeeper to the invite inbox. Only after `Posted` is the code saved in `FriendInvites` and shown. The note under it says the
-time of expiry (expiry = now + 12 h): "Works until {time} · adds one person" with "tomorrow, " before the time if it ends after
-today (wording of FRD-002). No connection or refusal: "No code yet", the reason, copy buttons off, *Revoke and renew* reads *Try
-again*. Beam off: the page asks to turn on Beam and makes nothing.
+time of expiry (`Expires` = the card's `E` = now + 43,080 s): "Works until {time} · adds one person" with "tomorrow, " before the time if it ends after
+today (wording of FRD-002). No connection or refusal: if an older code is still live it stays shown with the reason under it; else
+"No code yet", the reason, copy buttons off, *Revoke and renew* reads *Try again*. Beam off: the page asks to turn on Beam and makes nothing.
 
-**C3. Copying.** *Copy code* puts the code on the clipboard; *Copy invite message* puts the sentence of FRD-002 with the code and
-`https://holmnotch.ch` in the user's language. The note under the code is replaced by "Code copied", "Message copied: paste it
+**C3. Copying.** *Copy code* puts the code on the clipboard; *Copy invite message* puts "Add me as a friend on Holm: {code} (get Holm
+at holmnotch.ch)" in the user's language (the sentence of 2.10.1 with the address of FRD-002's decision). The note under the code is replaced by "Code copied", "Message copied: paste it
 into any chat" or "The clipboard is busy, try again" and comes back 3 s after the **last** copy: each copy restarts the timer
 `FeedbackBack`.
 
@@ -221,28 +233,33 @@ into any chat" or "The clipboard is busy, try again" and comes back 3 s after th
 (kept 24 h as "expired", step C7). A code that is used (C7) or runs out while the page is open disappears from the page and C2
 runs at once.
 
-**C5. Entering a code.** The field has the focus when the page opens; *Add friend* and Enter work from 10 characters and while no
+**C5. Entering a code.** The Add-a-friend view carries `taken: u32`, raised when the typed code was accepted. The field has the focus when the page opens; *Add friend* and Enter work from 10 characters and while no
 add is running. The field changes nothing in the typed text; finding is done on a copy: first a long code by
 `formats-identity.md` 6.3 (case-sensitive), then an invite code by 7.1 (case, separators and look-alikes free). The field is
 emptied only on success; the result stands under it. Results, in this order of checks: no code ("That isn't a Holm code"); server
-refused ("That code isn't valid."); own code; key blocked (B4); already a friend (nothing changes); then C6 or C10.
+refused ("That code isn't valid."); own code (a long code with the own key, or an invite code in `FriendInvites`); then, for a long
+code only, key blocked (B4) and already a friend (nothing changes); then C6 or C10. For an invite code these two checks come in C6,
+when the card shows the key.
 
 **C6. Using an invite code.** `InviteDerived` in a job, then `FetchCard`; with no valid card, once more after 2 s
 (`CardLookupAgain`). Each card text is opened by `crypto.md` F.3; the first valid one counts. No valid card: "unknown or expired
-code". With a card: the request of R1 is sent with `X` = the proof and the result waits up to 25 s (`RequestTimeout`). Within the
+code". With a card: the own key is "own code"; a blocked key asks as B4 does and goes on only after `UnblockAndAdd(true)`; a friend
+is "already a friend" and nothing changes; else the request of R1 is sent with `X` = the proof and the result waits up to 25 s (`RequestTimeout`). Within the
 25 s: a "yes" gives "You and {name} are now friends"; a "no" gives "{name} declined your request"; nothing gives "Sent to {name}.
 You'll be friends as soon as their Holm is on." and the request goes on as T1 `Sent`.
 
-**C7. Receiving a request with a proof** (inviter's side), checks in this order: proof in form (32 lower-case hex); compared with
-every live and every revoked or expired code of the last 24 h (`crypto.md` F.4, constant time); the matching code is live and not
-used; the request's `T` and the relay's arrival time are both at most 5 min after the code's expiry, and differ by at most
+**C7. Receiving a request with a proof** (inviter's side). `request` notes with `X` are held (D5) until `InviteKeys` of every entry
+of `FriendInvites` are derived. Checks in this order: proof in form (32 lower-case hex); compared with every live, revoked and
+expired code of the last 24 h (`crypto.md` F.4, constant time); the matching code is not revoked (a used code is gone and matches
+nothing); the request's `T` and the relay's arrival time are both at most 5 min after the code's expiry, and differ by at most
 10 min. All pass: the request is accepted at once (R5 with *Accept*), the code is used (removed from `FriendInvites`), the line
-"{name} is now your friend / They used your invite code" shows. A matching but used, revoked or expired code: a normal question
-(R4). No match: a wrong proof (C8). If the automatic "yes" can't be posted, the request becomes a normal question.
+"{name} is now your friend / They used your invite code" shows. A match that fails a later check: a normal question (R4). No match:
+a wrong proof (C8). If the automatic "yes" can't be posted, the request becomes a normal question.
 
 **C8. Wrong proofs.** A request whose proof matches no code counts in the gate as a stranger's request (class `stranger`, table
-L2) and against two counts of its own: 5 per sender in 10 min, 60 per minute in all. Above either it is dropped without a
-question. A request with a right proof counts against no limit.
+L2) and against two counts of its own: 5 per sender in 10 min, 60 per minute in all. Within all of these it is a normal question
+(R4); above any of them it is dropped without one. A right proof (all checks of C7 pass) counts against no limit. The gate (D3)
+takes the verdict of C7 first, so it knows which of the two it has. A silenced sender's note is dropped, right proof or not.
 
 **C9. Long code.** *Copy my long friend code* writes the own card by `formats-identity.md` 6.2 with `s` =
 `FriendsServer` when set, else `https://relay.holmnotch.ch` (`formats-identity.md` 6.2, FRD-032). The button text carries no claim about older versions.
@@ -254,24 +271,24 @@ question. A request with a right proof counts against no limit.
 **R1. Sending a request.** A new request id (GUID "N", lower case), the card of the other person, `sent` = now. The note
 `request` with `C` = own long code, `R`, `X` when by invite, goes to the other's inbox (S1). The entry is saved in
 `PendingFriendRequests` before the note is handed on. Asking again for the same person while an entry exists resends the
-**same** id; after a withdrawal a new id is made.
+**same** id; after a withdrawal a new id is made. If the post fails, an entry made by this try is removed and an older one stays.
 
 **R2. Own list.** *Add a friend* lists own requests for 2 days after `sent` ("joins as soon as their Holm is on" for one by invite,
 else "still has to accept your request"), each with *Withdraw*. The entry stays in `PendingFriendRequests` for 11 days after
 `sent` (2 days to arrive, 2 days in the other's list, 7 days on the relay), then it is dropped.
 
 **R3. A "yes" or "no" arrives** (`response`): it counts only if `R` matches an own entry of at most 11 days and the sender's key
-equals the key of that entry's card. "Yes": the card becomes a friend (or refreshes one), the entry goes, the profile is owed to
+equals the key of that entry's card. "Yes": the card becomes a friend (a new one gets `AddedByRequestId` = `R`; an existing one is refreshed and keeps its value), the entry goes, the profile is owed to
 the new friend (F3), the line "You and {name} are now friends / They accepted your request" shows (or, within C6's 25 s, the
 result there). "No": the entry goes, the line "{name} declined your request" shows, red. An unmatched answer is dropped.
 
 **R4. A request arrives.** After the door (D) and the gate (G), in this order: older than 2 days by `T` or by the relay's clock:
-dropped. From a friend: accepted without asking, their card refreshed (repair). From a blocked key: never here (D2). Same id
+dropped. From a friend: their card is refreshed by the server rule of R10 and a `response` with `A` = yes is posted without asking (repair); if that post fails, nothing is listed. From a blocked key: never here (D2). Same id
 already listed: the card is refreshed, nothing new shows. Otherwise listed in `IncomingFriendRequests`; with 32 waiting, it is
-dropped, unless it has a valid proof, which replaces the oldest. If a friend has the same name (compared after cleaning, case
+dropped, unless it passed C7, which replaces the oldest. If a friend has the same name (compared after cleaning, case
 ignored), the card and the list show "Another friend already uses this name — verify before accepting". Then N1.
 
-**R5. Accept / Decline.** `response` with `R` as it came and `A`. Only when `Posted` is `Posted`: *Accept* makes the friend and
+**R5. Accept / Decline.** `response` with `R` as it came and `A`. Only when `Posted` is `Posted`: *Accept* makes the friend (`AddedByRequestId` = `R`, also on the automatic accept of C7) and
 owes the profile (F3); both remove the entry; the line "You and {name} are now friends" or "Declined {name}'s request". When the
 post fails the entry stays and the red line "Couldn't answer friend request" with the reason shows for 5 s. Answers have no
 sending limit (P1).
@@ -279,7 +296,8 @@ sending limit (P1).
 **R6. Withdraw.** `cancel-request` with `C` and `R`. Only on `Posted` is the entry removed; on failure the entry stays and the
 user reads "Couldn't withdraw the request" with the reason (*text wanted*). On the other side (receiving a `cancel-request`): if
 `R` is in `IncomingFriendRequests` from that sender, the entry goes, its card closes, the line "{name} cancelled the friend
-request" shows. If instead the sender is a friend whose card has `AddedByRequestId` = `R`, the friendship ends without a line
+request" shows. The asker's side: when the `cancel-request` is `Posted`, a friend whose card has `AddedByRequestId` = `R` (a "yes"
+came first, R3) is removed as well, without a line. If instead the sender is a friend whose card has `AddedByRequestId` = `R`, the friendship ends without a line
 (same as B1 received). A withdrawal that matches nothing counts in class `stranger` (L2).
 
 **R7. Late answers and repair.** A "yes" counts whenever it arrives within the 11 days, also after restarts. A request from a
@@ -290,36 +308,49 @@ entries older than 11 days go; invite entries 24 h past expiry go.
 
 **R9. Sending "added you".** `added` with `C` = own long code, sent only in the cases of FRD-006 and FRD-010: the inbox move (S5),
 taking the account's identity (V6, friends known only here), *Keep this computer's* (ACC-017, friends known only to the
-account). Each goes as an `Owed` item `inbox-move` per friend and is paced (P3). *Add back* sends none.
+account). Each goes as an `Owed` item `inbox-move` per friend and is paced (P3). The account cases come as `Account::FriendsMerged { identity_taken,
+tell }` (`account-sync.md`): one item for each friend in `tell`. *Add back* sends none.
 
 **R10. Receiving "added you".** Code in `C` must name the sender's key (`formats-notes.md` 6.5). Then: a server that is not
 trusted (S2) or the own inbox: ignored. From a friend: their saved card is refreshed, but a server named in the card replaces the
 saved one only if the saved one has none or is the relay, and never moves a friend from the relay to another host. From a
-stranger: an offer in `holm3.json` `AddedYou` (at most 32; the oldest goes), card "{name} added you as a friend" with *Add back*
-and *Not now* for 30 s, or a 4 s line if the notch is busy; it stays on *Add a friend*. *Add back* makes the friend at once
+stranger: an offer in `holm3.json` `AddedYou` (at most 32; the oldest goes), card "{name} added you as a friend" (with "Another friend already uses this name — verify
+before adding" if one does) with *Add back* and *Not now* for 30 s, or a 4 s line if the notch is busy; it stays on *Add a friend*. *Add back* makes the friend at once
 without a note and shows "{name} is now a friend" or "{name} is already your friend". The note counts as handled only after
 `holm3.json` holds the offer (`architecture.md` 4.2 step 6).
 
 ### Door (FRD-012, CRY-029)
 
-**D1. Order of checks**, for every opened note, exactly as `architecture.md` 4.2 step 2; the first that says no ends it silently
-with a counter in the log: relay id seen; form; opens (`formats-notes.md` 6.1 to 6.3, 6.5); sender blocked (B2); time within
-`now - 605,100 s` and `now + 300 s`; sender's server blocked (S7); held back as part of a group list waiting (`chat.md` I8);
-replay id known (`formats-notes.md` 6.8); sort (D3); gate (G); remember the replay id; act.
+**D1. Order of checks**, for every opened note, as `architecture.md` 4.2 step 2 and `relay.md` R6; the first that says no ends it
+silently with a counter in the log: relay id seen; form; opens (`formats-notes.md` 6.1 to 6.3, 6.5); sender blocked (B2); time
+within `now - 605,100 s` and `now + 300 s`; sender's server blocked (S7); sender silenced (G4); replay id known
+(`formats-notes.md` 6.8); sort (D3); gate (G); hand to the area. The replay id enters the handled list only on `NoteDone`, so a note
+that waits in memory comes again after a restart.
+
+`door` takes the opened note, `waited`, the handled list, the replay ids of open tickets and chat's group answer, and
+returns drop, queued or pass (`relay.md` R6).
 
 **D2. Blocked.** A blocked key's note is dropped before anything is parsed further and before any write. So is everything that
 names a blocked key as sender inside a group.
 
 **D3. Sorting.** Own key: an own computer if `D` is a device id other than `DeviceId`; without a valid `D`, or with this
 computer's own, the note is dropped. A key in `Friends`: friend. Else stranger. From a stranger only `request`, `response`,
-`cancel-request`, `added` and the group kinds of a group the stranger belongs to (`chat.md` I3, I7) go on; everything else is
-dropped and does not count as a violation.
+`cancel-request`, `added`, the group kinds of a group the stranger belongs to, and
+`group-chat` of a group neither known nor left (`chat.md` I3, I8) go on; everything else is
+dropped and does not count as a violation, except a part of a group list from someone who is neither a friend nor in that group
+(G4). The relay area asks chat whether the sender is in the named group and hands `door` the answer, so `inbox` needs no chat type.
 
 **D4. Freshness and routing.** Age is the smaller of "now minus `T`" and the relay age, as long as now minus `T` is at most 645 s
 (10 min 45 s); else now minus `T` (`formats-notes.md` 6.6). Kinds and their limits are in table L1. Friends' kinds are handled
-here; `chat`, `react`, `chat-edit`, group kinds go to `chat.md` with `NoteForArea`; `files` to `transfer.md`; `stream`,
+here (the relay area hands each note to the area of its kind); `chat`, `react`, `chat-edit`, group kinds go to `chat.md` with `NoteForArea`; `files` to `transfer.md`; `stream`,
 `video-call` to `streams-and-calls.md`. A kind this Holm does not know is ignored without an answer. Handled replay ids taken
 over from old Holm are kept; entries without a time get now as their time and so stay 7 more days (K1).
+
+**D5. Answering the ticket.** Every note this area gets ends in one of three: `NoteDone(ticket)` once what it caused is `Written`
+(`settings.json` or `holm3.json`), or at once if it changed nothing on disk and came from a friend or own computer; `NoteDropped(ticket)`
+for a note that is ignored or refused and from a stranger, so it adds no id and schedules no write (FRD-012); `NoteHeld(ticket)` while
+it waits: in a gate line (G2), for invite keys (C7), or while `Settings` is not `Loaded`. The inbox position does not pass a held
+note, and a held note gets `NoteDone` or `NoteDropped` later.
 
 ### Gate (FRD-025, CRY-022 to CRY-024)
 
@@ -327,20 +358,22 @@ over from old Holm are kept; entries without a time get now as their time and so
 computers pass without counting. Each note takes a token of its class (table L2) unless it arrived as catch-up (relay age over 30 s,
 `chat.md` I5).
 
-**G2. Without a token.** Friend, classes `msg`, `group`, `small`, `list`, `card`: the note waits in that sender's line, in order,
-and is handled when the class has a token again (`GateRelease`). The inbox position does not pass a waiting note. The line holds
-300 notes; the 301st is a violation and the line is dropped (*proposal*, same number as `chat.md`). A group's member list counts
-as **one** event however many parts it has. Friend, classes `offer`, `talk`: dropped. Stranger: dropped; all strangers together
-get at most 15 requests a minute (class `stranger` total).
+**G2. Without a token.** Friend, classes `msg`, `group`, `small`, `list`, `card` (a sender who is not a friend but whose group kind
+passed D3 is treated like a friend for `group`, `small` and `list`: delayed in a line, not dropped): the note waits and is handled when its class has a token again (`GateRelease`). `msg`, `group`, `small` and `list`
+share one line per sender, in order; `card` notes wait in their own order beside it, so they hold no message back. The inbox position does not pass a waiting note. The line holds
+300 notes; the 301st is a violation and the line is dropped (*proposal*, same number as `chat.md`). On this receiving side a group's member list
+counts as **one** event however many parts it has (the first part of a group id and version takes the token); what Holm sends is
+counted per part, as an old receiver counts (`chat.md`). Friend, classes `offer`, `talk`: dropped. Stranger: dropped; all strangers together
+get at most 15 requests a minute (class `stranger` total). The group notes of the first sentence are not this case.
 
-**G3. Quiet after "Decline"** (received side). When the user declines a friend's file, stream or call, or the 60 s of its
-question run out (the fact `OfferDeclined(key)` for files; BEA-012), and not an automatic "no" because busy or full screen, offers from that friend are dropped for 30 s; a further decline within 10 min of the previous one
+**G3. Quiet after "Decline"** (received side). When the user declines a friend's file, stream or call, or its question runs
+out (the fact `OfferDeclined(key)`; BEA-012), and not an automatic "no" because busy or full screen, offers from that friend are dropped for 30 s; a further decline within 10 min of the previous one
 makes the next pause 60, 120, 240, then 300 s; 10 min without a decline starts again at 30 s. Two offers need at least 15 s
-between them. An offer dropped for either rule gets no answer.
+between them, counted from the last one let through. An offer dropped for either rule gets no answer.
 
 **G4. Violations and silence.** A violation is: a stranger's note dropped by G2; a friend's offer dropped by G2 or G3; a full line;
 a part of a group list from someone who is neither a friend nor in that group (at once). Not violations: old, unreadable or
-repeated notes, waves, strangers' notes of a friends-only kind, catch-up. Three violations within 10 min silence the sender for
+repeated notes, waves, strangers' notes of a friends-only kind, catch-up, a group note delayed by G2. Three violations within 10 min silence the sender for
 5 min, the next time 30 min, then 24 h; the steps start again when the last silence began more than 24 h ago. While silenced,
 everything from the sender is dropped, answers and removals too. The log gets at most one line per minute and sender, with no
 key. A restart clears all gates. Unblocking (B4) clears that person's gate.
@@ -352,16 +385,19 @@ key. A restart clears all gates. Unblocking (B4) clears that person's gate.
 Own computers are not limited by their receivers; the relay's limits hold for them too. Then the relay gatekeeper (`relay.md`,
 `architecture.md` 8.2) checks the relay's limits; the stricter answer counts. The sent times are recorded in `Pace`.
 
+The class a note carries to the relay is one of `relay.md`'s *Pacing table*: `chat`, `offer`, `profile`, `stranger`,
+`answer`, `presence`, `hello`.
+
 **P2. Reserve.** The receiver counts whole seconds from arrival, so each spacing of L3 is taken 2 s longer when sending
-(*proposal*: 15 s becomes 17 s, 200 s becomes 202 s).
+(*proposal*: 15 s becomes 17 s, 200 s becomes 202 s; the chat rows of `chat.md` use the same).
 
 **P3. Profiles and "added you" to a friend not heard from.** At most 2 notes of the class `card` may be on their way to a friend
 who has not been heard from since they were posted (O3). A newer profile then replaces the owed one (`Owed` `profile`, one per
-friend, made from the current profile when it goes) and waits until the friend is heard from; then it goes after the spacing of
+friend, made from the current profile when it goes) and waits until the friend is heard from (O2 asks for them); then it goes after the spacing of
 L3 (one per 200 s). Profile edits in between are never sent: only the newest version goes.
 
 **P4. Offers.** Files, stream and call share one allowance (L3). A second file send within the spacing waits by itself and the
-send shows "Sending in {n} s" (*text wanted*). A stream or call within it shows "Try again in {n} s" (*text wanted*). After a "no"
+send shows "Sending in {n} s" (*text wanted*). A stream or call within it is held back by `streams-and-calls.md` P.1 (texts of CAL-031). After a "no"
 from a friend to a file or stream, the next offer waits as G3 counts it on the other side (30, 60, 120, 240, 300 s, from `LastNo`);
 after "busy" to a call only the 15 s spacing. The `LastNo` and sent times survive a restart (`holm3.json`, last 24 h).
 
@@ -374,21 +410,26 @@ friend's return, the next `ping` or `here` to that friend waits 5 s.
 notes and `waiting` that are at most 30 s old. Not: `files`, `profile`, `request`, `response`, `removed`, `added`. A friend is online
 for 2 min after the last sign of life.
 
-**O2. Asking.** `ping` with the own activity (O6) to: the first 8 friends (in list order) when the share view opens or files are
-dragged over the notch; every friend on *Active now* while it is open (O7); a friend for whom chat waits (CHT-037)
+**O2. Asking.** `ping` with the own activity (O6) to: the first 8 friends (in list order) on `ShareViewOpened`; every friend on *Active now* while it is open (O7); a friend for whom chat waits (CHT-037)
 when Holm starts, when the relay connects again, and when the item is new. For a friend for whom chat messages wait
-(`WantsToKnow` with `waiting`), also every 15 minutes for the first 2 hours, then every hour (CHT-035, CHT-037). Waiting files:
+(`WantsToKnow` with `waiting`), also every 15 minutes for the first 2 hours, then every hour (CHT-035, CHT-037). For a friend for whom P3 holds an `Owed` item:
+every 6 minutes (`OwedAsk`, *proposal*), so the newest profile arrives within 10 minutes of their return (FRD-031). The 15-minute
+and hourly times count from the oldest waiting item's `Since`. Waiting files:
 when `transfer.md` sends the fact `AskFriend(key)` (its schedule, L.3); the fact `TellWaiting(key)` likewise posts the `waiting`
 note (P5). Friends keeps no schedule of its own for waiting files (BEA-019). On `DevicesWanted` the own computers are asked to
 report again (BEA-005). Nobody is asked more than once a minute. Only when
 Beam is on and the identity is `Loaded`.
+
+`WantsToKnow(friend, waiting: false)` is one ask; `waiting: true` also starts the 15 minute / hourly asking, until
+`waiting: false`. An ask that the once-a-minute rule holds back is sent when the rule allows, not dropped; an ask chat sends
+12 s after a run of posts is not held back by it (`chat.md` O4).
 
 **O3. Answering.** A `ping` from a friend at most 30 s old, or a `waiting` at most 24 h old, gets `here` with the own activity, at
 most once per 10 s per friend (BEA-027). Strangers get nothing. A friend heard sends `FriendHeard(key)` (chat, Beam and P3 use it) and, if they were offline,
 `FriendOnline`.
 
 **O4. Losing someone.** 2 min after the last sign of life: `FriendOffline`, activity cleared, achievement count kept until Holm
-ends. A failed post to a friend marks them offline at once. `RelayDown` changes nothing by itself.
+ends. A post that ends in `PostFailed` marks that friend offline at once (`Later` does not). `RelayState` changes nothing by itself.
 
 **O5. Order on the relay.** With more than 20 friends, the first round of `ping` notes is spread so that the gatekeeper never
 answers "later" for chat (*proposal*: 10 per 30 s); chat goes first (SRV-027).
@@ -397,11 +438,12 @@ answers "later" for chat (*proposal*: 10 per 30 s); chat goes first (SRV-027).
 screen"), a call in another app (`call`, the app's name; needs the switch *Calls*), a game (`game`, the program name with a capital
 first letter: a full-screen program in front on the notch's display that is not a browser and not one of the players listed in
 HUB-026), music playing (`music`: title, artist or player), a running timer (`timer`: "On a timer", "{time} left"). Paused music and
-paused timers don't count. `Z` is the start and stays while the activity stays the same. Texts cut at 80 characters; fixed words
+paused timers don't count. `Y` is the kind, `V` the title, `W` the detail (streaming: `V` "Streaming their
+screen", `W` "to {n} friends" or "to one friend", never names; CAL-010). `Z` is the start and stays while the activity stays the same. Texts cut at 80 characters; fixed words
 in the sender's language. `Q` is the number of unlocked achievements. With `ShareActivity` off: `Y`, `V`, `W`, `Z`, `Q` are null.
 Online is shared either way; only Beam off hides it (decision a of FRD-013).
 
-**O7. Active now.** While the page is open: every friend is asked at open; a friend online is asked again 90 s after their last sign
+**O7. Active now.** While the page is open: every friend is asked at open (more than 20 in turns as O5); a friend online is asked again 90 s after their last sign
 of life (*proposal*: before the 2 min run out); offline friends are asked in turns of 30 every 60 s (*proposal*), so all are asked.
 The page is rebuilt on every presence change and every minute (`ActiveRound`), with the texts of HUB-027. Closing the page cancels
 all of it. Beam off: nobody is asked. *Stream to* is missing for a friend whose activity is `stream`. Unknown `Y` from a newer
@@ -417,11 +459,19 @@ before sending. Empty name: the computer account's name. Clicking the chosen col
 over 8192 px a side ("The picture is too large ({size}). Choose one under 8 MB and 8192 pixels." *text wanted*); not a picture: "Holm
 can't read this picture. Try a JPEG or PNG."; an animated GIF takes its first picture. Then the middle square, scaled to 64 × 64
 and encoded so the bytes are at most 1500: PNG first, then JPEG at falling quality 85, 70, 55, 40, then 48 × 48 and 32 × 32
-(*proposal*). If nothing fits, the editor says friends won't see the picture and keeps none for sending. A picture saved by old
+with the same list (*proposal*). If nothing fits, `ProfilePicture` keeps the 32 × 32 JPEG of quality 40, the editor says friends
+won't see the picture (*text wanted*) and the profile is sent without one. A picture saved by old
 Holm over 1500 bytes goes through the same shrinking before it is sent.
 
-**F3. Sending.** On *Apply*, every friend gets an `Owed` `profile`; a new friend gets one at once. The note is made from the
-current profile when it goes (P3), and the card's `ProfileSent` is set only on `Posted`. A name is always sent; an empty status,
+The result of a choice is kept as the candidate picture (a number that rises with each choice; the encoded bytes and the
+decoded pixels) until the Holm window closes. The profile view carries `candidate: Option<{ number, picture: PixelsId }>`.
+`ProfileApplied` with `Use(number)` saves the bytes of that candidate, an older or unknown number leaves the picture as it
+is, and `Remove` removes it.
+
+**F3. Sending.** *Apply* arrives as `ProfileApplied`. On it, every friend gets an `Owed` `profile`; a new friend gets one at once. The note is made from the
+current profile when it goes (P3), and the card's `ProfileSent` is set only on `Posted`, to
+the first 22 characters of base64url(SHA-256(UTF-8 of name, LF, status, LF, colour, LF, then the picture bytes)), a missing
+value counting as empty (the value 2.10.1 compares). A name is always sent; an empty status,
 colour or picture is sent as null, which clears it at the friend.
 
 **F4. Receiving a profile** (`formats-notes.md` 6.5): name only if not empty; status, colour, picture replaced, null clears. Saved in
@@ -463,24 +513,29 @@ is listed, a `device` repeats every 4 min (`DeviceHello`). With none listed, not
 `Holm`; the same name with a new id replaces the old entry; at most 32 (the oldest last word goes). An entry stays 30 min after its
 last word. Opening the share view sends `device` with `H` = `true`, at most once a minute.
 
-**V4. Failed send.** A send to an own computer that fails removes it (`DeviceGone`) until it speaks again.
+**V4. Failed send.** A send to an own computer that fails removes it (`DeviceGone`) until it speaks again. A file names its target; the other own
+computers ignore it (`transfer.md`).
 
 **V5. Copies of own messages.** `chat.md` O7 sends them only when `copies_wanted()` holds: signed in to an account, or an own computer
-heard from in this run. Copies are made and kept by `chat.md`.
+heard from in this run. Copies are made and kept by `chat.md`; the other computer shows one as mine and not unread, also when it connects later, within the
+7 days the relay keeps it (`chat.md` I3).
 
 **V6. Account identity.** When the account area brings an identity (`crypto.md` A.6) and it replaces the local one: incoming
 requests are cleared, the replay ids are kept, the last 7 days of the inbox are fetched (`relay.md`), and friends known only here
-get an `inbox-move` "added you" (R9). The friend lists are merged by `account-sync.md` (latest add or remove wins); this area
+get an `inbox-move` "added you" (R9). On a computer without an identity the same happens: it takes identity A and the merged friends, and a note handled before shows
+no second time (message ids, `chat.md`). The friend lists are merged by `account-sync.md` (latest add or remove wins); this area
 accepts only entries whose key and inbox pass `formats-identity.md`, and does not take verified marks or blocks from the account.
 
 ### Remove, block, verify (FRD-022 to FRD-024, CRY-025)
 
-**B1. Remove.** *Remove friend…* asks for confirmation, then removes the friend and sends `FriendRemoved(key, by_me)` (chat deletes
+**B1. Remove.** *Remove friend…* asks "Remove {name}?" / "This removes the friend and deletes your local conversation history.", then removes the friend and sends `FriendRemoved(key, by_me, name)` (chat deletes
 the conversation, CHT-017), saves, then posts `removed`. On failure the dialog "Couldn't notify {name}. They may still have you as a
-friend." Received `removed` from a friend: the friend goes, `FriendRemoved(key, false)`, the line "{name} removed you" (decision a
+friend." Received `removed` from a friend: the friend goes, `FriendRemoved(key, false, name)`, the line "{name} removed you" (decision a
 of FRD-029). From a stranger: ignored.
 
-**B2. Block.** *Block friend…* asks for confirmation (translated), then: friend, their requests and offers removed, key into
+**B2. Block.** *Block friend…* asks "Block {name}?" / "This removes the friend, deletes your local conversation history, and blocks all future
+messages, requests, and offers from their key." with *Cancel* and *Block* (menu entry, question and explanation in the user's
+language), then: friend, their requests and offers removed, key into
 `BlockedKeys`, name into `BlockedNames`, `FriendBlocked(key)`, save. Nothing is sent. The own key can't be blocked. Blocks apply
 to this computer only and are never synced.
 
@@ -500,22 +555,29 @@ survives a card refresh and is never synced. A friend with the same name as anot
 direct route. A card without a server, or with `https://ntfy.sh`, is reached on the relay under the same inbox name. A failed send
 is never hidden: the sending area shows it.
 
-**S2. Trusted servers.** The relay `https://relay.holmnotch.ch`; ntfy.sh only with `AllowLegacyNtfy` and only for kinds of S6; the
-user's own server of S4. Every other server in a card is refused before any connection (`dialler.md`). A friend whose inbox name
-is not `wnf-` and 26 letters or digits gets nothing; the user reads "{name} must send you a new code." (*text wanted*).
+**S2. Trusted servers.** The relay `https://relay.holmnotch.ch`; ntfy.sh only with `AllowLegacyNtfy` (S6); the
+user's own server of S4. A card with `https://ntfy.sh` written out counts as a card without a server while the switch is off. Every
+other server in a card is refused before any connection (`dialler.md`). A friend whose inbox name does not match
+`^wnf-[a-z2-7]{26}$` (`formats-relay.md` 2.2) gets nothing; the user reads "{name} must send you a new code." (*text wanted*).
 
-**S3. Following the own inbox.** While Beam is on and the identity is `Loaded`, the relay area keeps the connection (`relay.md`
-owns reconnects, 401, proxy, position). This area only starts and stops it.
+**S3. Following the own inbox.** While Beam is on and the identity is `Loaded`, the relay area keeps the connection (`relay.md` R1
+starts and stops it, and owns reconnects, 401, proxy, position).
 
 **S4. Own server.** A valid `FriendsServer` (server check of `formats-identity.md` 6.4) replaces the relay for the own inbox and in
 the own cards; an unsafe one is cleared at start (K1). Hidden, as in 2.10.1.
 
-**S5. Inbox from before the relay.** At the first start with old settings: `FriendsRelay` false: every friend gets an `inbox-move`
-item; true: only friends whose card has no server. `FriendsRelay` is then written true. The items survive a restart in `Owed` and go
-through P3 and the gatekeeper (20 new inboxes an hour, SRV-009), so 50 friends take about 3 hours. An item is done on `Posted`.
+**S5. Inbox from before the relay.** Once, when the identity and the Book are first `Loaded` and `holm3.json` has no `InboxMove`:
+`FriendsRelay` false: every friend gets an `inbox-move` item and `HideInvites` is set (C1); true: only friends whose card has no
+server get one. Items and `InboxMove` are written to `holm3.json` in one save; only after its `Written` is `FriendsRelay` set true in
+`settings.json`. A start that finds `InboxMove` with `FriendsRelay` false only sets the flag. So the announcement is queued once, and
+an item not yet `Posted` survives any restart. The items go through P3 and the gatekeeper (16 new inboxes an hour, the reserve of
+`relay.md` under SRV-009), so 50 friends take about 3 to 4 hours.
 
-**S6. Legacy ntfy.sh.** Only with `AllowLegacyNtfy`: the relay area also listens there and sends chat, profile, presence and waves
-there to friends whose card names ntfy or no server when the relay fails. Requests, answers, files, streams and calls never.
+**S6. Legacy ntfy.sh.** Only with `AllowLegacyNtfy`, as 2.10.1: a second follower reads the own inbox name on `https://ntfy.sh` for
+as long as the relay follower runs; a friend whose card names ntfy.sh is posted to there; a friend on the relay whose post ends in
+`PostFailed` (not `Later`) gets the same note once more on ntfy.sh under the same inbox name. Requests, answers, withdrawals, files,
+streams and calls are never sent again that way. The follower and posts use `relay.md`'s objects, without the read token and without
+the relay's limits.
 
 **S7. Fork hosts.** A host that contains `holynotch`, or is `elifox.ch` or `62-83-85-236.sslip.io` or under them, is refused in every
 card, group member and send, before any connection (`formats-identity.md` 6.4 rule 7). Holm's own notes carry `B` = `holm` only.
@@ -524,14 +586,16 @@ card, group member and send, before any connection (`formats-identity.md` 6.4 ru
 
 ### Cards in the notch (FRD-029, FRD-030)
 
-**N1. Events.** The texts and times of the table in FRD-029, as `CardWanted` or `LineWanted`. Friend events pass quiet hours and
+**N1. Events.** The texts and times of the table in FRD-029. This area picks: while `NotchCanShow` is true a card is asked for with
+`Card(Request { kind: FriendRequest, id, .. line })` (every friend card: request, "added you", copied code, add attempt, wave; the
+area keeps which `id` is which), else, or on `CardRefused`, the line form goes as `Popout(Request { kind: FriendLine })` (waves: `Wave`), and a request is remembered to be asked again on the next `NotchCanShow(true)`. Friend events pass quiet hours and
 *Mute pop-outs* (NTF-028). A request that could not show because a card, a transfer or a full-screen app was in the way opens once
 the notch is free (`notch-cards.md` queue); one whose 30 s ran out is not shown again and stays on the page with the count. After an
 answer or a withdrawal the next waiting request opens.
 
 **N2.** A withdrawn request closes its own card.
 
-**N3. Copied code.** On `Copied(text)` (at most 10,000 characters; private clipboard content is never read, platform docs): an
+**N3. Copied code.** On `ClipboardCopy(seq, text)` (at most 10,000 characters; private clipboard content is never read, platform docs): an
 invite code only with its `HOLM` prefix (`formats-identity.md` 7.1), else a long code, else nothing here (Beam code is
 `transfer.md`'s). Skipped silently: own codes, existing friends (long code), the code offered last. Not offered while Beam is off,
 the notch is busy, a card shows, or the notch is hidden or full screen; never offered later. Invite: "Holm invite code copied / Add
@@ -560,7 +624,7 @@ set to now. A damaged entry never stops the start.
 
 | State \ Event | `Posted` | Post failed | "yes" arrives | "no" arrives | *Withdraw* | 2 days pass | 11 days pass | Holm starts |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Posting` | `Sent` | gone; result shows the reason | friend made, gone | gone, line | marked, withdrawn after `Posted` | cannot happen | cannot happen | `Sent` (the post may have gone; resent is harmless: same id) |
+| `Posting` | `Sent` | a new entry gone, an older one stays; result shows the reason | friend made, gone | gone, line | marked, withdrawn after `Posted` | cannot happen | cannot happen | `Sent` (the post may have gone; not resent by itself) |
 | `Sent` | cannot happen | cannot happen | friend made, gone, line | gone, red line | `Withdrawing` | `Hidden` | cannot happen | `Sent` |
 | `Hidden` (not listed) | cannot happen | cannot happen | friend made, gone, line | gone, red line | not offered | stays | gone | `Hidden` |
 | `Withdrawing` | gone | stays listed, line with the reason | friend made, then withdrawal undoes it on both sides | gone | ignored | stays | gone | `Sent` (listed again with *Withdraw*) |
@@ -578,7 +642,7 @@ set to now. A damaged entry never stops the start.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Live` | shown | `Used` (gone), friend made | `Revoked` after the new one is accepted | `Live`, not shown again (a new one is made) | `Expired` | cannot happen | `Live`, keys derived again |
 | `Revoked` | not shown | normal question | stays | stays | `Expired` | gone | `Revoked` |
-| `Expired` | not shown | normal question if within 5 min after expiry and timing rule, else wrong proof | stays | stays | stays | gone | `Expired` |
+| `Expired` | not shown | accepted if the time rules of C7 pass, else normal question | stays | stays | stays | gone | `Expired` |
 
 `Revoked` is in memory only; on disk a revoked code is gone from `FriendInvites` (old Holm forgets it too) and its proof is kept in
 memory for 24 h (*proposal*); after a restart a request with that proof is a wrong proof.
@@ -623,7 +687,7 @@ memory for 24 h (*proposal*); after a restart a request with that proof is a wro
 | R10 | `holm3.json` not written | nothing | note not marked handled | relay delivers it again |
 | D | any check says no | nothing | counter in the log | – |
 | G2 | line full | nothing; sender silenced | – | – |
-| P | held by pace | "Sending in {n} s" / "Try again in {n} s" | the item | at its time |
+| P | held by pace | "Sending in {n} s" / the texts of CAL-031 | the item | at its time |
 | F2 | picture unusable | message in the editor | old picture | by the user |
 | F3 | profile not posted | nothing | `Owed` `profile` | when the friend is heard or the relay connects |
 | W1 | wave not posted | "Couldn't deliver the wave to {name}" | counts given back | at once, by the user |
@@ -652,12 +716,15 @@ takes the codes of the area it passes through.
 
 | Class | Notes | Friend | Stranger | Source |
 | --- | --- | --- | --- | --- |
-| `offer` | `files`, `stream`, `video-call` together | 1, next after 15 s, on average one per 30 s; plus G3 | not accepted | FRD-031, CRY-023 |
+| `offer` | `files`, `stream`, `video-call` together | bucket of 2, one back per 30 s, and 15 s between two; plus G3 | not accepted | FRD-031, CRY-023 |
 | `card` | `profile`, `added`, `request` from a friend | 2, one per 200 s; waits | – | FRD-031 |
 | `talk` | `ping`, `here`, `waiting` | 4, one per 5 s | not accepted | FRD-031 |
 | `stranger` | `request`, `added`, `cancel-request` that matches nothing | – | 3, one per 200 s; all strangers 15 a minute | FRD-031, CRY-022 |
 | wrong proofs | `request` with a proof that matches no code | 5 per sender in 10 min, 60 a minute in all | same | FRD-003 |
-| not limited | `response`, `removed`, own computers, right proofs | – | – | FRD-025 |
+| not limited | `response`, `removed`, own computers, a `cancel-request` that matches, right proofs | – | – | FRD-025 |
+
+Every row of L2 and L3 is a token bucket: it starts full with the number "at once" and gets one token back per spacing, counted in
+whole seconds. Offers also keep 15 s between two, which gives 0, 15, 30, 60 s and then one per 30 s.
 
 **L3. Sending, per friend** (what 2.10.1 accepts; P2 adds the reserve).
 
@@ -666,8 +733,8 @@ takes the codes of the area it passes through.
 | offers | 1 | at 0, 15, 30, 60 s at the earliest, then one per 30 s |
 | after a "no" | none for 30 s | 60, 120, 240, 300 s; again 30 s after 10 min without "no" |
 | profile, "added you", request to a friend | 2 | one per 200 s; at most 2 on the way to a friend not heard from |
-| `ping`, `here`, `waiting` | 4 | one per 5 s; `waiting` once per 6 h, 4 per 24 h |
-| request, "added you", withdrawal to a non-friend | 3 | one per 200 s |
+| `ping`, `here`, `waiting` | 4 | one per 5 s; `waiting` once per 6 h, 4 per 24 h; after four `waiting` notes unheard, the next `ping` or `here` after the return waits 5 s (P5) |
+| request, "added you" to a non-friend (withdrawals are never held, but take a token here) | 3 | one per 200 s |
 | chat classes | as `chat.md` | |
 
 | Other limit | Value | Source |
@@ -687,7 +754,7 @@ takes the codes of the area it passes through.
 | Own devices | 32; listed 30 min; hello every 4 min; answer every 10 s; 8 online (relay) | FRD-019 |
 | Gate | 512 senders; line 300 (*proposal*); silence 5 min, 30 min, 24 h after 3 violations in 10 min | CRY-022, CRY-024 |
 | Copied text searched | 10,000 characters; card 20 s; waiting 2 min | FRD-030 |
-| Relay, per address | 20 notes a minute to one inbox, 100 kept and 180 live an hour, 120 a minute in all, 20 new inboxes an hour | FRD-031, `relay.md` |
+| Relay, per address | 20 notes a minute to one inbox, 100 kept and 180 live an hour, 120 a minute in all, 20 new inboxes an hour (Holm uses at most 16) | FRD-031, `relay.md` |
 
 ## Windows and Linux
 
@@ -746,6 +813,7 @@ others run in CI on both systems.
 
 - Opening, sealing, codes' derivations, proofs and safety numbers: `crypto.md`. Byte layouts: `formats-identity.md`,
   `formats-notes.md`, `formats-files.md`.
+- How often a held profile asks (O2, every 6 minutes) costs presence notes while a friend is away; a measurement confirms it.
 - The relay connection, reconnects, 401, proxy, the inbox position, the gatekeeper and the store of `Pace` and `LastNo`:
   `relay.md`.
 - Chat, groups, own copies' content and the chat rows of the gate: `chat.md`. File offers, send later, nearby: `transfer.md`.

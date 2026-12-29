@@ -110,29 +110,31 @@ copies of 2.10.1 and of `storage.md` S6. Logs, `diag.on`, helper files, `tmp/`, 
 Types as in `events-and-effects.md`; disk answers use the names of `storage.md` (`DiskEvent`, inside the `Data` area). Names
 marked *new* must be added to `events-and-effects.md` (conflict 8).
 
-**Before the core exists** (program crate, plain calls, no events): `Instance::claim(folder, restart: bool) -> Claim` with
+**Before the core exists** (program crate, plain calls, no events): `Instance::claim(folder, restart: bool, developer: bool) -> Claim` (`developer`: a developer data folder is in use) with
 `Claim = Owner | Alone | Second(Woken | NoAnswer) | BesideStore | BesideOld | Unsure(reason)`, where `reason` is `NoFolder`,
 `Link` or `LockFailed`. The self-test makes no claim at all (`ci.md`, part S). The same trait has `tell(title, text)`, which shows
-a message without any Holm window and returns when it is closed (Windows: a system message box with *OK*; Linux: a desktop
-notification and a line on standard error, returning at once), and `free_space(folder)`, which the program hands to the disk
-thread; if it cannot be read, the check of P2, step 6 is skipped and a full disk shows while copying. Messages shown by `tell` are
+a message with the title "Holm" without any Holm window and returns when it is closed (Windows: a system message box with *OK*; Linux: a desktop
+notification and a line on standard error, returning at once), and `free_space(folder)` (the function that answers the effect `FreeSpace` for Beam, here called directly), which the program hands
+to the disk thread as a function; if it cannot be read, the check of P2, step 6 is skipped and a full disk shows while copying. Messages shown by `tell` are
 in the system's language (English if Holm does not have it), because this process reads no setting.
 
 **Events**
 
 | Event | From | Meaning |
 | --- | --- | --- |
-| `System::Started` | program | as in `events-and-effects.md` F; carries the instance state, the kind of start, the Store data found (`None`, `OnlyStore`, `Both`) and the name of the newest finished backup, the one with the highest number, if any (*new* fields) |
+| `System::Started` | program | as in `events-and-effects.md` F; carries the instance state, the kind of start, the Store data found (`None`, `OnlyStore`, `Both`, `Unfinished`: `store-take.pending` is there) and the name of the newest finished backup, the one with the highest number, if any, and the loaded `settings` (or why it could not be read), and the design texts (`look.md` S2) if the saved `Design` starts with `custom-` (*new* fields) |
 | `Data::Woken` *new* | system events thread | a second start set the wake event or connected to the socket |
-| `DiskEvent::PermitChanged(PermitState)` | disk thread | as `storage.md`; `Open` is the signal for saving, sending, sync and tidying |
+| `DiskEvent::PermitChanged(PermitState)` | disk thread | as `storage.md`; `Open` is the signal for saving, sending, sync and tidying. The disk thread raises it by itself once the kind is decided, also when the first state is `Open` (`Same`), and at every change |
+| `DiskEvent::KindDecided(StartKind)` *new* | disk thread | a kind that was `Unknown` at `Started`, or was decided again after a late claim |
 | `DiskEvent::BackupDone(OpId, name)` *new* | disk thread | the backup of this start exists |
 | `DiskEvent::BackupFailed(OpId, BackupCause)` *new* | disk thread | `NoSpace` (disk full, quota), `NoRights` (access denied, read-only), `Changed` (a source changed), `Mismatch` (read-back differs), `Other` |
-| `DiskEvent::TidyDone(OpId)` *new* | disk thread | the tidying of P2, step 9 has run |
+| `DiskEvent::TidyDone(OpId, moved)` *new* | disk thread | the file tidying of P2, step 9 has run; `moved` lists the new paths of moved send-queue files |
 | `DiskEvent::StoreTaken(OpId)` / `StoreTakeFailed(OpId, SaveError)` *new* | disk thread | answer to `Disk::TakeStoreData` |
-| `DiskEvent::LockResult(Taken \| Held \| Failed)` *new* | disk thread | answer to `Disk::RetryLock` |
+| `System::ClaimResult(OpId, Claim)` *new* | program | answer to `RetryClaim`; only `Owner`, `Alone` or `Unsure` reach the core (P1, step 5) |
 | `System::Timer(TimerKey::Data(QuietOver))` *new key* | main loop | start time + 6 s |
 | `System::Timer(TimerKey::Data(BackupRetry))` *new key* | main loop | 10 minutes after a failed backup |
 | `System::Timer(TimerKey::Data(LockRetry))` *new key* | main loop | 10 minutes after the lock could not be tried |
+| `System::Timer(TimerKey::Data(StoreRetry))` *new key* | main loop | 10 minutes after a resumed Store copy failed |
 | `System::Ending { reason }` | program | Quit, restart, update, end of the session, `LockLost` (*new*) |
 | `Ui(Intent::Hub(StoreAnswer(bool)))` *new* | Holm window | the user's answer to the Store offer (conflict 8) |
 
@@ -142,16 +144,17 @@ in the system's language (English if Holm does not have it), because this proces
 | --- | --- | --- |
 | `Disk::Backup(OpId)` *new* | Disk | `BackupDone` or `BackupFailed` |
 | `Disk::OpenPermit` *new* | Disk | `PermitChanged(Open)`; on a take-over the disk thread ignores it unless its last backup succeeded |
-| `Disk::FirstTidy(OpId)` *new* | Disk | `TidyDone` |
+| `Disk::FirstTidy(OpId, send_queue)` *new* | Disk | `TidyDone` |
 | `Disk::TakeStoreData(OpId)` *new* | Disk | `StoreTaken` or `StoreTakeFailed` |
-| `Disk::RetryLock` *new* | Disk (through the program crate) | `LockResult`, then `PermitChanged` if the lock was taken |
-| `Ui::OpenSettings` | Ui | none; the wake answer (OVL-042) |
+| `RetryClaim(OpId)` *new* | program | `ClaimResult`, or `Ending { LockLost }` |
+| `Disk::Rejoin(OpId)` *new* | Disk | every part read again, then `KindDecided` and `PermitChanged` |
+| fact `OpenWindow(Hub(general))` | heard by `hub.md` | none; the wake answer (OVL-042) |
 | `Ui::HideAll` | Ui | none; Quit inside the quiet time |
-| `Log { level, area: "first", code, number }` | Log | permit changes, backup failures, the forced end |
+| `Log::Error("first", code, cause)`, `Log::Diag("first", what, number)` (`storage.md`) | Log | permit changes, backup failures, the forced end; a text id such as `first.lock-lost` is the `cause` |
 | `Exit` | program | carried out by P3, never before the earliest end |
 
 The messages `first.*` of a Holm that runs are part of the `Data` view update and are shown as `storage.md` S6, rule 3 does:
-once per cause as a card in the notch (`notch-cards.md`) and as a line on the Holm window's data page that stays until the cause is
+once per cause as a card in the notch (`notch-cards.md`) and as a line at the top of the General page of the Holm window that stays until the cause is
 gone (`hub.md`; architecture 9.2). The Store offer is such a card and line with the buttons *Use it* and *Start new*; closing the
 card answers nothing, the line stays.
 
@@ -160,50 +163,63 @@ card answers nothing, the line stays.
 ### P1. Am I alone? (SET-007, OVL-041, OVL-042, LNX-035)
 
 1. **Folder.** Find the data folder as `storage.md` S1. On Linux a missing `$XDG_CONFIG_HOME` or `~/.config` is created, then
-   `Holm`, each 0700 at creation; a relative path is never used. If a folder cannot be created or opened, or is a link, the answer
-   is `Unsure(NoFolder)`, or `Unsure(Link)` for a link (step 5); in both cases the lock is not tried.
+   `Holm`, each 0700 at creation; a relative path is never used. If the folder cannot be created or opened, the answer is
+   `Unsure(NoFolder)`; if the data folder or `settings.json` is a link (`storage.md` S1, step 2), it is `Unsure(Link)` (step 5). In
+   both cases the lock is not tried. Links higher up (a linked `~/.config`) are followed.
 2. **Lock.** Open `holm-app.lock` exactly as `formats-files.md` 11.1: Windows share mode 0, created if missing; Linux created 0600,
    then `flock(LOCK_EX | LOCK_NB)`. With `--restart` (OVL-043) a try that finds another holder is repeated up to 50 times, 200 ms
    apart; after that the start goes on as a plain start. Outcomes, checked in this order:
 
    | Outcome | Windows | Linux | Next |
    | --- | --- | --- | --- |
-   | taken | open succeeds | open and `flock` succeed | step 3 |
-   | another Holm holds it | error 32 (sharing violation) | `EWOULDBLOCK` | step 6 |
+   | taken | open succeeds | open and `flock` succeed | step 3, then step 7 |
+   | another Holm holds it | error 32 (sharing violation) | `EWOULDBLOCK` | step 3 (Store check), then step 6 |
    | the file system has no locks | cannot happen | `flock` gives `ENOLCK`, `EOPNOTSUPP` or `ENOTSUP` | step 4 |
    | anything else (disk full, no rights, read-only, path missing) | every other error | every other error | `Unsure(LockFailed)`, step 5 |
 
-3. **Other kinds of Holm** (Windows; skipped with a developer data folder, so that a developer build runs beside the user's own
-   Holm, OVL-053). If a process named `Holm` of the Store package family of `formats-files.md` 11.1 runs in this session, the
-   answer is `BesideStore`, whether the lock was taken or is held; a lock that was taken is released, step 6. Else, if the lock was
-   taken and the mutex `Local\Holm.SingleInstance` of conflict 2 exists, the answer is `BesideOld`: the lock is released, step 6.
-   Else `Owner`. The name with `.Dev` is never used by new Holm.
+3. **Other kinds of Holm** (Windows). On Linux, and with a developer data folder (so that a developer build runs beside the
+   user's own Holm, OVL-053), these checks are skipped: the answer is `Owner` for a taken lock and `Second` for a held one.
+   If a process named `Holm` of the Store package family of `formats-files.md` 11.1 runs in this session, the
+   answer is `BesideStore`, whether the lock was taken or is held; a lock that was taken is released, step 6. Else, if the lock is
+   held by another, the answer is `Second`, step 6. Else, if the mutex `Local\Holm.SingleInstance` of conflict 2 exists, the answer
+   is `BesideOld`: the lock is released, step 6. With `--restart` a found mutex counts like a held lock and is tried again within
+   the same 50 tries, because the old process may still be ending. Else `Owner`. The name with `.Dev` is never used by new Holm.
 4. **No locks on this file system** (Linux). Connect to the wake socket within 500 ms. If somebody accepts, the answer is
-   `Second(Woken)`, step 6. If nobody does, the answer is `Alone`: Holm is alone and saves as usual (SET-007), and binds the wake
+   `Second(Woken)`, step 6. With `--restart` an accepted connection is tried again like a held lock (step 2),
+   because the process that started this one may still listen. If nobody accepts, the answer is `Alone` (two starts in the same
+   instant may both be `Alone`; accepted): Holm is alone and saves as usual (SET-007), and binds the wake
    socket itself (step 7).
 5. **`Unsure(reason)`.** First the wake signal of step 6 is sent once; if somebody takes it, the answer is `Second(Woken)`, so
-   that no second notch appears. Else Holm starts and shows the notch with the user's data, read only, and creates the wake
-   listener of step 7 if it can, so that a later start wakes it. The permit is `Never`: nothing is saved, synced or sent
-   (open-decisions SET-007 (a)). The message is the one of `storage.md` S6 for the data folder, with the path ("Holm can't use its
-   data folder."; for a link, the link text of the same table), once. For `NoFolder` and `LockFailed`, every 10 minutes
-   (`LockRetry`, armed again after each `LockResult(Failed)`) the folder and step 2 are tried again; for `Link` only the next start
-   tries. When the lock is taken, step 3 runs, every part is read again from disk, and what changed in memory meanwhile is merged
-   as `storage.md` S3, step 14 says; then the permit goes on as P2, step 1 says, with the quiet time counted from the start time,
-   so usually already over. When another Holm holds the lock by then (`LockResult(Held)`), or step 3 answers `BesideStore` or
-   `BesideOld`, this one says so with `tell`, "Another Holm is running now, so this one quits. Changes made here were not saved."
-   (`first.lock-lost`, *proposal*), and ends as P3 with reason `LockLost`, without saving. Holm never ends silently (OVL-041).
+   that no second notch appears. Else Holm starts, shows the notch, and creates only the wake listener of step 7 (no mutex) if it
+   can, so that a later start wakes it. The permit is `Never`: nothing is saved, synced or sent (open-decisions SET-007 (a)).
+   - `NoFolder`, `LockFailed`: the notch shows the user's data, read only; the message is the one of `storage.md` S6 for the data
+     folder, with the path ("Holm can't use its data folder."), once.
+   - `Link`: `storage.md` S1, step 2 applies: defaults in memory, every part `Failed(Link)`, nothing created or changed behind the
+     link, and its message. On Linux the wake socket goes into the private fallback folder of `formats-files.md` 11.2, where a
+     second start, which also sees the link, looks for it.
+
+   For `NoFolder` and `LockFailed`, every 10 minutes (`LockRetry`, armed again after each `ClaimResult(Unsure)`) the core sends
+   `RetryClaim`; for `Link` only the next start tries. The program closes its own wake listener (so that it cannot answer itself)
+   and runs steps 1 to 4 again:
+   - `Owner` or `Alone`: step 7 runs, then `ClaimResult`. The core sends `Disk::Rejoin`: every part is read again, what changed in
+     memory meanwhile is merged as `storage.md` S3, step 14 says, and the kind and permit are set as in P2, step 1, with the quiet
+     time counted from the start time, so usually already over.
+   - `Unsure`: the listener is opened again, then `ClaimResult`.
+   - `Second`, `BesideStore` or `BesideOld`: the program, on a thread of its own, calls `tell`: "Another Holm is running now, so
+     this one quits. Changes made here were not saved." (`first.lock-lost`, *proposal*). When it returns, the program sends
+     `Ending { LockLost }`, and Holm ends as P3, without saving. Holm never ends silently (OVL-041).
 6. **Another Holm.** For `Second` the wake signal is sent (`formats-files.md` 11.2: set the event; or connect and close within
    500 ms). It counts as received when that call succeeds (conflict 10); then nothing is shown. A call that fails is repeated every
    100 ms for 2 s, because the other Holm may be starting and not listen yet. If it still fails (`NoAnswer`), the message
    `first.already-running`, shown with `tell`: "Holm is already
    running, but it didn't answer." For `BesideStore`: "Holm from the Microsoft Store is already running." For `BesideOld`: "An older
-   Holm is already running. Quit it first." (all *proposals*). This process creates no notch, reads no data file and writes nothing.
+   Holm is already running. Quit it first." (all *proposals*). This process creates no notch, reads no data file and writes nothing; it changes no rights either.
    It ends at the earliest end (P3), or when the message is closed, whichever is later.
-7. **Listening.** After `Owner` or `Alone`, the wake listener is created (`formats-files.md` 11.2; Linux deletes an old socket file
+7. **Listening.** After `Owner` or `Alone`, also one reached by a retry, the wake listener is created (`formats-files.md` 11.2; Linux deletes an old socket file
    of that name first, safe because nobody else can hold the lock or has just answered). On Windows the program also creates the
    mutex `Local\Holm.SingleInstance` (not with a developer data folder), so that a Holm up to 1.12.x started later shows its own
    message and quits. Each wake becomes `Data::Woken`;
-   the core answers `Ui::OpenSettings` on the first group, also when the notch is hidden (OVL-042). Wakes before the main window
+   the core sends the fact `OpenWindow(Hub(general))` on the first group, also when the notch is hidden (OVL-042). Wakes before the main window
    exists are kept and open Settings once. The signal carries no data. If listening fails, Holm runs on and logs it; a later second
    start then shows `first.already-running`.
 8. **No window at all.** If the notch window cannot be made (`overlay-window.md`; on Linux no X server or no `libX11`,
@@ -222,33 +238,49 @@ card answers nothing, the line stays.
      for good): `TakeOver`.
 
    The permit starts as `Open` for `Same`, `Never` for the self-test (OVL-046) and for `Unsure`, and `Quiet` otherwise, with
-   `QuietOver` armed at start time + 6 s. While the kind is `Unknown` the permit stays `Quiet`; if it is decided after `QuietOver`,
-   step 4 follows at once. A `Failed` part stays `Failed` whatever the kind (`storage.md` S6). The folder
-   `<config root>/WinNotch` and the sign-in entry `WinNotch` are never read or changed (SET-006, WIN-055).
-2. **Store data** (Windows, portable build, only when `New`, hidden until owner check 11, conflict 7). At start the program looks,
-   changing nothing, at the Store place named in SET-035. If it holds data files and the portable folder holds none (`OnlyStore`),
-   the offer `first.store-offer` appears after `QuietOver`: "Holm found your data from the Microsoft Store version. Use it here?"
-   with *Use it* and *Start new* (*proposals*). While it is open the permit stays `Quiet`. *Start new*: `Disk::OpenPermit`; the
-   offer comes again at the next `New` start. *Use it*: `Disk::TakeStoreData` copies the data files byte for byte into the empty
-   portable folder with the atomic write of `storage.md` S5; the Store folder stays byte-identical. It first creates the empty
-   file `store-take.pending`, writes each file under a temporary name and renames it, never onto an existing name, and removes
-   `store-take.pending` after the last one. A sealed value is copied as bytes, whether or not it opens. If `store-take.pending` is
-   there at a later start (a crash or Quit cut the copy off), no offer is shown: after `QuietOver` the same effect copies the
-   files that are still missing, then goes on as after *Use it*. Then the parts are read again, and what changed in memory is
-   merged as `storage.md` S3, step 14 says; while the offer is open no new identity is made. The kind is `TakeOver` and, the quiet
-   time being over, step 4 follows at once. If the copy fails, the files this copy made and `store-take.pending` are
-   removed, the portable folder is as before, `first.store-failed` says "Holm couldn't take over the data of the Microsoft Store
-   version. Nothing was changed there." (*proposal*), and the offer comes again at the next start. If both places hold data
-   (`Both`), nothing is taken over and `first.store-both` names the two folders and says Holm uses the portable one.
+   `QuietOver` armed at start time + 6 s. While the kind is `Unknown` the permit stays `Quiet`. When it is decided the disk thread
+   raises `KindDecided`; for `Same` the permit opens at once, for any other kind step 4 applies at `QuietOver`, or at once if that
+   has passed. A `Failed` part stays `Failed` whatever the kind (`storage.md` S6).
+
+   **A failed `settings.json`** (`architecture.md` 7.5): the kind, the quiet time and the backup go as above and the permit may
+   open, but while the part is `Failed` the core sends no save of any part, no tidying, no sync and nothing to friends. When the
+   part loads, or after *Start fresh...*, step 9 runs as on a first `Open`. *Start fresh...* is offered only while the permit is
+   `Open`; before that the card has only *Try again*.
+
+   The folder `<config root>/WinNotch` and the sign-in entry `WinNotch` are never read or changed (SET-006, WIN-055).
+2. **Store data** (Windows, portable build, hidden until owner check 11, conflict 7). At every start the program looks,
+   changing nothing, at the Store place named in SET-035.
+   - `OnlyStore` (the Store place holds data files, the portable folder none, so the kind is `New`): the offer `first.store-offer`
+     appears after `QuietOver`: "Holm found your data from the Microsoft Store version. Use it here?" with *Use it* and *Start new*
+     (*proposals*). While it is open the permit stays `Quiet`. *Start new*: `Disk::OpenPermit`; once Holm has saved, the folder
+     holds data and the offer does not come back.
+   - *Use it*: `Disk::TakeStoreData` creates the empty file `store-take.pending`, then copies the data files byte for byte into the
+     portable folder with the atomic write of `storage.md` S5, each under a temporary name and renamed, never onto an existing
+     name, and removes `store-take.pending` after the last one. The Store folder stays byte-identical; a sealed value is copied as
+     bytes, whether or not it opens. Then the parts are read again and what changed in memory is merged as `storage.md` S3, step 14
+     says; while the offer is open no new identity is made. The kind is now `TakeOver` (`KindDecided`) and step 4 follows at once.
+   - A first copy fails: the files this copy made and `store-take.pending` are removed, `first.store-failed` says "Holm couldn't
+     take over the data of the Microsoft Store version. Nothing was changed there." (*proposal*), and the offer is shown again,
+     with the permit still `Quiet`.
+   - `Unfinished` (a crash or Quit cut the copy off): no offer. At `QuietOver` (the permit stays `Quiet`, whatever the kind) the
+     core sends `Disk::TakeStoreData`, which copies only the files still missing; step 4 follows after `StoreTaken`, so the backup
+     holds the whole copy. If it fails, nothing is removed, `store-take.pending` stays, `first.store-failed` shows once and the
+     core tries again every 10 minutes (`StoreRetry`) and at the next start. If the Store place no longer holds data files,
+     `store-take.pending` is removed, the same message shows and Holm goes on with what arrived.
+   - `Both`: nothing is taken over. On a `TakeOver` or `NewVersion` start `first.store-both` says: "Holm has data here and from the
+     Microsoft Store version. It uses the data here, in <portable folder>. The Store data stays in <Store folder>." (*proposal*).
+     On other starts nothing is said.
 3. **Quiet.** No data file is created or changed, no helper file removed; only `diag.log` and `error.log` are written, and on Linux
    the rights of direct entries are tightened (`storage.md` S1, step 4; the bytes stay the same). The notch shows the user's design,
    position and content (`architecture.md` 3.7). The relay may connect and show messages; the inbox position and handled ids stay
    in memory. Nothing goes to friends, the account or the user's other computers: no message, reaction, profile, presence answer,
    file offer or call. No account sync, update check, sign-in entry change or clean-up of update left-overs (UPD-035). What the
-   user changes or sends waits in memory, in order, for `Open`.
+   user changes waits in memory, in order, for `Open`. A message or reaction shows as not yet sent and goes after `Open`. A call or a
+   file offer cannot wait: starting or accepting one says "Holm can't send yet. Try again in a moment." (`first.not-yet`,
+   *proposal*). The same holds while the permit is `BackingUp` or `Never`.
 4. **Quiet over.** `QuietOver` comes at start time + 6 s. Quitting, a crash or a kill before that leaves every old file
    byte-identical, because no permit existed. (The Store take-over of step 2 needs no permit: it only creates files in a folder
-   that had no data file, and replaces none. The backup of steps 5 to 7 writes only its own folder.) `New` and `NewVersion`: `Disk::OpenPermit` (no backup; our own updater rolls back the
+   that had no data file, and replaces none. The backup of steps 5 to 7 writes only its own folder.) `Same` is open already. `New` and `NewVersion`: `Disk::OpenPermit` (no backup; our own updater rolls back the
    same way). `TakeOver`: the permit becomes `BackingUp` and the core sends `Disk::Backup`. `Never` stays.
 5. **Is there a backup already?** The disk thread lists the data files with size and SHA-256. For every finished folder
    `backup-before-3.0.0`, `-2`, `-3` … (never a `.partial`), it reads `contents.txt` (`storage.md` S8). If one lists exactly the
@@ -271,23 +303,26 @@ card answers nothing, the line stays.
    minutes." with <cause> "not enough space", "no rights", "a file changed", "the copy didn't match" or "an error" (*proposals*). It goes when a later try works. `BackupRetry`
    starts steps 5 to 7 again every 10 minutes, and once more at `Ending` (P3, step 2).
 9. **Open.** On `BackupDone` (on `QuietOver` for `New` and `NewVersion`) the core sends `Disk::OpenPermit`;
-   `PermitChanged(Open)` reaches every area. The core does not wait between the following writes: they go to the disk thread in
-   this order in one list, and the disk thread carries them out in order (`events-and-effects.md`, effects rule 3):
+   `PermitChanged(Open)` reaches every area. A `Same` start gets it from the disk thread unasked. The core first tidies the values
+   it holds, only for parts that are `Loaded`: the friends part (SET-015, `storage.md` S3, step 9) and `Design` (`instrument` if
+   `InstrumentLook` is true, else `classic`) if it is empty (DSN-003). It does not wait between the following writes: they go to
+   the disk thread in this order in one list (`events-and-effects.md`, effects rule 3):
    1. on every start that is not `Same`, `settings.json` is saved even if nothing else changed, with `Holm3` = this version as its
       last member (`formats-files.md` 5.6). On a take-over `holm3.json` and then `settings.json` go as one `Disk::SaveTogether`,
       so `Holm3` is never written without the filtered `holm3.json`. The filtering itself (the last column of `architecture.md`
       7.1) is done in memory when `holm3.json` is read, before anything is used (`storage.md` S8). If `settings.json` is `Failed`,
       it is not saved and `Holm3` is not written; the next start is a take-over again and step 5 finds the existing backup;
-   2. the other saves waiting in memory;
-   3. `Disk::FirstTidy`, at every start once `Open`: encrypt a plain chat file (SET-016), move the old send queue (SET-021), tidy
-      the friends part (SET-015), write `Design` (`instrument` if `InstrumentLook` is true, else `classic`) if it is empty
-      (DSN-003), remove helper files by their exact names (SET-032) and left-over `.partial` folders of this document's pattern
-      (regular files only, links not followed). A step whose part is `Failed` is skipped. Each step can be repeated; a later
-      start finishes what was cut off. `TidyDone` is sent also when a step failed;
+   2. the other saves waiting in memory and those the tidying of the values caused; a plain chat file gets a save too, which seals
+      it (SET-016);
+   3. `Disk::FirstTidy`, at every start once `Open`, does the work on files only: move the files of the old send queue (SET-021;
+      a file already at its new place only gets its entry changed), delete `Later/` folders without an entry, remove helper files by
+      their exact names (SET-032) and left-over `.partial` folders of this document's pattern (regular files only, links not
+      followed). A step whose part is `Failed` is skipped. Each step can be repeated; a later start finishes what was cut off.
+      `TidyDone` is sent also when a step failed; the core then saves the changed queue entries;
    4. after `TidyDone`: what waited to be sent goes out, and account sync (5 s later, `architecture.md` 3.7) and the update check
       start.
 
-   The line on the Holm window's data page shows the full path of the backup of this start or, on a later start, of the newest
+   The line at the top of the General page shows the full path of the backup of this start or, on a later start, of the newest
    finished one; with none there is no line (`hub.md`).
 10. **The way back by hand, and forward again.** The old formats stay (`open-decisions.md` question 9, answer a), so 2.10.1 put back
     by hand reads them. 2.10.1 drops `Holm3` at its first save, so the next start of the new Holm is a `TakeOver` again: steps 3 to 9,
@@ -306,13 +341,15 @@ card answers nothing, the line stays.
 1. At the start the program arms P3 with the earliest end = start time + 6 s.
 2. `Ending` (Quit, restart, update, end of the session, `LockLost`) makes the notch and every window go at once (`Ui::HideAll`), and
    the areas return their last effects (`events-and-effects.md` F): with `Open` the pending saves; with `BackingUp` (not at the end of a
-   session) `Disk::Backup`, then `Disk::OpenPermit`, then the pending saves, in this order in one list; the disk thread ignores
+   session) `Disk::Backup`, then `Disk::OpenPermit`, then the pending saves (among them the `Holm3` save of P2, step 9.1), in this order in
+   one list; the disk thread ignores
    `OpenPermit` after a failed backup, and without a permit it writes no save. No tidying runs; the filtered `holm3.json` is among
    the saves. With `Quiet` or `Never` none. P3 arms the latest end = now + 10 s.
 3. When `Exit` arrives (the disk queue empty, the sockets closed), P3 ends the process at the earliest end, or at once if that has
-   passed. A restart starts the new process with `--restart` just before; an update starts the update helper as `update.md` says.
-4. If the latest end comes first, P3 writes one line to `error.log` (`area "first"`, code `forced-end`, number 10) and ends the
-   process. A file in the middle of its write is either the old or the new one (`storage.md` S5). At `Ending` P3 also sets a
+   passed. A restart starts the new process with `--restart` just before; An update needs nothing started here: its helper already runs (`update.md`
+   C.9). What has to be started is handed to P3 at `Ending`.
+4. If the latest end comes first, P3 writes one line to `error.log` (area `first`, cause `forced-end`), starts the new process of a restart if step 3
+   has not yet, and ends the process. A file in the middle of its write is either the old or the new one (`storage.md` S5). At `Ending` P3 also sets a
    shared stop time, `Ending` + 7 s, which a running or queued backup checks between files and after each 1 MiB; past it the backup
    fails, so the saves have 3 s. Its `.partial` folder is removed by the next try or at the next `Open`.
 5. Exceptions to the earliest end: the system ends the session (Windows shutdown or sign-out), and the self-test. Then only the
@@ -327,10 +364,10 @@ card answers nothing, the line stays.
 
 | State \ event | lock taken | lock held by other | no locks on file system | other failure | Store copy or 1.12.x runs | wake arrives | `LockRetry` | 6 s since start | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Locking | step 3 → `Owner` | → `Second` (with `--restart` try again) | probe: answered → `Second`, not → `Alone` | → `Unsure`, message | after the lock: → `BesideStore` / `BesideOld` | kept until the window exists | not armed | stays (cannot take 6 s) | cannot happen: no core yet |
+| Locking | step 3 → `Owner` | step 3 → `Second` or `BesideStore` (with `--restart` try again) | probe: answered → `Second`, not → `Alone` | → `Unsure`, message | after the lock: → `BesideStore` / `BesideOld` | kept until the window exists | not armed | stays (cannot take 6 s) | cannot happen: no core yet |
 | `Owner` | cannot happen: held | cannot happen | cannot happen | cannot happen | cannot happen: checked once | open Settings | not armed | nothing | P3 |
 | `Alone` | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | open Settings | not armed | nothing | P3 |
-| `Unsure` | at a retry: step 3, permit as P2 step 1 | at a retry: say `first.lock-lost`, end, reason `LockLost` | at a retry: stay | at a retry: stay, next try in 10 min | at a retry that took the lock: as *held by other* | open Settings | try step 2 (not for `Link`) | nothing | P3, nothing written |
+| `Unsure` | at a retry: `Owner`, `Disk::Rejoin` | at a retry: say `first.lock-lost`, end, reason `LockLost` | at a retry: probe; `Alone`, or as *held by other* | at a retry: stay, next try in 10 min | at a retry: as *held by other* | open Settings | `RetryClaim` (not for `Link`) | nothing | P3, nothing written |
 | `Second` | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen: not listening | not armed | end; if a message is open, when it is closed | end at the earliest end |
 | `BesideStore` / `BesideOld` | cannot happen | cannot happen | cannot happen | cannot happen | stays | cannot happen: not listening | not armed | end; if a message is open, when it is closed | end at the earliest end |
 
@@ -338,8 +375,8 @@ card answers nothing, the line stays.
 
 | State \ event | `QuietOver` | `BackupDone` | `BackupFailed` | `BackupRetry` | a save is due | something to send | `StoreAnswer` | lock taken late | `Ending` | crash or kill |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Never` | stays | cannot happen | cannot happen | not armed | kept in memory, lost at the end | relay messages shown; nothing sent | cannot happen | → `Quiet` if under 6 s since start, else as `QuietOver` | nothing written; P3 | old files byte-identical |
-| `Quiet` | by kind (P2, step 4); kind `Unknown` or Store offer open: stays | cannot happen | cannot happen | not armed | kept in memory | kept in memory | *Start new*: → `Open`; *Use it*: copy, then → `BackingUp` | cannot happen | nothing written; P3 | old files byte-identical |
+| `Never` | stays | cannot happen | cannot happen | not armed | kept in memory, lost at the end | relay messages shown; nothing sent | cannot happen | → by kind (P2, step 1) | nothing written; P3 | old files byte-identical |
+| `Quiet` | by kind (P2, step 4); kind `Unknown` or Store offer open: stays | cannot happen | cannot happen | not armed | kept in memory | kept in memory | *Start new*: → `Open`; *Use it*: copy, then → `BackingUp`; copy failed: offer again | cannot happen | nothing written; P3 | old files byte-identical |
 | `BackingUp` | cannot happen: comes once | → `Open`, step 9 | stays, message once, retry armed | steps 5 to 7 again | kept in memory | kept in memory | cannot happen | cannot happen | backup, `OpenPermit`, saves (P3, step 2); P3 | old files byte-identical; a `.partial` may stay |
 | `Open` | cannot happen (`Same`: not armed) | cannot happen | cannot happen | not armed | written (`storage.md` S5) | sent | cannot happen | cannot happen | pending saves written; P3 | files whole (`storage.md` S5) |
 
@@ -365,8 +402,9 @@ card answers nothing, the line stays.
 | P1.7 | wake listener cannot be made | nothing; one `diag.log` line | | at the next start |
 | P1.8 | the notch window cannot be made (two tries, `overlay-window.md` step 2) | `first.no-window`, then Holm ends | all files; nothing is written | at the next start |
 | P2.1 | a part fails to read | `storage.md` S6 | the file, byte for byte | as `storage.md` S3 |
-| P2.2 | Store copy fails | `first.store-failed` | Store folder unchanged; portable folder as before | at the next `New` start |
-| P2.2 | both places hold data | `first.store-both` naming both folders | both folders untouched | at the next `New` start |
+| P2.2 | first Store copy fails | `first.store-failed`, then the offer again | Store folder unchanged; portable folder as before | when the user chooses *Use it* again, or at the next start |
+| P2.2 | resumed Store copy fails | `first.store-failed` once | Store folder unchanged; copied files stay | every 10 minutes and at the next start |
+| P2.2 | both places hold data | `first.store-both` naming both folders | both folders untouched | on the next take-over or new-version start |
 | P2.3–4 | Quit, crash, kill or panic in the quiet time | the notch goes at once | every old file byte-identical | the next start is again the same kind |
 | P2.3 | a friend writes in the quiet time | the message shows | the inbox position is not saved, so a restored 2.10.1 reads it again | by the old Holm after a rollback |
 | P2.6–7 | no room, no rights, a file in use, read-back differs, a source changed, the rename fails | `first.backup-failed` with the cause, once | every old file byte-identical; changes in memory only (conflict 5) | every 10 minutes and at the end |
@@ -376,8 +414,8 @@ card answers nothing, the line stays.
 
 None of these ends the process before 6 s, and none ends it silently: a second start always ends with Settings opened in the other
 Holm or with a message. Error codes: none of these is a transfer, stream or call error, so no code of `storage.md` S10 is shown.
-`error.log` gets `lock-unsure`, `wake-failed`, `beside-store`, `beside-old`, `backup-failed`, `backup-link-skipped`, `forced-end`
-(values of `ErrorCode`, `events-and-effects.md`), each with area `first` and no path or name (`storage.md` S9).
+`error.log` gets the causes `lock-unsure`, `wake-failed`, `beside-store`, `beside-old`, `backup-failed`, `backup-link-skipped`, `forced-end`
+each with area `first`, code `-` and no path or name (`storage.md` S9).
 
 ## Limits
 
@@ -442,7 +480,7 @@ system, with fake disk answers and a fake clock, one test per table cell (`event
 | T21 Only `chats.json` damaged | SET-030: rest there, file unchanged, user told | no |
 | T22 Store place filled, portable empty; answer *Use it* and *Start new*; hash the Store folder before and after | SET-035: offer shown, Store data unchanged | no; the real place needs owner check 11 |
 | T23 A worker that never ends; Quit | OVL-052, UPD-034: process gone within 10 s, one line in `error.log`, files readable | both |
-| T25 `settings.json` of the same version locked for 10 s at the start | no backup, `holm3.json` not filtered | no |
+| T25 `settings.json` of the same version locked for 10 s at the start | no backup, `holm3.json` not filtered, permit `Open` once read | no |
 | T26 Kill in the middle of the Store copy, start again | SET-035: every file arrives, Store folder unchanged | no |
 | T27 Take-over with a failing backup, then room made, then Quit | backup, then saves; next start `Same` or take-over, never a write without a backup | no |
 | T24 Quit at second 1 | UPD-027 with P3: alive until 6 s, gone after | both |
@@ -453,8 +491,8 @@ system, with fake disk answers and a fake clock, one test per table cell (`event
   `contents.txt`, `holm3.json`: `storage.md`.
 - The 6 s rule itself, what the old updater checks, our own updater's rollback, left-overs of updates (UPD-027, UPD-035): `update.md`.
 - When the relay, sync and sending start after `Open`: `relay.md`, `account-sync.md`, `chat.md`.
-- The "Restart now" banner and `--restart` as the user sees them (OVL-043): `overlay-window.md` and `hub.md`; only the lock wait is
-  here. Where the backup is shown on the Holm window: `hub.md`. The self-test (OVL-046): `ci.md`; it never gets a permit.
+- The "Restart now" banner and `--restart` as the user sees them (OVL-043): `look.md` (design and accent) and `hub.md` (language);
+  only the lock wait is here. Where the backup is shown on the Holm window: `hub.md`. The self-test (OVL-046): `ci.md`; it never gets a permit.
 - SET-006 and WIN-055, the take-over from WinNotch, are not built: dropped by rule R4, nothing has called it since 1.13.0.
 - A new Store version that takes over its own users' data (SET-035, first half): left for the Store release (`open-decisions.md`
   question 2 (a)).
@@ -468,5 +506,7 @@ system, with fake disk answers and a fake clock, one test per table cell (`event
   (`events-and-effects.md` F). Left out: a *Try again* button on the backup message (the 10-minute retry and the try at the end
   cover it with one part less); a 30 s lock retry (10 minutes costs less at rest); never deleting `.partial` folders (they hold
   nothing that a data file does not, and would pile up).
+- Where the `first.*` lines stand: the General page, which is the page of that part (`hub.md`, *Data lines*); no data page is
+  added (fewest parts).
 - An answer from the running Holm to the wake signal: 2.10.1 sends none (conflict 10).
 - Left open: conflicts 1 to 10 at the top.

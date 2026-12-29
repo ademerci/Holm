@@ -14,12 +14,12 @@ in the tables below. Every value marked *proposal* is a guess of this draft that
    scheduler too; this draft accepts it, because the scheduler stops with the core at the end.
 3. Architecture 3.2 says jobs threads "end after 10 s without work". That timeout belongs to the job pool, not to the core.
    Same treatment as point 1.
-4. Settled between shared asks: `first-start.md` removes "a second start asked for it" from `Ending`, while `update.md`
-   still lists a second start among its reasons. Chosen: a second start only opens Settings and never ends Holm, as
-   2.10.1 behaves; `update.md` drops that reason.
-5. Settled between shared asks: `first-start.md` adds `update` to the reasons of `Ending`, and `update.md` asks for an
+4. Settled between shared asks: `first-start.md` adds `update` to the reasons of `Ending`, and `update.md` asks for an
    effect `RequestEnd`. Both kept, as one path: the update asks with `RequestEnd(EndReason::Update)` and the program
    answers with `Ending { reason: Update }`, so there is one way to end and no second one.
+5. Settled between shared asks: the notification database watch waits inside the Windows backend (`notifications.md`,
+   `Badges`, `NotificationsChanged`), so the core has no `Notify(SafetyLook)` or `Notify(Compare)` entry. This works as
+   2.10.1 and needs the fewest parts. `platform-windows.md` C.18 has to say the same.
 
 ## Purpose
 
@@ -41,15 +41,26 @@ Everything below lives in the core on the main thread and is lost when the progr
 | What | Type | Owner | Notes |
 | --- | --- | --- | --- |
 | Next operation number | `OpId` counter | core | starts at 1 at every start of the program, grows by 1, never reused within one run |
-| Live operations | map `OpId` → `OpEntry { area, kind, started: Mono }` | core, one map | an entry exists from the effect that starts the work until its final answer, its cancel or the end |
+| Live operations | map `OpId` → `OpEntry { area }` | core, one map | an entry exists from the moment the number is taken until its final answer, its cancel, its worker's death or the end |
 | Scheduler entries | map `TimerKey` → `Due { at, tolerance, repeat }` | core, one map | at most one entry per key |
-| Wake-up counter | two numbers: wake-ups in the current minute, wake-ups in the last minute | core | development builds report it; release builds write the last-minute value to `diag.log` once an hour (*proposal*) |
-| Worker table | per worker: alive or dead, number of restarts, next restart time | program `holm` | the core sees only events about it |
+| Keys due in this batch | set of `TimerKey` | core | filled by `take_due`, see part C |
+| Late answers | one number | core | logged once at `Ending` |
+| Worker restarts | per worker: number of deaths, time of the last one | core, area `System` | the pauses of part E |
+| Worker table | per worker thread: alive or dead, its queue | program `holm` | |
+| Operations per thread | map `OpId` → worker thread | program `holm` | written when an effect that starts an operation is put on a queue; removed at its final event or `Cancel`. It lives outside the threads, so a dead thread's operations are known |
+| Wake-up counter | one shared number | program `holm` | every own worker and the main loop add 1 when a wait ends; threads inside libraries are not counted (the outside measurement covers them). Development builds report it each minute they are awake; release builds write it to `diag.log` at the first wake-up after an hour, so it arms no timer (*proposal*) |
 
 **Time.** The core never reads a clock. Each call gets `Now { mono: Mono, wall: Wall }`. `Mono` is milliseconds since the
-start of the program from the system's monotonic clock; `Wall` is milliseconds since 1970-01-01 UTC, as in
+start of the program from a monotonic clock **that also counts the time the computer sleeps**: on Windows the interrupt
+time including suspend, on Linux `CLOCK_BOOTTIME` (the standard library's `Instant` does not count sleep on Linux and is
+not used for it). The program gets the reading from the platform backend. `Wall` is milliseconds since 1970-01-01 UTC, as in
 `formats-basics.md`. All timeouts and periods use `Mono`; only things the user set to a clock time (alarms, reminders, the
 clock minute, the date change) use `Wall`.
+
+**Time zone.** `Wall` is UTC. The core turns `Wall` into local time with the offset function of the `holm-platform`
+trait `Locale`, which the program hands to `Core::new`: `offset_at(Wall) -> i32` minutes, answered by the backend from the system's zone rules at once, without waiting. It reflects
+a changed zone from the moment `ClockChanged` is sent. Tests hand in a fixed rule. The local date changes with a clock
+minute, so no timer of its own watches it.
 
 **Random.** The core never reads a random source. Each call gets `Seed`, 32 bytes from the system's random source, taken
 fresh by the main thread for every batch. The core uses them only for spread of retry times and for local ids. Keys,
@@ -59,21 +70,22 @@ nonces and everything else secret are made inside `holm-crypto` and never pass t
 
 ### The four top types
 
-Each top type is an enum with one variant per area and nothing else (architecture 2.6). The list of areas is written once,
-in the foundation step, and is the same in all four types:
+Each top type is an enum with one variant per area (architecture 2.6); only `Event` has one more, `Ui(Intent)`. `Event`
+and `Effect` live in `holm-core`; `Intent` and `ViewUpdate` live in `holm-view`, which the UI may use. The list of areas
+is written once, in the foundation step, and is the same in all four types:
 
 | Area | Owning document | Event | Effect | Intent | View update |
 | --- | --- | --- | --- | --- | --- |
 | `System` | this document | yes | yes | no | no |
 | `Overlay` | `overlay-window`, `motion`, `notch-cards` | yes | yes | yes | yes |
-| `Look` | `look`, `winter-and-verity` | yes | no | yes | yes |
+| `Look` | `look`, `winter-and-verity` | yes | yes | yes | yes |
 | `Media` | `media` | yes | yes | yes | yes |
 | `Notify` | `notifications` | yes | yes | yes | yes |
 | `Tools` | `tools` | yes | yes | yes | yes |
 | `Outside` | `tools-outside` | yes | yes | yes | yes |
 | `Ai` | `ai-usage` | yes | yes | yes | yes |
 | `Hub` | `hub`, `view-models` | yes | yes | yes | yes |
-| `Data` | `storage`, `first-start` | yes | yes | no | yes |
+| `Data` | `storage`, `first-start` | yes | yes | yes | yes |
 | `Relay` | `relay` | yes | yes | no | yes |
 | `Friends` | `friends` | yes | yes | yes | yes |
 | `Chat` | `chat` | yes | yes | yes | yes |
@@ -85,6 +97,25 @@ in the foundation step, and is the same in all four types:
 An area that has nothing in one column still gets its variant, with an empty enum, so that adding the first message never
 changes the top file. Each area defines its own enums in its own file: `Event::Chat(chat::Event)`.
 
+`Fact` and the fact table name no area module (areas are named by an id of their own). The top types, `TimerKey` and the
+dispatch live in root files of `holm-core`; an area returns its own effect and timer key types and `lib.rs` wraps them
+(`crates.md` M1).
+
+The messages of an area are those listed under *Inputs and outputs* in its owning document; only `System` messages and
+targets are listed here (the cryptography jobs and their answers, for example, are in `crypto.md`). Names are free. Instead of fixed names, each area gives two functions, each a `match` over all
+its variants without a catch-all:
+
+- on its events, `answer() -> Option<Answer { op: OpId, last: bool }>`: which operation the event answers, if any, and
+  whether it is the final answer (`Posted`, `Done`, `Loaded`, whatever the area calls it);
+- on its effects, `starts() -> Option<OpId>`: the number of the operation this effect starts. `Cancel`, `Unfollow`,
+  `Answer` and other effects that name an old operation return none.
+
+Workers do not build core events. A backend or a network or media worker reports in types of its own crate (or of
+`holm-base`, `holm-wire`); the program converts each report into the area's event, and each effect into the worker's
+request, in one file (`holm/src/route.rs`). The conversion moves fields and decides nothing. "Sent by the platform
+backend" in any document means this. A value the core has to keep is of a type from a crate `holm-core` may use
+(`crates.md` E1).
+
 ### Events
 
 An event is a fact that already happened outside the core: a worker finished, a system service reported something, a
@@ -92,127 +123,159 @@ timer came due, the user did something. Rules:
 
 1. An event carries plain owned data: no reference, no callback, no system type, no open file or socket.
 2. An event that answers an effect carries the `OpId` of that effect as its first field.
-3. An event that a worker produces from outside data carries the typed value made by the one parser of that kind
+3. A report that a worker produces from outside data carries the typed value made by the one parser of that kind
    (architecture 8.5), never raw bytes, except picture and sound frames, which carry a handle to decoded pixels or samples.
-4. Picture and sound events go through a bounded queue (section *Limits*); every other event goes through the fact queue,
+   One exception: the texts of design files travel as text; their one parser is in `holm-view`, because its checks need
+   the built-in designs (`look.md`).
+4. An event that owns something outside the core (a temporary file, decoded pixels) says so: the area gives a third
+   function, `discard(event) -> Option<Effect>`, the effect that releases it. Resources not named in an event stay with
+   the worker under the operation's number, and the worker releases them on `Cancel`.
+5. Picture and sound events go through a bounded queue (section *Limits*); every other event goes through the fact queue,
    which never drops.
 
 `System` events, owned here:
 
-| Event | Sent by | Meaning |
-| --- | --- | --- |
-| `Started { instance, start_kind, store_data, last_backup }` | program | first event of a run, after `settings.json` was read; carries the instance state, the kind of start, the Store data found and the name of the newest finished backup (`first-start.md`) |
-| `Timer(TimerKey)` | main loop | a scheduler entry came due; sent by the main loop itself, never by a worker |
-| `Resumed { slept: bool }` | platform backend | the computer woke from sleep or hibernation, or the screen was unlocked |
-| `ClockChanged` | platform backend | the wall clock or the time zone was changed |
-| `WorkerDied { worker: WorkerId, ops: Vec<OpId> }` | program | a worker thread panicked or ended; `ops` are the operations it held |
-| `WorkerBack(WorkerId)` | program | the worker was started again |
-| `Ending { reason: EndReason }` | program | the user chose *Quit*, restart or update, the system ends the session, or the lock was found held late (`LockLost`, `first-start.md` P1). `EndReason` is `Quit`, `Restart`, `Update`, `SessionEnd` or `LockLost` |
-| `Copied { op: OpId, ok: bool }` | platform backend | answer to `Ui(Clipboard::Put)`, which carries the `OpId`; `ok` is false when the clipboard could not be taken (`chat.md` P4, `friends.md` C3) |
+| Event | Sent by | Heard by | Meaning |
+| --- | --- | --- | --- |
+| `Started { instance, start_kind, store_data, last_backup, settings, designs }` | program | every area | first event of a run. The disk thread has read `settings.json` before; `settings` is the loaded value or the reason it failed, so no `Loaded` for that part follows at start. `designs: Option<list of (file name, text)>` holds the texts of `designs/`, read by the disk thread after `settings.json` when the saved `Design` starts with `custom-` (`look.md` S2), else none. The other fields: instance state, kind of start, Store data found (with the value `Unfinished`), name of the newest finished backup (`first-start.md`) |
+| `ClaimResult(OpId, Claim)` | program | `Data` | answer to `RetryClaim`; only `Owner`, `Alone` or `Unsure` (`first-start.md` P1) |
+| `Capability(name, Available or Missing(reason) or Limited(what))` | platform backend | the areas that use the capability | what this system can do (`platform-windows.md`, `platform-linux.md`) |
+| `Suspending` | platform backend | every area | the computer goes to sleep; an area may ignore it (*proposal*) |
+| `Timer(TimerKey)` | main loop | the area of the key | a scheduler entry came due; never sent by a worker |
+| `Resumed { slept: bool }` | platform backend | every area | the computer woke from sleep or hibernation, or the screen was unlocked |
+| `ClockChanged` | platform backend | every area | the wall clock or the time zone was changed |
+| `WorkerDied { worker: WorkerId, ops: Vec<OpId> }` | program | every area | a worker thread panicked or ended. Each area gets only its own numbers in `ops`, possibly none; `System` also restarts the worker (part E) |
+| `WorkerBack(WorkerId)` | program | every area | the worker was started again |
+| `Ending { reason: EndReason }` | program | every area, `Data` first | the user chose *Quit*, restart or update, the system ends the session, or the lock was found held late (`LockLost`, `first-start.md` P1). `EndReason` is `Quit`, `Restart`, `Update`, `SessionEnd` or `LockLost` |
+
+"Every area" is in the order of the area table. `WorkerId` is `SystemEvents`, `Media`, `DBus`, `Keyboard`, `Disk`,
+`Relay`, `Nearby`, `Listener`, `Job` or `Session`; a system has only those it starts.
+
+The end of the session is seen by the platform backend (Windows: the session-end window messages; Linux: the session's
+shutdown signal or `SIGTERM`), which tells the program; the program then sends `Ending { reason: SessionEnd }`.
 
 ### Effects
 
 An effect is a request the core cannot carry out itself. `handle` returns them as a list, in the order they must be
 carried out. Rules:
 
-1. An effect that starts work which answers later carries a fresh `OpId` taken from the counter in the same call.
-2. Each effect names exactly one target: `Disk`, `Job`, `Net`, `Session`, `Platform`, `Sound`, `Log` or `Ui`. The program
-   maps the target to one queue. The core does not know threads.
-3. Two effects to the same target are carried out in the order of the list. Effects to different targets have no order
-   among each other. A document that needs "B only after A" waits for the answer event of A and sends B then.
+1. An effect that starts an operation (part D) carries a fresh `OpId`, taken in the same call with `ops.next(area)`,
+   which enters it in the live operations.
+2. Each effect names exactly one target: `Disk`, `Job`, `Net`, `Session`, `Nearby`, `Phone`, `Capture`, `Devices`,
+   `Platform`, `Sound`, `Log`, `Ui` or `Program`. The program maps the target to its queues. The core does not know
+   threads.
+3. Effects are handed to their queues in list order. A queue served by one thread (disk, relay, one session, each
+   platform thread) carries them out in that order. The job pool starts them in that order and may finish them in any.
+   Effects to different queues have no order among each other; a document that needs "B only after A" waits for the
+   answer to A.
 4. An effect never waits for another effect.
 
 `System` effects, owned here:
 
 | Effect | Target | Meaning |
 | --- | --- | --- |
-| `Cancel(OpId)` | the target of the original effect | stop the work; a socket is shut down, a job is told to stop at its next check |
-| `Log { level, area: &'static str, code: ErrorCode, number: i64 }` | `Log` | one line in `error.log` or `diag.log`; architecture 9.3 forbids any other text |
-| `RestartWorker(WorkerId)` | program | start a dead worker again |
-| `RequestEnd(EndReason)` | program | end the run; the program answers with `Ending { reason }`, as for *Quit*. Used by `update.md` with `EndReason::Update` |
-| `Exit` | program | the last effect of a run; see *Steps*, part E |
+| `Cancel(OpId)` | the thread the program gave that number to | stop the work; a socket is shut down, a job is told to stop at its next check |
+| `Log::Error(area, code, cause)` | `Log` | one line in `error.log`; `area` and `cause` are `&'static str`, `code` is an `ErrorCode` or none (`storage.md` S9). Text codes such as `HM-UI-FONT` or `first.lock-lost` are causes |
+| `Log::Diag(area, what, number)` | `Log` | one line in `diag.log`; `area` and `what` are `&'static str` |
+| `Platform::HighResTimer(bool)` (Windows only) | `Platform` | sent by the scheduler itself (part C, rule 11) |
+| `RestartWorker(WorkerId)` | `Program` | start a dead worker again |
+| `RetryClaim(OpId)` | `Program` | try the lock again (`first-start.md` P1, step 5) |
+| `Net(NetSettings)` | `Net` | the settings the dialler reads (`dialler.md`); sent at the start and when one of them changes, before any later `Net` effect |
+| `NotchStartFailed { reason }` (area `Overlay`) | `Program` | the notch window could not be made at start; the program does step 8 of `first-start.md` P1 |
+| `RequestEnd(EndReason)` | `Program` | end the run; the program answers with `Ending { reason }`, as for *Quit*. Used by `update.md` with `EndReason::Update` |
+| `Exit` | `Program` | the last effect of a run; see *Steps*, part E |
 
 ### Intents and view updates
 
+Writing the clipboard is an ordinary operation: the area sends the `Platform` write effect with a new `OpId`, and the
+answer is an event of that area (`platform-windows.md`, `platform-linux.md`).
+
 An intent is what the user did, with no decision in it (architecture 5.1). It enters the core as `Event::Ui(Intent)`
 through the same fact queue, so it keeps its order with all other events. A view update is the set of view models that
-changed in a batch; `view-models.md` defines them. This document only fixes when they are made: once per batch (part B).
+changed in a batch; `view-models.md` defines them. A `ViewUpdate` variant carries all views of its area; a view that has
+ended is sent once as `None`. This document only fixes when they are made: once per batch (part B).
 
 ## Steps
 
 ### A. One call of the core
 
-`core.handle(event, now, seed) -> Vec<Effect>`:
+`core.handle(event, now, seed) -> Vec<Effect>`. Each area's handler gets `now`, `seed`, the operation counter, the
+scheduler (`arm`, `disarm`), the list of effects and the list of facts.
 
-1. If the event carries an `OpId`: look it up in the live operations. If it is not there, drop the event, add 1 to the
-   counter "late answers" in `diag.log`, return no effects. Nothing else is checked first, so a late answer can change no
-   state.
-2. If it is there and the event is final (the area's event says so in its type: `Done`, `Failed`, `Refused`), remove the
-   entry before the area sees the event.
-3. Hand the event to its area. The area changes its own state and returns effects and facts.
+1. If the event answers an operation (`answer()`): look the number up in the live operations. If it is not there, drop
+   the event, add 1 to "late answers" and return only the effect of `discard`, if any. Nothing else is checked first, so
+   a late answer can change no state.
+2. If it is there and `last` is true, remove the entry before the area sees the event.
+3. Hand the event to the area or areas that hear it. An area changes its own state and adds effects and facts.
 4. Look up each fact in the fact table (architecture 2.6) and hand it to every area that hears it, in the order of the
    table. Facts made there are handled the same way, at most 8 levels deep; a ninth level is a mistake in our program and
-   ends the call with a panic in development builds and a `Log` line in release builds (*proposal*).
-5. Register every new `OpId` of the returned effects in the live operations.
-6. Apply the scheduler changes the areas asked for (`arm`, `disarm`), see part C.
-7. Return the effects.
+   ends the call with a panic in development builds and a `Log::Error` line in release builds (*proposal*).
+5. Return the effects.
 
 `handle` never waits and never fails. In development builds a call longer than 4 ms is reported (architecture 3.4).
 
 ### B. The main loop
 
-1. Wait for the earliest of: an event in the fact queue, a frame in a bounded queue, a window system message, the wake
-   time of the scheduler (part C).
+1. Wait for the earliest of: an event in the fact queue, a report in a bounded queue, a window system message, the time
+   `core.wake(now)` gives (part C).
 2. Take the time `now` once and the `seed` once for the whole batch.
-3. If the scheduler has entries due at `now`, put one `Timer(key)` event per due entry in front of the batch, in the order
-   of their `at`, then of their key.
-4. Take all events that are waiting, at most 256 (*proposal*), and call `handle` for each, in queue order. Window
-   messages become intents in the UI first and are handled in the same batch.
+3. `core.take_due(now)` returns the keys due, in the order of their `at`, then of their key. Call `handle` with
+   `Timer(key)` for each.
+4. Take the events waiting in the fact queue, at most 256 (*proposal*), and call `handle` for each, in queue order.
+   Window messages become intents in the UI first and are put in this queue. Then take everything in the bounded queues;
+   it does not count in the 256.
 5. Send each effect to its target queue, in list order. Window effects (`OverlayWindow`) are carried out on the main
    thread, in list order, before step 6 gives the view updates to the UI. So a hit area, a place or a capture exclusion is
    in force before the picture that needs it is drawn.
-6. Ask the core once for the view models that changed and give them to the UI, which draws at most once.
-7. Count one wake-up if step 1 ended because of the scheduler or a queue. A wake-up caused only by the window system
-   for drawing an animation frame counts too.
+6. `core.take_views()` returns the view models that changed; give them to the UI, which draws at most once.
+7. Add 1 to the wake-up counter if step 1 ended a wait.
 8. Go back to step 1.
 
 ### C. The scheduler
 
 A scheduler entry is `Due { at: Time, tolerance: Ms, repeat: Repeat }` under a `TimerKey`. `Time` is either `Mono` or
 `Wall`. `Repeat` is `Once` or `Every(Ms)`. `TimerKey` is an enum with one variant per area, like the top types, so that
-each area names its own timers.
+each area names its own timers. It is declared beside the top types; the scheduler is generic over the key.
 
 1. **Arm.** `arm(key, due)` replaces any entry with the same key. There is never a second entry for one key.
 2. **Disarm.** `disarm(key)` removes the entry. Disarming a key that has no entry does nothing.
 3. **Window.** An entry may fire anywhere in `[at, at + tolerance]`. It never fires before `at`.
-4. **Wake time.** The main loop sleeps until `wake = min over all entries of (at + tolerance)`, turned into a `Mono`
-   time. With no entries it sleeps without a time limit.
-5. **Merging.** At a wake-up every entry with `at <= now` fires, whatever its tolerance. So entries whose windows overlap
-   run in the same wake-up, as architecture 3.5 asks.
-6. **Repeating.** After an `Every(p)` entry fired at `now`, its next `at` is `old at + p`, stepped forward by whole
+4. **Wake time.** `wake(now)` is the smallest `at + tolerance` of all entries, as a `Mono` time. With no entries the
+   loop sleeps without a time limit.
+5. **Merging.** `take_due(now)` returns every entry with `at <= now`, whatever its tolerance. So entries whose windows
+   overlap run in the same wake-up, as architecture 3.5 asks. A key stays in the set "due in this batch" until its
+   `Timer` event is handled. `arm` and `disarm` take it out of the set, and `handle` drops a `Timer` whose key is not in
+   it. So a timer that an earlier event of the same batch stopped or set anew does nothing.
+6. **Repeating.** When `take_due` returns an `Every(p)` entry, its next `at` is `old at + p`, stepped forward by whole
    periods until it is later than `now`. Missed runs are dropped, never made up in a burst.
-7. **Wall entries.** A `Wall` entry is turned into `Mono` at each wake-up from the current `now.wall`. After
-   `ClockChanged` and after `Resumed`, all `Wall` entries are turned again; one that is now in the past fires once.
-8. **Sleep.** After `Resumed`, every `Mono` entry whose `at` is past fires once in the same batch as `Resumed`, and
-   repeating entries continue from there by rule 6. The monotonic clock may or may not count the sleep (it differs by
-   system); with this rule both give the same result.
+7. **Wall entries.** A `Wall` entry is compared and turned into `Mono` with the `now` of each call of `wake` and
+   `take_due`. A `Wall` value is a UTC instant and never moves; an area that means a local clock time computes the
+   instant again and re-arms on `ClockChanged`.
+8. **Sleep.** `Mono` counts sleep, so after a sleep every entry whose `at` passed meanwhile is due at the first wake-up
+   and fires once; repeating entries continue by rule 6. The loop's own wait may not count sleep; `Resumed` wakes it.
 9. **Tolerance.** An area chooses the tolerance by this rule unless the feature chapter gives a time:
 
    | Kind of entry | Tolerance |
    | --- | --- |
    | Something the user set or watches: alarm, timer, countdown, reminder, clock minute, a shown second, a ringing sound | 0 |
-   | Animation frame | 0 |
-   | A check whose result the user sees later (a poll, a sign of life, a retry) | a tenth of its period, at most 5 s (*proposal*) |
-   | A once-only background step without a period (a retry after a failure) | a tenth of its delay, at most 60 s (*proposal*) |
+   | Animation frame, front window check | 0 |
+   | A check or sign of life that repeats, and whose result the user sees later | a tenth of its period, at most 5 s (*proposal*) |
+   | A once-only background step (a retry after a failure) | a tenth of its delay, at most 60 s (*proposal*) |
 
 10. **Animations.** A running animation arms `Overlay(Frame)` with `Every(period)` and disarms it when it stops. No entry
     means no frame (architecture 3.5, *Drawing*). `motion.md` owns which animations run.
+11. **Fine waits on Windows.** While the scheduler holds an `Every` entry with tolerance 0 and a period under 50 ms, the
+    system's timer resolution is raised: the scheduler sends `Platform::HighResTimer(true)` when the first such entry
+    appears and `(false)` when the last one goes. No area sends it.
 
 ### D. Operations
 
-An operation is work that the core started and that answers later: a disk write, a job, an HTTPS request, a session.
+An operation is work that the core started and that answers later, where only a number can tell the answers apart or the
+work can be cancelled: a job, an HTTPS request, a session, a single disk task such as a backup or an import. Messages
+that name their subject need no number: loading and saving a data part (the disk thread joins saves of one file, so they
+cannot be counted), the write permit, the lock (`storage.md`). The area's own state table handles those.
 
-1. The core takes the next `OpId` and puts it in the effect.
+1. The area takes the next `OpId` and puts it in the effect.
 2. The worker sends zero or more progress events and exactly one final event, each with the `OpId`.
 3. On a final event the entry is removed (part A, step 2).
 4. To cancel, the area sends `Cancel(OpId)` and removes the entry at once, in the same call. Whatever the worker still
@@ -226,7 +289,7 @@ An operation is work that the core started and that answers later: a disk write,
 
 | State \ Event | Progress event | Final event | `Cancel` from the area | `WorkerDied` naming it | `Ending` |
 | --- | --- | --- | --- | --- | --- |
-| Running (entry exists) | area handles it; stays Running | area handles it; entry removed; Gone | entry removed, `Cancel` effect sent; Gone | area gets its `Failed(WorkerDied)` event; entry removed; Gone | area decides by its document (disk writes finish, everything else is cancelled); entry removed at `Exit` |
+| Running (entry exists) | area handles it; stays Running | area handles it; entry removed; Gone | entry removed, `Cancel` effect sent; Gone | entry removed; the area gets `WorkerDied` with the number and ends it as failed; Gone | area decides by its document (disk writes finish, everything else is cancelled); entry removed at `Exit` |
 | Gone (no entry) | dropped, counted as late | dropped, counted as late | nothing happens | nothing happens | nothing happens |
 
 **State table of one scheduler key**
@@ -234,28 +297,33 @@ An operation is work that the core started and that answers later: a disk write,
 | State \ Event | `arm` | `disarm` | Wake-up with `at <= now` | `Resumed` | `ClockChanged` | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- |
 | Absent | Waiting | stays Absent | nothing | nothing | nothing | nothing |
-| Waiting, `Once` | replaced, stays Waiting | Absent | `Timer(key)` sent; Absent | fires once if past (rule 8), then Absent; else stays Waiting | `Wall`: turned again, fires if past; `Mono`: unchanged | Absent |
-| Waiting, `Every(p)` | replaced, stays Waiting | Absent | `Timer(key)` sent; next `at` by rule 6; stays Waiting | fires once if past, next `at` by rule 6 | as for `Once`, but stays Waiting | Absent |
+| Waiting, `Once` | replaced, stays Waiting | Absent | returned by `take_due`; Absent | as at any wake-up (rule 8) | `Wall`: turned again, fires if past; `Mono`: unchanged | Absent |
+| Waiting, `Every(p)` | replaced, stays Waiting | Absent | returned by `take_due`; next `at` by rule 6; stays Waiting | as at any wake-up (rule 8) | as for `Once`, but stays Waiting | Absent |
 
 ### E. Workers
 
 1. The program starts each worker with an explicit stack size (architecture 3.2) and catches a panic at the thread's edge.
-2. A caught panic or an unexpected end becomes `WorkerDied` with the `OpId`s the worker had taken and not answered. The
-   worker keeps that list itself, because it owns the work.
-3. The core ends each named operation in its area and sends `RestartWorker` at once for the first death, then after 2,
-   4, 8, 16, 32 and 60 s for each further death within 10 minutes (*proposal*); 10 minutes without a death reset the count.
-4. The disk worker is special: while it is dead nothing is written, and every area that wants to save keeps its value in
-   memory and saves again after `WorkerBack(Disk)`. `storage.md` owns what the user sees then.
+2. A caught panic or an unexpected end becomes `WorkerDied`. The program fills `ops` from its map: all open operations of
+   that thread. A thread of the job pool or a session thread takes only its own with it.
+3. The core ends each named operation and, for every worker but `Job` and `Session` (started on demand), restarts it:
+   `RestartWorker` at once for the first death, then after 2, 4, 8, 16, 32 and 60 s, and 60 s for every death after that
+   (*proposal*). The pause is the entry `System(Restart(worker))`. 10 minutes without a death reset the count.
+4. The disk worker is special: while it is dead nothing is written. An area keeps a value until the disk thread answered
+   `Written` for it, and saves every unanswered one again after `WorkerBack(Disk)`. `storage.md` owns what the user sees
+   then.
 
 ### F. Start and end
 
-1. The first event is `Started`, sent after `settings.json` was read (architecture 3.7, step 2). Areas arm their first
-   timers in the call that handles it.
+1. The first event is `Started` (architecture 3.7, step 2). Areas arm their first timers in the call that handles it.
 2. `Ending` makes every area return its last effects: final disk writes, closing notes, `Cancel` for all running network
-   operations. The effects of the `Data` area come first in the list: with a take-over backup not yet done, `Disk::Backup`
-   and `Disk::OpenPermit` stand before every save (`first-start.md` P3). The core then disarms all timers and returns `Exit` as the very last effect.
-3. The program carries out `Exit` after the disk queue is empty and the sockets are closed. Independent of that, a timer
-   thread ends the process 10 s after `Ending` and writes one line to `error.log` (OVL-052, architecture 3.7).
+   operations. `Data` is asked first, so its effects stand first in the list: with a take-over backup not yet done,
+   `Disk::Backup` and `Disk::OpenPermit` stand before every save (`first-start.md` P3). The core then disarms all timers
+   and returns `Exit` as the very last effect.
+3. The program carries out `Exit` when the disk queue is empty, the sockets are closed and the session threads have
+   ended and the platform threads have carried out every effect queued before it (the password wipe on quit), but never
+   before the earliest end of `first-start.md` P3 (6 s after the start; not at the end of a session and
+   not in the self-test), so that an old updater does not take a quick *Quit* for a failed start. Independent of that, a
+   timer thread ends the process 10 s after `Ending` and writes one line to `error.log` (OVL-052, architecture 3.7).
 4. Events that arrive after `Ending` was handled are dropped without counting.
 
 ## When something goes wrong
@@ -266,7 +334,7 @@ An operation is work that the core started and that answers later: a disk write,
 | A, step 4 | The fact table makes a circle | nothing in release builds; development builds stop | state of the call so far | never; it is a mistake in our program, found by the test of the fact table |
 | A, any | A panic on the main thread | "Holm has a problem" with *Restart* (architecture 9.4) | the last complete files; nothing more is saved | when the user chooses *Restart* |
 | B | More events wait than one batch takes | nothing; the rest comes in the next batch, at once | everything | at once |
-| B | A bounded queue is full | an older picture or sound block is missing | every fact | not needed |
+| B | A bounded queue is full. The push returns the item it pushed out, so the pushing worker releases it and, for a stream picture, confirms it | an older picture or sound block is missing | every fact | not needed |
 | C | The system wakes the thread late (busy computer, timer resolution) | a timer fires late by that amount | the entry | not needed; rule 5 fires everything that is due |
 | C | The clock jumps or the computer slept | alarms and reminders fire once if their time passed | entries | rule 7 and 8 |
 | D | A worker never answers | the area's own timeout, which each area arms as a scheduler entry with its operation | the area's state | by the area's document |
@@ -280,13 +348,13 @@ An operation is work that the core started and that answers later: a disk write,
 | Wake-ups of the main thread and our own workers at rest, Linux | at most 10 a minute | architecture 3.5 and 11.1 |
 | The same, Windows | at most 50 a minute | architecture 3.5 and 11.1; 40 of them are the front window check every 1.5 s (WIN-011) |
 | One call of `handle` | 4 ms, reported in development builds | architecture 3.4 |
-| Events per batch | 256 | *proposal*; keeps one drawing per batch from waiting behind a flood |
+| Events from the fact queue per batch | 256 | *proposal*; keeps one drawing per batch from waiting behind a flood |
 | Depth of facts | 8 | *proposal* |
 | Bounded queue for pictures | 2 pictures per stream, the oldest dropped | *proposal*; architecture 3.4 says "drop the oldest picture" |
 | Bounded queue for sound | 20 blocks of 10 ms per device, the oldest dropped | *proposal*; WIN-021 and WIN-037 read sound every 10 ms |
 | `OpId` | 64 bits, starts at 1 | cannot run out in one run |
 | Tolerance for background checks | a tenth of the period, at most 5 s | *proposal* |
-| Worker restart pauses | 0, 2, 4, 8, 16, 32, 60 s | *proposal* |
+| Worker restart pauses | 0, 2, 4, 8, 16, 32, 60 s, then always 60 s | *proposal* |
 | End of the process | 10 s after `Ending` | OVL-052, architecture 3.7 |
 
 **Scheduler entries at rest.** These are the timers that exist while the notch is closed and nothing plays. Periods come
@@ -295,12 +363,12 @@ from the chapters and from architecture 3.5; tolerances follow rule C.9.
 | Key | Period | Tolerance | Source |
 | --- | --- | --- | --- |
 | `Overlay(FrontWindow)` (Windows only) | 1.5 s | 0 | WIN-011, OVL-011, architecture 3.5 |
-| `Notify(SafetyLook)` (Windows only) | 60 s | 5 s | architecture 3.5 |
-| `Notify(Compare)` (Windows only) | once, 0.7 s and 2.5 s after a folder event | 0.07 s and 0.25 s | architecture 3.5 |
-| `Tools(ClockMinute)` | next whole minute of `Wall` | 0 | architecture 3.5 |
-| relay sign of life, in the relay worker | 30 s | 3 s | SRV-001 chapter, architecture 3.6; see conflict 1 |
-| nearby announcement, in the nearby worker | 30 s | 3 s | BEA chapter (at least every 30 s); see conflict 1 |
-| `Ai(Pass)` (if switched on) | 60 s, 300 s without a tool | 5 s | AI-001 chapter |
+| notification database watch (Windows): the backend's own wait, not a scheduler entry | none in the core | none | `notifications.md`, `platform-windows.md`; its wake-ups count in the budget |
+| `Tools(ClockMinute)` | next whole minute of `Wall` + 50 ms | 0 | architecture 3.5, `tools.md` |
+| relay sign of life: the relay worker's own wait, not a scheduler entry | at most 30 s | none | SRV-001 chapter, architecture 3.6; see conflict 1 |
+| nearby announcement: the nearby worker's own wait, not a scheduler entry | at most 30 s | none | BEA chapter (at least every 30 s); see conflict 1 |
+| `Ai(Pass)` (if switched on) | 60 s; 300 s while no tool is found and the page is not shown; also the cut-off of a running pass | 5 s | AI-001 chapter, `ai-usage.md` |
+| `Ai(Card)` (while the question is unanswered) | once, 8 s after the start | rule C.9 | `ai-usage.md` |
 | own computers, weather, disk, account, updates | each longer than 1 minute | 5 s | architecture 3.5, their own documents |
 
 **Entries while something is active** (examples, owned by their documents): open notch refresh every 500 ms, equalizer
@@ -311,16 +379,14 @@ volume every 35 ms. Each is armed when its cause starts and disarmed when it end
 
 - **Waiting.** The main thread waits in the window system's event loop with one timeout, the scheduler's wake time. With
   `winit` that is "wait until" a time; how the toolkit chosen by the prototype waits decides the exact call.
-- **Timer resolution on Windows.** A plain wait on Windows can end up to about 15.6 ms late. Entries with tolerance 0 and
-  a period under 50 ms (animation frames, the 35 ms and 42 ms checks) need a high-resolution wait; this draft proposes a
-  high-resolution waitable timer, only while such an entry exists, and the plain wait otherwise. Not tried.
+- **Timer resolution on Windows.** A plain wait on Windows can end up to about 15.6 ms late. Part C, rule 11 raises the
+  resolution while a short repeating entry exists (WIN document: the call). Not tried.
 - **Timer resolution on Linux.** `poll` takes milliseconds; that is enough for every entry in this document.
-- **Sleep.** On Linux the monotonic clock does not count suspend; on Windows it may. Rule C.8 makes both behave the same.
-  Both backends send `Resumed`: Windows from the power and session messages, Linux from the sleep signal of the login
-  service on D-Bus. `platform-windows.md` and `platform-linux.md` own the calls.
-- **Clock changes.** Windows sends a time change message to top-level windows; Linux has no single message, so the Linux
-  backend sends `ClockChanged` when the difference between `Wall` and `Mono` moves by more than 2 s between two wake-ups
-  (*proposal*). Both are checked at every wake-up anyway, which costs nothing extra.
+- **Sleep.** `Mono` counts sleep on both systems (*State*). Both backends send `Resumed`: Windows from the power and
+  session messages, Linux from the sleep signal of the login service on D-Bus. `platform-windows.md` and
+  `platform-linux.md` own the calls.
+- **Clock changes.** Both backends send `ClockChanged`: Windows from the time change message to top-level windows, Linux
+  from a timer file descriptor that is cancelled when the clock is set (`platform-linux.md`).
 - **Front window check.** Exists only on Windows (conflict-free with architecture 3.5: Linux gets an X property event).
 
 ## Tests
@@ -331,27 +397,32 @@ All core tests are lists of events with a fake `Now` and a fixed `Seed`; no test
 | --- | --- |
 | Late answer: start an operation, cancel it, send its final event | the event changes no state and is counted once (D.4, A.1) |
 | Unknown `OpId` from a fresh core | dropped (A.1) |
-| `WorkerDied` with two `OpId`s | both areas get `Failed`, both entries are gone, `RestartWorker` comes after the pauses of E.3 |
+| `WorkerDied` with two `OpId`s | each area gets its own number, both entries are gone, `RestartWorker` comes after the pauses of E.3 |
+| A timer disarmed by an earlier timer of the same batch | its `Timer` is dropped (C.5) |
+| A late event that owns a temporary file | only its `discard` effect is returned (A.1) |
 | Two entries with overlapping windows | they fire in one wake-up (C.5); the wake time is the smaller `at + tolerance` (C.4) |
 | An entry never fires early | property test over random entries and wake times (C.3) |
 | Repeating entry after a 3-hour gap | fires once, next `at` in the future (C.6) |
-| `Resumed` after sleep with a past alarm | alarm fires once in the same batch (C.8) |
-| `ClockChanged` an hour back | a `Wall` reminder fires at its new local time, not twice |
+| First wake-up after sleep with a past alarm and a 10-minute entry | each fires once (C.8) |
+| Zone changed by an hour, then `ClockChanged` | the area re-arms; the reminder fires at its local time, once |
 | Arm twice with one key | one entry (C.1) |
 | Order inside a batch | timers first by `at`, then queued events in queue order (B.3, B.4) |
 | Fact table | no circle; every fact is heard by at least one area (A.4) |
 | Ending | `Exit` is the last effect; all timers are disarmed; events after it are dropped (F) |
 | Wake-ups at rest | counted by the app and from outside for 10 minutes: Linux at most 10 a minute, Windows at most 50 (needs a real system on both, in the measurement job of `ci.md`) |
-| High-resolution wait on Windows | a 40 ms entry fires within 2 ms of its `at` on average (needs a real Windows; *proposal* for the bound) |
+| Fine waits on Windows | a 40 ms entry fires within 2 ms of its `at` on average (needs a real Windows; *proposal* for the bound) |
 
 ## Not in this document
 
 - The messages of each area and their fields: the owning document of that area.
+- The fact table and its facts: one file in `holm-core` (architecture 2.6); each fact is named by the documents that send
+  and hear it.
 - View models, intents in detail, page state and drafts: `view-models.md`.
-- Which crate holds which type: `crates.md`. This draft assumes `holm-base` holds `Mono`, `Wall`, `OpId`, `Seed` and
-  `ErrorCode`, and `holm-core` holds the top types, the fact table and the scheduler.
+- Which crate holds which type: `crates.md`. `holm-base` holds `Mono`, `Wall`, `OpId`, `Seed` and
+  `ErrorCode`; `holm-view` holds `Intent` and `ViewUpdate`; `holm-core` holds `Event`, `Effect`, the fact table and the
+  scheduler.
 - What the disk worker does with a write and what the user sees when it fails: `storage.md`.
 - Which addresses a network effect may reach: `dialler.md`.
 - The spring step and when an animation runs: `motion.md`.
 - Left open: the numbers marked *proposal*; whether the relay and nearby waits move into the core (conflict 1); the
-  high-resolution wait on Windows, to be tried in the prototype.
+  raised timer resolution on Windows, to be tried in the prototype.

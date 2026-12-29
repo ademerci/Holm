@@ -8,8 +8,8 @@ this document fills in for the border between core and UI. Values marked *propos
 
 1. Architecture 5.1 names view models per window (`NotchView`, `HubView`, `StreamView`, `CallView`, `OverlayPickerView`);
    `events-and-effects.md` makes `ViewUpdate` an enum with one variant per area. This draft keeps both: an area sends its
-   own view, and the UI puts the window together from area views (step A). The window names of architecture 5.1 stay as
-   the names of what the UI shows, not of messages.
+   own views, and the UI puts a window together from them (step A). `NotchView`, `StreamView`, `CallView` and
+   `OverlayPickerView` are each the view of one area; the Holm window is `HubView` plus the views of its page.
 2. HUB-004 says every page other than the switch pages and Profile "is built anew each time it is opened". CHT-024 wants a
    draft per conversation, and chat lives on such a page. This draft keeps chat drafts in a UI store that outlives the
    page and the Holm window for the whole run (step D2), so leaving Chat does not lose them. The page itself is still built
@@ -41,12 +41,13 @@ their owners explain them:
 | --- | --- | --- | --- | --- |
 | Last view sent, per area | core | the area's view value | no | yes |
 | Dirty mark, per area | core | one bit | no | yes |
-| Shown pages: which notch view, whether the Holm window is open and on which page, which picker or stream window is open | core, area `Hub` and `Overlay` | from intents `Hub::Shown(page)`, `Hub::Closed`, and the notch's own state | no | yes |
-| Picture handles | `holm-view` | `PixelsId`, counted references to decoded pixels | no | yes |
+| Which pages and notch views show | the areas that own their content | from the facts `PageShown`, `PageLeft` (`hub.md`) and `ViewShown`, `ViewHidden` (`notch-cards.md`) | no | yes |
+| Decoded pictures in views | whoever holds a `PixelsId` | counted references (view rule 4) | no | freed with the last holder |
 | Page state: focus, scroll place, hover, open menu, selection, caret, input method composition | UI | per window and page | no | yes |
-| Text drafts (D2) | UI, one store for the run | map `DraftKey` → `DraftText` | no | yes |
-| Setting drafts and profile draft (D3) | UI, Holm window | `SettingDrafts { staged: map SettingName → Value, reset: bool, profile: Option<ProfileDraft> }` | no | yes, also when the window closes |
-| Open question of a window | UI | one at a time per window | no | yes |
+| Text drafts of conversations and message edits (D2) | UI, one store for the run | map `DraftKey` (conversation, or conversation and message) → text | no | yes |
+| Sign-in form | UI, Holm window | email and password, in buffers wiped when dropped | no | yes, also when the window closes |
+| Setting drafts and profile draft (D3) | UI, Holm window | `SettingDrafts { staged: map SettingName → bool, profile: ProfileDraft }` | no | yes, also when the window closes |
+| Open question of a window: a queue, one shown at a time (`hub.md` S4) | UI | per window | no | yes |
 
 Nothing in this document is written to disk. Settings, chats and the profile reach the disk only through the intents of
 their own areas (`storage.md`). A crash therefore loses every draft; the last applied values are safe.
@@ -55,40 +56,68 @@ their own areas (`storage.md`). A crash therefore loses every draft; the last ap
 
 ### View updates (core to UI)
 
-`ViewUpdate` has one variant per area (`events-and-effects.md`, table *The four top types*). Rules:
+`ViewUpdate` has one variant per area (`events-and-effects.md`, table *The four top types*). A variant carries the views of
+that area as one struct with an `Option` for each view that can be absent. Rules:
 
-1. **A view is a whole value.** An area always sends its complete current view, never a change. The UI replaces the old one.
+1. **A view is a whole value.** An area always sends its complete current views, never a change. The UI replaces the old
+   ones; a view that has ended arrives once as `None`, and the UI forgets it.
 2. **Plain data.** A view holds no function, reference into the core, clock, file or socket. It can be written by hand; the
    self-test does that (architecture 5.3, OVL-046).
 3. **Texts are finished.** Every text is either a catalogue text already filled in, in the user's language, or `CleanText`
-   (architecture 8.5). Numbers, times, sizes and counts ("99+", HUB-004) are formatted by the core.
-4. **Pictures are handles.** A cover, avatar, GIF frame or stream picture is a `PixelsId`. The pixels were decoded by a job;
-   the UI never decodes.
+   (architecture 8.5). Numbers, times, sizes and counts are formatted by the core ("99+" above 99, no badge at 0, HUB-004).
+4. **Pictures are handles.** A cover, avatar, GIF frame or stream picture is a `PixelsId`: a type of `holm-view` that wraps a
+   counted reference (`Arc`) to the decoded `Pixels` of `holm-base`. There is no store and no lookup: the UI reads the pixels
+   through the handle. Two handles are equal when they point to the same buffer, so comparing views costs no pixel work. The
+   buffer is freed with its last holder; the UI drops what it made from a picture once no current view holds the handle.
+   The pixels were decoded by a job; the UI never decodes.
 5. **Everything in a list has an id.** A row, message, friend, file, tile, chip or menu entry carries a stable id from its
-   area (a friend key, a message id, a setting name, a transfer id). A position in a list is never an id.
+   area (a friend key, a message id, a setting name, a transfer id). A position in a list is never an id. `SettingName` and `PageKey` (`hub.md`) are types of `holm-view`.
 6. **Hidden means absent.** What a system cannot do (capabilities, architecture 6.2) is not in the view. The UI never asks
    the platform.
-7. **Real values only.** A view shows saved values. Drafts are laid over it by the UI (D1).
-8. **Sizes and springs are not in a view.** They come from `holm-view` directly (architecture 5.1). A view says which card,
-   the UI looks up its size.
+7. **Real values only.** A view shows saved values. Drafts are laid over it by the UI (D1). The one exception is a value the
+   UI cannot make itself: the picture just chosen for the profile (D3.2).
+8. **Sizes and spring tables are not in a view.** The UI takes them from `holm-view` (architecture 5.1). The one exception:
+   `NotchView` carries the animated values of this frame that `motion.md` computes in the core.
+9. A control without a visible label or tooltip carries a name text for the screen reader; its role follows from the widget
+   the UI draws.
 
-The areas name their own view types in their own documents. The window views of architecture 5.1 are put together by the
-UI: the notch from `Overlay` (which card, menu, peek, chips) plus the views of the area whose card shows; the Holm window
-from `Hub` (sidebar, badges, own card, page) plus the view of the page's area; `StreamView`, `CallView` from `Calls`;
-`OverlayPickerView` from `Look`.
+The areas name their own view types in their own documents. What the UI puts together:
 
-Fields and views listed here so that the UI finds them in one place:
+| Window | Made of |
+| --- | --- |
+| Notch | `NotchView` (area `Overlay`), plus the view of the area whose content shows in it (a tool page, for example) |
+| Holm window | `HubView` (area `Hub`): sidebar, badges, own card, header, back button, the sign-in error line, and for all seven draft pages every row as {row id, title, real value, default} (`hub.md`). Plus the page's content, from every area that owns a part of it (Profile: `Friends` for the editor, `Account` for the card) |
+| Decoration, part of the notch and of the Holm window | `DecorView` (area `Look`, `winter-and-verity.md`) |
+| Stream, call | `StreamView`, `CallView` (area `Calls`) |
+| Colour picker, QR selection | `OverlayPickerView` |
 
-- `Overlay`: `NotchView.frame { box_w, box_h (device px), scaling, fit_scale }` from `overlay-window.md`: the size of the
-  window box for the buffer and the scale to draw with. It is the window's box, not a spring size, so rule 8 still holds.
-- `Overlay`: `NotchView.fade: Option<{ to: 0 or 1, ms }>` from `overlay-window.md` (drawn as `motion.md` says).
-- `Overlay`: `ShortcutDialogView { open: bool, now_text: "Now: {shortcut}", hint_shown: bool }`; the hint is the red line "Add
-  Ctrl, Alt or Win (or use an F-key)".
-- `Overlay`: the right-click menu entries for screens are `{ label, ticked }` inside the menu view; `Notch::ChooseScreen(index)`
-  counts in that list.
+`NotchView` is one struct in `holm-view`, the notch view of area `Overlay`. Its parts are explained where they are made:
+
+| Fields | Document |
+| --- | --- |
+| `state`, `size`, `slot`, `card`, `page`, `sections`, `tools`, `dots`, `rings`, the right-click menu | `notch-cards.md` |
+| `shape { w, h, radius, ear, scale, lean }`, `views: Vec<{ view: ViewId, opacity, scale, offset_y }>`, `ring_turn` (degrees), `feel` | `motion.md` |
+| `frame { box_w, box_h, scaling, fit_scale }`, `fade: Option<{ to, ms }>` | `overlay-window.md` |
+
+Also listed here so that the UI finds them in one place:
+
+- `Overlay`: `ShortcutDialogView { open, now_text, pressed_text, hint_shown }` (`overlay-window.md` step 11): "Now:
+  {shortcut}", the keys shown large, and whether the red line "Add Ctrl, Alt or Win (or use an F-key)" shows.
+- `Overlay`: each screen entry of the right-click menu carries the screen's id and `ticked`; choosing it names that id, so
+  a screen plugged in while the menu is open changes nothing about the choice.
 - `Update`: `UpdateView { version_label, status_line, check_button { text, enabled }, update_button: Option<{ text, enabled,
   tooltip }>, reason: Option<{ text, link }>, row: Option<{ text, clickable, percent }>, auto_check: bool }`; `percent` drives
   the ring, `reason` has its text and link together or neither.
+- `Hub`: `HubView.feel`; it and `NotchView.feel` are `Feel { animations, bounce, jelly }`, the values in force (`motion.md`).
+- `Look`: `LookView`, `DesignPageView`, `SkyView`, fields as in `look.md`, *Inputs and outputs*; `DecorView`
+  (`winter-and-verity.md`).
+- `Tools`: `ViewUpdate::Tools(ToolsView)`, parts as in `tools.md`, *View*. The UI resolves the `sky` colour of the large clock
+  from the media and weather views.
+- `Outside`: the views listed under *View updates* of `tools-outside.md`.
+- `Calls`: `StreamView` and `CallView` carry the members listed under *Views* in `streams-and-calls.md`.
+
+**One-shot values.** `Pasted { field: DraftKey, text }` (`widgets-and-text.md`) is delivered in the view list once; it is not
+a view and is not compared or kept.
 
 ### Intents (UI to core)
 
@@ -99,22 +128,35 @@ Fields and views listed here so that the UI finds them in one place:
 3. **Text is raw.** Typed text goes in as typed. The core cleans it once, in `core::intent`, with the length limit of the
    field (architecture 8.5); the UI does not shorten it.
 4. **Permission carries proof.** An effect that starts a program, opens a system page or asks for a permission needs a
-   value that only an intent of a click carries (architecture 4.5, ACC-025). A sync or a timer can never make one.
+   `UserAct` (architecture 4.5, ACC-025). It is not a field of an intent. `core::intent` makes it while it handles an intent
+   that a click or a key press sends (*Apply* by Enter counts), and only that code can make one. An intent the UI sends by
+   itself (`Chat::Front`, `Notch::PointerLost`), a sync or a timer never gets one.
 5. **One step per intent.** *Apply* is one intent with all drafts (D3), so the core applies them together.
 
-`Hub` intents owned here: `Hub::Shown(page)`, `Hub::Closed`, `Hub::Apply(Vec<(SettingName, Value)>, Option<ProfileDraft>)`,
-`Hub::Restart`. All other intents belong to their areas.
+The intents of the Holm window are those of `hub.md`; the core there owns the page, the history and the window state. The
+drafts of this document use `Hub::Apply(Vec<(SettingName, bool)>, Option<ProfileDraft>)`, `Hub::Close` (or `Hub::Back` with
+nothing to go back to) and `Hub::Restart`. `ProfileDraft { picture: Option<PictureChange>, name: Option<String>, status:
+Option<String>, colour: Option<Option<u8>> }`, with `PictureChange` either `Use(candidate number)` or `Remove`; an absent
+field is unchanged, and `colour: Some(None)` clears the chosen colour (FRD-016). All other intents belong to their areas.
+The notch's pointer intents and their order are `overlay-window.md`'s and `notch-cards.md`'s. Among them
+`Notch::Pressed { x, y, desktop_x }` (`x`, `y` in the shape's own px before the scales), `Notch::DragMoved { desktop_x }`
+(`desktop_x` filled by the program from `OverlayWindow::pointer_x()`) and `Shortcut::KeyRecorded { ctrl, alt, shift, win,
+key: Option<String> }`.
 
-`Overlay` intents from `overlay-window.md`: `Notch::Pressed { x, y }`, `Notch::DragMoved { x }`, `Notch::Released`,
-`Notch::PointerLost`. `Notch::Released` is sent before `Notch::Clicked`.
+Intents of area `Look` (`winter-and-verity.md`):
+
+- `Floor(Option<Floor { width, controls }>)`: sent after a layout pass whose result differs from the last one sent; Verity's
+  row or seat and the controls in it, in row coordinates.
+- `VerityPointer(Moved(Option<(x, lift)>), Pressed(x, lift), Released, Lost)`.
+- `VerityMenu(FeedVerity or PetVerity)`.
 
 ## Steps
 
 ### A. One batch
 
 1. The main loop handles the batch (`events-and-effects.md`, part B, steps 1 to 5).
-2. Every area whose view-relevant state changed in the batch sets its dirty mark. An area that is not shown anywhere does
-   not set it (step B).
+2. Every area whose view-relevant state changed in the batch sets its dirty mark. An area that has nothing on screen and
+   no view still to end does not set it (step B).
 3. For each dirty area the core builds its view, compares it with the last view sent, and keeps it only if they differ.
    Then it clears the mark.
 4. The kept views go to the UI as one list, in the order of the area table. Ten media events in one batch give one view.
@@ -122,11 +164,11 @@ Fields and views listed here so that the UI finds them in one place:
 
 ### B. What is built
 
-1. The core builds a view only for what is on screen: the notch view always; a page of the Holm window only while the window
-   is open and that page shows (`Hub::Shown`); a stream, call or picker view only while its window exists.
-2. `Hub::Shown(page)` makes that page's area dirty at once, so the page shows current values. Leaving a page stops its
-   timers and requests (HUB-004); its area drops its view.
-3. `Hub::Closed` drops all page views and frees their picture handles (GIFs: `chat.md`).
+1. The core builds a view only for what is on screen: `NotchView` always; `HubView` only while the Holm window is open; a
+   page's content only while that page shows; a stream, call or picker view only while its window exists.
+2. `PageShown` (`hub.md`) or `ViewShown` (`notch-cards.md`) makes the owning area dirty at once, so it shows current values.
+   `PageLeft` or `ViewHidden` stops its timers and requests (HUB-004), and its view goes out once as `None`.
+3. Closing the Holm window ends all its views, which frees their pictures (GIFs: `chat.md`).
 4. After a design or language change takes effect (at the next start, DSN-002, OVL-043) all views are built anew; nothing
    of the old texts survives.
 
@@ -145,47 +187,69 @@ a view brings a new real value (account sync ACC-024, the notch's menu, the Star
 and the draft for that row stays. A draft equal to the new real value is no change and is dropped (so *Apply* is not
 active for it, HUB-006).
 
-**D2. Text drafts.** A `DraftKey` names one text box: a conversation (friend key or group id, CHT-024), a message being
-edited, the profile name and status, the sign-in form, the search and input fields of the notch.
+**D2. Text fields.** Where a typed text lives depends on who needs it.
 
-1. Typing changes only the draft. No intent is sent per key, except where the owning document asks for one
-   (`Notch::Typed` for the keyboard, `overlay-window.md`).
-2. Opening a conversation shows that conversation's draft; another conversation's text never shows in its box (CHT-024).
-3. Starting an edit sets the conversation's draft aside under its key and opens a draft for the edit. Ending or cancelling
-   the edit drops the edit draft and brings the conversation's draft back (CHT-024).
-4. *Send* sends `Chat::Send { chat, text }` with the key the draft is stored under, never "the open chat", and clears the
-   draft when the intent is sent. A failed send is shown by the message's own state (`chat.md`); the text is in the message.
-5. When a conversation disappears from the view (friend removed, group left), its draft is dropped.
-6. A view update never changes a text draft (ACC-024: "the typed text stays").
+*Live fields* (note, calculator sum, reminder; the owning area acts on every change): the area holds the text, the UI sends
+each change as the area's intent, and the view carries the text with a number `text_rev`. The area raises the number only
+when it changes the text itself (cut at a limit, emptied after adding). The UI replaces what the field holds only when the
+number rises, so a view that is a keystroke behind never undoes typing.
 
-**D3. Setting drafts and the profile draft** (pages *Draft* in HUB-006, and Profile, FRD-016).
+*Fields sent once* (everything else): the UI holds the text. No intent is sent per key, except where the owning document
+lists one (`Chat::Draft` for the message count, `Notch::Typed` for the keyboard). A view update never changes such a text
+(ACC-024: "the typed text stays").
 
-1. Flipping a switch on a draft page stages its value; nothing is sent. The profile's picture, name, status and colour stage
-   in `profile`; a chosen picture is first decoded by a job (`friends.md`), and the draft holds its handle.
-2. *Reset to defaults* asks the question of HUB-006; on yes it stages the default of every switch on all seven draft pages
-   and sets `reset`. It never touches the profile.
-3. *Apply* (also Enter in the name or status field, HUB-005) sends one `Hub::Apply` with every staged value that differs
-   from the real value, and the profile draft, then clears all setting drafts. The core applies them one by one; one that
-   fails does not stop the others. The view then shows the real values, so a failed switch is back at its real state by
-   itself. The failure text is HUB-006 question (3).
-4. Changing page keeps the drafts (HUB-006). Closing the window with drafts asks "Unapplied changes" with *Keep editing*,
+1. **Message boxes.** Opening a conversation shows that conversation's draft, under its friend key or group id; another
+   conversation's text never shows in its box (CHT-024). Pasted line breaks stay (`chat.md` P2).
+2. **Edit.** When the chat view's `editing` names a message, the conversation's draft is set aside and an edit draft opens.
+   When `editing` ends (saved, cancelled, or the message is gone), the edit draft is dropped and the conversation's draft,
+   empty or not, is back. A refused edit leaves `editing` as it is, so its text stays.
+3. **Send.** `Chat::Send { chat, text }` names the key the draft is stored under, never "the open chat". The UI sends it only
+   while the box is `On` (`chat.md` O1), which splits long text and refuses none of it, so the draft is cleared at once. A
+   failed delivery is shown by the message's own state; the text is in the message.
+4. **Other fields that can be refused** (friend code, group name, sign-in). The text stays when the intent is sent. The area's
+   view says when it was taken (the form closes, or the field's counter `taken` rises), and only then the UI clears it.
+   For an edit the UI does not drop the draft on sending `Chat::Edit`; it drops it when the chat view's `editing` ends (a
+   refused edit keeps its text, CHT-010).
+5. **A conversation that is gone.** The chat view lists the ids of all conversations that exist (`known`), whatever the
+   search field shows. When a chat view arrives from a loaded book, the UI drops drafts whose id is not in `known`. A closed
+   page, a filtered list or chats not yet loaded drop nothing.
+6. **Sign-in form.** It lives as long as the Holm window, not the run. The password goes when the account view shows signed
+   in or the window closes. Password fields have no `DraftKey`; their text is dropped with the form, page or window
+   (`widgets-and-text.md`, step 8.7).
+
+**D3. Setting drafts and the profile draft** (the draft pages of HUB-006, and Profile, FRD-016).
+
+1. Flipping a switch on a draft page stages its value; nothing is sent. A value equal to the real one removes the draft. The
+   name, status and colour of the profile are staged in the same way, on each change; they are not text drafts of D2.
+2. *Choose picture* sends the path to `friends.md`, whose job decodes and shrinks it. The core keeps the result as the
+   candidate until the Holm window closes, and the profile view carries `candidate: Option<{ number, picture: PixelsId }>`.
+   When a new number appears the UI stages `Use(number)` and previews that picture. *Apply* names the number; the core holds
+   the encoded bytes, so no picture travels in an intent. *Remove picture* stages `Remove`.
+3. *Reset to defaults* asks the question of HUB-006; on yes it stages, for every row in `HubView`, its default (a default
+   equal to the real value removes the draft instead, `hub.md` S5.4). It never touches the profile.
+4. *Apply* (also Enter in the name or status field, HUB-005) is active only while a draft exists. It sends one `Hub::Apply`
+   with every staged switch and the profile draft, then clears the drafts. A name or status over its limit is cut by the
+   core, not refused (`friends.md` F1). Only the start-at-sign-in switch can be refused: the view shows its real value again
+   and the line of `hub.md` S5.6.
+5. Changing page keeps the drafts (HUB-006). Closing the window with drafts asks "Unapplied changes" with *Keep editing*,
    *Discard*, *Apply and close*; *Restart now* asks the same first (HUB language page).
-5. Closing without drafts, *Discard* and *Apply and close* drop all drafts with the window.
+6. Closing without drafts, *Discard* and *Apply and close* drop all drafts with the window. So does a `HubView` that ends
+   for any other reason (the system destroyed the window).
 
 **State table of one setting row** (D1, D3)
 
 | State \ Event | User flips | Real value changes elsewhere | *Reset* confirmed | *Apply* | Apply of this row fails | Window closes |
 | --- | --- | --- | --- | --- | --- | --- |
-| Clean (shows real) | Staged | shows new real; Clean | Staged at default, unless default = real | nothing to send; Clean | cannot happen | gone |
-| Staged (shows draft) | back to real: Clean; else stays Staged | shows draft; if draft = new real: Clean | Staged at default | sent; Clean | Clean, shows real, failure told | after the question: Discard gone, Apply sent, Keep editing stays |
+| Clean (shows real) | Staged | shows new real; Clean | Staged at default, unless default = real | n/a: nothing to apply | cannot happen | gone |
+| Staged (shows draft) | back to real: Clean; else stays Staged | shows draft; if draft = new real: Clean | Staged at default; Clean if default = real | sent; Clean | Clean, shows real, failure told | after the question: Discard gone, Apply sent, Keep editing stays |
 
-**State table of one text draft** (D2)
+**State table of one conversation's draft** (D2)
 
-| State \ Event | Typing | Send | Other conversation opened | Edit started | Edit ended | Conversation gone | View update | Program ends |
+| State \ Event | Typing | Send | Other conversation opened | `editing` starts | `editing` ends | Conversation gone | Other view update | Program ends |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Empty | Typed | nothing to send | stays Empty | edit draft opens | n/a: no edit | dropped | stays | lost |
-| Typed | stays Typed | sent; Empty | kept under its key | Set aside | n/a: no edit | dropped | stays | lost |
-| Set aside (edit under way) | edit draft changes | edit sent; back to Typed | kept under its key | n/a: one edit at a time | back to Typed | dropped with the edit | stays | lost |
+| Empty | Typed | nothing to send | kept | Set aside (empty) | n/a: no edit | dropped | stays | lost |
+| Typed | Typed | sent; Empty | kept | Set aside | n/a: no edit | dropped | stays | lost |
+| Set aside (edit under way) | edit draft changes | edit sent; stays until `editing` ends | kept | n/a: one edit at a time | back to Typed or Empty | dropped with the edit | stays | lost |
 
 **State table of the Holm window**
 
@@ -194,7 +258,7 @@ edited, the profile name and status, the sign-in form, the search and input fiel
 | Closed | n/a | n/a | n/a | n/a | n/a | n/a | n/a |
 | Open, no drafts | Open, drafts | stays | Closed | restart | n/a | n/a | n/a |
 | Open, drafts | stays | Open, no drafts | Asking | Asking (restart waits) | n/a | n/a | n/a |
-| Asking | n/a: page blocked (HUB-005) | n/a | stays | stays | Open, drafts; restart dropped | Closed, or restart | `Hub::Apply`, then Closed, or restart |
+| Asking | n/a: page blocked (HUB-005) | question stays; answers act on what is left | stays | stays | Open, drafts; restart dropped | Closed, or restart | `Hub::Apply`, then Closed, or restart |
 
 ## When something goes wrong
 
@@ -202,9 +266,9 @@ edited, the profile name and status, the sign-in form, the search and input fiel
 | --- | --- | --- | --- | --- |
 | A | A view cannot be built (a mistake in our program) | the last view stays; development builds stop | all core state | at the next batch that marks the area |
 | C1 | The item of an intent is gone | nothing happens | everything | never; the user sees the new view |
-| C2 | Typed text over the field's limit | the area's refusal in its view | the draft | when the user shortens it |
-| D3.3 | One switch of an *Apply* fails | its row back at the real value, and the failure text of HUB-006 (3) | every other applied value | when the user flips and applies again |
-| D3.3 | The disk thread is dead while applying | `storage.md` | the values in the core's memory | after `WorkerBack(Disk)` |
+| C2 | Typed text over the field's limit, in a field that refuses (D2.4) | the area's refusal in its view | the text in the field, not yet cleared | when the user shortens it |
+| D3.4 | The start-at-sign-in switch of an *Apply* fails | its row back at the real value, and the line of `hub.md` S5.6 | every other applied value | when the user flips and applies again |
+| D3.4 | The disk thread is dead while applying | `storage.md` | the values in the core's memory | after `WorkerBack(Disk)` |
 | D | The program crashes or ends | "Holm has a problem" (architecture 9.4) or nothing | applied values only; drafts are lost | never |
 
 ## Limits
@@ -216,7 +280,7 @@ edited, the profile name and status, the sign-in form, the search and input fiel
 | Memory of UI tree and views | 2 MiB | architecture 11.1 |
 | Length of typed text | the limit of its field, in its owning chapter | architecture 8.5 |
 | Text drafts | one per `DraftKey`, no other limit | *proposal*; bounded by the number of conversations |
-| Open questions | one per window | HUB-005 |
+| Questions shown | one per window; more wait in the queue (`hub.md` S4) | HUB-007 |
 
 ## Windows and Linux
 
@@ -233,16 +297,23 @@ All tests run without a window: views are compared as values, intents are fed as
 | Ten media events in one batch | one media view, one drawing (A4) |
 | A batch that changes nothing visible | no view sent (A3) |
 | Hub closed, chat message arrives | no chat page view built (B1) |
+| Page left, window closed | each of its views arrives once as `None`; its pictures are freed (B2, B3) |
 | Reaction intent for a deleted message id | dropped, no other message changed (C1) |
 | Draft for Anna, open Ben, back to Anna | Ben's box empty, Anna's draft back (CHT-024) |
 | Draft, edit an older message, cancel | the draft is back (CHT-024) |
-| Draft for Anna, Ben opened, text typed, *Send* | the intent names Ben's key; Anna's draft is unchanged (D2.4) |
+| Draft for Anna, Ben opened, text typed, *Send* | the intent names Ben's key; Anna's draft is unchanged (D2.3) |
 | Half-typed status, a profile arrives from the account | typed text stays (ACC-024) |
+| Draft for Anna; page left, search filters the list, chats not loaded | the draft stays; after Anna is removed, a chat view drops it (D2.5) |
+| Refused friend code | the text is still in the field (D2.4) |
+| Live field: an older view arrives while typing | the typed text stays (D2) |
+| Profile name typed, *Discard*, open again | the old name (D3.6) |
+| Choose a picture, *Apply* | `Use(number)` sent; the preview showed that picture before (D3.2) |
+| `Chat::Front`, a sync | no `UserAct` is made (intent rule 4) |
 | *Animations* staged, sync brings a new `ClockStyle` | draft stays, *Apply* active and works (ACC-024, HUB-006) |
 | Authenticator switched on through the Start page, no draft | closing asks nothing; the row shows on (HUB-006) |
 | *Reset* on Weather, *Apply* | changed switches on General at their defaults (HUB-006) |
-| One switch fails during *Apply* | the others applied; the failed row shows its real value (D3.3) |
-| Draft, *Restart now* | the question appears before anything closes (D3.4) |
+| The sign-in switch fails during *Apply* | the others applied; that row shows its real value (D3.4) |
+| Draft, *Restart now* | the question appears before anything closes (D3.5) |
 | Self-test with hand-written views | the pictures of architecture 5.3 come from views alone (view rule 2) |
 
 ## Not in this document

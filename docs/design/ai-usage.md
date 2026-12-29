@@ -12,16 +12,12 @@ Every value marked *proposal* is a guess of this draft that the prototype or the
 2. AI-005 names the user agent `Holm/<version>`; `formats-neighbours.md` 2.1 says 2.10.1 sends `Holm/1.0.0` and leaves
    the choice open (its open point 3). This document sends `Holm/<version>` of the new app (*proposal*); the servers
    cannot tell the difference that matters to the user.
-3. AI-008: the planner's default is "ask for consent first; drop it if the cost cannot be ruled out", and question 12
-   of `open-decisions.md` (does `agy` cost quota) is unanswered. This document keeps `agy` behind the one consent of
-   AI-001 and behind a constant `AGY_ALLOWED` in the code, so that dropping it is one change. Until question 12 is
-   answered, the release build has `AGY_ALLOWED = false` (*proposal*).
-4. AI-005, AI-017, AI-019: the planner asks to check the makers' terms before release (question 12). Not a design
-   question; listed so it is not forgotten. Each vendor is a separate constant in the table of services of
-   `dialler.md`, so one vendor can be removed without touching the others.
-5. AI-001 says "no pass while the notch is hidden for a fullscreen app". `events-and-effects.md` has no event for that
-   state. This document takes it as the event `Ai::Event::Covered(bool)` sent by the overlay area (*proposal*, name to
-   be moved to `overlay-window.md`).
+3. `agy` is covered by the one consent of AI-001 (decided by the planner, question 16 of `open-decisions.md`), so it
+   ships. Whether it costs quota is row 12 of *Checks only the owner can do* there; the planner's default is to drop it
+   if a cost cannot be ruled out. Dropping it removes step 12 and the effect `RunAgy` and nothing else.
+4. AI-005, AI-017, AI-019: the same row 12 asks to check the makers' terms before release. Not a design question;
+   listed so it is not forgotten. Each vendor is a separate constant in the table of services of `dialler.md`, so one
+   vendor can be removed without touching the others.
 
 ## Purpose
 
@@ -68,18 +64,53 @@ with events. Nothing read from an AI tool is ever written to disk.
 | `AiUsage` (default `true`), `AiRings` (default `true`) | bool | settings | `settings.json`, synced (ACC-011) | kept |
 | `Ai` (default `"claude"`), `AiPath` | text or null | settings | `settings.json`; `Ai` synced, `AiPath` not | kept |
 | Consent for this computer | `Answers["ai-usage"] = { Yes, At }`, missing = no answer | core | `holm3.json`, never synced (`storage.md` S8) | kept |
-| Card shown and not answered this run | bool | core | no | lost; the card comes again next start |
-| Tool folders and environment variables | `ToolPaths`, looked up once per run | core | no | lost |
-| Phase | `Phase`: `Off`, `Asking`, `Declined`, `Idle`, `Passing { op: OpId }` | core | no | lost |
-| Reading position per log | map path → `{ length, written, offset, partial_line }` | core | no | lost |
-| Per tool: parsed results | `ToolUsage { limits, estimate_windows, tokens_24h, sessions, last_reported: Wall, reason }` | core | no | lost, also kept after `AiUsage` off until the end (AI-001) |
+| Card asked for and not answered this run | bool | core | no | lost; the card comes again next start |
+| Tool folders and environment variables | `ToolPaths`, resolved once per run by the first job that needs them | job side | no | lost |
+| Which tools are here | `present: set of tools`, replaced by every `ToolsFound` and `LogsRead` | core | no | lost |
+| Page shown, notch covered, self-test | `page: bool`, `covered: bool`, `sample: bool` | core | no | lost |
+| Phase | `Phase`: `Unknown` (`holm3.json` not loaded yet), `Off`, `Asking`, `Declined`, `Idle`, `Passing(Pass)` | core | no | lost |
+| Running pass | `Pass { ops: set of OpId, secrets per vendor, cursor_first_reason }` | core | no | lost |
+| Per log: position and parsed data | `map path → LogState` (below) | core | no | lost |
+| Per tool: parsed results | `ToolUsage { limits, last_reported: Wall, reason }`; estimate, tokens and sessions are computed from the `LogState`s | core | no | lost, also kept after `AiUsage` off until the end (AI-001) |
 | Per vendor: next allowed request and refusal count | `VendorGate { next: Mono, refusals: u8 }` | core | no | lost |
-| Sign-in tokens (Claude, Copilot, Cursor) | `Secret` text, memory only, wiped when dropped | job that read it, then the request | no | lost |
-| Antigravity: next try | `Mono` | core | no | lost |
-| View of the rings and the page | view models (`view-models.md`) | core | no | lost |
+| Sign-in tokens (Claude, Copilot, Cursor) | `Secret` text, memory only, wiped when dropped | the job that read it, then the running pass until that vendor's last answer | no | lost |
+| Antigravity: next try of the desktop app and of `agy` | `desktop_next: Mono`, `agy_next: Mono` | core | no | lost |
+| View of the rings, the page and the button | the view types below | core | no | lost |
+
+**Logs.** The reading job keeps nothing between passes; the core gives it the positions and merges what comes back.
+
+- `LogRequest { tool, known: map path → Position { length, written, offset } }`, one per tool. The job lists the folders
+  itself. `offset` is the byte after the last LF, so an unfinished line is read again and no partial line is stored.
+- `LogDelta { tool, path, position, subagent, from_start, lines: Vec<Line> }`. The job also returns the paths it found
+  too old or gone; their `LogState` is removed. A locked file gives no delta, so its state stays.
+- `LogState { position, data }`. `from_start = true` empties `data` before the lines are applied, so a reread replaces
+  and never adds. `data` per tool, fields as `formats-neighbours.md` 9.3 to 9.8:
+  - Claude: map message id → (tokens, time), kept for 7 days, with the 512-id rule of 9.3; folder, step,
+    `last_was_user`, `ended`.
+  - Codex: folder, step, `ended`, the last limit report with its time.
+  - Gemini CLI, Antigravity, Copilot, Pi: entries (key, time, tokens). Keys count once per log; Copilot keys once over
+    all its logs.
+
+**View types** (area `Ai`; `Text` is a catalogue id with its values):
+
+- `AiPageView { question: Option<{ title, body, reads: Vec<Text> }>, cards: Vec<ToolCard>, empty: Option<Text>,
+  allowed: bool }`; `allowed` shows "Allowed on this computer" with *Stop here*.
+- `ToolCard { tool, ring: Option<f32>, head: Option<Text>, stale: Option<Text>, groups: Vec<{ title: Option<Text>, rows:
+  Vec<{ name: Text, reset: Option<Text>, used: f32, used_text: Text, paused: bool }> }>, reason: Option<Text>,
+  sessions: Vec<Text>, more: Option<Text>, working: bool }`.
+- `RingView { tool, percent: Option<f32>, stale: bool, working: bool, name: Text }`; `percent` is the exact value.
+- `AiButtonView { choice: Option<{ name: Text, tooltip: Text, picture }>, last_program: Option<text> }`; `picture` is the
+  service's picture, or the general program icon for `custom`; `name` is the service's name or the file name without
+  extension. `last_program` comes from `AiPath`.
+
+**Sample data** (self-test, OVL-046): the program builds the area with `sample = true`; it then reads nothing and fills
+the views with all seven tools: Claude 24 % with "Current session" and "Weekly · all models" and one working session,
+Codex 15 % with a "5-hour limit", Antigravity with the four limits of vector AI15, Copilot with vector AI8, Cursor with
+vector AI11, Gemini CLI 143 tokens, Pi 240 tokens.
 
 **Consent.** `Phase` follows from `AiUsage`, the consent and the card:
 
+- `holm3.json` not loaded (also after a failed load, `storage.md`): `Unknown`; nothing is asked and nothing is read.
 - `AiUsage` off: `Off`.
 - On, no answer: `Asking` (card or page question).
 - On, answer `Yes = false` (*Not now*): `Declined`; the page shows the question, the card never comes.
@@ -89,6 +120,10 @@ with events. Nothing read from an AI tool is ever written to disk.
 this run (AI-001: "the question is back on the page"). At the next start without an answer the card comes again
 (*proposal*; the chapter does not say whether *Stop here* counts as *Not now* for the card).
 
+**Present and listed.** A tool is *present* (it is here) if its folder of `formats-neighbours.md` 9.1 exists; Copilot also
+if its sign-in folder (9.10) exists; Cursor if `state.vscdb` exists. `agy` alone makes nothing present. Presence decides
+the card and the pace. A tool is *listed* (step 14) only with something to show; rings follow listing (step 15).
+
 ## Inputs and outputs
 
 All messages are variants of the `Ai` area (`events-and-effects.md`, *The four top types*).
@@ -97,68 +132,96 @@ All messages are variants of the `Ai` area (`events-and-effects.md`, *The four t
 
 | Event | Sent by | Meaning |
 | --- | --- | --- |
-| `System::Started`, `System::Timer(Ai(Pass))`, `System::Timer(Ai(Card))`, `System::Resumed` | program, main loop | start, pass due, card due, woke from sleep |
-| `Ai::Event::ToolsFound(OpId, ToolPaths)` | job | which folders and files exist (only existence is checked) |
-| `Ai::Event::LogsRead(OpId, Vec<LogDelta>)` | job | for each log: new positions and the parsed lines of 9.3 to 9.8 |
-| `Ai::Event::SignIn(OpId, Vendor, SignInResult)` | job | a token and expiry, or a reason (9.9, 9.10, 9.11) |
-| `Ai::Event::Answer(OpId, Vendor, HttpOutcome)` | net | status, `Retry-After`, parsed limits or a failure kind |
-| `Ai::Event::AgyDone(OpId, AgyOutcome)` | job | parsed report, or timeout, exit code, too long, malformed |
-| `Ai::Event::Covered(bool)` | overlay | a fullscreen app hides the notch (conflict 5) |
-| `Ai::Intent::Allow`, `NotNow`, `StopHere`, `OpenPage`, `RingHover(Side)`, `RingClick(Side, Button)`, `AiButton`, `ChooseAi(AiChoice)` | UI | what the user did |
-| `Data::Event::SettingsChanged` | data | `AiUsage`, `AiRings`, `Ai` changed, here or by sync |
+| `System::Started`, `System::Timer(Ai(Pass))`, `System::Timer(Ai(Card))`, `System::Resumed`, `System::WorkerDied` | program, main loop | start, pass due, card due, woke from sleep, a job died |
+| `DiskEvent::Loaded(Holm3, ..)` | disk | the stored consent answer is known |
+| `Ai::Event::ToolsFound(OpId, present)` | job | which tools are here (only existence is checked) |
+| `Ai::Event::LogsRead(OpId, present, Vec<LogDelta>, gone)` | job | see *State*, *Logs* |
+| `Ai::Event::SignIn(OpId, Vendor, SignInResult)` | job | token and expiry (Cursor also the account id, if one exists), a reason, or `Absent` (tool not here: nothing shown, nothing sent) |
+| `Ai::Event::Answer(OpId, Vendor, HttpOutcome)` | job | status, `Retry-After`, parsed limits or a failure kind |
+| `Ai::Event::DesktopDone(OpId, Option<Report>)` | job | the desktop app's limits, or none |
+| `Ai::Event::AgyDone(OpId, AgyOutcome)` | job | parsed report, not found, timeout, exit code, too long, malformed |
+| `Ai::Event::Opened(OpId, bool)` | job | the AI button's target opened or not |
+| `Ai::Event::ProgramPicked(OpId, Option<PathBuf>)` | UI | the file picker closed |
+| fact `NotchVisibility(..)` | `notch-cards.md` | `HiddenFullscreen` sets `covered`, the other two clear it; *Hide the notch* does not pause |
+| fact `AiPageShown(bool)` | `notch-cards.md` | the open notch began or stopped showing `Tool(Ai)`, however it got there |
+| facts `CardAnswered(AiConsent, id, Button(n))`, `CardTimedOut(AiConsent, id)`, `CardDismissed(AiConsent, id)`, `CardRefused(AiConsent, id, verdict)` | `notch-cards.md` | `Button(0)` = *Allow*, `Button(1)` = *Not now* |
+| fact `SettingsChanged(set)` | `storage.md`, account sync | `AiUsage`, `AiRings`, `Ai`, `AiPath` changed, here or by sync |
+| `Ai::Intent::Allow`, `StopHere`, `AiButton`, `Choose(AiChoice)` | UI | *Allow* on the page, *Stop here*, the button, a menu entry (a service, the last program, *Choose app…*, *Off*) |
 
-**Effects out**
+**Effects and facts out**
 
 | Effect | Target | Meaning |
 | --- | --- | --- |
-| `Ai::Effect::FindTools(OpId)` | `Job` | look up folders and variables once per run; check existence only |
+| `Ai::Effect::FindTools(OpId)` | `Job` | resolve folders and variables once per run; check existence only |
 | `Ai::Effect::ReadLogs(OpId, Vec<LogRequest>)` | `Job` | read from each offset (AI-002); parsers run in the job and return typed lines |
-| `Ai::Effect::ReadSignIn(OpId, Vendor)` | `Job` | read one sign-in file or Cursor's SQLite value; Cursor's sealed value is opened with `crypto.md` F19 `cursor_open` |
-| `Ai::Effect::Request(OpId, Vendor, Secret)` | `Net` | one HTTPS request through the dialler (`dialler.md`, kind *fixed*) |
+| `Ai::Effect::ReadSignIn(OpId, Vendor)` | `Job` | read one sign-in (steps 8 to 10) |
+| `Ai::Effect::Request(OpId, VendorRequest)` | `Job` | one HTTPS request through the dialler (`dialler.md`, kind *fixed*). `VendorRequest` is `Claude(token)`, `Copilot(token)`, `CursorPeriod(token)` or `CursorSummary(account, token)` |
 | `Ai::Effect::AskDesktop(OpId)` | `Job` | the Antigravity descriptor check and the `127.0.0.1` request (9.12), no proxy |
 | `Ai::Effect::RunAgy(OpId)` | `Job` | start `agy` (9.13), 12 s, then end it and its children |
-| `Ai::Effect::OpenTarget(AiChoice)` | `Platform` | open a site or program (AI-015) |
-| `System::Cancel(OpId)` | as the original | switched off or *Stop here* during a pass |
+| `Ai::Effect::OpenTarget(OpId, Target)` | `Job` | open a site or program (AI-015, step 17) |
+| `Ai::Effect::PickProgram(OpId)` | `Ui` | the system's file dialog for one program |
+| `Setting::Set(Ai or AiPath, value)` | `Disk` | the menu choice |
+| `System::Cancel(OpId)` | as the original | switched off, *Stop here*, or a pass cut off |
 | `Data::Effect::SaveOwn` | `Disk` | `holm3.json` after a change of `Answers` (1 s wait, `storage.md`) |
-| `Overlay::Effect::Card(...)` | `Ui` | the consent card of OVL-024, 15 s |
-| `System::Log { area: "ai", code, number }` | `Log` | reason codes for missing limits, only with diagnostics on; never a token or session content |
+| fact `Card(Request { kind: AiConsent, id, .. })`, `CardDone(AiConsent, id)` | `notch-cards.md` | the consent card (step 2) |
+| fact `SourceChanged(AiRings(Vec<RingView>))` | `notch-cards.md` | ring count, order and content; sent when it changes |
+| fact `AiWorking(bool)` | `motion.md` | a ring's session is at work: the arc animation `Overlay(AiRing)` runs |
+| `System::Log { area: "ai", code: HM-X00, number }` | `Log` | reasons for missing limits, only with diagnostics on; never a token or session content |
 
 ## Steps
 
-**1. Start.** On `Started`, if `AiUsage` is on and the consent answer is missing: arm `Ai(Card)` at 8 s. If the answer
-is `Yes`: arm `Ai(Pass)` at 8 s. Nothing else happens before these timers; in self-test mode (OVL-046) no timer is
-armed and fixed sample data fills the view.
+**1. Start.** At `Started` the answer is not known yet (`architecture.md` 3.7 reads `holm3.json` in a job). On
+`DiskEvent::Loaded(Holm3)` the phase is set; with no answer and `AiUsage` on, arm `Ai(Card)` for 8 s after `Started`;
+with `Yes`, arm `Ai(Pass)` for the same moment. Nothing else happens before these timers. With `sample = true` no timer
+is armed.
 
 **2. The question.** When `Ai(Card)` comes due: send `FindTools` (existence only, AI-001 "nothing is opened for that").
-If at least one tool is present, show the card "Show your AI usage?" / "Holm would read your AI tools' session files and
-sign-ins here, and ask their makers for your limits." with *Allow* and *Not now*, for 15 s. No tool: no card. The page
-shows the same question with *Allow* and the list of tools read and vendors asked, whenever `Phase` is `Asking` or
-`Declined`.
+On `ToolsFound` with at least one tool present, and `Phase` still `Asking`, ask for the card `AiConsent`: "Show your AI
+usage?" / "Holm would read your AI tools' session files and sign-ins here, and ask their makers for your limits." with
+*Allow* and *Not now*, `auto_hide` 15 s, `waits: false`, `running: false`. No tool: no card. Quiet hours and *Mute
+pop-outs* do not stop it; hidden by choice or for fullscreen it waits (silence table of `notch-cards.md`).
 
-- *Allow* (card or page): `Answers["ai-usage"] = { Yes: true, At: now }`, `SaveOwn`, start a pass at once.
+The page shows the same question with *Allow* whenever `Phase` is `Asking` or `Declined`, and under it the list:
+"Reads: session files of Claude Code, Codex, Gemini CLI, Antigravity, GitHub Copilot and Pi; the stored sign-ins of
+Claude Code, GitHub Copilot and Cursor." "Asks: Anthropic, GitHub, Cursor, and the Antigravity app on this computer; may
+start `agy`." (*proposal*, text ids in the catalogue.)
+
+- *Allow* (card or page): `Answers["ai-usage"] = { Yes: true, At: now }`, `SaveOwn`, `CardDone(AiConsent, id)`, start a pass
+  (step 3).
 - *Not now*: `{ Yes: false }`, `SaveOwn`; the card never comes again.
-- The card runs out: nothing is written; next start asks again.
+- `CardTimedOut` or `CardDismissed`: nothing is written; next start asks again. A busy card slot queues the card
+  (`notch-cards.md`), so `CardRefused` means another refusal: arm `Ai(Card)` again in 60 s (*proposal*). There is only
+  one consent card, so its `id` is a constant.
 
-**3. Pass cycle.** A pass starts on `Ai(Pass)`, on *Allow*, on `OpenPage`, and when `AiUsage` is switched on with a
-`Yes` answer. Order of checks when a trigger comes:
+**Help and privacy texts** (*proposal*, catalogue ids, shown by `hub.md`): beside `AiUsage` "Reads Claude Code, Codex,
+Gemini CLI, Antigravity, GitHub Copilot, Pi and Cursor on this computer and asks their makers for your limits"; beside
+`AiRings` "Only hides the rings. Reading goes on while AI usage is on". The privacy text names the seven tools,
+Anthropic, GitHub, Cursor, `agy` and *AI usage* as the switch that stops the reading.
 
-1. `Phase` is `Idle` (not `Off`, `Asking`, `Declined`, `Passing`); a trigger while `Passing` is dropped.
-2. Not covered by a fullscreen app (`Covered(false)`); a timer that comes due while covered is re-armed for the
-   normal period. *Hide the notch* does not pause.
-3. Then `Passing { op }`, and in the same call: `ReadLogs` for every present log tool, and for each vendor whose
-   `VendorGate.next` has passed: `ReadSignIn`, or `AskDesktop`/`RunAgy` for Antigravity (steps 11, 12).
+**3. Pass cycle.** A pass starts on `Ai(Pass)`, on *Allow*, on `AiPageShown(true)`, on `Resumed` (*proposal*; also after
+a screen unlock, the vendor waits still hold), and when `AiUsage` is switched on with a `Yes` answer. For every trigger:
+
+1. `Phase` is `Idle`. Others drop it. The one exception: `Ai(Pass)` while `Passing` ends the old pass first (below).
+2. `covered` is false; otherwise `Ai(Pass)` is re-armed for the normal period and nothing else happens.
+3. Then `Passing`, and in the same call: `ReadLogs`; for each vendor whose `VendorGate.next` has passed: `ReadSignIn`,
+   setting `next = now + 5 min` at once; `AskDesktop` if `desktop_next` has passed. `Ai(Pass)` is armed for 60 s.
 
 The pass ends when every operation of it has answered. The view is updated once, with all tools together (AI-001
-"results appear together"). Then `Idle`, and `Ai(Pass)` is armed: 60 s; 300 s if no tool is present and the page is
-closed (conflict 1); tolerance 5 s.
+"results appear together"). Then `Idle`, and `Ai(Pass)` is armed: 60 s; 300 s if no tool is present and the page is not
+shown (conflict 1); tolerance 5 s. If the 60 s timer fires while the pass still runs (a job hangs, for example on a dead
+network drive), the open operations are cancelled, the pass ends with what arrived, and the next one starts
+(*proposal*). `WorkerDied` removes its operations from the pass in the same way.
 
 **4. Switching off and *Stop here*.** `AiUsage` off: `Cancel` every operation of the pass, throw away its result,
-disarm both timers, `Phase = Off`; rings, page and tool button go and an open AI page closes. Parsed results stay in
-memory (AI-001) but are not shown. *Stop here*: the same, plus remove the answer, `SaveOwn`, forget all positions,
-results and tokens, `Phase = Asking`. `AiRings` off only hides the rings; passes go on.
+disarm both timers, `CardDone(AiConsent, id)`, `Phase = Off`; rings, page and tool button go and an open AI page closes.
+Parsed results stay in memory (AI-001) but are not shown. *Stop here*: cancel the same way, remove the answer,
+`SaveOwn`, forget all log states, results and tokens, `Phase = Asking`. `AiRings` off only hides the rings; passes go on.
+`AiUsage` switched on by sync or by hand while there is no answer: `Asking`, the page asks; the card comes at the next
+start (*proposal*).
 
-**5. Folders.** `FindTools` uses the table of `formats-neighbours.md` 9.1 and the paths of 9.9 to 9.13, with the
-environment variables read once per run. A tool is *present* if its folder or file exists.
+**5. Folders.** The jobs use the table of `formats-neighbours.md` 9.1 and the paths of 9.9 to 9.13. Paths and environment
+variables are resolved once per run; whether a folder or file exists is looked at again in every pass, so a tool
+installed while Holm runs appears. Every job checks this itself, so no job waits for `FindTools`.
 
 **6. Reading a log (AI-002).** Exactly as `formats-neighbours.md` 9.2: per file a position; unchanged length and
 write time is not read; not longer than before means from the start; from the start and over 8 MiB only the last
@@ -175,7 +238,8 @@ parsed in its own guard: an error in one tool's file gives that tool no new data
 - **Claude estimate (AI-003):** tokens per message id (last numbers, first time), grouped into 5-hour windows opening
   at the full UTC hour of the first message after the previous window closed. Estimate = current window ÷ max(busiest
   window of 7 days including the current one, 2,000,000), at most 100 %, one decimal, half to even. Reset = window
-  start + 5 h. No open window: 0 %, no reset, "Quiet right now" when there is no reason to show.
+  start + 5 h. No open window: 0 %, no reset, "Quiet right now" when there is no reason to show. Bar name "Estimate ·
+  5 hours"; below it the reason, or "{n} % of your busiest 5 hours". Ring, headline and text show whole numbers.
 - **Codex limits (AI-006):** the newest report over all logs replaces the whole set; names by window length
   (10080 "Weekly limit", 1440 "Daily limit", whole hours "5-hour limit", other "90-minute limit", unknown "Reported
   limit"); stale after 15 minutes or once a reset passed, the percentage kept.
@@ -189,79 +253,106 @@ parsed in its own guard: an error in one tool's file gives that tool no new data
 "Not signed in to Claude Code". Expired within one minute: "Sign-in expired · run claude once to renew it", nothing
 sent. A token with a line break counts as not signed in. The refresh token is never read.
 
-**9. Vendor requests (AI-005, AI-019).** One request per vendor per pass at most, and only when `VendorGate.next` has
-passed. After a good answer `next = now + 5 min`. Anthropic: 9.9; the answer replaces the estimate, current session
-first. An answer without limits: back to the estimate. Copilot: 9.10, only the `github.com` sign-in; not signed in:
-no request and no reason; the headline is "Premium requests". 401 to Anthropic: read the sign-in again; one more
-request only if the token changed and is valid. Waits after a refusal: step *When something goes wrong*.
+**9. Vendor requests (AI-005, AI-019).** `next = now + 5 min` is set when the attempt starts (step 3), so a missing
+sign-in and a failure wait as long as a good answer; a refusal replaces it with the longer wait. After `SignIn` with a
+token the pass keeps the token and sends one `Request`. Anthropic: 9.9; the answer replaces the estimate, current
+session first; an answer without limits goes back to the estimate. Copilot: 9.10, only the `github.com` sign-in; not
+signed in: no request and no reason; the headline is "Premium requests". 401 from Anthropic: send `ReadSignIn(Claude)`
+once more in the same pass; a second `Request` only if the new token differs from the kept one and is valid. Kept tokens
+are dropped with the vendor's last answer.
 
-**10. Cursor (AI-017, AI-018).** Only if `state.vscdb` exists. At most every 5 minutes the job reads the one value
-(9.11) with the shared read-only SQLite reader (architecture 6.3), opens a sealed value with F19 (`crypto.md`; on
-Windows the key comes from `Local State` through the platform's DPAPI call), and checks the token shape (20 to 8192
-units, two dots, only the allowed characters). Then request 1, and request 2 only as 9.11 says. The reason shown is
-the first answer's, unless that was a good answer without numbers; then the second's. Reasons: the table of AI-017.
+**10. Cursor (AI-017, AI-018).** Only if `state.vscdb` exists, else `Absent`. `ReadSignIn(Cursor)` is one job in the
+program crate that runs the whole chain, so the sealing key never enters the core: it reads the one value (9.11) through
+the trait `ForeignDb` (architecture 6.3), and for a sealed value on Windows reads `Local State`, opens its key with the
+foreign-seal call of `Secrets` and calls `cursor_open` (`crypto.md` F19); on Linux it calls `cursor_open` with the fixed
+key. It checks the token shape, takes the account id from the token, else from `cli-config.json`, and returns token and
+account. Then `Request(CursorPeriod)`. If that answer has no limits, is not a 429 and an account exists, the core adds
+`Request(CursorSummary)` to the pass and keeps the first reason. The reason shown is the first answer's, unless that was
+a good answer without numbers; then the second's. Reasons: the table of AI-017.
 
-**11. Antigravity desktop app (AI-007).** When Antigravity is present and its next try has passed: the job checks
-each `hub_*.json` newest first (9.12: name, size, port, pid, process name and folder, process older than the file,
-token), within 4 s for all, and sends the quota request to `127.0.0.1` only for a descriptor that passed every check.
-Next try: 5 minutes after success, 1 minute after failure.
+**11. Antigravity desktop app (AI-007).** The job does nothing if Antigravity is not present; else it checks each
+`hub_*.json` newest first (9.12: name, size, port, pid, process name and folder, process older than the file, token),
+within 4 s for all, and sends the quota request to `127.0.0.1` only for a descriptor that passed every check. Start time
+and program path of the pid come from the platform trait `Processes`. `DesktopDone` with limits:
+`desktop_next = now + 5 min`; without: `now + 1 min`. A time within 5 s ahead counts as passed.
 
-**12. `agy` (AI-008).** Only if `AGY_ALLOWED` (conflict 3), step 11 gave nothing this pass, and `agy` is found (9.13).
-Started hidden, in the home folder, input closed, error output discarded, 12 s, then it and all it started are ended.
-Next start 5 minutes after success, about 1 minute after failure (60 s plus the pass tolerance).
+**12. `agy` (AI-008).** Only as a follow-up: when `DesktopDone` of this pass has no limits and `agy_next` has passed,
+`RunAgy` is added to the pass. While the desktop app's last answer was good and it is not due, neither runs. The job does
+nothing if Antigravity is not present or `agy` is not found (9.13). Started hidden, in the home folder, input closed,
+error output discarded, 12 s, then it and all it started are ended (`Processes`). `agy_next` is 5 minutes after success,
+1 minute after failure.
 
-**13. Old numbers.** A failure of any vendor, also a sign-out, keeps the last limits until the end of the program.
-Stale: Anthropic, Cursor, Copilot after 10 minutes or once a reset passed; Antigravity after 5 minutes or a passed
-reset; Codex as step 7. A passed reset reads "Resetting". A number is never invented and never set to 0 by staleness.
+**13. Old numbers.** A failure of any vendor, also a sign-out, keeps the last limits until the end of the program. Stale:
+
+| Source | Stale after | A passed reset also dims |
+| --- | --- | --- |
+| Anthropic | 10 minutes | no (AI-005) |
+| Cursor, Copilot | 10 minutes | yes |
+| Antigravity | 5 minutes | yes |
+| Codex | 15 minutes | yes |
+
+A passed reset reads "Resetting". A number is never invented and never set to 0 by staleness. Reset and stale texts are
+made again at every pass, so they are at most one period old while the page is shown.
 
 **14. The page (AI-013, AI-016).** Tool `ai`, tooltip "AI usage", heading "AI usage", cards in the order Claude, Codex,
 Gemini CLI, Antigravity, GitHub Copilot, Pi, Cursor. A tool is listed if it has a percentage, a session at work,
 activity in 24 hours or limits; Cursor also with only a reason; Claude and Copilot also when a stored sign-in exists
-but gave no numbers. Sizes, texts, reset texts (including the date beyond 6 calendar days), stale text, reasons,
+but gave no numbers (*proposal* of AI-001). Sizes, texts, reset texts (including the date beyond 6 calendar days), stale text, reasons,
 "Live limits unavailable", at most two sessions plus "and {n} more at work", and the empty text are those of AI-013,
 all translated in the six languages (OVL-044). Below the numbers: "Allowed on this computer" with *Stop here*. Marks:
 AI-016, in the design's ink colour, Gemini CLI and Copilot on a white rounded tile. More than 260 px high: it scrolls
 and keeps its place on refresh.
 
-**15. Rings (AI-011, AI-021).** With `AiUsage` and `AiRings` on and `Phase` `Idle` or `Passing`: the first two present
-of Claude, Codex, Cursor (Cursor only with a percentage); first left, second right, a single one right; each widens the
+**15. Rings (AI-011, AI-021).** With `AiUsage` and `AiRings` on and `Phase` `Idle` or `Passing`: the first two listed
+tools (step 14) of Claude, Codex, Cursor, Claude and Codex also without a percentage, Cursor only with one
+(*proposal* for the chapter's word "present"); first left, second right, a single one right; each widens the
 notch by 48 px. Size, colours (`#00FF88` below 50 %, `#F2FF00` from 50 %, `#FF3F00` from 70 %, decided on the exact
 value), empty part per DSN-011, no arc below 0.5 %, full from 99.5 %, inner arc at 1.4 s a turn while a session works,
-stale at 45 % opacity, fades 260 ms after 120 ms in and 110 ms out, no fade with animations off: as AI-011. Shown in
+stale at 45 % opacity, fades 260 ms after 120 ms in and 110 ms out, no fade after `AnimationsInForce(false)` (`motion.md` M8.4): as AI-011. Shown in
 the states AI-011 lists, not in the slim shape, over a maximized browser, in fullscreen or with other pop-outs. Each
 ring has the accessible name "{tool} usage {percent}" ("–" when unknown), updated with every view update. Without a
 session at work the rings cause no redraw.
 
-**16. Ring hover and click (AI-012).** Resting on a ring for the normal 140 ms, or a left click, opens the notch on the
-AI page, also when the AI tool is hidden from the tool bar; what counts is where the pointer is when the notch opens.
-A right click opens the notch's menu. The pointer is a hand over a ring. The rings are part of the notch's own
-clickable area (`overlay-window.md`).
+**16. Ring hover and click (AI-012).** `notch-cards.md` does both: it opens the page from a ring on the 140 ms rest or a
+left click, and the menu on a right click; `overlay-window.md` owns the clickable area and the hand pointer. This area
+only hears `AiPageShown`.
 
 **17. AI button (AI-015).** Independent of `AiUsage` and of the consent. `Ai` maps to the five sites of AI-015,
-`custom` to `AiPath`, null, an unknown value or `custom` without a path to no button. A click closes the notch and
-sends `OpenTarget`; the platform refuses links, network paths, missing files and unusual address types. Failure:
-pop-out "Can't open {name}". A synced change of `Ai` updates icon, name and target in the same view update. `custom`
-neither overwrites another computer's choice nor is overwritten by one.
+`custom` to `AiPath`; null, an unknown value or `custom` without a path give no button. A click closes the notch and
+sends `OpenTarget`. A site is opened with the trait `Shell`. For a program the job first refuses a path that starts with
+two slashes or backslashes, has a scheme other than a drive letter, does not exist or is a link; then `Shell` opens it
+(Linux: a `.desktop` entry is started as an application). `Opened(false)`: pop-out "Can't open {name}".
 
-**State table** (`Phase` against every event; "–" in a cell means: dropped, nothing changes).
+The menu (*Customize › AI button*) lists the five services, the last program if `AiPath` is set, "Choose app…" and
+"Off". A service sets `Ai` and leaves `AiPath`; *Off* sets `Ai = null`; the last program sets `Ai = "custom"`; *Choose
+app…* sends `PickProgram` (Windows offers `.exe`, `.lnk`, `.url`, `.appref-ms` or any file; Linux starts in
+`/usr/share/applications`), and a picked path sets `AiPath` and `Ai = "custom"`; cancel changes nothing. A change, here
+or by sync, updates `AiButtonView` in the same batch. `custom` neither overwrites another computer's choice nor is
+overwritten by one (`account-sync.md`).
 
-| Event \ Phase | `Off` | `Asking` | `Declined` | `Idle` | `Passing` |
-| --- | --- | --- | --- | --- | --- |
-| `Started` | – | arm card 8 s | – | arm pass 8 s | cannot occur |
-| `AiUsage` on | to `Asking`, `Declined` or `Idle` by the answer; `Idle` starts a pass | – | – | – | – |
-| `AiUsage` off | – | to `Off`, card hidden | to `Off` | to `Off` | cancel ops, to `Off` |
-| `Timer(Ai(Card))` | – | find tools, card if any | – | – | – |
-| `Allow` | – | save `Yes`, pass now | save `Yes`, pass now | – | – |
-| `NotNow` / card runs out | – | save `No` / nothing, to `Declined` / stay | – | – | – |
-| `Timer(Ai(Pass))` | – | – | – | pass unless covered | dropped |
-| `OpenPage` | page closed (switch off hint, OVL-034) | page shows question | page shows question | pass unless covered | dropped |
-| answer of an op of this pass | – (op cancelled) | – | – | – | store; last one: view update, to `Idle`, arm pass |
-| late answer | – | – | – | – | – (dropped by `events-and-effects.md` part A) |
-| `StopHere` | – | – | – | forget, remove answer, to `Asking` | cancel ops, forget, to `Asking` |
-| `Covered(true/false)` | – | – | – | remembered | remembered; the pass runs to its end |
-| `Resumed` | – | – | – | pass now (*proposal*) | – |
-| `RingHover`/`RingClick` | – (no rings) | – | – | open page or menu | open page or menu |
-| `AiButton` | open target | open target | open target | open target | open target |
+**State table** (`Phase` against every event; "–" means dropped, nothing changes). `NotchVisibility`, `AiPageShown` and
+`SettingsChanged` always update `covered`, `page` and the button view first. `AiButton`, `Choose`, `ProgramPicked` and
+`Opened` act the same in every phase.
+
+| Event \ Phase | `Unknown` | `Off` | `Asking` | `Declined` | `Idle` | `Passing` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Loaded(Holm3)` | phase by *State*; arm (step 1) | – | – | – | – | – |
+| `AiUsage` on | – | `Asking`, `Declined` or `Idle` by the answer; `Idle` starts a pass | – | – | – | – |
+| `AiUsage` off | – (`Off` once loaded) | – | to `Off`, `CardDone` | to `Off` | to `Off` | cancel ops, to `Off` |
+| `Timer(Ai(Card))` | – | – | `FindTools` | – | – | – |
+| `ToolsFound` | – | – | card if a tool is present | – | – | – |
+| `Allow`, `CardAnswered(0)` | – | – | save `Yes`, pass | save `Yes`, pass | – | – |
+| `CardAnswered(1)` | – | – | save `No`, to `Declined` | – | – | – |
+| `CardTimedOut`, `CardDismissed` | – | – | stays | – | – | – |
+| `CardRefused` | – | – | arm card 60 s | – | – | – |
+| `Timer(Ai(Pass))` | – | – | – | – | pass unless covered | cut off, then pass unless covered |
+| `AiPageShown(true)` | – | – | page asks | page asks | pass unless covered | – |
+| `Resumed` | – | – | – | – | pass unless covered | – |
+| answer of an op of this pass | – | – | – | – | – | store; last one: view update, to `Idle`, arm pass |
+| `WorkerDied` naming an op of the pass | – | – | – | – | – | drop that op; same as an answer |
+| `StopHere` | – | – | – | – | forget, remove answer, to `Asking` | cancel ops, forget, to `Asking` |
+
+Answers of cancelled operations are dropped by `events-and-effects.md` part A.
 
 ## When something goes wrong
 
@@ -270,6 +361,7 @@ neither overwrites another computer's choice nor is overwritten by one.
 | 2 | `holm3.json` cannot be written | nothing; the answer holds for this run | memory | next save (`storage.md`) |
 | 2 | `holm3.json` lost or damaged | the question again | nothing | at the next start |
 | 5 | folder missing or empty | tool not listed | – | next pass |
+| 2 | `holm3.json` cannot be read | no card, no reading | the file, untouched | when it loads (`storage.md`) |
 | 6 | file locked, denied, vanished | nothing for that tool | old position and results | next pass |
 | 6 | line not JSON, or of an unexpected shape | nothing | the rest of the file | never for that line |
 | 6 | one tool's data malformed in any way | that tool unchanged | everything else updates | next pass |
@@ -287,11 +379,14 @@ neither overwrites another computer's choice nor is overwritten by one.
 | 11 | descriptor fails a check, process is another program | nothing sent; "Live limits unavailable" if no numbers exist | last numbers | 1 minute |
 | 12 | `agy` hangs, fails, too much or malformed output | nothing more; the rest of the page updates | last numbers | about 1 minute |
 | 3 | a job dies (`WorkerDied`) | that pass ends with what arrived | everything | next pass |
+| 3 | a job hangs | the page keeps the last numbers | everything | cut off after 60 s |
 | 4 | switched off during a pass | rings and page go | memory, not shown | when switched on |
 | 17 | target cannot be opened | "Can't open {name}" | the choice | next click |
 
-With diagnostics on, each reason becomes one `Log` line with an `ErrorCode` and a number (status code), never a token,
-path or session text (architecture 9.3, AI-001, AI-004, AI-018).
+With diagnostics on, each reason becomes one `Log` line with code `HM-X00` and a number, never a token, path or session
+text (architecture 9.3, AI-001, AI-004, AI-018). The number is the HTTP status (100 and above) when there is one, else:
+1 not signed in, 2 sign-in expired, 3 offline, 4 bad answer, 5 stored sign-in not openable, 6 system keyring, 7 database
+busy or missing library, 8 desktop descriptor refused, 9 `agy` failed (*proposal*).
 
 ## Limits
 
@@ -301,7 +396,7 @@ path or session text (architecture 9.3, AI-001, AI-004, AI-018).
 | card shown | 15 s | AI-001 |
 | pass period | 60 s; 300 s with no tool present and page closed; tolerance 5 s | AI-001, `events-and-effects.md` |
 | passes at once | 1 | AI-001 |
-| vendor requests | each at most every 5 minutes | AI-004, AI-005, AI-017, AI-019 |
+| vendor requests | each at most every 5 minutes, after success or failure | AI-004, AI-005, AI-017, AI-019 |
 | waits after refusal | 5, 5, 5, 8, 15 minutes, at most 15, unless `Retry-After` is longer | AI-005 |
 | request time and size | 15 s, 256 KiB (Anthropic, Copilot, Cursor) | AI-005, `formats-neighbours.md` 2.1 |
 | Antigravity desktop | 4 s for all descriptors, 128 KiB, descriptor 4 KiB | AI-007 |
@@ -314,7 +409,8 @@ path or session text (architecture 9.3, AI-001, AI-004, AI-018).
 | SQLite busy wait | 500 ms | AI-018 |
 | Claude estimate floor | 2,000,000 tokens | AI-003 |
 | Claude id memory | 512 ids per log, then emptied | `formats-neighbours.md` 9.3 |
-| stale | Codex 15 min; Anthropic, Cursor, Copilot 10 min; Antigravity 5 min; or a passed reset | AI-005 to AI-019 |
+| stale | the table of step 13 | AI-005 to AI-019 |
+| a pass is cut off | 60 s (*proposal*) | this document |
 | session at work | log changed within 5 minutes | AI-010 |
 | step texts | commands 40, steps 60 units | AI-010 |
 | token counts | 1 to 2,147,483,647 | AI-009 |
@@ -330,13 +426,14 @@ path or session text (architecture 9.3, AI-001, AI-004, AI-018).
   which never blocks the writer.
 - **Cursor sign-in.** Windows: key from `Local State` opened by DPAPI (platform backend), then AES-256-GCM. Linux:
   `v10` with the fixed key (`crypto.md`); `v11` (keyring) is not read, the card says so.
-- **SQLite.** Windows `winsqlite3.dll`, Linux `libsqlite3.so.0`, loaded at run time by one shared reader (architecture
-  6.3). Missing on Linux: Cursor shows "Not signed in to Cursor".
-- **Antigravity process check.** Windows and Linux each read the start time and program path of a process id through
-  their backend. Whether the Linux app has the `resources/bin` layout is unknown (AI-007); if it does not, the check
+- **SQLite.** Windows `winsqlite3.dll`, Linux `libsqlite3.so.0`, loaded at run time behind the trait `ForeignDb`
+  (architecture 6.3). Missing on Linux: Cursor shows "Not signed in to Cursor".
+- **Processes.** The trait `Processes` of `holm-platform` gives `info(pid) -> Option<{ started: Wall, program: PathBuf }>`
+  and `run(program, args, folder, time_limit, output_limit) -> { exit, output }` with input closed, no window, error
+  output discarded and the whole process tree ended at the limit. Both backends implement it. Whether the Linux app has the `resources/bin` layout is unknown (AI-007); if it does not, the check
   fails and nothing is sent.
-- **`agy`.** `%LOCALAPPDATA%\agy\bin\agy.exe` or `~/.local/bin/agy`, then `PATH`. Ending it with its children: a job
-  object on Windows, a process group on Linux.
+- **`agy`.** `%LOCALAPPDATA%\agy\bin\agy.exe` or `~/.local/bin/agy`, then `PATH`. The tree is a job object on Windows,
+  a process group on Linux.
 - **AI button.** Windows offers `.exe`, `.lnk`, `.url`, `.appref-ms` or any file; Linux starts `.desktop` entries and
   other programs, the picker opens in `/usr/share/applications`.
 - Nothing is hidden on one system only; Cursor's keyring case is a reason on the card, not a hidden switch.
@@ -349,7 +446,7 @@ contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server.
 
 | Test | Proves |
 | --- | --- |
-| T1 consent first | AI-001: with `AiUsage` on and a Claude folder present, until *Allow* no `ReadLogs`, `ReadSignIn`, `Request` or `RunAgy` effect exists; the card comes once |
+| T1 consent first | AI-001: with `AiUsage` on and a Claude folder present, until *Allow* no `ReadLogs`, `ReadSignIn`, `Request`, `AskDesktop` or `RunAgy` effect exists, also before `Loaded(Holm3)`; the card comes once; `CardRefused` brings it again |
 | T2 not now, restart | no card, page shows *Allow* |
 | T3 two computers | a synced `AiUsage` gives no pass without this computer's answer |
 | T4 stop here | rings gone, no pass after restart; no tool: no card |
@@ -360,23 +457,24 @@ contacts Anthropic, GitHub or Cursor: the dialler is given a local fake server.
 | T9 stalled server | request ends after 15 s, next pass runs |
 | T10 privacy text | names all seven tools, the vendors, `agy` and *AI usage* |
 | T11 piece by piece | AI-002 four lines, with a sharing check that renames and deletes the file while open (real file system, both systems) |
-| T12 estimate | AI-003 three lines (vectors AI1) |
+| T12 estimate | AI-003 three lines (vectors AI1); the bar is named an estimate, never a limit |
 | T13 Claude sign-in | AI-004 four lines; no file of Holm contains the token (grep over the test data folder and `diag.log`) |
 | T14 Anthropic | AI-005: one request in 5 minutes; 500 keeps and dims; malformed keeps; private proxy works (fake proxy on `127.0.0.1`) |
 | T15 Codex | AI-006 four lines (AI3, AI5) |
 | T16 Antigravity | AI-007 three lines (AI15, a fake descriptor pointing to the test's own process); AI-008 two lines with a fake `agy` that hangs |
-| T17 tokens | AI-009 sample numbers and the 25-hour line |
+| T17 tokens | AI-009: synthetic lines of 9.5 to 9.8 giving Gemini 130 then 143, Antigravity 131 then 1130, Copilot 540, Pi 240; the 25-hour line; a reread from the start does not double |
 | T18 sessions | AI-010 three lines (AI2, AI4) |
 | T19 rings | AI-011 five lines; no redraw without a session (frame counter) |
-| T20 ring input | AI-012 three lines; the click-through line needs a real window (both systems) |
+| T20 ring input | AI-012 three lines (with `notch-cards.md`); `AiPageShown` starts a pass; the click-through line needs a real window (both systems) |
 | T21 page | AI-013 five lines, all six languages, screenshot compare in the self-test |
 | T22 no rings outside | AI-014: nothing drawn outside the notch's shape |
-| T23 AI button | AI-015 three lines |
+| T23 AI button | AI-015 three lines; picker cancel and pick; a link and a network path are refused |
 | T24 marks | AI-016 in a light and a dark design without network |
 | T25 Cursor | AI-017 four lines (AI11, AI12) |
 | T26 Cursor sign-in | AI-018 four lines (AI13, AI14; a Windows vector sealed in the test with a test DPAPI key); database unchanged by hash |
 | T27 Copilot | AI-019 three lines (AI8, AI9, AI10) |
 | T28 AI-020 | the Claude line opens the website |
+| T30 pass rules | a hung job is cut off at 60 s; a failed request is not repeated for 5 minutes; no `RunAgy` while the desktop app's last answer was good; a passed reset does not dim Anthropic |
 | T29 accessible name | AI-021 with the platform's accessibility tree; Narrator and Orca by hand |
 
 Needs a real system: T11 (file sharing), T20 (click-through), T26 Windows part (DPAPI), T29 (screen readers),
@@ -386,12 +484,11 @@ and the self-test pictures of T21.
 
 - **Neighbours.** Every file layout, request and answer field: `formats-neighbours.md` section 9. Connections, proxy
   and certificate checks: `dialler.md`. Cursor's cipher and Windows key: `crypto.md` F19. `holm3.json` and its
-  `Answers`: `storage.md` S8. The consent card's look: OVL-024 in `notch-cards.md`. Ring shape in the notch, the
-  clickable area and the slim shape: `overlay-window.md`. Switches on the Start page and in General: `hub.md`.
+  `Answers`: `storage.md` S8. The consent card's look and slot: OVL-024 in `notch-cards.md`, as are hover and click on a
+  ring. Ring shape in the notch, the clickable area and the slim shape: `overlay-window.md`. Switches on the Start page and in General: `hub.md`.
   The empty part of the ring: DSN-011 in `look.md`. Sync of `AiUsage`, `AiRings`, `Ai`: `account-sync.md`.
 - **AI-014**, the old usage circle: left out (R4).
 - **AI-020**, the AI button opening the installed app: not for the first release.
 - **Licences** of borrowed marks (Codenotch, Simple Icons, Lobe Icons): shipped with Holm, listed by the release
   document.
-- **Open:** conflicts 1 to 5 above; whether *Stop here* brings the card back at the next start (*State*); whether
-  `Resumed` starts a pass at once (state table, *proposal*).
+- **Open:** conflicts 1 to 4 above; the lines marked *proposal*.

@@ -28,8 +28,8 @@ Words used below:
 | Nearby key exchange (section 6) | both Holms of a direct connection in one network | the other one |
 | Channel frames (section 7) | both sides of every transfer, stream and call | the other side |
 
-These formats are unchanged since the app was called WinNotch; the labels keep that name. 2.10.0 and 2.10.1 use them as
-described. Which earlier versions differ: not found.
+2.10.0 and 2.10.1 use everything as described. The labels that say `WinNotch` keep the app's former name. The stream
+reconnect of section 3 exists since 2.9.0 (`formats-streams.md`). Which earlier versions differ otherwise: not found.
 
 ## 2. Roles
 
@@ -87,7 +87,8 @@ those 3 bits and two zero bits on the right.
 
 ### 4.3 Reading (finding a code in a text)
 
-1. A text that is empty or longer than 10,000 UTF-16 units holds no code.
+1. A text that is empty or longer than 10,000 UTF-16 units holds no code. (The "10,000 characters" of CRY-015 and BEA-007
+   are these units.)
 2. Find the first place, from the left, where this pattern stands, letters compared without case: `WN-`, then five
    groups of characters of the set `A-Z 2-7` (also `a-z`), of lengths 5, 5, 5, 5 and 6, joined by `-`.
 3. The character just before the match and just after it must not be an ASCII letter (`A-Z`, `a-z`) or digit (`0-9`).
@@ -97,9 +98,8 @@ those 3 bits and two zero bits on the right.
    are the secret; the last 2 bits of the 26th character are dropped whatever they are.
 5. The code is then written again as in 4.2 (so it is always shown in capitals, with zero end bits).
 
-Old Holm's pattern also takes the Kelvin sign U+212A where it takes `K` or `k`, and then decodes a different secret.
-New Holm must treat only the ASCII characters named above as part of a code; U+212A ends a group like any other character
-that is not in the set. Neither version ever writes U+212A, so codes made by a Holm are not affected.
+Only the ASCII characters named above are part of a code, `WN-` included. The match must not use Unicode case rules:
+U+212A (Kelvin sign) is not a `K` and U+017F (long s) is not an `S`. No Holm writes either.
 
 Vectors (*computed*; C2 to C8 checked with .NET's pattern):
 
@@ -113,8 +113,11 @@ Vectors (*computed*; C2 to C8 checked with .NET's pattern):
 | C6 | `éWN-AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB4é` and `_WN-…YDIOB4_` | secret of C1 |
 | C7 | `WN-AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB7` | secret of C1 (end bits dropped), code shown as `…-YDIOB4` |
 | C8 | `WN-AAAQE-AYEAU-DAOCA-JBIFQ-YDIO1B4`, `WN-AAAQE-AYEAU-DAOCA-JBIFQ-YDIOB` | no code (`1` is not Base32; last group too short) |
-| C9 | C1's code with one character replaced by U+212A | no code in new Holm |
+| C9 | secret 16 × `52`, written | `WN-KJJFE-USSKJ-JFEUS-SKJJF-EUSSKI` (read back, it gives the secret) |
+| C9a | C9's code with its first `K` replaced by U+212A | no code |
+| C9b | C9's code with its first `S` replaced by U+017F | no code |
 | C10 | a text of 10,001 units that contains C1's code | no code |
+| C11 | the empty text | no code |
 
 ## 5. Transit relay greeting
 
@@ -123,23 +126,43 @@ is in `docs/architecture.md` 8.1.
 
 ### 5.1 Writing
 
-1. Connect by TCP to the relay. Address: the setting `Relay` if it is set and valid (`formats-files`), else
-   `transit.magic-wormhole.io` port 4001. Which addresses may be used and how they are tried is in `dialler.md`.
-2. Send, in ASCII, exactly: `please relay ` || the 32-byte meeting token as 64 lower-case hex digits || ` for side ` ||
+1. Pick the address from the setting `Relay` (text or null, `formats-files`), then connect by TCP.
+   1. No value, or only white space: `transit.magic-wormhole.io`, port 4001.
+   2. Split at the **last** `:`. Before it is the host, which must not be empty; after it is the port: decimal digits for
+      1 to 65535, with an optional leading `+`; blanks, tabs and line breaks around it are ignored.
+   3. A value that does not split like this is unreadable and counts as none: use the default.
+   4. The host is taken as it stands (no trimming). One pair of `[ ]` around an IPv6 address is removed.
+2. Connection rules, the same for the default and for `Relay`: plain TCP, never TLS, never through a system proxy. Resolve
+   the host once. Every address must be public (`dialler.md`, *Limits*), also if only one of several is not; else nothing
+   connects, the meeting ends at once with "this relay address is not allowed" and is not retried. A readable but refused
+   `Relay` never falls back to the default. Try IPv4 addresses before IPv6, 5 s each. Set TCP keep-alive with 60 s. A name
+   that does not resolve or an address that cannot be reached is a failed try (5.2 step 5).
+
+| ID | `Relay` | Result |
+| --- | --- | --- |
+| A1 | null, `""`, `relay.example.org`, `relay.example.org:`, `relay.example.org:0`, `relay.example.org:65536`, `:4001`, `relay.example.org:x` | default address |
+| A2 | `relay.example.org:4001`, `relay.example.org: +4001 ` | host `relay.example.org`, port 4001 |
+| A3 | `[2001:db8::1]:4001`, `2001:db8::1:4001` | host `2001:db8::1`, port 4001 |
+| A4 | `10.0.0.5:4001`, `127.0.0.1:4001` | refused, "this relay address is not allowed" |
+
+3. Send, in ASCII, exactly: `please relay ` || the 32-byte meeting token as 64 lower-case hex digits || ` for side ` ||
    the side as 16 lower-case hex digits || one LF (`0A`). No CR. Nothing else is sent before the answer.
-3. The **side** is 8 random bytes. Old Holm makes a new side for every connection; new Holm makes one side per meeting and
-   keeps it for every try of that meeting (`docs/architecture.md` 8.1 gives the reason). The relay only needs the two
+4. The **side** is 8 random bytes. Old Holm makes a new side for every connection; new Holm makes one side per meeting and
+   keeps it for every try of that meeting (`docs/architecture.md` 8.1 gives the reason). A meeting is one token within one
+   wait: a reconnect attempt `n` and a later repeat of a send are new meetings with a new side. The relay only needs the two
    sides of one meeting to differ.
 
 ### 5.2 Reading the answer
 
-1. Read single bytes up to the first LF. The bytes before it are the answer, each byte taken as one character.
+1. Read single bytes up to the first LF. The bytes before it are the answer, each byte taken as one character. The relay
+   says nothing while one side waits, so this read has no time limit of its own; only the wait of the use (step 5) ends it.
 2. If the connection closes first, the try failed. If 200 bytes have come without LF, the try failed.
 3. The answer `ok` (exactly the two bytes `6F 6B`) means the other side is there: from the next byte on, the
-   connection carries the channel of section 7 (or, nearby, nothing of this section is used).
-4. Any other answer, also `ok` with a CR before the LF, means the try failed. For the log or a message, keep only the
-   bytes 20 to 7E, remove unsafe characters (`formats-basics.md` 7.2 without line breaks and without the joiner) and cut
-   to 120 characters.
+   connection carries the channel of section 7. `ok` does not prove that the other side is still alive (the relay may
+   have paired an own lost connection), so each use limits the wait for the first message: `transfer.md` M.7 (10 s for a
+   Beam receiver, then a new try within the same wait), `streams-and-calls.md` for streams and calls.
+4. Any other answer, also `ok` with a CR before the LF, means the try failed. The answer is never shown to the user
+   (BEA-024). If it is logged, keep only the bytes 20 to 7E, at most the first 120 of them.
 5. A failed try is repeated after 3 s with a new connection, until the wait of that use is over (the waits are in the
    chapters: BEA-028, CAL).
 
@@ -154,6 +177,8 @@ by `0A`.
 | G4 | `69 6D 70 61 74 69 65 6E 74 0A` (`impatient`) | failed |
 | G5 | 200 bytes `41` and no LF | failed after the 200th byte |
 | G6 | `6F` then the connection closes | failed |
+| G7 | `62 61 64 07 C3 A9 21 0A` | failed; the log keeps `bad!` |
+| G8 | 130 bytes `41`, then `0A` | failed; the log keeps 120 `A` |
 
 ## 6. Nearby key exchange
 
@@ -175,9 +200,9 @@ New Holm writes L = 91 (`00 5B`). The 91 bytes are the 27 fixed bytes
 1. Make a new P-256 key pair for this connection; it is never stored or used again.
 2. Write the 2 length bytes and the own 91 bytes. Write before reading: both sides write first.
 3. Read 2 bytes: L. If L is below 32 or above 512, refuse.
-4. Read L bytes. Refuse unless they are exactly one SubjectPublicKeyInfo of the named curve P-256 (OID
-   `1.2.840.10045.3.1.7`) with an uncompressed point on the curve, taking all L bytes. In practice that is L = 91 and the
-   27 fixed bytes above; new Holm must check this before it hands X and Y to the library, which checks the point.
+4. Read L bytes. Refuse unless L = 91, the first 27 bytes are the fixed bytes of 6.1 (they name the curve P-256, OID
+   `1.2.840.10045.3.1.7`, and an uncompressed point) and X and Y are a point on the curve. No other encoding of a key is
+   accepted. The 27 bytes are compared before X and Y go to the library, which checks the point.
 5. Z = the 32-byte X coordinate of the shared ECDH point, big-endian.
 6. T = SHA-256 of the initiator's 91 bytes || the responder's 91 bytes (the bytes as sent, without length).
 7. Channel key = SHA-256 of the 15 ASCII bytes `WinNotch LAN v1` || Z || T.
@@ -186,9 +211,11 @@ New Holm writes L = 91 (`00 5B`). The 91 bytes are the 27 fixed bytes
 9. Start the channel of section 7 with the channel key and the role of section 2. The channel counts as *not
    authenticated*: the user sees the check code (BEA-009).
 
-Refusal at 3 or 4 ends this connection only. Times: the sender has 8 s for connecting and steps 1 to 8 together; the
-receiver has 20 s for steps 1 to 8 and the first frame of the channel together (BEA-009, CRY-018). How many connections
-the receiver takes at once is in `formats-transfer`.
+Every failure ends this connection only. The receiver closes it and shows nothing. At the sender, a refusal at 3 or 4
+ends the send with `HM-P01` and no switch to the friend's way; a closed connection, a failed read or write or the end of
+the time is a failed connection (BEA-009). Times: the sender has 8 s for connecting and steps 1 to 8 together; the
+receiver has 20 s, counted from accepting the TCP connection, for steps 1 to 8 and the first frame of the channel together
+(BEA-009, CRY-018). How many connections the receiver takes at once is in `formats-transfer`.
 
 ### 6.3 Vectors (*computed*)
 
@@ -232,20 +259,23 @@ reverse. Each direction counts its frames from 0. A message is 0 to 1,048,576 by
 ### 7.2 Writing
 
 1. A message longer than 1,048,576 bytes is refused before anything is sent; the channel stays usable.
-2. When 2^48 frames have been sent, no more are sent and the send direction is closed.
+2. A send after 2^48 frames have been sent is refused, nothing is written and the send direction is closed.
 3. Encrypt with the next counter, then write the whole frame. Two sends never interleave: one frame is written
    completely before the next starts.
-4. If the write fails or is cancelled after it began, the send direction is closed for good.
+4. A send has begun once it has taken its counter. If it then fails or is cancelled, even before the first byte is
+   written, the send direction is closed for good; a counter is never used twice. A send cancelled before that changes
+   nothing.
 
 ### 7.3 Reading, in this order
 
-1. When 2^48 frames have been received, both directions are closed.
+1. A receive after 2^48 frames have been received is refused before reading and closes both directions.
 2. Read 4 bytes: F. If F is below 16 or above 1,048,592 (a negative number counts as below), the channel is broken:
    both directions close. This happens before any memory is reserved for the frame.
 3. Read F bytes.
 4. Decrypt with the next counter of the receive direction. If the tag does not fit, both directions close. A changed,
    dropped, reordered, repeated or reflected frame always fails here, because its nonce or bytes differ.
-5. If the connection ends or the read is cancelled during 2 to 4, the receive direction is closed for good.
+5. If the connection ends or the read is cancelled during 2 to 4, the receive direction is closed for good. This also
+   covers a length changed on the way that is still in range but larger than what follows.
 6. Once a direction is closed, every later send or receive on it fails at once.
 
 ### 7.4 Vectors (*computed*)
@@ -271,10 +301,16 @@ Channel key S1. F1 is checked with .NET.
 | --- | --- | --- |
 | F10 | its own F1 sent back | refused |
 
+| ID | Sending or counting | Result |
+| --- | --- | --- |
+| F11 | a message of 1,048,577 bytes, then `hello` as the first real send | the first is refused and writes nothing; the second gives F1 |
+| F12 | a test sets the send counter to 2^48 and sends | refused, nothing written, send direction closed |
+| F13 | a test sets the receive counter to 2^48 and receives | refused before reading, both directions closed |
+
 ## 8. Things new Holm must not change
 
-1. The five labels, byte for byte: `WinNotch transfer key v1`, `WinNotch relay token v1`, `WinNotch LAN v1`,
-   `Holm LAN SAS v1`, and the two reconnect prefixes `holm-stream-reconnect:` and `holm-call-reconnect:`.
+1. These six strings, byte for byte: the four labels `WinNotch transfer key v1`, `WinNotch relay token v1`,
+   `WinNotch LAN v1` and `Holm LAN SAS v1`, and the two reconnect prefixes `holm-stream-reconnect:` and `holm-call-reconnect:`.
 2. The curve P-256 for everything old Holm reads (`docs/architecture.md` 8.6). A second suite between two new Holms is an
    open decision (CRY-040) and is not part of this contract.
 

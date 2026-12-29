@@ -21,16 +21,17 @@ Words used below:
 
 | Side | Who | What |
 | --- | --- | --- |
-| Client | Old Holm 2.4.2 to 2.10.1, new Holm | sends notes, polls invite inboxes, follows its own inbox |
-| Client | Old Holm 1.18 to 2.4.1 | sends notes; its reads are refused by today's relay (SRV-031) |
+| Client | Old Holm 2.4.0 to 2.10.1, new Holm | sends notes, polls invite inboxes, follows its own inbox |
+| Client | Old Holm 1.18 to 2.3 | sends notes; it sends no read token, so today's relay refuses its reads (SRV-031) |
 | Server | The relay (a Cloudflare Worker, one store per topic) | takes notes, keeps them, hands them out |
 
 The relay also answers on `/`, `/robots.txt`, `/.well-known/security.txt` and `/admin...`. New Holm never requests
 any of them (SRV-001, SRV-015, SRV-027 acceptance 5). A request to any path other than the three of section 2 is a
 fault.
 
-Old Holm can also be configured to use another ntfy-compatible server, or the public `ntfy.sh`. Those servers are
-not this contract; their use by new Holm is decided in FRD-011 and SRV-031.
+Holm can also be set to use a user's own ntfy-compatible server (FRD-009) or the public `ntfy.sh` (FRD-011). Those
+servers are not the relay; what Holm sends to them and reads from them is section 7. Sections 2 to 6 are about the
+relay unless they say otherwise.
 
 ## 2. Layout
 
@@ -52,7 +53,8 @@ A development or test build uses a local relay instead (SRV-028); the paths and 
 | Invite inbox | `^holm-inv-[a-z2-7]{20}$` | 29 |
 
 The pattern is matched against the whole text with no trailing line break. Any other first path segment is answered
-`404 no such inbox`.
+`404 no such inbox`. A friend's card may hold an inbox name that section 7.1 allows but these patterns do not; nothing
+is sent to the relay for it (FRD-032).
 
 How the relay ties an inbox to its read token (new style, called *v2*): the inbox name is `wnf-` followed by 26
 characters; character *i* is `abcdefghijklmnopqrstuvwxyz234567[b & 31]`, where *b* is byte *i* (0..25) of the SHA-256
@@ -79,12 +81,16 @@ form; new Holm does not either. A header that is present but does not match the 
 | `X-Holm-Client` | `holm/<major>.<minor>.<patch>` of the running app, digits only, for example `holm/3.0.0` | if present, matches `^holm/\d+(?:\.\d+)*$`; else `403`. Today it may be missing, but a server setting can make it required, so new Holm always sends it |
 
 Rules for the version text: take the app version, cut it at the first `-` or `+`, keep three groups of digits. If no
-version is known, write `holm/2` (this is what old Holm writes then). The relay counts versions only in the form
+version is known, write `holm/2` (this is what old Holm writes then). A missing group is written as `0` (`3.1` gives
+`holm/3.1.0`), a group above 999 as `999`. The relay counts versions only in the form
 `holm/` with one to three groups of one to three digits (SRV-013), so every group stays at most 999.
 
 Headers new Holm never sends to the relay: `Origin`, `Referer`, `Cookie`, `Sec-CH-UA*`, `Sec-Fetch-*`,
 `Sec-WebSocket-Protocol`, `Authorization`. No header value contains `holynotch`, `elifox`, or `holm` followed by
 `bridge` with or without one of `-`, `_`, space between them, in any case. The relay treats each of these as a fault.
+Holm adds no header beyond those of this section and 2.5. The HTTP or WebSocket library also writes what the protocol
+needs (`Host`, `Content-Length`, `Connection`, `Upgrade`, `Sec-WebSocket-Key`, `Sec-WebSocket-Version`; an `Accept`
+header does no harm). New Holm sends no `Accept-Encoding`, so the size limits of 4.2 count the bytes as they arrive.
 The read token goes only to the inbox it belongs to, never to another topic and never on a POST.
 
 ### 2.5 Leave a note: `POST /<topic>`
@@ -183,7 +189,10 @@ Close codes the relay uses:
 | `topic` | text | not used by Holm |
 | `message` | text | the note, only on `event` = `message` |
 
-Unknown members are ignored. A member of the wrong JSON type counts as missing.
+Unknown members are ignored. A member of the wrong JSON type counts as missing, and so does a `time` that is not a
+whole number fitting 64 bits signed. This reader is deliberately lenient: it is an exception to rule 13 of
+`formats-basics.md` section 5, so one bad member does not refuse the line. Of a member that appears twice the last
+counts. A missing `time` counts as 0. A `message` line without an `id` gives no note (its `time` still counts in 4.3).
 
 ### 2.9 Refusals
 
@@ -214,6 +223,14 @@ Every refusal is `Content-Type: application/json`, one line ending in `\n`:
 | 429 | `too many new inboxes, wait an hour` | topics new to the relay, per address |
 | 429 | `too many followers` | ninth follower of one inbox |
 | 500 | `internal error` | the relay failed |
+
+Any status not in this table, a 3xx included, is treated like 500: an error with the status, nothing paused, and a
+redirect is never followed. How the relay answers on a day when it can't serve (SRV-009) is not known; this rule covers
+it. How long new Holm waits after each refusal is set in the `relay` design.
+
+A client the relay has cut off (SRV-012) can get answers that mean nothing: a 200 is then no proof, reading can bring
+invented notes (they fail the checks of `formats-notes.md`), answers can take up to 9 s, and more than 2 followers at
+once or more than 30 requests a minute get `429`. The sign of this state is the `idle` close of 2.7.
 
 Every answer except `101` carries `X-Content-Type-Options: nosniff`, `Cache-Control: no-store`,
 `Strict-Transport-Security: max-age=63072000; includeSubDomains` and `Referrer-Policy: no-referrer`. Holm needs none
@@ -247,28 +264,31 @@ An IPv6 address counts as its `/64`. Everybody behind one public address shares 
 
 ### 3.1 Before any request
 
-New Holm checks, in this order, and sends nothing if one fails (SRV-027): the base address is the relay or the
-configured local relay; the topic matches 2.2; for a POST the note matches 2.5 for this topic kind and has at most
-4096 characters; the request has exactly the headers of 2.4 (and the read token only on its own inbox's `/ws`); the
-pace of its own requests stays inside 2.10 with the reserve set in the `relay` design. A note that fails is an error
+For a request to the relay, new Holm checks, in this order, and sends nothing if one fails (SRV-027): the base address
+is the relay or, in a development or test build, the configured local relay; the topic matches 2.2; for a POST the note
+matches 2.5 for this topic kind and has at most 4096 characters; the headers are those of 2.4 and 2.5 (and the read
+token only on its own inbox's `/ws`, where it matches 2.3); the pace of its own requests stays inside 2.10 with the
+reserve set in the `relay` design. Requests to another server have the checks of section 7 instead. A note that fails is an error
 shown at the sender, never sent.
 
 ### 3.2 The three requests
 
 | Purpose | Request | Old Holm's timeout |
 | --- | --- | --- |
-| Note to a friend or to an own device | `POST /<inbox>`; `Cache: no` for presence and own-device notes (SRV-003) | 20 s for the answer headers |
+| Note to a friend or to an own device | `POST /<inbox>`; `Cache: no` for presence and own-device notes (SRV-003), except the kept note a v1 inbox leaves for itself (`relay` design, step Q2) | 20 s for the answer headers |
 | Invite card | `POST /<invite inbox>`, kept | 20 s |
 | Fetch invite cards | `GET /<invite inbox>/json?poll=1&since=12h` | 20 s for the whole answer |
 | Follow the own inbox | `GET wss://…/<inbox>/ws?since=<n>` with `X-Holm-Read-Token` | 20 s to open |
 
-On the WebSocket new Holm sends a protocol ping every 30 s and ends the connection when no pong comes within 30 s.
-It sends one follower per computer. After a lost connection it waits 2 s, doubling up to 2 minutes (SRV-027 11).
+New Holm uses the same times as old Holm. On the WebSocket new Holm sends a protocol ping every 30 s and ends the connection when no pong comes within 30 s.
+It keeps one follower per computer; a renewal closes it before the next one opens (`relay` design, step R9).
+After a lost connection it waits 2 s, doubling up to 2 minutes (SRV-027 11).
 
 ### 3.3 The value of `since` on `/ws`
 
-New Holm always writes a Unix second (old Holm does too). The first time, it is the current time; afterwards it is
-the catch-up point of 4.3, kept on disk (`formats-files.md`). Never `all`, never a duration.
+New Holm always writes a Unix second (old Holm does too), never `all`, never a duration. It is the catch-up point of
+4.3, kept on disk as `FriendsRelaySince` (`formats-files.md`). When there is none yet, new Holm writes the current time
+minus 604800 (the 7 days the relay keeps notes), so that no kept note is missed; old Holm wrote the current time.
 
 ## 4. Reading
 
@@ -291,23 +311,28 @@ pattern and segment count (404); headers of 2.4 (403); then per request:
 
 | Answer | Limit, checked before the bytes are kept | Then |
 | --- | --- | --- |
-| POST | status only; the body is not read | 2xx: sent. Anything else: an error with the status, handled by the `relay` design |
-| Poll | at most 256 KiB (`Content-Length` above it is refused at once, otherwise counted while reading) | split at `\n`, a `\r` before it is dropped; each line read as 2.8; a line that is not a JSON object is skipped; only `event` = `message` whose `message` starts with `hinv1 ` is taken; at most 32 cards; then newest first |
-| WebSocket message | text only (a binary message ends the connection); at most 64 KiB and 32 fragments per message | read as 2.8; a message that is not a JSON object is skipped |
+| POST | 2xx: the body is not needed. Otherwise the body is read up to 4 KiB for the `error` text of 2.9 | 2xx: sent. Anything else: an error with status and text, handled by the `relay` design |
+| Refused WebSocket opening | the body, up to 4 KiB | the same: status and `error` text |
+| Poll | at most 256 KiB (`Content-Length` above it is refused at once, otherwise counted while reading) | split at `\n`, a `\r` before it is dropped; each line read as 2.8; a line that is not a JSON object is skipped; only `event` = `message` whose `message` starts with `hinv1 ` is taken; the first 32 such lines in answer order (the oldest), then reversed so the newest is first |
+| WebSocket message | text only; at most 64 KiB and 32 fragments per message. A binary message or one over a limit ends the connection, which then counts as lost | read as 2.8; a message that is not a JSON object is skipped |
 
-JSON is read by the rules of `formats-basics.md` section 5. A note that comes through is then checked fully by
+A refusal body that is not of the form of 2.9 (too long, not JSON, no `error` text) leaves only the status. In poll
+lines and messages, bytes that are not valid UTF-8 are replaced by U+FFFD and the line is then read as usual, as old
+Holm does. JSON is read by the rules of `formats-basics.md` section 5, with the exception named in 2.8. A note that comes through is then checked fully by
 `formats-notes.md`; this layer decides nothing about its content.
 
-### 4.3 Time and catch-up point (what old Holm does, and new Holm keeps)
+### 4.3 Time and catch-up point
 
-For each line or message with a `time`:
+Steps 1 to 3 give the age of a note and are the same in old and new Holm. For each line or message:
 
 1. Clamp: a `time` ≤ 0 counts as 0; a `time` more than 300 s after the computer's clock counts as that clock + 300.
 2. *Relay now* is the largest clamped `time` seen on this connection. The `open` event sets it first.
 3. For a `message` with an `id`: its age is *relay now* − clamped `time`, never below 0. A note whose `message`
-   starts with `wnf1 ` goes on with `id`, age and text. Then, for every such `message` (whatever its text), the
-   catch-up point becomes its clamped `time` when that is above 0.
-4. The `open` event moves the catch-up point only when there was none yet.
+   starts with `wnf1 ` goes on with `id`, age and text.
+
+The catch-up point is a clamped `time` above 0. Old Holm sets it after every `message` with an `id` (whatever its text),
+and from `open` only when it had none. New Holm moves it by step R6 of the `relay` design instead: never past a note
+that is not yet safe on disk, and never back.
 
 Because the relay sends notes with `time` ≥ *since*, the last note of the previous connection comes again. The
 reader skips an `id` it has handled (SRV-006).
@@ -364,6 +389,18 @@ Refusals (each must be refused by new Holm before sending, so that the relay nev
 | X9 | `/ws` on `holm-inv-aaaaaaaaaaaaaaaaaaaa` | 2.7 (relay answers 405) |
 | X10 | read token `short` | 2.3 (relay answers 401) |
 
+Reading vectors (*computed*; the computer's clock reads 1767225600):
+
+| # | Input | Result |
+| --- | --- | --- |
+| P1 | poll answer of three lines: `{"id":"a","time":1767225000,"message":"hinv1 X","event":"message"}`, then `not json`, then `{"id":"b","time":1767225100,"message":"hinv1 Y","event":"message"}` | cards `hinv1 Y`, `hinv1 X`, in this order |
+| P2 | `open` with time 1767225600, then a `message` with `id` `a`, time 1767225000, text `wnf1 X` | note `a`, age 600 |
+| P3 | a `message` with time 1767229999 | clamped to 1767225900 |
+| P4 | a `message` with `"time":"1767225000"` (a text) | time 0 |
+| P5 | a `message` without `id` | no note |
+| P6 | POST answer `429`, body `{"code":429,"error":"too many notes, wait a minute"}` | status 429 with that text |
+| P7 | POST answer `429`, body `busy` | status 429, no text |
+
 Missing (*recorded*): the same requests made by 2.10.1 and the relay's answers, captured against a local relay.
 
 ## 6. Open points
@@ -374,3 +411,39 @@ Missing (*recorded*): the same requests made by 2.10.1 and the relay's answers, 
 | How long Cloudflare keeps a quiet WebSocket with pings every 30 s | Not found. A follower on a local relay and, with the owner's consent (SRV-034), one on the live relay, held for 14 days |
 | Exact `X-Holm-Client` text of 2.10.1 | Not measured: it comes from the assembly version cut to three groups. The recording job above captures it |
 | Whether a note left in an empty v1 inbox by its owner opens it (SRV-031 proposal) | A test on a local relay, as SRV-031 asks |
+| Section 7 against a real ntfy server | A run of old and new Holm against a local ntfy server: post, live-only post, follow with and without `since`, keep-alive lines |
+
+## 7. Other inbox servers (own server, ntfy.sh)
+
+Old Holm speaks the plain ntfy protocol to them; new Holm does the same. The relay's headers rules, limits (2.10),
+refusal texts, close codes and catch-up times do not apply.
+
+### 7.1 When, address, topic
+
+| Server | Used | Base |
+| --- | --- | --- |
+| User's own (`FriendsServer` is set) | replaces the relay for the own inbox and for friends whose card names the same server | the setting, trimmed, every `/` at the end removed; must pass the server check of `formats-identity.md` 6.4 |
+| `ntfy.sh` | only with `AllowLegacyNtfy` on; what may be sent there is FRD-011 | `https://ntfy.sh` |
+
+The topic is the inbox name as `formats-identity.md` reads it (1 to 64 of `A-Z a-z 0-9 _ -`), written into the path as
+it is. Invite cards are always left at and fetched from the relay, never these servers. The read token is never sent to
+them. No redirect is followed.
+
+### 7.2 Requests
+
+| Purpose | Request | Times |
+| --- | --- | --- |
+| Note | `POST <base>/<topic>`, headers and body of 2.4 and 2.5 (`Cache: no` for live-only) | 20 s for the answer headers |
+| Follow | `GET <base>/<topic>/json` with `?since=<unix seconds>` when a catch-up point exists, else no query; headers `User-Agent` and `X-Holm-Client` of 2.4 | 20 s for the answer headers; a connection that brings no line for 100 s is dead (the server sends a keep-alive line about every 45 s) |
+
+A note is sent on any 2xx; anything else is an error with the status.
+
+### 7.3 The follow answer
+
+A 2xx answer stays open and brings one JSON object per line, each ending in `\n` (a `\r` before it is dropped), at most
+64 KiB a line; a longer line ends the connection. Lines are read as 2.8; a line that is not a JSON object is skipped.
+`event` = `message` is a note, every other value (`open`, `keepalive`) counts only for its `time`. Ages and ids as in 4.3.
+The connection is reopened after any end, error or other status, with the waits of 3.2.
+
+The catch-up point of these servers is kept as `FriendsSince`, apart from the relay's. It moves as in 4.3 (old Holm
+also uses the `time` of a keep-alive line for the next reconnect of the same run). With none, only new notes come.

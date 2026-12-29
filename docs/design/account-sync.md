@@ -13,10 +13,13 @@ Conflicts for the planner:
    two directions. This document settles it with a mark per friend in `SyncStamps` (step M4): only a card that changed
    here since the last sync is written over the account's entry.
 4. **ACC-017 and the friends list.** The chapter says the friends list does not sync while the question is open, and
-   ACC-016 says the friend code taken from the account clears incoming requests. Both are kept; the order is in step I3.
+   ACC-016 says the friend code taken from the account clears incoming requests. Both are kept: the identity step runs
+   before the friends merge (S4).
 5. **ACC-007 with option (a)** asks for the password before deleting. `formats-account.md` 4.7 lists no sign-in in the
    deletion order. This document signs in first (step D1) and then follows 4.7; the order of requests on the wire is
    otherwise unchanged.
+6. **The first account offer.** `hub.md` S2.7 limits it to a first start with no data folder; 2.10.1 and ACC-002 offer it
+   whenever `AccountOffered` is `false`. This document follows 2.10.1 (U2); `hub.md` must say the same.
 
 ## Purpose
 
@@ -63,17 +66,19 @@ Old Holm on another computer of the same account keeps working and sees no false
 
 | Name | Holds | Lost at the end |
 | --- | --- | --- |
-| `SignIn` | `SignedOut(reason or none)`, `SigningIn(op)`, `SignedIn { uid, email, data_key, id_token, expires }`, `Unreadable(cause)` | yes; rebuilt from `account.json` |
-| `Sync` | `Idle`, `Due(at)`, `Fetching(op)`, `Merging`, `Writing { op, left, round }`, `Blocked(reason)` | yes |
+| `SignIn` | `SignedOut(reason or none)`, `SigningIn(op)`, `AskingAfresh(session)` (B4), `SignedIn { uid, email, data_key, id_token, expires }`, `Unreadable(Locked, Damaged or Seal)` | yes; rebuilt from `account.json` |
+| `Sync` | `Idle`, `Due(at)`, `Fetching(op)`, `Merging`, `Adopting(op)` (I2), `Storing` (J2), `Writing { op, left, round }`, `Blocked(reason)` | yes |
 | `Again` | a flag: a change came while a sync ran, so another follows | yes |
+| `Unsent` | a flag: the last sync ended without moving `LastSync` | yes; the start sync covers it |
+| `Unstored` | a flag: the files of J1 could not be written | yes |
 | `Round` | collisions in this sync, 0 to 4 | yes |
-| `CodeQuestion` | `None`, `Open`, `Answered(Keep or Account)`: the ACC-017 question of this run | yes; asked again after a restart |
+| `CodeQuestion` | `None`, `Open`, `Answered(Keep or Account)`: the ACC-017 question of this run; `None` again at every sign-out and sign-in | yes; asked again after a restart |
 | `LastError` | the code and text shown on the card | yes |
-| `Draft` of the sign-in form | email and typed text | yes; never written |
 
 The data key, the ID token and the refresh token live only in `holm-account` values that are wiped when dropped
-(`crypto.md` D16, D17). The password and the keys made from it exist only inside the job that derives them
-(`crypto.md` E).
+(`crypto.md` D16, D17). The password exists only inside the job that derives the keys. The keys (`AccountKeys`, wiping,
+not formattable) pass through the core, which does not read them, to the account jobs; the vault key is wiped after the
+vault is opened (`crypto.md` E).
 
 **On disk:**
 
@@ -84,15 +89,23 @@ The data key, the ID token and the refresh token live only in `holm-account` val
 | `achievements.json` | counters, trophies, streak day | `formats-files.md` |
 | `sync.journal` | a sync between its two writes | `storage.md` S8 |
 | `holm3.json` `AccountDeletion`, `SignOutLeft` | ACC-007 and ACC-006 | `storage.md` S8 |
-| `holm3.json` `SyncStamps` (*proposal*, conflict 1) | object: key → time of the change, Unix ms. Keys: `setting:<account name>`, `profile`, `friend-card:<friend key>` | this document |
+| `holm3.json` `SyncStamps` (*proposal*, conflict 1) | object: key → time of the change, Unix ms. Keys: `setting:<account name>`, `profile`, `friend-added:<friend key>`, `friend-removed:<friend key>`, `friend-card:<friend key>` | this document |
 
-`SyncStamps` is written by `storage.md` S5 like every `holm3.json` member. An entry is removed when the sync that sent the
-change has been confirmed (S8). If `holm3.json` is lost or an old Holm wrote last, the entries are gone and M0 falls back.
+`SyncStamps` is written by `storage.md` S5 like every `holm3.json` member, at the change, and only while `SignIn` is
+`SignedIn` or `Unreadable`; a change made while signed out leaves no entry. `friend-card` is set when a note from a friend
+changes that friend's name, picture, status, colour or relay. A sync that ends as in S8 "all written" removes every entry
+older than the start of its S4, also one whose value lost to the account; a change made while it wrote keeps its entry.
+The entries are lost with `holm3.json`, and they are emptied when an old Holm has written last (`storage.md` S8); M0 then
+stamps with the time of the sync.
 
-**State of `account.json` against the memory.** `State.SettingsValues` holds the raw text of each value as last
-synced; `State.SettingsStamps` its stamp; `ProfileHash` and `ProfileStamp` the profile; `FriendsAdded`, `FriendsKnown`,
-`FriendsRemoved` the friends; `IdentityFingerprint` the friend code that the service confirmed at the last sync.
-`IdentityStamp` is written with the time of the last identity upload and never read for a decision.
+**What `State` means.** It describes this computer after the last merge, not what the service holds: `SettingsValues` holds
+the raw text of each **local** value after the merge (also where the account keeps another one, M1), `SettingsStamps` the
+merged stamp; `ProfileHash` the hash of the local profile after the merge and `ProfileStamp` the winner's stamp;
+`FriendsKnown` the friends here after the merge, `FriendsAdded` and `FriendsRemoved` the merged times. All of this is stored
+by J1 before anything is uploaded and is not changed by the uploads. What still has to go up is found again at every sync by
+comparing the merge with what was read (W1), so a failed write is not forgotten. `IdentityFingerprint` alone records what
+the service confirmed (I2). `IdentityStamp` is written with the time of the last identity upload and never read for a
+decision.
 
 ## Inputs and outputs
 
@@ -109,7 +122,11 @@ All names are proposals for `events-and-effects.md` (conflict 2). Area `Account`
 | `Delete` / `DeleteConfirmed { password }` | |
 | `Fold` / `Unfold` | the cross and *Sign in…* |
 | `CodeAnswer(Keep or Account)` | the ACC-017 answer |
-| `StartAfresh` | answer to "this account's data can't be opened by anybody" (ACC-005) |
+| `CodeQuestionLater` | Esc on the ACC-017 question (I3) |
+| `StartAfresh` / `KeepData` | the two answers to "this account's data can't be opened by anybody" (ACC-005) |
+
+`Friends::IdentityChoice(FromAccount)` (`friends.md`, `crypto.md` A.4) also comes here: offered only when the last fetch held
+an identity section, it sets `CodeQuestion = Answered(Account)` and starts a sync as `SyncNow` does.
 
 **Events:**
 
@@ -117,16 +134,23 @@ All names are proposals for `events-and-effects.md` (conflict 2). Area `Account`
 | --- | --- | --- |
 | `KeysDerived(OpId, AccountKeys)` | crypto job (`crypto.md` F18) | sign-in secret and vault key |
 | `SignedIn(OpId, Session)` | account job | uid, email, ID token, refresh token, expiry |
-| `VaultRead(OpId, VaultDoc)` | account job | `Opened(data_key)`, `Missing { update_time or none }`, `Refused` |
+| `VaultRead(OpId, VaultDoc)` | account job | `Opened(data_key)`, `Missing { update_time or none, has_sections }`, `Refused` |
 | `VaultWritten(OpId)` / `VaultCollided(OpId)` | account job | the service confirmed the vault, or someone else wrote it first |
-| `Fetched(OpId, [SectionRead; 5])` | account job | per section: `Missing`, `Opened(typed value, raw texts, update_time)`, `Unreadable(cause, update_time)` |
+| `Fetched(OpId, vault_exists, [SectionRead; 5])` | account job | per section: `Missing`, `Opened(typed value, raw texts, update_time)`, `Unreadable(cause, update_time)` |
 | `SectionWritten(OpId, section, update_time)` | account job | the service confirmed one write |
 | `SectionCollided(OpId, section)` | account job | `FAILED_PRECONDITION`, `ALREADY_EXISTS` or `NOT_FOUND` on a write |
 | `TokenRenewed(OpId, tokens)` | account job | a new ID token and perhaps a new refresh token |
 | `Deleted(OpId, step)` | account job | one step of D3 is done |
 | `Failed(OpId, AccountError)` | account job | a code from `formats-account.md` 4.6, or `Offline`, `TooLarge(section)`, `Local(cause)` |
 | `Timer(Account(key))` | main loop | keys `Start`, `Change`, `Hourly`, `Offer` |
-| `Data` events of `storage.md` | disk thread | `Loaded`, `LoadFailed`, `Written`, `SaveFailed` for `Settings`, `Friends`, `Account`, `Trophies` |
+| `Data` events of `storage.md` | disk thread | `Loaded`, `LoadFailed`, `Written`, `SaveFailed` for `Settings`, `Account`, `Trophies`; `Removed` for `Account` (*proposal*) |
+| `IdentityMade`, then `Written`, or a failure | crypto job and disk thread | the end of `crypto.md` A.7, for `Adopting` |
+
+**Facts this area sends** (core-internal): `SignedIn(bool)` on every change, to `friends.md`; after S6, to `hub.md`,
+`SettingsSynced(changed names)` and `TrophiesSynced(merged counters, unlock times, streak day)`, whose values are those of
+M3 computed from the hub's in-memory trophies; `OpenWindow(Hub(profile))` for the offer (U2) and the question (I3);
+`Account::IdentityOffered(bool)` to the friends page, after every fetch: whether the account holds an identity;
+`Account::FriendsMerged { identity_taken, tell }` to `friends.md`, after S6 or I2: the friends to send the "added you" note.
 
 **Effects:**
 
@@ -136,6 +160,7 @@ All names are proposals for `events-and-effects.md` (conflict 2). Area `Account`
 | `Job(Account(op))` | `Job` | `SignUp`, `SignIn`, `ReadVault`, `WriteVault`, `Fetch`, `Write { section, sealed, precondition }`, `Renew`, `DeleteSection`, `DeleteVault`, `DeleteUser` |
 | `Disk::Save(Account, …)` | `Disk` | `account.json`, written at once |
 | `Disk::SaveTogether([journal, settings, account])` | `Disk` | the pair of architecture 7.7, J1 |
+| `Disk::Remove(Account)` (*proposal*) | `Disk` | deletes `account.json`, queued behind every save of it |
 | `Disk::Save(Holm3, …)` | `Disk` | `SyncStamps`, `AccountDeletion`, `SignOutLeft` |
 | `Cancel(OpId)` | the job | sign-out, window closed during a sign-in |
 | `Friends(…)`, `Hub(…)`, settings apply | core-internal | M6, I4 |
@@ -160,26 +185,70 @@ U1. The card has four forms (ACC-001): signed out (the form, title "Your Holm, o
 `AccountHidden` = `true` through the click function; `Unfold` sets it `false`. While `SigningIn`, the buttons are off and
 "Creating your account…" or the sign-in line shows. Closing the Holm window sends `Cancel` for a running sign-in.
 
-U2. Offer (ACC-002). After `Started`, if `AccountOffered` is `false`, settings are `Loaded`, the build has the service,
-and the user is not signed in: arm `Account(Offer)` 4 s, `Once`, tolerance 0. When it fires and the conditions still hold:
-set `AccountOffered` = `true` (saved), then open the Holm window on *Profile* with the whole form and *Not now*. Its
-cross means *Not now*: the window closes, `AccountHidden` is not changed.
+U2. Offer (ACC-002). At `Started` when the permit is `Open` or the start is `New`, otherwise on `PermitChanged(Open)`, if
+`AccountOffered` is `false`, settings are `Loaded`, the build has the service and the user is not signed in: arm
+`Account(Offer)` 4 s, `Once`, tolerance 0 (the save of `AccountOffered` waits for the permit). When it fires and the
+conditions still hold: set `AccountOffered` = `true` (saved), then open the Holm window on *Profile* (fact
+`OpenWindow(Hub(profile))`) with the whole form and *Not now*. Its cross (tip "Not now") and the button mean *Not now*: the window closes, `AccountHidden` is not changed.
+This is what 2.10.1 does; whoever has had the offer has `true` and gets no window.
 
-U3. Consent (ACC-003). Below the form: five short lines, *Read all* / *Show less*. The box "I have read what the account
-keeps (below) and agree" is checked before anything is sent; not ticked: "Tick the box once you've read what the account
-keeps." The statement names every synced setting that says something about the user (`MutedApps`, `QuietVips`, `Ai`)
-and the list of W5 as what stays.
+U3. Consent (ACC-003). The box is checked before anything is sent; not ticked: "Tick the box once you've read what the
+account keeps."
 
-U4. No reset (ACC-019). Signed out, the form says that a forgotten password cannot be reset and the account's data is then
-lost, and that a computer still signed in keeps syncing and can delete the account. There is no button for a reset or a
+U4. No reset (ACC-019). The full statement and the fifth short line say that a forgotten password cannot be reset; the
+statement adds that a computer still signed in keeps syncing and can delete the account. There is no button for a reset or a
 change of password or email.
 
-The texts, sizes and order of the card are those of 2.10.1; `hub.md` places the card under the profile editor.
+U5. Texts. They are those of 2.10.1 except the marked correction; `hub.md` places the card under the profile editor.
+
+- Signed out: title "Your Holm, on every computer" with a cross ("Close", which folds); "Sign in to sync settings, profile,
+  friends and achievements."; fields "Email", "Password (at least 10 characters)", "Password again (new account only)";
+  box "I have read what the account keeps (below) and agree"; message line; buttons *Create account*, *Sign in* (and
+  *Not now* in the offer). While `SigningIn`: "Creating your account…" or "Signing in…".
+- Below it, a second card headed "What the account keeps" with five lines: "Settings, profile, achievements and friends, the
+  same on every computer" / "Encrypted on this computer first: Firebase (Google) can't read it" / "Stored in Zürich; the
+  service sees your email address" / "Notes, reminders, chats and files stay on each computer" / "A forgotten password can't
+  be reset"; then *Read all* / *Show less* and the full statement:
+
+  > A Holm account is optional. It keeps your settings, profile, achievements and friends the same on every computer you sign
+  > in on.
+  >
+  > What goes into it: the settings that mean the same everywhere (switches, clock, quiet hours, quick reactions, muted apps,
+  > the people allowed through quiet hours, which AI app you chose), your profile (name, status, color, picture), your
+  > achievements, your friends list, and your friends key and inbox, so friends reach you with one friend code on every
+  > computer.
+  >
+  > Encrypted here first: your password never leaves this computer. Holm makes two keys of it; Firebase (Google) gets one to
+  > check your sign-in, the other opens your data and stays on your computers. The account service stores your email address,
+  > when you sync, how large the sealed data is, and sealed data it can't read. Firebase sees your IP address, as any web
+  > service does.
+  >
+  > Stays on this computer: notes, reminders, the shelf, chats, files, where the notch sits and on which display, the weather
+  > place and an AI program you picked by hand.
+  >
+  > Where: Google Firebase. The data is stored in Zürich, Switzerland (europe-west6); sign-in is run by Firebase
+  > Authentication.
+  >
+  > You can delete the account and everything in it here at any time. A computer that is still signed in keeps syncing and can
+  > delete it. A forgotten password can't be reset: the account's data is then lost, each computer keeps its own.
+
+  The correction (*proposal*, ACC-003) is the added items in "What goes into it", "how large the sealed data is", "an AI
+  program you picked by hand" in place of "your AI app", and the sentence about a signed-in computer. The website's privacy
+  page gets the same account paragraph before the release that ships this.
+- Signed in: the email (or "Signed in"); one state line: "Syncing…", the problem in red, "Synced " + `d MMM, HH:mm`, or
+  "Not synced yet"; "Syncs settings, profile, friends and achievements. Data is encrypted before upload."; *Sync now* (off
+  while syncing), *Sign out*, *Delete account…* (red). A second card "What the account keeps": "Settings that mean the same
+  on every computer" / "Your profile: name, status, color and picture" / "Your achievements" / "Your friends and your friends
+  key", then "Notes, reminders, the shelf, chats and files stay on each computer."
+- Questions: *Cancel* / *Sign out*; *Cancel* / *Delete*; a failed deletion has *OK*.
+- `Unreadable`: the card shows the text of P2 with *Try again* (`Locked`), *Try again* and *Start fresh...* (`Damaged`,
+  `storage.md` S6; afterwards signed out), or *Sign out* (`Seal`).
 
 ### A. Create an account (ACC-004)
 
 A1. Checks, in this order, before anything else: email trimmed has `@` and at least 5 characters ("Type your email
-address."); password at least 10 UTF-16 units of the NFC text ("The password needs at least 10 characters."); both
+address."); password at least 10 UTF-16 units of the text as typed, before NFC (ACC-004; `formats-account.md` 2.2) ("The password
+needs at least 10 characters."); both
 passwords equal ("The two passwords aren't the same."); consent (U3). Any failure: the message on the form, nothing sent.
 
 A2. `Job(Derive)`: email and password by `formats-account.md` 2. The password buffer is wiped when the job ends.
@@ -203,11 +272,12 @@ nothing stored.
 B3. `Job(ReadVault)`. `Opened`: data key taken, vault key wiped. `Refused`: "The account's data can't be opened with this
 password.", nothing stored.
 
-B4. `Missing`: make a data key and `WriteVault` with the precondition of that read. `VaultCollided`, or a refusal
-`PERMISSION_DENIED` on this write: read again (B3), at most 4 times, and take the stored vault.
-Before writing a new vault, the job also reads the five sections. If any exists, nobody can open it; the form shows
-"This account has data that can't be opened. Start it afresh?" with *Start afresh* and *Cancel*. `StartAfresh` deletes the
-five sections (D3 steps 1 to 5), then writes the new vault. *Cancel* signs out.
+B4. `Missing`: the job has also read the five sections (`has_sections`). Without any: make a data key and `WriteVault` with
+the precondition of that read. `VaultCollided`, or a refusal `PERMISSION_DENIED` on this write: read again (B3), at most 4
+times, and take the stored vault. With sections, nobody can open them: `SignIn = AskingAfresh`, and the form shows "This
+account has data that can't be opened. Start it afresh?" with *Start afresh* and *Cancel*. `StartAfresh` deletes the five
+sections, then writes the new vault as above; a stop in between leaves sections without a vault, and the next sign-in asks
+again. `KeepData`, or closing the window: nothing is written, signed out.
 
 B5. As A4. The first sync after a sign-in is a **first sync**: `State` is empty, so M0 to M4 let the account win where
 the chapter says so.
@@ -219,7 +289,8 @@ P1. At start, `storage.md` S3 reads `account.json`. `Loaded` with a uid: the ref
 
 P2. `LoadFailed` that is passing (locked): `Unreadable(Locked)`, retried by `storage.md` 7.5 times; the card shows
 "Holm can't read your sign-in." until it works. Damaged: `Unreadable(Damaged)`, the file is kept. Sealed members that do
-not open: "The account's data couldn't be opened. Sign out and in again." No sync in any `Unreadable` state.
+not open: `Unreadable(Seal)`, "The account's data couldn't be opened. Sign out and in again." No sync in any `Unreadable`
+state. When the file becomes readable, a sync is due 5 s later.
 
 P3. `holm3.json` `SignOutLeft` with the SHA-256 of the current `account.json`: treat as `SignedOut` and try to delete the
 file again (O3). Another SHA-256: the entry is dropped and the file is used.
@@ -232,12 +303,12 @@ repeat the request once (ACC-018, changed clock).
 ### S. One sync (ACC-009, ACC-010, ACC-022)
 
 S1. **When.** A sync is due 5 s after `Open` of the write permit (`first-start.md`), right after a sign-in, every hour
-(`Hourly`, `Every(1 h)`, tolerance 5 s), 8 s after the last change to something the account keeps (`Change`, re-armed
-at each change, tolerance 0), and on `SyncNow`. A change is: a saved value of one of the 76 settings whose text differs
+(`Hourly`, `Every(1 h)`, tolerance 5 s, armed while signed in and the permit is `Open`), 8 s after the last change to something the account keeps (`Change`, re-armed
+at each change, tolerance 0), and on `SyncNow`. A change is: a saved value of one of the 76 settings whose value differs
 from `State.SettingsValues`, a profile edit, a friend added or removed, a friend card changed by a note from that friend,
 a counter, trophy or streak day changed, a change of identity. A save that changes none of these starts nothing. What a
-sync itself applies starts nothing. While the last sync ended with an error and something is unsent, any save of the
-settings arms `Change` too.
+sync itself applies starts nothing. While `Unsent` is set, any save of the settings arms `Change` too. While `Blocked`,
+a part becoming `Loaded` (*Try again*, *Start fresh...*) or the permit becoming `Open` arms `Change`.
 
 S2. **Gate**, checked in this order when the timer fires. The first that fails sets `Sync = Blocked(reason)` and the card
 says why:
@@ -245,58 +316,74 @@ says why:
 2. `SignIn` is `SignedIn`.
 3. `settings.json`, the friends and `achievements.json` are `Loaded` (ACC-022); `Failed` stops here: "Holm couldn't read
    this computer's data, so it doesn't sync." *Sync now* does not pass this gate. After *Start fresh...*
-   (`storage.md` S6) the part is `Loaded` with defaults and `State` is emptied, so this computer joins like a new one.
+   (`storage.md` S6) the part is `Loaded` with defaults, and this computer joins like a new one: for `settings.json`,
+   while signed in, the core first saves `account.json` with an empty `State` and empties `SyncStamps`, and sends
+   `Disk::SetAside` only after `Written`, so a stop never leaves default settings beside an old memory. While `account.json`
+   is `Unreadable(Locked)`, *Start fresh...* for `settings.json` is not offered.
 4. The write permit is `Open` (`first-start.md`).
 5. `AccountDeletion` names this uid: no upload; the card shows the open deletion (D5).
 6. Another sync runs: set `Again` and stop.
 
-S3. **Read.** `Job(Fetch)`: the vault document and the five sections in parallel. Only when all six answers are in is
-anything used. No vault: "This Holm account no longer exists.", nothing is written, `SignIn` stays until the user signs out
-(ACC-007 on another computer).
+S3. **Read.** `Again` is cleared. `Job(Fetch)`: the vault document and the five sections in parallel. Only when all six
+answers are in is anything used. Nothing is written when:
+- there is no vault: "This Holm account no longer exists.", `SignIn` stays until the user signs out (ACC-007 on another
+  computer);
+- sections exist and none of them opens with the held data key, or none exists although `LastSync` is not null: the account
+  was started afresh elsewhere or is being deleted: "The account's data couldn't be opened. Sign out and in again."
 
-S4. **Merge** on the main thread: a pure function `merge(local, state, remote, now) -> Outcome` with `Outcome` = new
-local values, the sections to write with their texts, the new `State`, the list of changed names, the identity step and
-the friends to tell. M0 to M5 are its parts. It takes only `Loaded` parts (architecture 4.5).
+S4. **Merge** on the main thread: the identity step first (I1, I2). If it takes the account's identity, the round stops
+here (`Adopting`). Otherwise a pure function `merge(local, state, remote, now) -> Outcome` with `Outcome` = new local
+values, the sections to write with their texts, the new `State`, the list of changed names and the friends to tell. M0 to
+M4 are its parts. It takes only `Loaded` parts (architecture 4.5).
 
-S5. **Journal.** If the outcome changes anything here, J1 runs before the next step.
+S5. **Apply and store.** In the same call as the merge: M6 changes the values in memory, then J1 sends the files.
 
-S6. **Apply** (M6).
+S6. **Wait** (`Storing`) until J1's files are `Written`.
 
 S7. **Write** each section of the outcome, in the order `identity`, `friends`, `profile`, `settings`, `achievements`,
 one after the other, each with the precondition of its own read (`formats-account.md` 4.5). Before sealing, W6 checks
-the size. After each `SectionWritten`, `State` for that section and its new `update_time` are kept in memory.
+the size.
 
 S8. **End.**
-- All written (or nothing to write): `LastSync` = now in seconds, `account.json` saved, `SyncStamps` entries that were
-  sent are removed, the card shows "Synced 5 Jan, 14:30" in local time. If `Again` is set, clear it and arm `Change` 8 s.
+- All written (or nothing to write), no section `Unreadable` or too large, and `CodeQuestion` not `Open`: `LastSync` = now
+  in seconds, `account.json` saved, `SyncStamps` pruned (*State*), `Unsent` cleared, the card shows "Synced 5 Jan, 14:30"
+  in local time.
+- All written but one of those three holds: `LastSync` stays, `Unsent` is set, the card shows that message or question.
 - `SectionCollided`: `Round` + 1; below 4 start again at S3 (all six read again); at 4 the sync ends without "Synced",
-  `LastSync` stays, the card shows the last time, and `Change` is armed 8 s.
-- `Failed`: the card shows the text (*When something goes wrong*); sections already written stay written; nothing is
-  rolled back here. The next try is the next change, the next hour or *Sync now*.
+  `LastSync` stays, `Unsent` is set, the card shows the last time, and `Change` is armed 8 s.
+- `Failed`: the card shows the text (*When something goes wrong*); `Unsent` is set; sections already written stay written;
+  nothing is rolled back here. The next try is the next change, the next hour or *Sync now*.
+
+At every end, if `Again` is set, clear it and arm `Change` 8 s.
 
 ### State table of a sync
 
-Events: Due = `Change`/`Hourly`/`Start` timer or `SyncNow`; Fetched; Written = `SectionWritten`; Collided; Failed;
-Change = a change of S1; SignOut; Ending.
+Events: Due = `Change`/`Hourly`/`Start` timer or `SyncNow`; Fetched; Stored = J1's last `Written`; NoStore = a `SaveFailed`
+of J1; Identity = `IdentityMade` and `Written`, or A.7's failure; Written = `SectionWritten`; Collided; Failed; Change = a
+change of S1; SignOut; Ending.
 
-| State | Due | Fetched | Written | Collided | Failed | Change | SignOut | Ending |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Idle` | gate S2 → `Fetching` or `Blocked` | ignored (old op) | ignored | ignored | ignored | arm `Change` 8 s → `Due` | → `SignedOut`, O1 | nothing |
-| `Due(at)` | gate S2 | ignored | ignored | ignored | ignored | re-arm 8 s | disarm → O1 | nothing; S1 note "goes up at next start" holds by text comparison |
-| `Fetching(op)` | set `Again` | merge → `Merging` | ignored | ignored | → `Idle`, show error | set `Again` | `Cancel(op)` → O1; the answer is dropped | `Cancel(op)` |
-| `Merging` | set `Again` | ignored | ignored | ignored | ignored | set `Again` | runs in one call; SignOut is handled after, as in `Writing` | runs in one call |
-| `Writing` | set `Again` | ignored | next section or S8 | S8 collision rule | → `Idle`, show error | set `Again` | `Cancel(op)`; no further section → O1 | `Cancel(op)`; journal already written keeps here consistent |
-| `Blocked(r)` | gate S2 again | ignored | ignored | ignored | ignored | gate on next Due | → O1 | nothing |
+| State | Due | Fetched | Stored | NoStore | Identity | Written | Collided | Failed | Change | SignOut | Ending |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `Idle` | gate S2 → `Fetching` or `Blocked` | ignored (old op) | ignored | set `Unstored` | ignored | ignored | ignored | ignored | arm `Change` 8 s → `Due` | → O1 | nothing |
+| `Due(at)` | gate S2 | ignored | ignored | set `Unstored` | ignored | ignored | ignored | ignored | re-arm 8 s | disarm → O1 | nothing; goes up at next start by text comparison |
+| `Fetching(op)` | set `Again` | S4 → `Merging` | ignored | set `Unstored` | ignored | ignored | ignored | → `Idle`, show error | set `Again` | `Cancel(op)` → O1; the answer is dropped | `Cancel(op)` |
+| `Merging` | one call: the next state is `Adopting`, `Storing`, `Writing` or `Idle` | | | | | | | | | handled after the call | runs in one call |
+| `Adopting(op)` | set `Again` | ignored | ignored | ignored | done: S3 again, same `Round`; failed: → `Idle`, A.7's message | ignored | ignored | ignored | set `Again` | → O1; A.7 runs on | A.7 step 7 |
+| `Storing` | set `Again` | ignored | → `Writing` or S8 | → `Idle`, storage message, set `Unstored` | ignored | ignored | ignored | ignored | set `Again` | → O1; queued saves finish before the removal of O2 | J3 at the next start |
+| `Writing` | set `Again` | ignored | ignored | ignored | ignored | next section or S8 | S8 collision rule | → `Idle`, show error | set `Again` | `Cancel(op)`; no further section → O1 | `Cancel(op)`; here is already consistent |
+| `Blocked(r)` | gate S2 again | ignored | ignored | set `Unstored` | ignored | ignored | ignored | ignored | arm `Change` | → O1 | nothing |
 
-`Merging` never waits; the journal write of J1 is an effect, and S6/S7 follow `Written` of the journal pair.
+While `Unstored` is set, the next sync that passes the gate first sends J1's three files again with the values and `State`
+now in memory, and reads (S3) only after they are `Written`.
 
 ### M. The merge
 
-**M0. Stamps.** For a value changed here, the stamp is taken from `SyncStamps` if present, else the time the sync notices
-it. In both cases it is raised to at least the replaced stamp + 1, so a later change here always beats what it replaces,
-whatever the clock (ACC-011). `SyncStamps` is written at the change: `max(now, current stamp + 1)`. A value whose text
-equals `State.SettingsValues` has no local change; a name missing from `State` (first sync, or a name new to the memory)
-has stamp 0.
+**M0. Stamps.** A value has a local change when it differs **by value** from what `State` recorded
+(`formats-account.md` 7; an `account.json` of 2.10.1 may hold another text form of the same value); a name missing from `State`
+(first sync, or a name new to the memory) has stamp 0 whatever `SyncStamps` says. An unchanged value has its stamp from
+`State`. For a changed one the stamp is taken from `SyncStamps` if present, else the time the sync notices it, and raised to
+at least the replaced stamp + 1, so a later change here always beats what it replaces, whatever the clock (ACC-011).
+`SyncStamps` is written at the change: `max(now, current stamp + 1)`.
 
 **M1. Settings** (ACC-011, SET-018). For each of the 76 names, in the order of `formats-account.md` 5.1:
 1. Local text = the relaxed JSON of the current setting (the account name maps `Messages` to `TeamsMessages` and `Beam`
@@ -304,20 +391,27 @@ has stamp 0.
 2. Remote: the value's raw text and stamp (missing stamp = 0). The remote wins if it has the name and
    `remote stamp > local stamp`, or the stamps are equal and (local stamp = 0, or the remote raw text is larger than the
    local text by UTF-16 unit order).
-3. If the remote wins and its value is not equal to the local one: it is read into the setting's kind. A value that does
-   not read, or has another kind than in 2.10.1, is not used here, and the account's raw text and stamp stay in the merged
-   section untouched. Otherwise the setting changes (M6) and the name goes into the changed list.
-4. `Ai`: a local `custom` is never replaced and never written; the merged section keeps the account's `Ai` text and stamp.
-   A remote `custom` is never taken over.
-5. A value that defaulted on read (`storage.md` S3, step 7) is not a local change: it neither gets a stamp nor is sent.
-6. Merged value per name: the winner's raw text if the account's was kept, else the local text. Merged stamp: the winner's.
+3. An account value that does not read in the setting's kind, or has another kind than in 2.10.1, is kept: whenever this
+   computer has no local change, the merged section holds the account's raw text and stamp untouched and nothing changes
+   here. A local change wins by step 2 with its own, newer stamp.
+4. `Ai`: a local `custom` is never replaced and never written; the merged section keeps the account's `Ai` text and stamp,
+   and writes the text `"custom"` with stamp 0 when the account has none, as 2.10.1 does (`null` would switch the AI
+button off on a joining computer). A remote `custom` is never taken over and is kept as in step 3.
+5. A value that defaulted on read (`storage.md` S3, step 7) is not a local change and has stamp 0, so the account's value
+   wins; if the account has none, the default goes with stamp 0.
+6. Otherwise, a winning remote changes the setting (M6) if the value differs, and its name goes into the changed list.
+7. Merged value per name: the winner's raw text (the account's when steps 3 or 4 keep it). Merged stamp: the winner's.
+   `State` gets the **local** text after this merge and the merged stamp.
 
 **M2. Profile** (ACC-013). Local hash and stamp: as M0 with `ProfileHash` (`formats-account.md` 5.3); `ProfileHash` null
-means first sync, stamp 0. The remote wins by the rule of M1.2 with the hash in place of the text. Exception (*proposal*,
-ACC-013 option a): on a first sync, a remote profile whose four members are all null or empty does not win; the local one
-goes up. A winning remote is cleaned as `formats-account.md` 5.3 and 5.6; a part that fails is not used here, the rest is
-taken; the account's text stays as it was. The profile goes to friends (`friends.md`) and to nearby (`transfer.md`);
-nearby discovery restarts only if the name changed.
+means first sync, stamp 0. The remote profile is first cleaned as `formats-account.md` 5.3 and 5.6 (a part that fails is
+not used, the rest is). If the cleaned remote hashes as the local one, nothing changes and the account's section is kept.
+Otherwise the remote wins if its stamp is larger, or the stamps are equal and the local stamp is 0 or the hash of the remote
+**as received** is the larger (2.10.1's rule). Exception (*proposal*, ACC-013 option a): on a first sync, a remote profile
+whose four members are all null or empty does not win; the local one goes up. A winning remote is applied cleaned, and its
+section is not written back, so a part left out stays in the account: at the next sync the cleaned remote equals the local
+one. The profile section is written only when the local one wins. The profile goes to friends (`friends.md`) and to nearby
+(`transfer.md`); nearby discovery restarts only if the name changed.
 
 **M3. Trophies** (ACC-014). Per counter the higher value; per trophy the earlier time (seconds); the later of the two
 streak days by text order, counting only a day that is a Gregorian `yyyy-MM-dd` not after tomorrow. An unusable remote
@@ -327,9 +421,9 @@ are marked quiet: `hub.md` shows no pop-out for them, nor for trophies that foll
 friends counter is never lowered, and a change of it alone is not a change of S1.
 
 **M4. Friends** (ACC-015). With canonical keys (`formats-account.md` 5.4):
-1. Local changes since the last sync: a key present here and not in `FriendsKnown` is added at `max(stamp from
-   SyncStamps or now, its removal time + 1)`; a key in `FriendsKnown` not present here is removed at
-   `max(now, its added time + 1)`.
+1. Local changes since the last sync: a key present here and not in `FriendsKnown` is added at `max(friend-added stamp
+   or now, its removal time + 1)`; a key in `FriendsKnown` not present here is removed at `max(friend-removed stamp or now,
+   its added time + 1)`. "Its removal time" and "its added time" are the later of `State`'s and the account's.
 2. Remote entries pass the checks of 5.4 in order; a failing entry is skipped and stays in the account.
 3. Per key: latest `Added` and latest `Removed` of both sides. A friend counts if added is later than removed; equal times
    mean removed.
@@ -340,13 +434,13 @@ friends counter is never lowered, and a change of it alone is not a change of S1
 6. The section is written only if the set of counting friends, an `Added` time, a `Removed` time or a marked card differs
    from the account's by value; order alone and the cleaning of step 2 are not a difference.
 7. Not synced: verified marks, block list, chats (`friends.md`).
-8. While `CodeQuestion` is `Open`, M4 is skipped and the friends section is not written.
+8. While `CodeQuestion` is `Open`, or I2 says the friends wait, M4 is skipped and the friends section is not written.
 
-**M5. Identity** (ACC-016). Steps I1 to I5.
+**M5. Identity** (ACC-016). Steps I1 to I5; they run before M1 to M4 (S4).
 
 **M6. Applying** (ACC-012, ACC-024, ACC-025).
-1. Every changed setting goes through the same function as a click in the Holm window, with origin `Synced`. One that
-   fails is logged and does not stop the others.
+1. Every changed setting goes through the same function as a click in the Holm window, with origin `Synced`, which sends
+   no save of its own: J1 carries the file. One that fails is logged and does not stop the others.
 2. That function makes each setting act at once, as `storage.md` and the owning documents say for a click: notification
    reading, forecast, update timer, clock, AI button, reminders, start page, bounce, volume and media keys on Linux.
 3. With origin `Synced` the function cannot start a program, open a system page, ask for a permission or offer a
@@ -359,43 +453,58 @@ friends counter is never lowered, and a change of it alone is not a change of S1
 ### I. One friend code (ACC-016, ACC-017)
 
 I1. Fingerprints as `formats-account.md` 5.5. Local state is one of: none, `Loaded`, `Unopenable` (`crypto.md` A).
-While the identity is `Busy` or `Opening`, the identity step waits for the next round. The account area keeps whether the
-last fetch carried an identity section; the friends page offers *Take the identity from my Holm account* from it.
+While the identity is `Busy`, `Opening` or `Replacing`, the identity step waits for the next round and the friends wait
+with it. After every fetch `Account::IdentityOffered` tells the friends page whether the account holds an identity.
 
 I2. Decide, in this order:
-1. Account has none: `Loaded` here → upload; none or `Unopenable` here → nothing.
-2. Same fingerprint: nothing. `Unopenable` here with the same inbox name in the account: restore from the account without
-   a question (`crypto.md` A.6, `Replacing(account)`).
-3. None here: take the account's.
-4. `IdentityFingerprint` in `State` equals this computer's (the service confirmed it at the last sync): take the account's.
-5. No friends here: take the account's.
-6. Otherwise: ask (I3), unless `CodeQuestion` is `Answered` in this run.
+1. The account's section is `Unreadable`, or its key or inbox is refused by `crypto.md` A.6: nothing is taken or uploaded,
+   the card names it, the other sections sync.
+2. Account has none: `Loaded` here → upload; none or `Unopenable` here → nothing.
+3. Same fingerprint: nothing, except that an account copy whose relay address is unsafe, blocked or local, while the one
+   here is not, is uploaded again (as 2.10.1). Another change of the relay alone is not uploaded.
+4. `Unopenable` here with the same inbox name in the account: take the account's without a question (`crypto.md` A.6).
+5. None here: take the account's.
+6. `IdentityFingerprint` in `State` equals this computer's (the service confirmed it at the last sync): take the account's.
+7. No friends here: take the account's.
+8. `CodeQuestion` is `Answered(Account)`: take it. `Answered(Keep)` and `Loaded` here: upload.
+9. `Unopenable` here: no question (there is nothing to keep that could be uploaded); the friends wait, and the friends page
+   offers the choices of `crypto.md` A.4.
+10. Otherwise: ask (I3); the friends wait.
 
-Taking means `crypto.md` A.7 with the account's identity: a damaged one is refused and nothing changes. Incoming requests
-are cleared and missed notes fetched (`friends.md`, `relay.md`). An inbox server that is unsafe, blocked or local in the
-account's copy is replaced by Holm's relay (`dialler.md` step 3), and the account's copy is corrected by the next write.
-A change of the inbox server alone is not uploaded. `IdentityFingerprint` is set only after `SectionWritten` of
-`identity` or after a read that shows the same fingerprint.
+**Taking** is `crypto.md` A.7 with the account's identity, and `Sync = Adopting`. Before it starts, the core notes the
+friends here that the account's list does not hold. When A.7 is done it sends `Account::FriendsMerged` with them, and the
+round starts again at S3, where step 3 now applies and M4 runs. A failed A.7 changes nothing and the next sync decides again.
+A stop between A.7 and the save of the notes (`holm3.json`, 1 s) loses the notes to those friends, as in 2.10.1.
+An inbox server that is unsafe, blocked or local in the account's copy is replaced by Holm's relay when the account is
+merged (CRY-026); the dialler only refuses (`dialler.md` step 3).
 
-I3. `CodeQuestion = Open`: the Holm window opens once in this run with "Which friend code?", *Keep this computer's* and
-*Use the account's*. Closing it is no answer; the card then shows the open question and brings it back. The friends
-section waits (M4.8); the other sections sync.
+`IdentityFingerprint` is set only after `SectionWritten` of `identity` (saved with `account.json` at once) or by a read that
+shows the same fingerprint (stored by J1).
 
-I4. `CodeAnswer(Account)`: take as I2. `CodeAnswer(Keep)`: upload this computer's identity with the precondition of the
-last read. In both cases the friends known only under the other code are told (`friends.md`: "added you" note with the
-chosen code). Then the friends merge runs as M4.
+I3. `CodeQuestion = Open`: the Holm window opens once in this run (fact `OpenWindow(Hub(profile))`; the account view
+carries the open question) with "Which friend code?", the text "Choose one code for
+all devices. If you use your account code, friends who only have the local code can add you again.", *Keep this computer's*
+and *Use the account's*. Esc closes the card without an answer (HUB-007) and sends `CodeQuestionLater`: the view stops
+offering it as a question card, and the window can then be closed; the account card shows the open question and brings it
+back. The friends section waits; the other sections sync.
+
+I4. `CodeAnswer(x)`: `CodeQuestion = Answered(x)` and a sync starts as with `SyncNow` (while one runs: `Again`). That round
+reads afresh and I2 step 8 acts, so no old read is kept. With *Keep*, the friends only the account's list holds are told in
+that round's `Account::FriendsMerged`; the identity is written first, with the precondition of that read, then the friends.
 
 I5. The answer stays `Answered` until `SectionWritten` of `identity`, or a read showing the chosen fingerprint. A
 collision or a lost connection repeats the upload in the next round with the same answer.
 
 ### W. Writing sections
 
-W1. A section is written only when M1 to M5 found a real difference by value, or the account lacks the section. Values
-are compared, not texts; order is ignored. The account's order is kept; new names go last.
+W1. A section is written only when the merge found a real difference, or the account lacks the section. A difference is a
+value that differs, compared as a value and not as text, or a merged stamp or time later than the account's (missing = 0).
+Order is ignored. The account's order is kept; new names go last.
 
 W2. Raw texts: a value taken unchanged from the account is written with the account's raw text, character for character.
 Only a value made here is written by the relaxed encoder (`formats-account.md` 5.1, `formats-basics.md` 3.2). `account.json`
-`State.SettingsValues` gets the same text that was written.
+`State.SettingsValues` gets the relaxed text of this computer's value after the merge (M1.7), which differs from the
+written text where the account keeps another value.
 
 W3. Reading compares values: an existing `account.json` whose raw texts are in another form than the relaxed one is not a
 change (ACC-020). A missing stamp is 0; a missing name means "the account does not have it".
@@ -414,16 +523,21 @@ the card names it, the other sections are still written (ACC-018).
 
 ### J. The journal (architecture 7.7)
 
-J1. When the merge changes settings here or `State`, the core sends `Disk::SaveTogether` with `sync.journal` (layout
-`storage.md` S8: `Old` and `New` raw texts of the changed settings, the complete new `account.json`, the SHA-256 before and
-after), then `settings.json`, then `account.json`. The disk thread removes the journal after both. Friends, profile and
-identity members are inside `settings.json` and go with it; `achievements.json` is written after `account.json`, and a
-stop before it is harmless because M3 is idempotent.
+J1. When the outcome changes a member of `settings.json`, the core sends `Disk::SaveTogether` with `sync.journal` (layout
+`storage.md` S8), then `settings.json`, then `account.json`. `Old` and `New` of the journal are keyed by `settings.json`
+member name and hold **every** member the outcome changes: the settings, `ProfileName`, `ProfileStatus`, `ProfileColor`,
+`ProfilePicture` and `Friends` (the whole list). `Account` is the complete new `account.json`. The disk thread removes the
+journal after both. When only `State` changes, `account.json` alone is saved; when nothing changes, nothing. The identity
+members are never in a journal (I2 goes by `crypto.md` A.7). `achievements.json` is saved by itself; a stop before it is
+harmless because M3 is idempotent. A later save of one of these files is queued behind the whole order.
 
-J2. S6 runs on `Written` of the pair. A `SaveFailed` stops the sync before S7: nothing goes up that is not stored here.
+J2. S7 follows only when what J1 sent is `Written`: nothing goes up that is not stored here. A `SaveFailed` stops the sync
+and sets `Unstored`.
 
-J3. At start, before P1, `storage.md` S8 finishes or removes a journal. A finished journal leaves values and memory that
-agree, so the next sync sees no local change for what came from the account (ACC-010 acceptance 3).
+J3. At start, before P1, `storage.md` S8 finishes or removes a journal. A member whose value now differs from both `Old`
+and `New` is kept, except `Friends`: there the friends the sync added (in `New`, not in `Old`) are added to the current
+list and those it removed are taken out. A finished journal leaves values and memory that agree, so the next sync sees no
+local change for what came from the account (ACC-010 acceptance 3).
 
 ### O. Sign out (ACC-006)
 
@@ -431,10 +545,12 @@ O1. After "Sign out?" ("Sync stops here. Local and account data stay saved."): `
 answers that still arrive are dropped by `OpId`; `Sync = Idle`; timers `Change` and `Hourly` disarmed; the keys and
 tokens are wiped. A sync that had fetched but not applied changes nothing here.
 
-O2. `account.json` is deleted. `SyncStamps` entries are dropped. Settings, friends, friend code and trophies stay.
+O2. `Disk::Remove(Account)`; it runs after every save already queued, so nothing writes the file again. `SyncStamps` is
+emptied, `CodeQuestion = None`. Settings, friends, friend code and trophies stay. Every forced sign-out of *When something
+goes wrong* and P4 does O1 and O2 as well, and shows its reason on the signed-out card.
 
-O3. Deletion fails: `holm3.json` `SignOutLeft` = SHA-256 of the file; the user reads "Holm couldn't finish signing out on
-this disk." with the error code; P3 keeps the user signed out after a restart. The next start tries to delete again.
+O3. `SaveFailed` for that removal: `holm3.json` `SignOutLeft` = SHA-256 of the file; the user reads "Holm couldn't finish
+signing out on this disk." with the error code; P3 keeps the user signed out after a restart. The next start tries again.
 
 O4. The service is not told. The next sign-in has an empty `State`: a first sync.
 
@@ -444,7 +560,9 @@ D1. After "Delete your Holm account?" ("Permanently deletes the account. Each de
 for the password (*proposal*, option a), derives the keys (A2) and signs in (B2). Wrong: the message of B2, nothing
 deleted.
 
-D2. `holm3.json` `AccountDeletion` = {uid, now}. From here S2 step 5 blocks every upload.
+D2. A running sync is cancelled as in O1. A write already sent is not aborted: the job waits for its answer or time-out.
+Then `holm3.json` `AccountDeletion` = {uid, now}; from here S2 step 5 blocks every upload. D3 starts only after that save is
+`Written`.
 
 D3. In order: delete the five sections (`identity`, `friends`, `profile`, `settings`, `achievements`), delete the vault,
 `accounts:delete`. `NOT_FOUND` counts as done.
@@ -452,7 +570,7 @@ D3. In order: delete the five sections (`identity`, `friends`, `profile`, `setti
 D4. All done: O1 and O2, `AccountDeletion` cleared, the card is signed out.
 
 D5. Interrupted: "Couldn't delete the account" with the reason. `AccountDeletion` stays; *Delete account…* repeats D1 to
-D4. Signing out or signing in to this or another account clears it.
+D4. Signing out, or a sign-in on the form (A4, B5), to this or another account clears it; the sign-in of D1 does not.
 
 D6. Another computer of the new Holm finds no vault at S3 and writes nothing (S3).
 
@@ -465,7 +583,7 @@ D6. Another computer of the new Holm finds no vault at S3 and writes nothing (S3
 | any | `INVALID_EMAIL` | "That isn't an email address." | | by the user |
 | any | `TOO_MANY_ATTEMPTS_TRY_LATER` | "Too many tries. Wait a few minutes and try again." | | by the user, or the next hour |
 | any | no connection, time-out (`Offline`) | "Couldn't reach the Holm account service. Check the internet connection." | signed in, all local data | next change, next hour, *Sync now* |
-| any | `USER_DISABLED` | signed out, the card shows "This Holm account has been switched off." | local data; `account.json` deleted as O2 | by signing in |
+| any | `USER_DISABLED` | signed out, the card shows "This Holm account has been switched off." | local data | by signing in |
 | P4, S | `TOKEN_EXPIRED`, `INVALID_REFRESH_TOKEN`, `INVALID_ID_TOKEN`, `USER_NOT_FOUND` after one renewal | signed out, "You were signed out. Sign in again." | local data | by signing in (a first sync) |
 | P4, S | `PERMISSION_DENIED`, `UNAUTHENTICATED` after one renewal | "The Holm account service refused this. Sign in again." | signed in | next change, next hour |
 | any | `OPERATION_NOT_ALLOWED` | "Signing in with email isn't switched on for the Holm account service yet." | | by the user |
@@ -475,7 +593,9 @@ D6. Another computer of the new Holm finds no vault at S3 and writes nothing (S3
 | B3 | vault does not open | "The account's data can't be opened with this password." | nothing | by the user |
 | S3 | a section does not open or reads in an unknown form | "Holm can't read the account's <section>. It stays as it is." | that section untouched; the others sync | every sync |
 | S3 | no vault | "This Holm account no longer exists." | everything here | every sync until signed out |
-| W6 | too large | "Your <section> is too large for the Holm account." with the name translated | that section unsent | next change |
+| S3 | no section opens, or all gone after a finished sync | "The account's data couldn't be opened. Sign out and in again." | everything; nothing written | every sync until signed out |
+| I2 | A.7 fails | the message of `crypto.md` | the identity here | next sync |
+| W6 | too large | "Your <section> is too large for the Holm account." with the name translated | that section unsent; `LastSync` stays | next change |
 | S8 | 4 collisions | the card keeps the last "Synced" time | written sections | after 8 s by itself |
 | J1, A4, P4 | `account.json` or the pair cannot be written | the storage message with its code (`storage.md` S10) | the sync stops before writing to the account | next change |
 | P2 | `account.json` unreadable | "Holm can't read your sign-in." | the file | `storage.md` 7.5 times |
@@ -536,7 +656,7 @@ All tests use the account fake of `ci.md` (an in-process service with the docume
 | T7 | ACC-007: no document left; drop after vault deletion → no upload, repeat completes; B finds no vault and writes nothing | no |
 | T8 | ACC-008: 2.10.1 `account.json` signs in and syncs; `ClockStyle` changed 2 s before 2.10.1 closed goes up with no other stamp change; file locked 2 s | no |
 | T9 | ACC-009: `FriendsSince` alone starts nothing in 11 s; `ClockStyle` gives one sync within 12 s; ten changes in 5 s give one; change during slow write gives a second; quit 2 s after change, sent at next start | no (scripted clock) |
-| T10 | ACC-010: 20 rounds of two computers; four collisions keep `LastSync` and retry; kill between J1 and S7 then restart: no new stamp, no friend added or removed | no |
+| T10 | ACC-010: 20 rounds of two computers; four collisions keep `LastSync` and retry; kill after each file of J1 and before S7, then restart: no new stamp, no friend added or removed; a change while `Storing`; a failed journal; sign-out while `Storing` leaves no `account.json` | no |
 | T11 | ACC-011: all six acceptance lines, including equal stamps giving the same result as 2.10.1's rule on the same inputs | no |
 | T12 | ACC-012: `Messages`, `Weather`, `CheckForUpdatesAutomatically`, `ClockStyle` act without restart; `NotchOnlyPopups` on Linux X11 | Linux X11 for the last line |
 | T13 | ACC-013: invalid picture dropped, name taken; equal stamps; status reaches friends; same name → nearby not restarted | no |
@@ -553,9 +673,11 @@ All tests use the account fake of `ci.md` (an in-process service with the docume
 | T24 | ACC-019: the card's text about no reset | no |
 | T25 | SET-018: `Messages`/`TeamsMessages`, `Beam`/`AirDrop`; `Ai` = `custom` kept, section not rewritten in five syncs | no |
 | T26 | SRV-019: every sealed text written passes the rules of `formats-account.md` 6 in the fake | no |
+| T27 | SRV-019: the repository's server rules in the local emulator (`ci.md`), never the live service: every write of sign-up and sync is accepted, a second create of the vault is refused | emulator |
 
 The merge function M0 to M5 is pure; T10, T11, T13 to T15 run it table-driven, and a property test runs random
-interleavings of two computers (one with 2.10.1's merge, ported in the test only) and checks that both end equal.
+interleavings of two computers (one following 2.10.1's rules: the tie rule of M1.2, M3, and M4 with `now` for every change,
+written a second time in the test) and checks that both end equal.
 
 ## Not in this document
 

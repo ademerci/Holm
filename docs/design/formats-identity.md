@@ -3,8 +3,8 @@
 Who a user is to friends: the private key and how it is kept, the public key text, every key and token derived from
 the private key, the inbox name, the long friend code, the invite code with its sealed card, and safety numbers.
 Text, JSON, numbers, Base64 and text cleaning follow `formats-basics.md` and are not repeated. **State:** not finished.
-Every vector below is *computed*: made on 2026-12-27 by a throwaway program on .NET 10 (SDK 10.0.402, Windows) with the
-library calls 2.10.1 uses and the test keys of section 1.3. One vector is *missing*: the Windows seal (section 2.2),
+Every vector below is *computed*: made on 2026-12-27 and 2026-12-29 by throwaway programs (.NET 10, SDK 10.0.402,
+Windows, with the library calls 2.10.1 uses, and an independent script) with the test keys of section 1.3. One vector is *missing*: the Windows seal (section 2.2),
 which only a Windows user account can make and open; section 10 names the job. Nothing here is *recorded* from a running
 2.10.1.
 
@@ -103,17 +103,35 @@ There is no `[0]` parameters member inside the ECPrivateKey.
 **Writing.** New Holm writes exactly this form, also for a D with leading zero bytes (it stays 32 bytes; measured
 with a key whose D starts with 00: 138 bytes).
 
-**Reading.** New Holm takes any DER PKCS#8 that holds an unencrypted P-256 ECPrivateKey: with or without the
-`[0]` parameters and with or without the `[1]` public key. The key is refused when the curve is not P-256, D is 0 or
-not below the group order, the DER has bytes after its end, or a present `[1]` public key does not belong to D. Not found:
-a released Holm that wrote another form; the wider reading only guards against a form written by another library on
-Linux (CRY-002, CRY-003). After reading, the key is written back in the 138-byte form only when it is written anyway.
+**Reading.** New Holm takes at most 512 bytes of DER and exactly four shapes: the 138-byte form, and that form with one
+or both of these changes inside the ECPrivateKey (all DER lengths adjusted): a `[0]` member holding
+`06 08 2A 86 48 CE 3D 03 01 07` (`A0 0A` and these 10 bytes, between D and `[1]`), and no `[1]` member. Everything else is
+refused: another version number, another curve, D not 32 bytes, D = 0 or not below the group order, a `[1]` public key
+that does not belong to D, attributes or a public key outside the ECPrivateKey, bytes after the DER. 2.10.1 takes the
+three wider shapes and writes each back as the 138-byte form (measured with .NET 10 on Windows). Not found: a released Holm
+that wrote one of them.
+
+**When it is written back.** Reading changes nothing on disk. The text of `FriendsKey` is kept byte for byte by every save
+of `settings.json`; a new sealed value is written only when an identity is made or replaced (`crypto.md` A).
 
 Vector K1 (*computed*), key A:
 
 ```
 308187020100301306072A8648CE3D020106082A8648CE3D030107046D306B02010104208C79571E3614178B847D0EFD939967E5676AACE497F675CE26EBA30F73582567A1440342000456DC4B3AEA96ED5F5E9422C8997D46BE7487A1EE9A784564BF360AEAC545A9EA9EFB6C63C0D2E75F1F549CA8145182C5E297DC14A1E41D365F4D1D218E8335B5
 ```
+
+Further vectors (*computed*), changes of K1:
+
+| ID | Input | Result |
+| --- | --- | --- |
+| K2 | without `[1]`: `3041020100301306072A8648CE3D020106082A8648CE3D030107042730250201010420` and D (67 bytes) | key A |
+| K3 | `308193020100301306072A8648CE3D020106082A8648CE3D030107047930770201010420`, D, `A00A06082A8648CE3D030107`, then the last 70 bytes of K1 (150 bytes) | key A |
+| K4 | `304D020100301306072A8648CE3D020106082A8648CE3D030107043330310201010420`, D, `A00A06082A8648CE3D030107` (79 bytes) | key A |
+| K5 | K1 with the byte at offset 26 (`07`, the end of the curve name) changed to `01` | refused |
+| K6 | K1 with the 32 bytes of D all `00` | refused |
+| K7 | K1 with D = `FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551` (the group order) | refused |
+| K8 | K1 followed by one byte `00` | refused |
+| K9 | K1 with the last 65 bytes replaced by the public point of key B | refused |
 
 As standard Base64 (the form inside the account's identity section, `formats-account`):
 
@@ -134,8 +152,10 @@ call `CryptProtectData` returns for:
 | prompt | none (null) |
 | flags | `CRYPTPROTECT_UI_FORBIDDEN` (1); scope: the current user, so not `CRYPTPROTECT_LOCAL_MACHINE` |
 
-Reading calls `CryptUnprotectData` with the same entropy and flag. Any failure (other user, other computer, other entropy,
-damaged bytes) means "cannot be opened" (CRY-004). The blob itself is Windows' own format; new Holm neither builds nor
+Reading calls `CryptUnprotectData` with the same entropy and flag. The call has two outcomes: the bytes, or "cannot be
+opened" (CRY-004). Every failure is the second one, whatever the system error code (other user, other computer, other
+entropy, damaged bytes, system not ready): no code is treated as a passing failure with a meaning of its own. A later try
+(when `crypto.md` A.5 makes one) is the same call again. The blob itself is Windows' own format; new Holm neither builds nor
 parses it. Vector: *missing* (section 10).
 
 ### 2.3 `FriendsKey` on Linux
@@ -235,9 +255,14 @@ with the lower Base32 alphabet of 1.1. The result matches `^wnf-[a-z2-7]{26}$`.
   name has the same pattern but does not equal `inbox(v2)`, so it keeps the v1 token. New Holm must never rename it
   (CRY-007).
 
-**Reading `FriendsTopic`** (and any inbox name in a card, a note or the account): 1 to 64 units, each `A`-`Z`, `a`-`z`,
-`0`-`9`, `_` or `-`; anything else is refused. A friend's inbox name need not start with `wnf-`. Note that a text with a
-line break at the end is refused (no regular expression end-of-line rule).
+**Reading the own inbox name** (`FriendsTopic` and the own identity in the account): exactly `^wnf-[a-z2-7]{26}$` over the
+whole text. Every Holm since the first with friends has named its own inbox like this, and the gatekeeper
+(`docs/architecture.md` 8.2) lets no other name out. Any other text means the identity cannot be opened, and both stored
+members stay as they are (CRY-004).
+
+**Reading another inbox name** (in a card or a note): 1 to 64 units, each `A`-`Z`, `a`-`z`, `0`-`9`, `_` or `-`; anything
+else is refused. Such a name need not start with `wnf-`. A text with a line break at the end is refused (no regular
+expression end-of-line rule).
 
 | ID | Input | Result (*computed*) |
 | --- | --- | --- |
@@ -247,6 +272,8 @@ line break at the end is refused (no regular expression end-of-line rule).
 | R4 | inbox name `wnf-abc` followed by LF | refused |
 | R5 | inbox name of 65 letters | refused |
 | R6 | inbox name `holm.x` | refused |
+| R7 | own inbox name `abc` | the identity cannot be opened |
+| R8 | friend's inbox name `abc` | accepted |
 
 ## 5. Keys derived from the identity
 
@@ -299,14 +326,15 @@ letter, in this order:
 
 ### 6.2 Writing
 
-1. `n`: the user's profile name as one clean line of at most 40 characters (`formats-basics` 7.3); if there is none, the
-   computer account's name cleaned the same way. Old Holm cuts every name it reads at 40 units (6.3), so new Holm
-   writes a name of at most 40 grapheme clusters **and** at most 40 units, cut between whole grapheme clusters (FRD-005).
-   If the result is empty, `n` holds the text `Friend`.
+1. `n`: the user's profile name as one clean line of at most 40 characters (`formats-basics` 7.3); if that is empty, the
+   computer account's name cleaned the same way. The account's name is the full name the system holds for the user, else
+   the sign-in name (the suggested user name of `platform-windows.md` and `platform-linux.md`). Then, because old Holm cuts
+   every name it reads at 40 units (6.3), cut to at most 40 units between whole grapheme clusters as in 6.3 step 8
+   (FRD-005) and trim white space again. If the result is now empty, `n` holds the text `Friend`.
 2. `t`: the own inbox name.
 3. `k`: the own canonical key text.
-4. `s`: always written. It is `FriendsServer` from the settings when set (trimmed, every `/` at the end removed), else the
-   relay address `https://relay.holmnotch.ch`. New Holm writes `s` also in the very first code of a new identity
+4. `s`: always written. It is `FriendsServer` from the settings (trimmed, every `/` at the end removed) when it is set and
+   passes 6.4, else the relay address `https://relay.holmnotch.ch`. A `FriendsServer` that fails 6.4 counts as not set. New Holm writes `s` also in the very first code of a new identity
    (CRY-008, FRD-032); it never leaves `s` out.
 
 Vector F1 (*computed*): name `Lena 😀 <x>`, key A, inbox R2, the relay. JSON:
@@ -347,28 +375,41 @@ The friend code may stand anywhere in a text (pasted, copied, inside an invite c
    else no code.
 8. `n`: remove unsafe characters (`formats-basics` 7.2, line breaks not kept, joiner allowed), trim white space; when
    empty, the name is `Friend`. Then cut to at most 40 units: keep the longest start that ends on a grapheme cluster
-   boundary and has at most 40 units (CRY-008: old Holm cut at exactly 40 units and could split an emoji; new Holm must
-   not). No trim after the cut.
+   boundary and has at most 40 units (CRY-008: a cut never splits what the reader sees as one character). No trim after
+   the cut. If nothing is left (the first cluster alone is longer than 40 units), the name is `Friend`.
 
 The result is a friend card: name, inbox name, canonical key, server (or none).
 
 ### 6.4 Server check
 
-A server is accepted when all of these hold (CRY-026). The checks are on the text after 6.3 step 7.
+A server is accepted when all of these hold (CRY-026). The checks are on the text after 6.3 step 7. The parser is written
+out here: no URL library decides, and nothing is decoded or normalised first.
 
-1. Not null, not only white space; at most 2048 and at least 8 units; no white space or control character anywhere.
-2. No `@`, `?` or `#` anywhere.
-3. An absolute URL with scheme `https`. (`http` is only taken in a test build for a loopback address; not in a release.)
-4. Port 443: no port, or the port written as `443`. Any other port is refused.
-5. The path is empty or `/`; anything else is refused.
-6. The host is a DNS name with at least one `.`, not `localhost`, and not ending in `.local`, `.localhost`, `.lan`,
-   `.internal`, `.home`, `.test` or `.invalid` (compared without case, after removing one `.` at the end); or an IPv4 or
-   IPv6 address that is public. Not public are, for IPv4 (an IPv4 address mapped into IPv6 counts as IPv4): 0.0.0.0/8,
-   10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16,
-   198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0 and above; for IPv6 every address outside 2000::/3, and
-   2001:db8::/32, 2001::/32, 2002::/16. The same list holds for every connection (`dialler.md`).
-7. The host, in lower case without a `.` at the end, does not contain `holynotch`, and is not `elifox.ch` or
+1. At least 8 and at most 2048 units, each a printable ASCII character (21-7E), none of them `@ ? # % \`.
+2. It starts with `https://`, in any case. (`http` is only taken in a test build for a loopback address; not in a release.)
+3. The *authority* is what follows up to the first `/`. After the authority comes nothing, or one `/`.
+4. The authority is a host, optionally followed by exactly `:443`. A host that starts with `[` ends at the first `]`;
+   any other host ends at the first `:`.
+5. A host in `[ ]` is an IPv6 address in the text form of RFC 4291 section 2.2 (the last 32 bits may be a dotted quad),
+   without a zone. It must be public (rule 7).
+6. Any other host, after removing one `.` at its end, is 1 to 253 characters in labels joined by `.`; each label is 1 to 63
+   of `A`-`Z`, `a`-`z`, `0`-`9`, `_`, `-` and starts with a letter or digit. A non-ASCII name is taken only in its `xn--`
+   form, and that form is not decoded.
+   - If the last label is all digits, or `0x` followed by hex digits or nothing, the whole host (no `.` at its end) must be
+     four decimal numbers 0 to 255 joined by `.`, none with a leading zero. It is an IPv4 address and must be public.
+     Every other such host is refused (short, hexadecimal and octal forms).
+   - Otherwise it is a DNS name: it has at least one `.`, and does not end in `.local`, `.localhost`, `.lan`, `.internal`,
+     `.home`, `.test` or `.invalid` (compared without case). (`localhost` has no `.`.)
+7. Not public are, for IPv4 (an IPv4 address mapped into IPv6 counts as IPv4): 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10,
+   127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24,
+   203.0.113.0/24, 224.0.0.0 and above; for IPv6 every address outside 2000::/3, and 2001:db8::/32, 2001::/32, 2002::/16.
+   The same list holds for every connection (`dialler.md`).
+8. The host, in lower case without a `.` at the end, does not contain `holynotch`, and is not `elifox.ch` or
    `62-83-85-236.sslip.io` or a subdomain of them (FRD-026).
+
+These rules accept only texts that 2.10.1 accepts (2.10.1's check run on .NET 10, Windows, over generated texts). They
+refuse some that it accepts: non-ASCII names, `\` for `/`, other spellings of port 443 (`:0443`, a bare `:`), a path `/.`,
+an IPv6 zone, a last label of digits that is not a dotted quad, names over 253 characters.
 
 Whether the server is also *trusted* (relay, ntfy when allowed, or the user's own) is decided when sending, not when
 reading the card (CRY-026, `dialler.md`).
@@ -394,6 +435,22 @@ reading the card (CRY-026, `dialler.md`).
 | F16 | the same with `n` = 39 times `a` then 😀 | name of 39 `a` (the emoji would end at unit 41). Old Holm keeps half of the emoji here; this row is the new rule, made from the text of 6.3 |
 | F18 | the same with the names `N` and `T` in capitals | no code (no `t`) |
 | F17 | text of 10,001 units holding F2 | no code |
+
+Server texts (*computed*), each as `s` of F7, or alone for the server check:
+
+| ID | Server text | Result |
+| --- | --- | --- |
+| U1 | `HTTPS://Relay.HolmNotch.CH`, `https://relay.holmnotch.ch.`, `https://xn--bcher-kva.example`, `https://my_host.example.org` | accepted, text kept |
+| U2 | `https://93.184.216.34`, `https://[2606:4700::1111]:443` | accepted |
+| U3 | `https://u@example.org`, `https://example.org?`, `https://example.org#a` | refused (rule 1) |
+| U4 | `https://bücher.example`, `https://relay%2Eholmnotch.ch`, `https:\\relay.holmnotch.ch`, `https://[fe80::1%25eth0]` | refused (rule 1) |
+| U5 | `https:/relay.holmnotch.ch`, `https://relay.holmnotch.ch/.` | refused (rules 2, 3) |
+| U6 | `https://relay.holmnotch.ch:0443`, `https://relay.holmnotch.ch:` | refused (rule 4) |
+| U7 | `https://a..example.org`, `https://-a.example.org`, `https://_a.example.org` | refused (rule 6) |
+| U8 | `https://127.1`, `https://0x7f.0.0.1`, `https://2130706433`, `https://93.184.216.034` | refused (rule 6) |
+| U9 | `https://intranet`, `https://localhost`, `https://printer.local`, `https://nas.LAN`, `https://a.internal.` | refused (rule 6) |
+| U10 | `https://[::1]`, `https://[fc00::1]`, `https://[::ffff:192.168.1.5]`, `https://[2001:db8::1]` | refused (rule 7) |
+| U11 | `https://holynotch.example.com`, `https://x.elifox.ch`, `https://ELIFOX.CH.` | refused (rule 8) |
 
 ## 7. Invite code
 
@@ -518,14 +575,23 @@ hinv1 AAECAwQFBgcICQoLRZ1LKypHMaTilJWgWdXKYrOJLJl9qix4Mdzyd_hxNk5LnBVe9GP6fvpKg_
 | V8 | with `HINV1 ` in front instead of `hinv1 ` | refused |
 | V9 | with `now` = 1798372500 (exactly 43,500 s ahead) | friend card of F3 |
 
+More refused cards (*computed*), read with the code of V1 and `now` = 1798416000:
+
+| ID | Card | Result |
+| --- | --- | --- |
+| V10 | `hinv1 ` and 39 times `A` (29 bytes) | refused (step 3) |
+| V11 | `hinv1 ` and 4091 times `A` (4097 units) | refused (step 1) |
+| V12 | V2's nonce, plain text `[]`: `hinv1 AAECAwQFBgcICQoLzg_esymrZpLrRFIqBih6oZP2` | refused (step 5) |
+| V13 | V2's nonce, plain text `{"C":"WNF1.x","E":1798416000}`: `hinv1 AAECAwQFBgcICQoLTsh0i_TYcV0nsAoYfeeufrOJLJl9qix4MdzyaqMXYUIDyU09ig27Fp8zwImE` | refused (step 7) |
+
 ## 8. Safety numbers
 
 ### 8.1 Two people
 
 For the own key text and the friend's key text:
 
-1. Read each by section 3. A key that is refused is used as its text unchanged (not found: a stored friend whose key is
-   refused; the rule only makes the number defined).
+1. Read each by section 3; both are canonical key texts from here on. A stored friend whose key is refused is not used
+   (`friends.md`), so no number is made for it.
 2. Order the two texts by `formats-basics` 2.4 (units); the smaller is `first`. Equal texts are allowed.
 3. `h1 = SHA-256( UTF-8 bytes of "Holm-E2E-v1|" ‖ first ‖ "|" ‖ second )`, `h2 = SHA-256(h1)`.
 4. Twelve groups of five digits: for i in 0..6 the 4 bytes of `h1` from offset 4·i, read as an unsigned big-endian
@@ -549,7 +615,7 @@ The same for (B, A) and for P2 instead of P1.
 
 For a group id (its text form is in `formats-notes`) and the key texts of all members, the own one included:
 
-1. Read each key by section 3; a refused key stays as its text.
+1. Read each key by section 3. If one is refused, no number is made.
 2. Remove duplicates (equal units), sort by units.
 3. `h1 = SHA-256( UTF-8 bytes of "Holm-GroupE2E-v1|" ‖ group id ‖ "|" ‖ keys joined by "|" )`, `h2 = SHA-256(h1)`.
 4. Format as 8.1 steps 4 and 5.
@@ -576,6 +642,5 @@ Vector Y2 (*computed*), group id `g1`, members B, A, A:
 | Vector of the Windows seal (2.2) is *missing* | CI job *reference data* on Windows (`ci.md`): new Holm seals K1, 2.10.1's call opens it to the same 138 bytes, and the reverse, under one test user; a blob with another entropy is refused. Until then this contract counts as unfinished |
 | All other vectors are *computed*, none *recorded* | The same job runs 2.10.1's own code on the inputs of sections 2 to 8 and compares |
 | PKCS#8 forms other than 2.1 that old Holm took in (2.1 Reading) | A fixture of the same key A from OpenSSL (with `[0]` parameters, without `[1]`) read by 2.10.1 in CI |
-| Host checks of 6.4 follow .NET's URL parser (IDN host names, IPv4 in short or hexadecimal forms, IPv6 zone ids) | A table of 200 server texts read by 2.10.1 and by new Holm in CI; every difference is a finding |
-| Cut of a received name (6.3 step 8): CRY-008 says "without cutting an emoji in half", not whether a whole grapheme cluster or a whole code point is kept | The owner decides; vector F16 shows the grapheme reading |
+| 6.4 was compared with 2.10.1's check on Windows only | CI job *reference data*: a table of server texts with U1 to U11 read by 2.10.1 and by new Holm on both systems; a text new Holm accepts and 2.10.1 refuses is a failure |
 | Group id text form | Laid down in `formats-notes`; Y2 uses `g1` only as a text |

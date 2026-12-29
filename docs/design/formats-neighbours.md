@@ -15,8 +15,9 @@ Words used below:
 - **Document reader**: how old Holm reads every JSON in this file. It is not the strict reader of `formats-basics.md`
   section 5 (which maps JSON onto records), but walks the parsed tree and looks at each member's JSON kind itself.
   Section 2.2 gives its rules.
-- **Guarded web client**: the HTTPS client of `dialler.md` (only public addresses, its proxy rules). Section 2.1 gives
-  what each service adds to it.
+- **Guarded web client**: the HTTPS client of `dialler.md`. Its table says for each service which hosts and which
+  addresses are allowed and what a proxy does (only public addresses for Anthropic, the GIF picture servers and the
+  Focumon picture; not for every service). Section 2.1 gives what each service adds to it.
 - **Data folder**, `settings.json`, `holm3.json`: as in `formats-files.md`.
 - `<home>` is the user's home folder; `%APPDATA%` and `%LOCALAPPDATA%` are the Windows roaming and local
   application data folders.
@@ -39,7 +40,10 @@ Words used below:
 | AI tool sign-ins | in, files, read only | Claude Code, GitHub Copilot editor plugins, Cursor | 9.9 to 9.11 |
 | AI usage services | out, HTTPS | Anthropic, GitHub, Cursor | 9.9 to 9.11 |
 | Antigravity quota | out, HTTP on `127.0.0.1`; or a started program | the Antigravity desktop app; the program `agy` | 9.12, 9.13 |
-| Handy | in, window events and files; out, program start | Handy (Windows and Linux) and its GitHub releases | 10 |
+| Handy | in, window events and files (Windows); out, program start | Handy (Windows and Linux) | 10 |
+
+On Linux 2.10.1 reads nothing from Handy that says it is listening. How new Holm learns that there (the recording
+streams of `handy` on the sound server) is `tools-outside.md`'s; it is no format of Handy's.
 
 Old Holm writes none of these neighbours' files. The only bytes it writes towards a neighbour are the Focumon
 replies (3.4), the HTTP requests of sections 3.6 and 6 to 10, the copy of an imported design (4.4) and the
@@ -66,12 +70,11 @@ says otherwise.
 | GitHub Copilot | GET (9.10) | 15 s | 256 KiB | `Holm/1.0.0`; `Accept: application/json`; `X-GitHub-Api-Version: 2025-04-01` |
 | Cursor | POST and GET (9.11) | 15 s | 256 KiB | `Holm/1.0.0` |
 | Antigravity desktop | POST on `127.0.0.1` (9.12), not through the guarded client: no proxy, no cookies | 4 s for all descriptors together | 128 KiB | none |
-| Handy release (only with answer 21a of TLB-015) | GET (10.4), up to 5 redirects | 30 s | 1 MiB | `Holm/1.0`; `Accept: application/vnd.github+json`; `X-GitHub-Api-Version: 2022-11-28` |
-| Handy installer (only with answer 21a) | GET (10.4), up to 5 redirects | 15 min | 200 MiB | `Holm/1.0` |
 
-`Holm/1.0.0` is the product name and the three-part version of the library that holds these readers; that library
-carries no version of its own in 2.10.1, so every 2.10.1 sends `1.0.0` (derived from the build files, not observed).
-Chapter AI-005 names it `Holm/<version>`; which version new Holm sends is open point 3.
+`Holm/1.0.0` is what every 2.10.1 sends to Anthropic, GitHub and Cursor: the library that holds these readers carries
+no version of its own (derived from the build files, not observed). New Holm sends `Holm/<version>` with its own
+three-part version to all three (AI-005). This is a proposal (`ai-usage.md`, conflict 2); open point 3 only
+checks what 2.10.1 sends.
 
 Address texts below are written as old Holm builds them: parameter values are escaped with RFC 3986 percent
 encoding of UTF-8 (unreserved `A-Z a-z 0-9 - . _ ~` stay, everything else becomes `%XX` with capital hex digits,
@@ -87,6 +90,8 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
 3. Each reader checks the JSON kind of a member before it takes it. What happens on a wrong kind is stated per member:
    usually the member counts as missing. Where 2.10.1 fails the whole document instead, this contract says what new
    Holm must do and why.
+   New Holm reads all JSON of this file with its own small reader of these rules: a library reader that refuses
+   comments or a number such as `1e400` does not do (vectors DE1, DE22).
 4. A whole number is taken where the section says *whole*: a JSON number without fraction or exponent that fits a
    32-bit (*int*) or 64-bit (*long*) signed integer. `6.0` is not whole. A *number* is any JSON number read as a
    64-bit float; a number beyond the float range reads as infinity (vector FO14 shows where that is refused).
@@ -95,12 +100,37 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
    decimals, and a date alone (`2027-01-15` is midnight UTC). Which further forms old Holm takes is open point 4.
 6. A document read from a network body is UTF-8; a byte order mark at its start makes it refused (as J18 of
    `formats-basics.md`). A file read from disk is decoded by its byte order mark (UTF-8, UTF-16 LE or BE, UTF-32
-   LE or BE), else as UTF-8; damaged UTF-8 becomes U+FFFD in both cases.
+   LE or BE; UTF-32 is also taken for designs, more than DSN-007 names), else as UTF-8; damaged UTF-8 becomes U+FFFD in both cases.
 
 | ID | Input | Result (*computed*) |
 | --- | --- | --- |
 | ND1 | `{"a":1,"a":2}`, member `a` | 2 |
 | ND2 | `{"a":1}`, member `A` | missing |
+
+### 2.3 Address normalisation
+
+Used for the Focumon picture address (3.6) and GIF links (8.1). The address is parsed as an absolute address; its
+*normalised* form is:
+
+1. scheme and host in ASCII small letters; a port `:443` removed; a trailing `.` of the host stays; an empty user part
+   (`@` directly before the host) stays;
+2. an empty path becomes `/`; in the path `\` becomes `/`; then the segments `.` and `..` (also written `%2e`) are
+   resolved, `..` never above the root; empty segments stay (`a//b/.` gives `a//b/`);
+3. in path, query and fragment: every non-ASCII character, the space, and `"` `<` `>` `^` `` ` `` `{` `|` `}` become
+   `%XX` of their UTF-8 bytes, capital hex; in query and fragment `\` becomes `%5C`; dot segments there stay;
+4. a `%` not followed by two hex digits becomes `%25`;
+5. an escape of an unreserved ASCII character (`A-Z a-z 0-9 - . _ ~`) is decoded; escapes that together form a valid
+   UTF-8 non-ASCII character are rewritten with capital hex; every other escape stays as written (`%2f` stays `%2f`).
+
+A host with any non-ASCII character is in no list of this file (no conversion of full-width letters or other dots).
+
+| ID | Input | Normalised (*computed*, .NET 10) |
+| --- | --- | --- |
+| UR1 | `https://MEDIA.GIPHY.COM./A.gif?q=ü#f%41` | `https://media.giphy.com./A.gif?q=%C3%BC#fA` |
+| UR2 | `https://media.giphy.com/a/./b/../c.gif`, `…/a\b.gif` | `…/a/c.gif`, `…/a/b.gif` |
+| UR3 | `https://media.giphy.com/%c3%bc%41%2f%2F%20\|{}.gif` | `…/%C3%BCA%2f%2F%20%7C%7B%7D.gif` |
+| UR4 | `https://media.giphy.com/%zz%4.gif`, `…/%2e%2e/x.gif` | `…/%25zz%254.gif`, `…/x.gif` |
+| UR5 | `HTTPS://media.giphy.com:443`, `…/a?b/../c\d` | `https://media.giphy.com/`, `…/a?b/../c%5Cd` |
 
 ## 3. Focumon
 
@@ -199,8 +229,9 @@ CR LF CR LF
 
 ### 3.5 The monster's name
 
-Every control character (00-1F, 7F-9F) becomes a space; the text is split at spaces (only 0020), empty parts are
-dropped, every part is trimmed of white space, and the parts are joined with one space. A result longer than 40
+Every control character (00-1F, 7F-9F) becomes a space; the text is split at spaces (only 0020), every part is
+trimmed of white space, parts that are then empty are dropped, and the parts are joined with one space. New Holm also
+treats U+2028 and U+2029 like a control character (TLB-023, "cleaned of line breaks"; 2.10.1 keeps them inside a part). A result longer than 40
 *units* is cut to 40 units and trimmed at the end. Missing or blank gives the empty text (TLB-023 then shows the
 first letter or "Focumon"). New Holm must cut so that no lone surrogate is left: if unit 40 is the first half of a
 pair, it cuts at 39.
@@ -213,12 +244,14 @@ Taken only if all of this holds, else the picture is dropped and the rest of the
 2. contains none of `?`, `#`, `\`, `..`, and not `%2e` in any letter case;
 3. an absolute `https` address on the default port (443 or none), without user name;
 4. host `focumon.com` or ending in `.focumon.com`, any letter case;
-5. path (escapes kept as written) starting with `/assets/focumon/mini/` or `/assets/focumon/battle/`, any letter
+5. normalised path (2.3) starting with `/assets/focumon/mini/` or `/assets/focumon/battle/`, any letter
    case, and ending in `.png`, `.webp` or `.gif`, any letter case.
 
-The address requested is the normalised one: scheme and host in small letters, `:443` removed, path as written.
+The address requested is the normalised one (2.3).
 One GET (2.1), no redirects; the answer must be 2xx and at most 512 KiB, and the final address must pass the same
-checks. The picture is decoded only if no side is above 1024 pixels (TLB-025; decoding rules are `holm-media`'s).
+checks. The picture is decoded only if no side is above 1024 pixels (TLB-025; decoding rules are `holm-media`'s). New Holm
+must draw all three kinds, PNG, GIF and WebP, chosen by the file's first bytes, not by the extension; of an animated
+file the first picture is enough.
 
 ### 3.7 Vectors (*computed*, 2.10.1's reading functions run unchanged; now = 2026-12-27 10:00:00 UTC)
 
@@ -297,7 +330,12 @@ unknown members ignored). The root must be an object.
 | `coverShade` | number | clamped to 0.2..1.5 | as base | as base |
 | `coverColors`, `glow`, `glass`, `caps` | boolean | | as base | as base |
 
-`accent` is always made opaque (alpha set to FF). Built-in ids, in this order: `classic`, `festive`, `instrument`,
+`accent` is always made opaque (alpha set to FF). A built-in design has a fill kind too: `vertical` unless `look.md` gives another. A fill of one colour paints plain,
+whatever the kind; a fill of two or more colours follows the kind. So two colours on the base `classic` without
+`fillKind` give a vertical gradient, with evenly spread colour positions. The lengths "40" and "80" of this section and
+"characters" in DSN-007 and TLB-018 are units.
+
+Built-in ids, in this order: `classic`, `festive`, `instrument`,
 `frosted`, `neon`, `paper`, `terminal`, `brutalist`, `aurora`, `liquid`, `material`, `mica`, `dotmatrix`,
 `hardware`, `aero`, `retro98`, `pocket`, `album`, `blueprint`, `matcha`, `kiln`, `nocturne`, `signalbox`,
 `marginnotes`, `commanddeck`. Their values are `look.md`'s; a member a file leaves out is taken from the base as it
@@ -323,11 +361,13 @@ replaces the accent and clears `toggle`).
 
 ### 4.4 Reading, in this order
 
+The reasons are shown in the user's language (DSN-007); the English texts below are the ones to translate.
+
 1. **File** (import): a link, a missing file or a blank path: "Holm couldn't read the file."; more than 65,536 bytes:
    "The file is too big for a design (64 KB at most)."; a read error: "Holm couldn't read the file: " and the error.
 2. **Text**: decoded as in 2.2 item 6.
 3. **JSON**: not readable by the design reader: "This isn't valid JSON: " and a reason. 2.10.1 appends the .NET
-   parser's message; new Holm appends its own short reason (the prefix stays). This is the only text that differs.
+   parser's message; new Holm appends its own short reason in English, not translated (the prefix is translated).
 4. **Root** not an object: "A design is a JSON object: { \"name\": \"…\", … }." (with real quotes and the ellipsis U+2026).
 5. **Name** missing, not a text, or blank after cleaning: "The design needs a \"name\"."
 6. **Base** a text that is not a built-in id: "\"base\" must be one of: " and the 25 ids joined by `, `, then ".".
@@ -344,11 +384,16 @@ replaces the accent and clears `toggle`).
    0.0722.
 
 **Writing at import.** After all checks pass, the file's text is written unchanged (the decoded text, as UTF-8
-without byte order mark) to `designs/<id>.json` in the data folder, a private file in a private folder
-(`formats-files.md`). Whether a file of the same id is replaced is DSN-007's question.
+without byte order mark) into the folder `designs/` of the data folder, a private file in a private folder
+(`formats-files.md`). If that UTF-8 text is longer than 65,536 bytes (a UTF-16 file or damaged bytes can grow), new
+Holm refuses with "The file is too big for a design (64 KB at most)." and writes nothing, since the next start would
+skip it. The target is `designs/<id>.json`. New Holm asks first (DSN-007) if a loaded design has this id or the target
+exists; on "yes" it writes into the file of the first loaded design with this id, else into the target, so that no
+older file of the same id shadows the new one. A target that is a link is never written through.
 
-**Loading the folder** at start (also when the chosen id does not start with `custom-`, nothing is loaded): the
-folder is skipped if it is a link. Its `*.json` files are taken in the order of their names compared unit by unit
+**Loading the folder** happens at start only if the saved `Design` starts with `custom-` (that exact case), and when
+the Design page is first opened (`look.md`). The
+folder is skipped if it is a link. Its `*.json` files (the pattern matches without regard to case on Windows and with it on Linux) are taken in the order of their names compared unit by unit
 without regard to letter case (ordinal, upper-case folding). A file that is a link or larger than 65,536 bytes is
 skipped; a file that is refused by 4.4 is skipped. At most 128 files are looked at and at most 64 designs loaded.
 The chosen design is the first, among built-in then loaded designs, whose id equals the saved `Design` without regard
@@ -361,7 +406,9 @@ Cleaning (name 40, description 80): blank gives *none*. Every unit that is a con
 space; an empty result is *none*. This is **not** `formats-basics.md` 7.3: it counts units, not characters, and it
 removes U+200D too. New Holm must not keep a lone first half of a surrogate pair at the cut.
 
-The id is `custom-` followed by the slug of the cleaned name: the name in small letters by the invariant rule, every
+The id is `custom-` followed by the slug of the cleaned name: every unit is mapped to its small letter by the invariant
+single-unit rule (of all non-ASCII units only U+212A, the Kelvin sign, lands in `a-z`, as `k`; U+0130 stays and so
+becomes `-`; do not use a full lower-casing), then every
 unit outside `a-z` and `0-9` replaced by `-`, then `-` trimmed from both ends; an empty slug gives `design`.
 
 ### 4.6 Vectors (*computed*, 2.10.1's reading function run unchanged)
@@ -432,7 +479,7 @@ secret that does not decode gives a row of `-` of the digit count. Display: 6 di
 ### 5.3 Entry and its checks
 
 An entry has: title, account (or none), secret (normalised), digits, period, algorithm (`SHA1`, `SHA256`, `SHA512`).
-Valid parameters: digits 6, 7 or 8; period 5..300; one of the three algorithms. Before an entry is kept, the store
+Titles and accounts are counted in units. Valid parameters: digits 6, 7 or 8; period 5..300; one of the three algorithms. Before an entry is kept, the store
 also requires a secret of 8 to 256 units that decodes; it upper-cases and trims the algorithm; the title becomes the
 trimmed title, else the trimmed account, else `Authenticator`, cut to 80 units; the account trimmed and cut to 120
 units, blank gives none (TLB-018). New Holm cuts without leaving a lone surrogate half.
@@ -444,14 +491,16 @@ units, blank gives none (TLB-018). New Holm cuts without leaving a lone surrogat
    skipped; name and value are percent-decoded (`+` stays a plus); names are compared without regard to letter case;
    a later name replaces an earlier one.
 3. `secret` must be present, normalise to at least 8 units and decode; else refused.
-4. Label = the path without its leading `/`, percent-decoded. `issuer` = the query value, trimmed, if not blank.
+4. Label = the normalised path (2.3) without its leading `/`, percent-decoded. Percent-decoding in 5.4 and 5.5: an
+   escape that is not two hex digits, or whose bytes are not valid UTF-8, stays as written. `issuer` = the query value, trimmed, if not blank.
    If the label has a `:`: issuer (if none yet) = the part before the first `:` trimmed, account = the part after it
    trimmed. Else, a label that is not blank is the issuer if there is none yet, otherwise the account.
 5. `digits` and `period`: parsed by .NET's integer rule (leading and trailing white space and one leading `+` or `-`
    allowed); missing or not parsable gives 6 and 30. `algorithm`: upper-cased; missing gives `SHA1`. Parameters not
    valid (5.3): refused.
-6. Title = the issuer if not blank, else the account if not blank, else `Authenticator`. Account = none if blank or
-   equal to the issuer without regard to letter case.
+6. Title = the issuer if not blank, else the account if not blank, else `Authenticator`. Account = none if blank, or
+   equal without regard to letter case to the issuer or to the title (TLB-018; 2.10.1 compares with the issuer only and
+   keeps an account equal to a title that was taken from it).
 
 ### 5.5 Google Authenticator export (`otpauth-migration://`)
 
@@ -460,8 +509,12 @@ units, blank gives none (TLB-018). New Holm cuts without leaving a lone surrogat
    (`formats-basics.md` 6.2). Not decodable: no entries.
 3. The bytes are a protocol-buffers message. Varints are little-endian groups of 7 bits, at most 10 bytes; a varint
    that runs past the end stops the reading. Top level: field 1 with wire type 2 is one entry; every other field is
-   skipped by its wire type (0 varint, 1 eight bytes, 2 length-delimited, 5 four bytes; any other wire type stops the
+   skipped by its wire type, except the part numbers below (0 varint, 1 eight bytes, 2 length-delimited, 5 four bytes; any other wire type stops the
    reading). A length past the end stops the reading. Entries read before a stop are kept.
+   **Part numbers** (not read by 2.10.1; for TLB-018's "which part of how many"): top-level field 3, a varint, is the
+   number of QR codes of the export, and field 4, a varint, the index of this one, counted from 0 (absent means 0).
+   New Holm names a part, as index + 1 of count, only if 2 <= count <= 1000 and index < count; else it says nothing
+   about parts. Field numbers: open point 9.
 4. Inside an entry: field 1 (bytes) secret, 2 (text, UTF-8, damaged bytes become U+FFFD) name, 3 (text) issuer,
    4 (varint) algorithm, 5 (varint) digits, 6 (varint) type; a field with the wrong wire type is skipped; a broken
    field drops this entry only. Varint values are taken as their low 32 bits read as a signed number. Defaults:
@@ -481,14 +534,18 @@ Read with the document reader (default depth 64).
   object; `info.secret` normalised must have at least 8 units; `info.digits` and `info.period` are whole numbers
   (*int*), else 6 and 30; `info.algo` text trimmed and upper-cased, blank or not a text gives `SHA1`; parameters must
   be valid (5.3). Title = `issuer` trimmed, else `name` trimmed, else `Authenticator`; account = `name` trimmed, if
-  not blank and not equal to `issuer` without regard to case (compared before trimming). When `db` is an object with
+  not blank and not equal to the title or to `issuer` without regard to case (TLB-018; 2.10.1 compares `name` and
+  `issuer` before trimming and never with the title). When `db` is an object with
   an `entries` list, the 2FAS form is not tried.
 - **2FAS**: the root object has `services` as a list. Each item an object; `secret` normalised at least 8 units;
   `otp`, if an object: `tokenType`, if a non-empty text, must be `TOTP` without regard to case, else the item is
   skipped; `digits`, `period` as above; `algorithm` as Aegis' `algo`; `account` a text. Title = `name` trimmed if not
   empty, else the account untrimmed, else `Authenticator`; account = none if blank or equal to the title without
   regard to case. (5.3 then trims both.)
-- An encrypted Aegis export (`db` a text) and an encrypted 2FAS export give no entries.
+- Encrypted and packed files give no entries, and new Holm says so and asks for an unencrypted export (TLB-018),
+  instead of "Couldn't recognize…". Such a file is: a chosen file whose first four bytes are `50 4B 03 04` (a ZIP,
+  checked before the text is decoded); a JSON root object whose `db` is a text (Aegis); or a root object whose
+  `servicesEncrypted` is a non-empty text (2FAS; this member name is not read by 2.10.1, open point 9).
 
 ### 5.7 Order for a typed text or a file (up to 4,000,000 units)
 
@@ -501,11 +558,14 @@ Read with the document reader (default depth 64).
 
 ### 5.8 Text on the clipboard (TLB-019)
 
-Trimmed; blank or longer than 8192 units: nothing. Starting with `otpauth-migration://` (any case): 5.5, offered if
+Trimmed; blank or longer than 8192 units: nothing. A list of several links is not offered (the whole trimmed text is
+read as one link). Starting with `otpauth-migration://` (any case): 5.5, offered if
 it gives entries. Starting with `otpauth://totp/` (any case): 5.4. Otherwise a bare key, offered as `New 2FA Code`,
-only if all hold: no CR or LF; at most 96 units; normalised 16 to 64 units; it has at least one digit and one letter;
-at least 8 different units; the trimmed text is not a GUID in any of .NET's five GUID forms; and either the text has a
-space and every space-separated part has exactly 4 units, or it has no small letter (category Ll, per unit).
+only if all hold: no CR or LF; at most 96 units; normalised 16 to 64 units; the normalised text has at least one digit
+and one letter, and at least 8 different units; the trimmed text is not a GUID; and either the text has a
+space and every non-empty space-separated part has exactly 4 units, or it has no small letter (category Ll, per unit).
+*A GUID* is one of: 32 hex digits; the form 8-4-4-4-12 with hyphens; that form in `{}` or in `()`; or
+`{0x........,0x....,0x....,{0x..,0x..,0x..,0x..,0x..,0x..,0x..,0x..}}` (hex digits of either case).
 
 ### 5.9 Vectors (*computed*, 2.10.1's reading functions run unchanged)
 
@@ -513,13 +573,13 @@ space and every space-separated part has exactly 4 units, or it has no small let
 | --- | --- | --- |
 | TO10 | `otpauth://totp/Mail:alice?secret=JBSWY3DPEHPK3PXP&issuer=GitHub` | `GitHub`, `alice`, `JBSWY3DPEHPK3PXP`, 6, 30, SHA1 |
 | TO11 | `otpauth://totp/ACME%20Co:john@example.com?secret=jbsw-y3dp-ehpk-3pxp&digits=8&period=60&algorithm=sha256` | `ACME Co`, `john@example.com`, 8, 60, SHA256 |
-| TO12 | `otpauth://totp/:bob?secret=JBSWY3DPEHPK3PXP` | title `bob`, account `bob` |
+| TO12 | `otpauth://totp/:bob?secret=JBSWY3DPEHPK3PXP` | title `bob`; account `bob` in 2.10.1, none in new Holm (5.4 step 6) |
 | TO13 | `otpauth://totp/Solo?secret=JBSWY3DPEHPK3PXP&digits=abc` | `Solo`, no account, 6 digits |
 | TO14 | `otpauth://hotp/x?…`; `secret=JBSWY3D`; `digits=9`; `period=301`; `algorithm=MD5` | refused |
 | TO15 | `otpauth://totp/x?SECRET=JBSWY3DPEHPK3PXP&issuer=a+b%2Bc` | title `a+b+c`, account `x` |
 | TO16 | `otpauth://totp/x?secret=JBSWY3DPEHPK3PXP&digits=%2B7` | 7 digits |
 | TO17 | `otpauth-migration://offline?data=CjYKCkhlbGxvId6tvu8SGUV4YW1wbGU6YWxpY2VAZXhhbXBsZS5jb20aB0V4YW1wbGUgASgBMAIQAQ%3D%3D` (bytes `0A360A0A48656C6C6F21DEADBEEF12194578616D706C653A616C696365406578616D706C652E636F6D1A074578616D706C652001280130021001`) | one entry: `Example`, `alice@example.com`, `JBSWY3DPEHPK3PXP`, 6, 30, SHA1 |
-| TO18 | Aegis: `{"db":{"entries":[{"type":"totp","name":"alice","issuer":"Example","info":{"secret":"JBSWY3DPEHPK3PXP","algo":"SHA256","digits":8,"period":30}},{"type":"hotp","name":"h","info":{"secret":"JBSWY3DPEHPK3PXP"}},{"name":"n","info":{"secret":"GEZDGNBVGY3TQOJQ","digits":6.0}}]}}` | `Example`/`alice` 8 SHA256; `n`/`n` 6 SHA1; the HOTP item left out |
+| TO18 | Aegis: `{"db":{"entries":[{"type":"totp","name":"alice","issuer":"Example","info":{"secret":"JBSWY3DPEHPK3PXP","algo":"SHA256","digits":8,"period":30}},{"type":"hotp","name":"h","info":{"secret":"JBSWY3DPEHPK3PXP"}},{"name":"n","info":{"secret":"GEZDGNBVGY3TQOJQ","digits":6.0}}]}}` | `Example`/`alice` 8 SHA256; title `n` 6 SHA1, account `n` in 2.10.1 and none in new Holm (5.6); the HOTP item left out |
 | TO19 | 2FAS: `{"services":[{"name":"GitHub","secret":"JBSWY3DPEHPK3PXP","otp":{"account":"alice","digits":6,"period":30,"algorithm":"SHA1","tokenType":"TOTP"}},{"name":"S","secret":"JBSWY3DPEHPK3PXP","otp":{"tokenType":"STEAM"}},{"name":"","secret":"GEZDGNBVGY3TQOJQ","otp":{"account":" bob "}}]}` | `GitHub`/`alice`; title ` bob ` (stored as `bob`) without account; STEAM left out |
 | TO20 | clipboard `JBSW Y3DP EHPK 3PXP`; `jbsw y3dp ehpk 3pxp`; `ABCDEFGH23456777` | offered as the key in capitals |
 | TO21 | clipboard `jbswy3dpehpk3pxp`; `password2345abcdefg`; `AAAAAAAAAAAAAAAA2` | nothing |
@@ -552,9 +612,12 @@ dropped, invariant (`.`), a negative value that rounds to zero written `-0`. A p
 already rounded to 1 decimal before it was stored (TLB-004; 2.10.1 rounds half to even there).
 
 Answer: `current` must be an object with `temperature_2m` (number) and `weather_code` (whole, *int*); `is_day`
-missing counts as day, present it must be whole and day is `1`. Missing `current`: no weather. Wrong kinds: failure.
+missing counts as day, present it must be whole and day is `1`. An answer without `current`
+counts as a success that brings no reading: the last reading stays (TLB-005 drops it after 3 hours) and the next
+request is due in 30 minutes. A missing or wrong `temperature_2m` or `weather_code`, a wrong `is_day`, or any other
+wrong kind is a failure (retry in 5 minutes).
 If `minutely_15` has `time` (list of texts) and `precipitation` (list): for each index below both lengths, a
-non-number amount is skipped; the time `YYYY-MM-DDTHH:MM` is read as UTC (a text that does not parse is a failure);
+non-number amount is skipped before its time is looked at; a time that is not a text is a failure; the time `YYYY-MM-DDTHH:MM` is read as UTC (a text that does not parse is a failure);
 the slot counts if start + 15 min > now and start < now + 60 min and the amount is at least 0.1 mm. The rain sum adds
 the counting amounts; the minutes are those of the first counting slot: max(0, round(start − now in minutes)), with
 .NET's default rounding (half to even).
@@ -582,13 +645,19 @@ Needs a title and an artist, both not blank. First
 `https://lrclib.net/api/get?track_name=<title>&artist_name=<artist>[&album_name=<album>][&duration=<s>]` with title,
 artist and album trimmed and escaped; `album_name` only if the album is not blank; `duration` only if the length is
 at least 5 s, as whole seconds rounded half to even. 404 means *nothing*; another non-2xx is a failure. If that gives
-no lyrics: `https://lrclib.net/api/search?track_name=<cleaned title>&artist_name=<first artist>`, where the first
+no lyrics, also after a failure (MED-023; 2.10.1 stops after a failure): `https://lrclib.net/api/search?track_name=<cleaned title>&artist_name=<first artist>`, where the first
 artist is the part of the trimmed artist before the first `,`, `;` or `&`, trimmed. The cleaned title removes, any
-letter case, every bracketed part `(` or `[` starting with `feat`, `feat.`, `ft`, `ft.`, `remaster`, `remastered`,
+letter case, every bracketed part `(` or `[` whose text *begins with the letters of* (a prefix test, not a whole word,
+so `(Liverpool)` and `(Cleaning Day)` go too) `feat`, `feat.`, `ft`, `ft.`, `remaster`, `remastered`,
 `live`, `deluxe`, `radio edit`, `bonus track`, `explicit`, `clean` or `version` (with the white space before it,
 up to the first `)` or `]`), and everything from a ` - ` (white space, `-`, white space) followed by `remaster`,
-`remastered`, `live`, `single version`, `radio edit`, `feat` or `feat.`; then trims; an empty result gives the
-original title trimmed. An empty body counts as no answer.
+`remastered`, `live`, `single version`, `radio edit`, `feat` or `feat.`; The same prefix test holds after
+` - `. A bracket with no later `)` or `]` stays. Then trims; an empty result gives the
+original title trimmed.
+
+*Nothing found* (remembered, MED-023): 404, or a 2xx body that is JSON without usable lyrics. *Failure* (not
+remembered; one more try): another status, no answer, an empty body, a body over the limit or not JSON (2.10.1
+remembers the last three as nothing found).
 
 ### 7.2 Answers
 
@@ -597,14 +666,15 @@ original title trimmed. An empty body counts as no answer.
   (at least 5 s) the distance is |`duration` − length| when `duration` is a number, else 0; without a known length it
   is 0. The first candidate with the smallest distance wins, and the walk stops at a distance of 1.5 or less. Taken
   only if the length is unknown or the distance is at most 12.
-- A body that is not JSON: none.
+- A body that is not JSON: a failure (7.1).
 
 ### 7.3 LRC text
 
-Split at LF; each line trimmed. Time stamps match `[` m `:` ss (`.` or `:` f) `]` with m 1 to 3 digits, ss exactly 2
-digits, f 1 to 3 digits; only ASCII digits are used (a stamp whose digits are other Unicode digits is dropped). The
+Split at LF; each line trimmed. Time stamps match `[` m `:` ss `]` or `[` m `:` ss (`.` or `:`) f `]` with m 1 to 3 digits, ss exactly 2
+digits (any value, also above 59), the fraction f optional, 1 to 3 digits; only ASCII digits are used (a stamp whose digits are other Unicode digits is dropped). The
 text is the line with all stamps removed, trimmed; lines without stamps or without text are dropped. Each stamp gives
-one line at m minutes + ss seconds + f (1 digit × 100 ms, 2 digits × 10 ms, 3 digits as ms). At most 2000 lines; at
+one line at m minutes + ss seconds + f (1 digit × 100 ms, 2 digits × 10 ms, 3 digits as ms). The first 2000 lines made, in the order of the text and
+of the stamps in a line, are kept and the rest ignored; at
 least 2, else no lyrics. Sorted by time, stable. Tags like `[ar:…]` and `[offset:…]` match no stamp and are dropped.
 
 | ID | Input | Result (*computed*) |
@@ -616,6 +686,7 @@ least 2, else no lyrics. Sorted by time, stable. Tags like `[ar:…]` and `[offs
 | LY5 | search answer with durations 184 and 220, track 180 s | the first |
 | LY6 | durations 200 and 260, track 230 s | none |
 | LY7 | get answer `{"plainLyrics":"a","syncedLyrics":null}` | none |
+| LY9 | titles `Song (Liverpool)`, `Song - Liverpool`; text `[00:01]a` LF `[00:02]b` | `Song`, `Song`; a at 1 s, b at 2 s (*computed* from the two rules) |
 | LY8 | titles `Song (feat. X)`, `Song - Remastered 2011`, `Song [Live at Y] (Deluxe)`, `(Live)` | `Song`, `Song`, `Song`, `(Live)` |
 
 ## 8. GIFs
@@ -630,8 +701,14 @@ A link may travel in a chat message (`formats-notes.md`) only in this clean form
    `media0.giphy.com` to `media4.giphy.com`, `i.giphy.com`, `media.tenor.com`, `c.tenor.com`, `media1.tenor.com`,
    `media2.tenor.com`.
 
-The clean form is the normalised address: scheme and host small, `:443` removed, `%41`-style escapes of unreserved
-characters decoded, a space escaped as `%20`, query and fragment kept.
+The clean form is the address as .NET's `Uri.AbsoluteUri` writes it (*computed* on .NET 10): scheme and host small (a
+trailing `.` of the host stays), `:443` removed, an empty path written `/`; in the path `\` becomes `/`, escapes of
+unreserved characters are decoded, then `.` and `..` segments are removed (so `%2e%2e` counts as `..`); a space, `"`,
+`<`, `>`, `^`, a backtick, `{`, `|`, `}` and every non-ASCII character are written as `%XX` of their UTF-8 bytes in
+capitals, and a `%` not followed by two hex digits as `%25`; `[` and `]` stay; other escapes stay as written (those of
+non-ASCII bytes in capitals); query and fragment are kept. A received link is checked by items 1 to 3 and then used in
+this form. This is a summary of 2.3; for the query and fragment (where `\` becomes `%5C`, vector UR5) and every other
+detail 2.3 applies, because it is what 2.10.1 does.
 
 A typed or pasted text: the same checks 1 and 2; then, if the host is `giphy.com` or `www.giphy.com` and the path
 starts with `/gifs/`: the last path segment (trailing `/` removed), after its last `-` if it has one, is the id; an id
@@ -642,7 +719,7 @@ nothing; any other host goes through check 3.
 
 GET the clean link; on 301, 302, 303, 307 or 308 with a `Location`, the next address (relative ones resolved against
 the current) must pass 8.1 again; at most 3 redirects, a 4th is a failure. The final answer must be 2xx, at most
-10 MiB, and start with `GIF87a` or `GIF89a`. The cache file is `gifs/` + the first 32 hex digits (capitals) of the
+10 MiB (10,485,760 bytes; the "10 MB" of CHT-023), and start with `GIF87a` or `GIF89a`. The cache file is `gifs/` + the first 32 hex digits (capitals) of the
 SHA-256 of the clean link's UTF-8 bytes + `.gif`; its content is `formats-files.md`'s (CHT-023).
 
 Before any decoder sees the bytes, the structure is walked (little-endian 16-bit fields):
@@ -652,9 +729,10 @@ Before any decoder sees the bytes, the structure is walked (little-endian 16-bit
 3. blocks until the end or 1000 pictures: `3B` ends cleanly; `21` is an extension: skip label and sub-blocks (a
    length byte, that many bytes, until a zero length); `2C` is a picture: left, top, width, height, flags (9 bytes);
    width and height 1..1024, left + width and top + height at most 1024; a local table if bit 7 of the flags is set;
-   an LZW code size byte 1..11; the sub-blocks. With a canvas of 0 the effective size is the largest right and bottom
-   edge so far. The picture is good only if the total of width × height over all good pictures and (pictures + 1) ×
-   effective width × effective height both stay at most 40,000,000. Anything else stops the walk;
+   an LZW code size byte 1..11; the sub-blocks. The *effective* width is the canvas width, or, if that is 0, the
+   largest right edge (left + width) of the good pictures and this one; the effective height likewise, each side on its
+   own. The picture is good only if, with n its number counted from 1, the total of width × height over pictures 1
+   to n and n × effective width × effective height both stay at most 40,000,000 (so 38 full 1024×1024 pictures, not 39). Anything else stops the walk;
 4. no good picture: refused. A clean end after the last good picture with fewer than 1000 pictures: the bytes are
    used as they are. Otherwise the bytes up to the end of the last good picture plus one `3B` are used.
 
@@ -699,6 +777,8 @@ per run.
 | GitHub Copilot CLI | `COPILOT_HOME`, else `<home>/.copilot` | `session-state/<any>/events.jsonl` |
 | Pi | `PI_CODING_AGENT_SESSION_DIR`, else (`PI_CODING_AGENT_DIR`, else `<home>/.pi/agent`)`/sessions` | `**/*.jsonl` |
 
+In this table and in 9.9 to 9.11 an environment variable that is empty counts as not set.
+
 `**` is any depth. While listing, links and folders that cannot be read are skipped; the tool's own folder may be a
 link. A Claude log whose full path contains `\subagents\` or `/subagents/` (any case) is a subagent's. File name
 patterns match without regard to case on Windows and with it on Linux.
@@ -706,8 +786,9 @@ patterns match without regard to case on Windows and with it on Linux.
 ### 9.2 Reading a log
 
 As AI-002: files not written for 7 days (Claude, Codex) or 24 hours (the others) are skipped and forgotten. An
-unchanged length and write time is not read. A file not longer than at the last read is read from the start (so is
-every Antigravity file that changed). From the start and longer than 8 MiB: only the last 8 MiB, without the first
+unchanged length and write time is not read. A changed file not longer than at the last read is read from the start (so is
+every Antigravity file that changed), and everything counted from that file before is forgotten first (tokens, ids,
+limits, step, events), so nothing counts twice. From the start and longer than 8 MiB: only the last 8 MiB, without the first
 partial line; for Codex the first 64 KiB are read as well. A line is the bytes up to LF, one CR before it removed; a
 last line without LF waits (Antigravity: counts). Lines are UTF-8 JSON; a line that is not JSON is skipped. Each
 tool first looks for marker texts in the raw bytes and skips lines without them:
@@ -718,6 +799,9 @@ tool first looks for marker texts in the raw bytes and skips lines without them:
 | Codex | `"token_count"`, `"session_meta"`, `"function_call"`, `"local_shell_call"` or `"custom_tool_call"` (parsed); `"task_complete"`, `"turn_aborted"`, `"task_started"`, `"user_message"` (not parsed) |
 | Copilot | `"session.usage_record"` or `"user.message"` |
 | Antigravity | `"PLANNER_RESPONSE"` or `"USER_INPUT"` |
+
+**Repeated keys** (9.5 to 9.8, within one log): a later item with the same key replaces the earlier one, time
+included, so the last one wins; an item with no tokens (and no prompt) is not kept and replaces nothing.
 
 A *time* member below is a time text (2.2 item 5). A *token count* is a whole number (*long*) from 1 to 2,147,483,647,
 else 0. A *Claude count* is any number, whole or cut towards zero, missing gives 0.
@@ -739,7 +823,7 @@ else 0. A *Claude count* is any number, whole or cut towards zero, missing gives
   trailing ones removed; `C:` alone gives empty), else `input.command` on one line cut to 40, else `input.pattern`
   the same. Step = name, or name `: ` detail on one line, cut to 60. *On one line*: CR LF, CR, LF, U+0085, U+2028,
   U+2029 and FF each become one space, then trimmed. *Cut to n*: longer than n units keeps n − 1 units, trimmed at
-  the end, plus `…`. No step: `Thinking` if the last line was the user's, else `Writing`.
+  the end, plus `…`; new Holm keeps one unit less rather than split a surrogate pair. No step: `Thinking` if the last line was the user's, else `Writing`.
 - Estimate: AI-003's windows and formula; the percentage is rounded to one decimal half to even.
 
 ### 9.4 Codex lines
@@ -747,10 +831,11 @@ else 0. A *Claude count* is any number, whole or cut towards zero, missing gives
 - Raw marker `task_complete` or `turn_aborted`: ended; `task_started` or `user_message`: not ended.
 - Parsed: `payload` must be an object. Root `type` = `session_meta`: `payload.cwd` (text, not empty) is the folder.
 - `payload.type` = `token_count`: if `payload.info.total_token_usage.total_tokens` is a Claude count above 0, it is the
-  session's total. The limits are `payload.rate_limits`, else `payload.info.rate_limits` (an object); none: nothing
-  more. Otherwise the line's `timestamp` is the report time and the set of limits is **replaced** by `primary` then
+  session's total (the tool's token number is the sum of the totals of all logs written in the last 5 hours). The limits are `payload.rate_limits`, else `payload.info.rate_limits` (an object); none: nothing
+  more. Otherwise the line's `timestamp` is the report time (missing or not a time: the report has none, its
+  `resets_in_seconds` give no reset, and this log's limits do not take part in *newest* until a timed report) and the set of limits is **replaced** by `primary` then
   `secondary`, each taken only if an object with `used_percent` a number (clamped 0..100). Reset: `resets_at` a whole
-  number (*long*) of unix seconds; else `resets_in_seconds` a number added to the report time. A `resets_at` outside
+  number (*long*) of unix seconds; else `resets_in_seconds` a number added to the report time. A `resets_at` or a sum from `resets_in_seconds` outside
   the valid date range (years 1 to 9999) gives no reset (AI-006; 2.10.1 fails the pass). `window_minutes` a whole
   number (*int*) above 0, else unknown. Names: AI-006.
 - A call (`payload.type` one of `function_call`, `local_shell_call`, `custom_tool_call`): not ended; name =
@@ -762,14 +847,15 @@ else 0. A *Claude count* is any number, whole or cut towards zero, missing gives
 ### 9.5 Gemini CLI
 
 `.jsonl`: each line: the messages of root `$set.messages` (a list), then the root itself as a message. `.json`: the
-whole file (only if at most 32 MiB), its events replaced by those of root `messages`. A message counts if `type` =
+whole file (only if at most 32 MiB), its events replaced by those of root `messages`. `$set.messages` adds to and replaces earlier messages by id and never removes one. A `.json` file read again replaces
+everything counted from it; over 32 MiB or not JSON it is left as last counted. A message counts if `type` =
 `gemini`, `timestamp` is a time, `id` a text, and `tokens.total` a token count above 0; key = id.
 
 ### 9.6 Antigravity transcripts
 
 A line counts if `created_at` is a text and a time, `status` = `DONE` and `step_index` a number. Prompt: `type` =
-`USER_INPUT` and `source` = `USER_EXPLICIT`. Tokens: `type` = `PLANNER_RESPONSE` and `source` = `MODEL`: token counts
-`input_tokens` + `cache_read_tokens` + `output_tokens`. Key = the raw JSON text of `step_index`, `:`, the
+`USER_INPUT` and `source` = `USER_EXPLICIT`. Tokens: `type` = `PLANNER_RESPONSE` and `source` = `MODEL`: the sum of
+the token counts `input_tokens`, `cache_read_tokens` and `output_tokens`, all three members of the line's root object. Key = the raw JSON text of `step_index`, `:`, the
 `created_at` text.
 
 ### 9.7 GitHub Copilot CLI
@@ -777,7 +863,7 @@ A line counts if `created_at` is a text and a time, `status` = `DONE` and `step_
 Root `timestamp` a time and `id` a text. `type` = `user.message` with `data.parentAgentTaskId` missing, not a text or
 empty: a prompt, key `prompt:` + (`data.messageId` text, else id). `type` = `session.usage_record`: tokens =
 `data.usage.inputTokens` + `data.usage.outputTokens` (token counts), key `usage:` + (`data.usage.accounting.usageId`
-text, else id). A key counts once over all Copilot logs.
+text, else id). A key counts once over all Copilot logs (the copies are of one record; take the one in the log whose path sorts first).
 
 ### 9.8 Pi
 
@@ -790,7 +876,7 @@ For 9.5 to 9.8 an event counts if its time is within the last 24 hours and not i
 
 **Sign-in file**: in the Claude Code folder (9.1), `.credentials.json`, else `credentials.json`. Skipped if a link,
 empty, over 64 KiB, unreadable or not JSON. The object is root `claudeAiOauth` if present, else the root.
-`accessToken` must be a non-blank text; `expiresAt`, if a number, is unix **milliseconds**. 2.10.1 fails the whole
+`accessToken` must be a non-blank text without CR or LF (AI-004); `expiresAt`, if a number, is unix **milliseconds**. 2.10.1 fails the whole
 pass when the root is not an object, `accessToken` is not a text or `expiresAt` is not a number; new Holm must count
 the file as not signed in (AI-004). Expired = the expiry is within one minute from now. The refresh token and every
 other member are never read.
@@ -804,13 +890,13 @@ other member are never read.
    text gives a limit (percent clamped 0..100); other items are left out.
 2. Then `five_hour` (id `session`, also matched by `session`, `five_hour`) and `seven_day` (id `seven_day`, also
    matched by `seven_day`, `weekly_all`, `weekly`): each, if an object with `utilization` a finite number, gives a
-   limit (clamped) with the optional reset `resets_at`, unless a twin exists: a limit from step 1 whose kind is one
+   limit (clamped) with the optional reset `resets_at`, unless a twin exists (items of `limits` themselves are never merged, also two equal ones): a limit from step 1 whose kind is one
    of the matching ids, or whose name is the same, or whose reset is within 1 s and percent within 0.5.
 3. Order: `session` and `five_hour` first, the rest as found.
 4. Name: `session`, `five_hour`: `Current session`; `seven_day`, `weekly_all`, `weekly`: `Weekly · all models`;
    `seven_day_opus`, `weekly_opus`: `Weekly · Opus`; `weekly_scoped`: `Weekly · model-scoped`; other kinds: `_`
-   replaced by a space and each word's first letter capitalised by the invariant title-case rule (a word in all
-   capitals stays). Window: 300 minutes for `session` and `five_hour`; 10080 for kinds starting `weekly` or
+   replaced by a space then the invariant title-case rule: each word's first letter made a capital and its other
+   letters small; a word wholly in capitals stays. Window: 300 minutes for `session` and `five_hour`; 10080 for kinds starting `weekly` or
    `seven_day`; else unknown.
 
 ### 9.10 GitHub Copilot quotas
@@ -829,13 +915,13 @@ of 2.1. 401 and 404: "Sign-in no longer valid · sign in to Copilot in your edit
 `quota_snapshots`: for `premium_interactions` (`Premium requests`), `chat` (`Chat`), `completions`
 (`Code completions`) in this order, an object whose `unlimited` is not `true`: used = 100 − `percent_remaining`, else
 (`entitlement` − `remaining`) × 100 / `entitlement` when `entitlement` is above 0; clamped. If none: from
-`monthly_quotas` and `limited_user_quotas`, for `chat` and `completions`: (all − left) × 100 / all, all above 0. All
+`monthly_quotas` and `limited_user_quotas`, for `chat` and `completions`: (all − left) × 100 / all, with `all` above 0 (`left` may be 0). All
 numbers are finite numbers; window unknown.
 
 ### 9.11 Cursor
 
 **State file**: `%APPDATA%\Cursor\User\globalStorage\state.vscdb` (Windows), else (`XDG_CONFIG_HOME` if absolute,
-else `<home>/.config`)`/Cursor/User/globalStorage/state.vscdb`. Missing: Cursor is not installed (no card). It is an
+else `<home>/.config`)`/Cursor/User/globalStorage/state.vscdb`. Missing: Cursor is not installed (no card). A link is refused, as for a missing file (AI-018). It is an
 SQLite file, opened read only (`file:` URI with `mode=ro`, never created or changed, 500 ms busy wait) with the
 system's SQLite. The value is `SELECT "value" FROM "ItemTable" WHERE "key" = 'cursorAuth/accessToken' LIMIT 1`,
 its bytes as UTF-8, 1 to 65,536 bytes; it must be longer than 20 units, else "Not signed in to Cursor".
@@ -855,7 +941,9 @@ its bytes as UTF-8, 1 to 65,536 bytes; it must be longer than 20 units, else "No
 
 The opened text (or the unsealed value) is trimmed; one pair of surrounding `"` is removed; it must have 20 to 8192
 units, exactly two `.`, and only ASCII letters, digits, `-`, `_`, `.`. Its middle part, base64url with padding
-added, is JSON: `sub` (text) and `exp` (whole, *long*, above 0, unix seconds, capped at 253402300799). Expired
+added, is JSON: `sub` (text) and `exp` (whole, *long*, above 0, unix seconds, capped at 253402300799). A part that is
+not Base64 or not JSON, or a member missing or of another kind, gives no such value, and that is no refusal: without
+`exp` the token counts as valid and is sent (vector AI13 has both, AI14 neither). Expired
 within one minute: "Sign-in expired · open Cursor once to renew it". The signature is not checked.
 
 **Requests**:
@@ -871,7 +959,7 @@ If 1 gave 200 without limits and 2 gave none, the status of 2 decides the reason
 
 **Answers**: times `billingCycleStart` and `billingCycleEnd` are a whole number of unix ms, a text of only ASCII
 digits (ms), or a time text; ms must be above 0 and below 253402300799999. Window = end − start in minutes, rounded to
-whole days once it is a day or more; unknown if either is missing or end is not after start. From an object `plan`
+the nearest whole day (half to even) once it is a day or more; unknown if either is missing or end is not after start. From an object `plan`
 (1: `planUsage`; 2: `individualUsage.plan`): total = `totalPercentUsed`, else the larger of `autoPercentUsed` and
 `apiPercentUsed` when either exists; none: no limits from it. Limits: `Included usage` (total, paused when `enabled`
 is `false`), and, only when both parts exist, `Auto and Composer` and `API models` in group `By model`; all clamped,
@@ -941,7 +1029,7 @@ are exactly these (compared over at most 64 units) and its process's name is `ha
 
 ### 10.2 Where Handy is
 
-Windows: registry `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Handy`: `InstallLocation`
+Windows: registry (only this user's hive, TLB-014) `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Handy`: `InstallLocation`
 (surrounding white space and `"` removed) + `\handy.exe`; if that value is empty, `DisplayIcon` the same way, a
 `,<integer>` at the end removed, if it ends in `.exe` (any case). The file must exist and not be a link. Else
 `%LOCALAPPDATA%\Handy\handy.exe`, the same conditions.
@@ -956,18 +1044,10 @@ Only if no process named `handy` runs, and the path found again right before the
 (Windows: full paths without regard to case; Linux: exactly). Command line: the program with the one argument
 `--start-hidden`, no shell.
 
-### 10.4 Release and installer (only with answer 21a of TLB-015)
+### 10.4 Release and installer
 
-`GET https://api.github.com/repos/cjpais/Handy/releases/latest` (2.1). Redirects only to `https`, default port, no
-user name, a DNS host `api.github.com`, `github.com`, `githubusercontent.com` or a subdomain of it (one trailing `.`
-removed, any case). Answer: `assets` a list; the first object whose `name` ends in `_x64-setup.exe` (any case) and
-whose `browser_download_url` is `https`, host exactly `github.com`, default port, starts with
-`https://github.com/cjpais/Handy/releases/download/` and whose path ends in `_x64-setup.exe` (any case). Its digest:
-the `digest` of the first asset with that exact `browser_download_url`, a text starting `sha256:` (any case) followed
-by exactly 64 hex digits (surrounding white space allowed), kept in small letters. Then the download to a new private
-folder as `Handy-x64-setup.exe` (not empty), its SHA-256 equal to the digest, and the Windows signature check (no
-revocation check) not reporting a bad signature; an unsigned file passes. The same two checks run again right before
-the installer is opened as by a double-click.
+Not built: by decision 21 of `docs/open-decisions.md` new Holm downloads and starts no installer. It only opens
+`https://github.com/cjpais/Handy/releases/latest` in the browser.
 
 ## 11. Open points
 
@@ -975,9 +1055,10 @@ the installer is opened as by a double-click.
 | --- | --- | --- |
 | 1 | No vector is *recorded*. The vectors of sections 3 to 10 must be replayed against the unchanged 2.10.1 functions | CI job *reference data* (`ci.md`) runs the 2.10.1 readers on every input above and compares; until then this contract is unfinished |
 | 2 | Missing vectors: a Handy window session (10.1), a Windows `v10` Cursor value (needs DPAPI of a test user), a Gemini `.json` snapshot, Pi and Antigravity transcripts, GIPHY answers | the same job, on a Windows runner for the first two; sample files made for it, never real ones |
-| 3 | Which version new Holm puts into `Holm/<version>` for Anthropic, GitHub and Cursor (2.10.1: `1.0.0`) | planner decides with AI-005; a recorded request of 2.10.1 against a local test server settles the old value |
+| 3 | That 2.10.1 really sends `Holm/1.0.0` (2.1) | a recorded request of 2.10.1 against a local test server |
 | 4 | The full set of time texts .NET's invariant parse accepts (2.2 item 5) | a table of 200 forms parsed by .NET and by new Holm, compared in CI |
 | 5 | Whether new Holm keeps the .NET white-space tolerance of colour texts (4.3) | none needed: it must, for `AccentColor` texts written by old Holm; a vector table in CI keeps it |
-| 6 | The URL normalisation of 3.6 and 8.1 (case, default port, escapes) follows .NET's address class | a table of 100 addresses normalised by .NET and by new Holm, compared in CI |
+| 6 | The address normalisation of 2.3 is described from .NET's address class | a table of 100 addresses normalised by .NET and by new Holm, compared in CI |
 | 7 | The extension's clock reading (TLB-026) | a look at a running Focumon session |
 | 8 | Whether the services still answer in these shapes | not testable here (no live service may be contacted); the shapes are those 2.10.1 reads |
+| 9 | Two names that 2.10.1 does not read: the Google export's fields 3 and 4 (5.5) and 2FAS's `servicesEncrypted` (5.6); both are taken from those apps' formats as known, not proven here | a sample export of each app made with test accounts, never real keys |

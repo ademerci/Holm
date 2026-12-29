@@ -38,6 +38,10 @@ Channel roles, which decide the channel's nonce direction (`formats-channel.md`)
 | Call, first connection and every reconnect | caller | callee |
 | Decline of a stream or call sent from the receiving side | — | the receiving side (it never initiates) |
 
+Neither kind of connection has a time limit for a first message beyond those in this file: after meeting, a callee hears
+nothing until the caller hangs up, and a streamer hears nothing until the viewer's answer. A side must not close and
+redial because nothing has arrived; a 2.10.1 reads that close as the partner giving up.
+
 ## 2. Message overview
 
 Every message starts with one type byte. Payload follows directly; there are no length fields (the channel message
@@ -79,8 +83,10 @@ by the kind of connection it is on.
 ### 3.2 Order
 
 1. The viewer sends Watch or Not now as the first message. A new Holm writes Watch as exactly `57 52`.
-2. The streamer reads one message. It is *watching* when byte 0 is `57`; *with receipts* when, in addition, the
-   message has a byte 1 equal to `52`. Any other first message (also an empty one, or Not now) means "not now": the
+2. The streamer sends nothing until it has read the viewer's first message. A viewer that gets a message or a close
+   before it has sent Watch treats the invitation as withdrawn. The streamer reads one message, with no length limit
+   beyond the channel's, inside its wait for the answer (`streams-and-calls.md` M.2; section 5 on a reconnect).
+   It is *watching* when byte 0 is `57`; *with receipts* when, in addition, the message has a byte 1 equal to `52`. Any other first message (also an empty one, or Not now) means "not now": the
    streamer closes the channel.
 3. Watching with receipts: the streamer sends Paced, then frames. Watching without receipts: frames at once, never
    Paced, and the streamer never reads from this viewer again (an old viewer's End is not read; the streamer notices
@@ -96,9 +102,13 @@ by the kind of connection it is on.
 - At most one frame is on its way per viewer. A paced viewer is *busy* from the send of a Frame until its Ack; any
   viewer is busy while a send to it is in progress, and a paced viewer is busy until Paced is sent.
 - For each viewer that is not busy, on each new capture: when the JPEG bytes differ from the last ones sent to that
-  viewer, send Frame and (paced) wait for its Ack. When they are equal and 3 s have passed since the last message to
-  that viewer, send Alive; Alive is never acknowledged and makes nothing wait. A viewer that joins or reconnects has
-  no "last bytes", so it gets a Frame at once.
+  viewer, send Frame and (paced) wait for its Ack. A viewer that joins or reconnects has no "last bytes", so it gets a
+  Frame at once.
+- Alive runs on a clock of its own: a viewer that is not busy and has had no message for 3 s gets Alive, whether the
+  captures since then gave the same picture or failed (locked screen, password question). Alive is never acknowledged
+  and makes nothing wait.
+- Any send to any viewer, with or without receipts, that takes more than 15 s drops that viewer, as does a send that
+  fails (reconnect as in 3.5).
 - Captures come at most every 42 ms (about 24 per second); none is taken while every viewer is busy.
 - A JPEG of 1 048 576 bytes or more is not sent; the quality drops to 30 (6.2).
 - At most 16 viewers. A 17th Watch is answered by closing its channel.
@@ -116,7 +126,8 @@ For each received message:
    - `50`: length over 16, or control counter (after adding 1) over 20: refuse. Else remember "paced".
    - `45`: length over 16: refuse. Else clean end.
    - `4B`: length over 16, or control counter over 20: refuse. Else ignore.
-   - anything else (also `46` of length 1): control counter over 20: refuse. Else ignore.
+   - anything else (also `46` of length 1): add 1 to the control counter; over 20: refuse. Else ignore. No length limit
+     of its own: a longer unknown message is ignored, not refused.
 5. No message for 20 s: the connection is lost (reconnect, section 5).
 
 *Refuse* means: the viewer stops watching for good, says nothing to the streamer and does not reconnect. A channel
@@ -132,7 +143,11 @@ message that fails decryption is a lost connection, not a refusal.
 6. `41` while no Ack is awaited: unasked plus 1; over 15: drop. Otherwise ignore; it changes no quality.
 7. `41` while awaited: the viewer is free; the time since that Frame's send is a round trip (6.2).
 8. A paced viewer whose Ack (or whose Paced send) is outstanding for more than 15 s, or any send that takes more than
-   15 s, is dropped. A dropped viewer that did not end cleanly is reconnected (section 5).
+   15 s, is dropped.
+
+Every drop except the one on End (step 4) is followed by the reconnect attempts of section 5: a limit of steps 2, 3,
+5 or 6, the patience of step 8 and a failed send alike. Viewers without receipts are never read; only the send rules of
+3.3 drop them.
 
 ## 4. Video call
 
@@ -152,11 +167,14 @@ message that fails decryption is a lost connection, not a refusal.
 ### 4.2 Before the answer
 
 1. The caller connects and then **sends nothing** until it gets the answer, except End when the user hangs up or 60 s
-   (ring 45 s plus 15 s) pass without an answer. End is given 1 s.
+   (ring 45 s plus 15 s), counted from the moment both met on the relay, pass without an answer. End is given 1 s.
 2. The callee's Holm treats the first message it receives while ringing, of any kind, and a closed connection as
-   "the caller hung up" (missed call). So the caller must not send Alive here.
+   "the caller hung up" (missed call). So the caller must not send Alive here. Once the user has clicked Accept, what
+   arrives is no longer read this way, even if Accept has not gone out yet: it is the first message of the call (4.3),
+   so an End there means "hung up". A failed connection then means the caller could not be reached.
 3. The callee answers with exactly one message: Accept `41 01`, or Decline `4E` with a reason. A callee that cannot
-   ring (busy, notch hidden, Beam off) connects only to send Decline, as non-initiator.
+   ring connects only to send Decline, as non-initiator; which cases these are, and which send nothing at all, is
+   `streams-and-calls.md` C.6.
 4. The caller reads messages until an answer, in this order:
    - empty, or byte 0 `4B` with length up to 8: ignored, counted; the 61st such message ends the attempt with
      error HM-P01;
@@ -174,19 +192,25 @@ message that fails decryption is a lost connection, not a refusal.
    counts as off until it has opened; a missing microphone counts as off.
 2. After a reconnect there is no Accept and no ringing: both sides start at step 1 at once.
 3. A side sends State again on each change; only the newest waiting State is sent.
-4. When nothing went out for 2 s, a side sends Alive.
+4. When nothing went out for 2 s, a side sends Alive. Both the State of step 1 and this 2 s clock start only when the
+   side's microphone and speakers have opened or failed (at most 10 s); until then it sends nothing (the callee's
+   Accept has gone before). The other side's 12 s of silence (4.6) allow for this.
 5. For each Video received, a Receipt is due. Several due Receipts that have not gone out yet become one.
-6. Hanging up sends End (given 1 s in 2.10.1; the new Holm finishes the message being sent first, CAL-024). End read
+6. Hanging up sends End (given 1 s in 2.10.1; the new Holm finishes the message being sent first, CAL-024). End goes
+   before everything that waits; what waits is thrown away. End read
    from the other side ends the call as "hung up", without reconnect.
 
 ### 4.4 Sending order and pacing (writing)
 
 When a side can send, it picks the next message in this order: State, then Receipt, then the oldest Sound, then
-Video. Rules:
+Video. Accept has gone before this order starts, End is 4.3 step 6, and Alive is sent only when nothing waits. Rules:
 
 - Sound waits in a queue of at most 6 messages; a 7th pushes out the oldest.
-- At most one Video is on its way. It is free again when its Receipt arrives, or 4 s after it was sent. At most one
-  Video waits to be sent; a new picture while one waits is dropped.
+- At most one Video is on its way. It is free again when its Receipt arrives, or 4 s after it was sent. A Receipt
+  names no picture: it counts for the Video on its way at that moment, also if it was meant for an older one. The 4 s
+  only free the place and give no round-trip sample.
+- At most one Video waits to be sent; while one waits, the waiting one is kept and the new picture is dropped.
+- A JPEG of 1 048 576 bytes or more is not sent, does not count as on its way and changes no quality.
 - Pictures go out at most every 66 ms.
 - A send that takes more than 8 s means the connection is lost.
 
@@ -197,7 +221,8 @@ Video. Rules:
 - While muted nothing is sent, not even silence.
 - Valid on reading: length 3 or more, length minus 1 even, at most 8 000 samples (16 001 bytes). Any other Sound
   message is ignored, but counts toward the limits.
-- Playing: a piece that would leave more than 240 ms waiting at the speaker is dropped; a piece that arrives when
+- Playing: a piece that would leave more than 240 ms waiting at the speaker is dropped whole, never cut (so a valid
+  piece longer than 240 ms is never played); a piece that arrives when
   nothing waits is preceded by 60 ms of silence.
 
 ### 4.6 Reading during the call, in this order
@@ -210,7 +235,8 @@ Video. Rules:
    - `56` with length 2 or more: video counter over 30: lost. Else a Receipt becomes due and bytes 1.. go to the
      picture check (6.3).
    - `53`: sound counter over 60: lost. Else check as in 4.5 and play.
-   - `4D`: length over 8, or state counter over 15: lost. Length 2 or more: bits as in 4.1; length 1: ignored.
+   - `4D`: length over 8, or state counter over 15: lost. Length 2 or more: bits as in 4.1, other bits
+     ignored; length 1: ignored.
    - `51`: length over 8, or receipt counter over 40: lost. If a Video is on its way, it is free and the time since
      its send is a round trip (6.2); otherwise ignored.
    - `45`: length over 8: lost. Else "hung up".
@@ -243,11 +269,15 @@ Attempt numbers:
 | Counter | per viewer, over the whole stream; never starts again | per call; never starts again |
 | A failed attempt | uses up its number | uses up its number |
 | Limit | 5 attempts in all per viewer | 3 tries in a row; a successful reconnect gives 3 new tries, the number keeps counting |
-| Wait for the other side | 12 s per attempt, 15 s with the answer | 18 s per attempt, 20 s in all |
-| Pause between attempts | 1 s | none |
+| Time to meet on the relay | 12 s per attempt | 18 s per attempt |
+| Outer limit of an attempt | 15 s from its start; the streamer must have read Watch by then | 20 s from its start; nothing has to arrive, there is no answer |
+| Pause between attempts | 1 s: the viewer waits before every attempt, the first included; the streamer starts its first at once and waits after each failed one | none |
 
 The viewer starts counting at the first loss of the first connection; the streamer starts at the attempt after the
-one the viewer last joined on. Both must reach the same `n` for the same drop.
+one the viewer last joined on, meaning the number of the attempt on which the streamer last read Watch (0 for the
+first connection). Both must reach the same `n` for the same drop. A call reconnect is *successful* as soon as the relay
+has paired the two, before any message; if that connection is lost in turn, there are 3 tries again. After meeting, the
+silence limits of 3.4 and 4.6 apply.
 
 ## 6. Pictures
 
@@ -269,7 +299,9 @@ JPEG quality, an integer. The round trip `rtt` is smoothed: the first sample is 
 | Stream | 60 | 30..75 | once per new Ack, from the largest `rtt` of all viewers | 700 ms → 10 | 400 ms → 4 | 200 ms → 3 |
 | Call | 55, also when the camera is switched on | 30..70 | before each picture, from this call's `rtt` | 500 ms → 10 | 250 ms → 4 | 150 ms → 2 |
 
-A stream's quality is shared by all viewers.
+A stream's quality is shared by all viewers. Its largest `rtt` is taken over the viewers connected now: one that is
+reconnecting does not count, and after its reconnect its `rtt` starts at 0 again. A call keeps its quality over a
+reconnect, but its `rtt` starts at 0 again.
 
 ### 6.3 Reading a picture
 
@@ -280,13 +312,18 @@ limits, is skipped and is not an error (in a stream it is still acknowledged).
 | Receiver | Largest side | Largest pixel count |
 | --- | --- | --- |
 | Stream viewer | 2 560 | 4 194 304 |
-| Call side | 4 096 | 33 554 432 |
+| Call side | 4 096 | no limit of its own (the side limit allows at most 16 777 216) |
+
+2.10.1 writes pictures with its image library's default settings: baseline JPEG, 8 bits, three components (Y'CbCr),
+chroma subsampled 4:2:0 (read from the library's defaults, not measured; section 10). The new Holm writes the same. A
+reader must decode baseline 8-bit JPEG.
 
 ## 7. Limits
 
 ### 7.1 Counting
 
-A window starts with a message that arrives 1 s or more after the start of the current window; then all counters of
+Every connection, also a reconnected one, starts with all counters 0; its first window starts when the receiver starts
+reading there (streamer: once Paced is sent). A new window starts with a message that arrives 1 s or more after the start of the current window; then all counters of
 that receiver are 0. Counters count the message that is being checked, so "over 20" means the 21st in a window is
 refused.
 
@@ -298,7 +335,7 @@ refused.
 | Stream viewer: bytes per window | 25 165 824 |
 | Stream viewer: frames per window | 45 |
 | Stream viewer: control (empty, Paced, Alive, unknown) per window | 20 |
-| Stream viewer: control message length | 16 |
+| Stream viewer: length of Paced, Alive, End (unknown messages: none) | 16 |
 | Stream viewer: silence | 20 s |
 | Streamer, per paced viewer: messages per window / unasked / length | 45 / 15 / 16 |
 | Streamer: Ack or send patience | 15 s |
@@ -314,8 +351,8 @@ refused.
 
 - A new viewer writes Watch with `'R'` and must work with a streamer that never sends Paced (it then sends no Ack).
 - A new streamer must accept a one-byte Watch and then never wait for receipts from that viewer.
-- Bytes after the documented ones are ignored by 2.10.1 in Watch, Accept, State, End, Alive and Not now (within the
-  length limits). The new Holm writes exactly the lengths of sections 3.1 and 4.1.
+- Bytes after the documented ones are ignored by 2.10.1 in Watch, Accept, Decline, State, End, Alive and Not now
+  (within the length limits, where 3.4, 3.5, 4.2 or 4.6 set one). The new Holm writes exactly the lengths of sections 3.1 and 4.1.
 - The new Holm sends nothing from the caller before the answer except End (CAL-030).
 - 2.9.1 writes the same messages as 2.10.1, but sends State and Receipt in the order they arise and one Receipt per
   Video, without joining them (4.3 step 5, 4.4). A receiver must accept both orders.
@@ -348,6 +385,9 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 | Message | Bytes (hex) |
 | --- | --- |
 | Watch | `5752` |
+| Watch, no receipts | `57` |
+| Receipt | `51` |
+| Video with JPEG `ff d8 … ff d9` | `56ffd8…ffd9` |
 | Not now | `4e` |
 | Paced / Ack / Alive / End | `50` / `41` / `4b` / `45` |
 | Accept | `4101` |
@@ -379,10 +419,17 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 | Stream viewer | 21 empty messages | refused |
 | Stream viewer | `46` alone, 20 times | accepted (counts as control) |
 | Streamer, paced viewer | 16 × `41` with no Frame waiting | viewer dropped, no quality change |
+| Stream viewer | 25 Frames of 1 048 576 bytes | refused at the 25th (24 are exactly the byte limit) |
+| Stream viewer | 17 bytes of unknown type `58` | ignored |
 | Streamer, paced viewer | 17-byte message | viewer dropped |
+| Streamer, paced viewer | 31 awaited Acks and 15 empty messages | viewer dropped at the 46th message |
+| Streamer, paced viewer | 16 empty messages | viewer dropped |
 | Call | 16 × `4b` | lost |
 | Call | `4d` + 8 × `00` (9 bytes) | lost |
 | Call | 121 messages of any kind | lost |
+| Call | 9 Video messages of 1 048 576 bytes | lost at the 9th (8 are exactly the byte limit) |
+| Call | 31 Video, or 61 Sound, or 41 Receipt | lost |
+| Call | 16 State, or 16 empty, or 16 of unknown type | lost |
 | Call | `53 00 00 01` (odd sample bytes) | ignored, call goes on |
 | Call | `53` + 16 002 bytes (8 001 samples) | ignored, call goes on |
 
@@ -403,11 +450,13 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 
 **Missing.** A CI job (`ci.md`, reference data) runs 2.10.1 with test secrets over a local relay and records: the
 plaintext message sequence of one stream with a paced viewer, one with a one-byte Watch, one accepted call with a
-reconnect at attempt 2, and one declined call; and the reconnect secrets 9.1 as 2.10.1 computes them.
+reconnect at attempt 2, and one declined call; and the reconnect secrets 9.1 as 2.10.1 computes them. 2.10.1 as viewer always writes `5752`, so for the one-byte Watch the
+job's own test driver plays the viewer, writes `57` and records what a 2.10.1 streamer sends.
 
 ## 10. Open points
 
 | Point | Test that settles it |
 | --- | --- |
 | Whether 2.10.1 ever writes a Sound piece other than 640 samples (device callbacks are cut into 640-sample pieces; no other writer was found) | the recorded call of 9.6 |
+| The JPEG form 2.10.1 writes (6.3) | read the headers of the recorded frames of 9.6 |
 | Exact second-window timing across the two clocks: windows use the receiver's monotonic clock only; no vector checks a message at exactly 1 s | a unit test against the recorded sequence |

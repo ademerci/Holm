@@ -63,6 +63,11 @@ extract step and no salt. With 32 output bytes this is one HMAC-SHA256 over `inf
 The sign-in secret is sent to the service as the password. The password itself, `master` and `vault_key` are never
 sent. New Holm wipes `master`, `sign_in` and the password bytes after use (CRY-031).
 
+**Form checks, before anything is derived or sent** (their order and texts: `account-sync.md` A1, B1). The email, trimmed
+as typed, holds `@` and is at least 5 UTF-16 units long. The password is at least 10 UTF-16 units long, counted on the
+text **as typed**, before NFC and without trimming (ACC-004), at sign-up and at sign-in. A decomposed `ä` therefore counts
+2 and an emoji beyond U+FFFF counts 2. *Password again* is compared with the password as typed.
+
 ### 2.3 Vectors (*computed*)
 
 | ID | Input | Result |
@@ -135,9 +140,11 @@ Test data key `00 01 02 … 1F` (32 bytes counting up), uid `TESTUID0001`, nonce
 
 ## 4. The account service
 
-The service is project `holm-accounts`. Its web API key names the project; it is part of the build of 2.10.1 and of the
-new Holm as a build setting, not copied into this document. A build without it, a self-test and an automated test never
-contact the service (ACC-001).
+The service is project `holm-accounts`. Its web API key names the project and is public by design (it is no secret; the
+server rules of section 6 protect the data). It is a constant in the source of `holm-account`, as in 2.10.1, whose public
+source holds it beside the project name; whoever builds that crate copies it from there once. It is not repeated in these
+documents, and no build step or workflow secret supplies it. A build with an empty constant, a self-test and an automated
+test never contact the service (ACC-001).
 
 ### 4.1 Every request
 
@@ -149,6 +156,7 @@ contact the service (ACC-001).
 | `Authorization` | `Bearer ` + ID token, on every Firestore request |
 | Time limit | 30 s per request |
 | Answer | read at most 2,097,152 bytes; more is an error "The Holm account service answered with too much data." |
+| Refused | any HTTP status outside 200 to 299 (a redirect included); its code is found by 4.6 |
 
 The default encoder writes `+` in an email as `\u002B`; the service reads it as the same email.
 
@@ -165,7 +173,7 @@ Taken from the answer (a missing text member is an error "Firebase's answer is m
 | Member | Use |
 | --- | --- |
 | `localId` | uid |
-| `email` | the email stored in `account.json` |
+| `email` | not used; `account.json` keeps the email that was sent (normalized, 2.1) |
 | `idToken` | Bearer token for Firestore |
 | `refreshToken` | kept sealed in `account.json` |
 | `expiresIn` | text with whole seconds; if it is not a whole number, 3600. The token counts as expired 2 minutes before |
@@ -178,7 +186,9 @@ Content-Type: application/x-www-form-urlencoded
 body: grant_type=refresh_token&refresh_token=<refresh token, form-escaped>
 ```
 
-An answer without a JSON body is an error "Firebase gave no answer." From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
+*Form-escaped* is the usual `application/x-www-form-urlencoded` form: a blank is `+`, every other character outside
+`A-Z a-z 0-9 - _ . ~` is `%XX` of its UTF-8 bytes. A successful answer without a JSON body is an error "Firebase gave no
+answer." (a refused one goes by 4.6). A missing member is the error of 4.2 with its name. From the answer: `user_id` (must equal the uid in `account.json`, else the user counts as signed out), `id_token`,
 `refresh_token`, `expires_in` (as `expiresIn`). The email is not taken from this answer; the one in `account.json` stays. A new refresh token is sealed and saved in `account.json` at once
 (ACC-008).
 
@@ -207,7 +217,9 @@ that fails is not sent.
 
 **Read:** `GET {base}/{path}`. Answer: a Firestore document. Only `fields.<name>.stringValue` texts are taken; other
 field kinds are ignored. `updateTime` (a text such as `2026-12-27T08:05:03.123456Z`) is kept exactly as received for the
-next write. An error with code `NOT_FOUND` (4.6) means "no document".
+next write. An error with code `NOT_FOUND` (4.6) means "no document". A successful answer that is not such a document
+(no JSON object, or no `updateTime` text) is an error of the request. A document without its field (`vault` or `data`, as
+a text) counts as no vault or a missing section, and the next write of it uses that document's `updateTime`.
 
 **Write:** `PATCH {base}/{path}?{precondition}` with body `{"fields":{"<name>":{"stringValue":"<sealed text>"}}}`, one
 field only. The precondition is:
@@ -216,7 +228,9 @@ field only. The precondition is:
 - `currentDocument.updateTime=` + the `updateTime` of the last read, percent-escaped (`:` is `%3A`), otherwise.
 
 The error codes `FAILED_PRECONDITION`, `ALREADY_EXISTS` and `NOT_FOUND` mean "someone else wrote it meanwhile": read
-again, merge, write again (ACC-010). The PATCH has no update mask, so it replaces the whole document.
+again, merge, write again (ACC-010). On the **vault** write, `PERMISSION_DENIED` means the same: the rules refuse to
+replace a stored vault, and the service may answer a second writer so (ACC-005). The PATCH has no update mask, so it
+replaces the whole document.
 
 **Delete:** `DELETE {base}/{path}`. `NOT_FOUND` counts as done.
 
@@ -248,20 +262,30 @@ reads for each code are owned by ACC-018 and `account-sync.md`; 2.10.1 uses:
 
 ### 4.7 Order of requests
 
+The steps and what the user sees are `account-sync.md`'s; this table is the order on the wire.
+
 | Action | Requests, in order |
 | --- | --- |
-| Sign-up | `signUp`; new data key; write vault with `exists=false`; then a first sync |
-| Sign-in | `signInWithPassword`; read vault; if it has a `vault` field open it (3.3), else make a data key and write the vault with the precondition of that read; then a first sync |
-| Sync | read all five sections (in parallel); merge (`account-sync.md`); write each changed one in the order `identity`, `friends`, `profile`, `settings`, `achievements`, each with the precondition of its own read; a refused precondition starts the whole round again, at most 4 rounds per sync |
-| Delete account | delete the five sections in the order above; delete the vault; `accounts:delete` |
+| Sign-up | `signUp`; new data key; write vault with `exists=false`; if that write is not confirmed, read the vault and use a stored one that opens; then a first sync. With no confirmed vault, nothing else is sent |
+| Sign-in | `signInWithPassword`; read vault. A `vault` field: open it (3.3), then a first sync. None: read the five sections. None of them there: new data key, write vault with the precondition of the vault read, on a collision read the vault again (at most 4 times). Some there: ask the user first; only after *Start afresh* delete the five sections and write the new vault |
+| Sync | read the vault and the five sections (in parallel); merge (`account-sync.md`); write each changed one in the order `identity`, `friends`, `profile`, `settings`, `achievements`, each with the precondition of its own read; a refused precondition starts the whole round again, at most 4 rounds per sync. With no vault nothing is written |
+| Delete account | `signInWithPassword` with the password asked again; delete the five sections in the order above; delete the vault; `accounts:delete` |
 
 ## 5. Section JSON
 
 Every section is written with the **relaxed encoder** (`formats-basics` 3.2), compact, members in the order given,
-`null` written out, names exactly as below (case-sensitive), dictionaries in the order the merge built them (a JSON
-object keeps that order). The plain bytes are UTF-8 without a byte order mark; a byte order mark in the plain bytes is
+`null` written out, names exactly as below (case-sensitive). The plain bytes are UTF-8 without a byte order mark; a byte order mark in the plain bytes is
 refused (vector J-BOM below). Reading follows `formats-basics` section 5: unknown members are ignored, a missing member
 keeps the default given here.
+
+**Order in objects and lists** (`Values`, `Stamps`, `Counters`, `Unlocked`, `Friends`, `Removed`): the order of the
+section as it was read is kept; names or entries it does not hold are added after them. New settings names come in the
+order of the table in 5.1 (so a new section has exactly that order, which is also what 2.10.1 writes), new friends in this
+computer's order. Order alone is never a difference (ACC-020).
+
+**Wrong forms.** A `null` where this section shows an object or a list, a `null` list entry, or a value of another kind than
+shown (`formats-basics` 5) makes the whole section **unreadable**: nothing is taken from it and nothing is written over it
+(ACC-018). `null` is allowed only where a member or setting below says so. 2.10.1 never writes these forms.
 
 A section whose plain JSON is the single value `null` reads as "the account does not have this section".
 
@@ -276,7 +300,7 @@ A section whose plain JSON is the single value `null` reads as "the account does
 | `Values` | object: setting name → any JSON value | empty |
 | `Stamps` | object: setting name → whole number (`long`), Unix ms; 0 means "never changed since this computer joined" | empty |
 
-New Holm writes exactly the 76 names below, in this order, in both objects (ACC-021). Each value is the relaxed JSON of
+New Holm writes exactly the 76 names below in both objects (ACC-021), ordered as said above. Each value is the relaxed JSON of
 the setting with the kind given; `null` only for `Ai`, never for a list. A received name outside this list is ignored
 and not written back. A name missing in `Stamps` reads as stamp 0. A name missing in `Values` means "the account does not
 have it".
@@ -363,11 +387,16 @@ have it".
 Names here are the setting names, not those of `settings.json`: the account says `Messages` and `Beam` where
 `settings.json` says `TeamsMessages` and `AirDrop` (ACC-011). `TeamsPopups` has no other name.
 
+**`Ai` = `custom` and no `Ai` in the account.** An account entry is never overwritten with `custom` (ACC-011). When the
+account has no `Ai` at all, new Holm writes the text `"custom"` with stamp 0, as 2.10.1 stores it: no computer, old or new,
+takes it over. It must not write `null` there, which a joining computer would take as "no AI button".
+
 **Raw text is compared.** 2.10.1 decides "changed" and breaks equal stamps by comparing raw texts unit by unit
 (`formats-basics` 2.4), not values. Therefore new Holm writes every value it produces itself in exactly the relaxed form:
 `true`/`false`; `BounceLevel` by `formats-basics` 3.3 (`1`, not `1.0`; `1.5`); texts and lists with the relaxed escapes
 (an emoji beyond U+FFFF as `\uD83D\uDE02`, `❤` U+2764 and U+FE0F as they are, `ä < > & ' +` as they are). A value that
-new Holm passes on unchanged from what it read is written with the same value; `account-sync.md` decides when a section
+new Holm passes on unchanged from what it read is written with the raw text it had there, character for character;
+`account-sync.md` decides when a section
 is written at all (ACC-020).
 
 ### 5.2 `achievements`
@@ -399,8 +428,14 @@ Names this version does not know are kept and written back (ACC-014). The counte
 | `Picture` | standard Base64 of a picture, checked as in 5.6; else `null` | `null` |
 | `Stamp` | Unix ms of the last profile edit | `0` |
 
-**Profile hash** (kept in `account.json`, compared by the merge): SHA-256 of the UTF-8 of
-`Name + LF + Status + LF + Color + LF + Picture` (a `null` member is the empty text), written as 64 **capital** hex digits.
+**Profile hash**: SHA-256 of the UTF-8 of `Name + LF + Status + LF + Color + LF + Picture` (a `null` member is the empty
+text), written as 64 **capital** hex digits. It is taken over the four texts exactly as they stand in the profile meant:
+
+| Use (`account-sync.md` M2) | Hashed profile |
+| --- | --- |
+| this computer's, and `ProfileHash` in `account.json` | the values stored in `settings.json`, after the merge for `ProfileHash` |
+| "is the account's profile the same as this one?" | the account's, cleaned by the rules above |
+| the winner at equal stamps | the account's **as received**, not cleaned (as 2.10.1, so old and new Holm choose alike) |
 
 ### 5.4 `friends`
 
@@ -410,7 +445,7 @@ Names this version does not know are kept and written back (ACC-014). The counte
 
 | Member | Type | Default |
 | --- | --- | --- |
-| `Friends` | list of entries, in this computer's order, new ones last | empty |
+| `Friends` | list of entries, ordered as said at the start of section 5 | empty |
 | entry `Name` | text | `""` |
 | entry `Topic` | text: the friend's inbox name | `""` |
 | entry `Key` | text: base64url of the friend's public key as SPKI (`formats-identity`) | `""` |
@@ -426,11 +461,19 @@ is skipped and the others still count (ACC-015):
    then written again as base64url without padding (its canonical form, used for every comparison).
 2. `Topic`: trimmed, must match `^[A-Za-z0-9_-]{1,64}$`.
 3. `Name`: one clean line of at most 40 characters; empty or `null` becomes `Friend`.
-4. `Server`: `null` or only white space is `null`; else trimmed and every `/` at the end removed; kept only if it is an absolute `https` address on the default port, with
-   no path other than `/`, and a public host (the address rules of `dialler.md`); else `null`.
+4. `Server`: `null` or only white space is `null`; else trimmed and every `/` at the end removed. The text is kept, as it
+   then stands, only if all of this holds, else `null`: 8 to 2,048 units; no white space or control character; no `@`, `?`
+   or `#`; an absolute `https` address on port 443 with no path other than `/`; the host is an IP address that is public
+   (`dialler.md`, *Public address*) or a DNS name that, without a final dot, has a dot, is not `localhost` and does not end
+   in `.local`, `.localhost`, `.lan`, `.internal`, `.home`, `.test` or `.invalid`. No name is looked up here.
 5. `Picture` as 5.6, `Status` as a clean line of at most 60, `Color` as in 5.3.
 
 A key in `Removed` is put into its canonical form if it can be; otherwise it is used as written.
+
+**Duplicates and skipped entries.** Entries with one canonical key count as one friend: the latest `Added` of them; name,
+topic and relay from the first; picture, status and colour from the first that has one. A written section holds one such
+entry, at the first one's place. Of two `Removed` keys with one canonical form the later time counts. A skipped entry is
+written back at its place with its raw text when the section is written (2.10.1 drops it), and causes no write by itself.
 
 ### 5.5 `identity`
 
@@ -446,8 +489,13 @@ A key in `Removed` is put into its canonical form if it can be; otherwise it is 
 | `Stamp` | Unix ms of the last upload of the identity; `0` before | `0` |
 
 **Identity fingerprint**: `Topic + "|" + base64url(SPKI of the public key of Key)`, the SPKI form of `formats-identity`.
-Two identities are the same when their fingerprints are equal. When the identity is taken over, the topic must be valid
-and the key a valid P-256 private key, else it is refused.
+Two identities are the same when their fingerprints are equal. A section whose topic does not match the pattern, or whose
+key is not a valid P-256 private key (empty included), is refused: it counts as unreadable, so nothing is taken from it and
+nothing is uploaded over it (`account-sync.md` I2). It has no fingerprint.
+
+`Server` as written by 2.10.1 is the `FriendsServer` of `settings.json` exactly as stored: `null` for a user on Holm's
+relay (or ntfy), else the own relay's address. New Holm writes the same and never puts Holm's relay address there itself.
+How a received value is taken over is `account-sync.md` I2 and `dialler.md` step 3.
 
 ### 5.6 Picture check (profile and friends)
 
@@ -458,13 +506,19 @@ these, with width and height each 1 to 512, else `null`:
 | Kind | Header | Size taken from |
 | --- | --- | --- |
 | PNG | `89 50 4E 47 0D 0A 1A 0A`, bytes 12-15 `IHDR`, at least 24 bytes | big-endian 32-bit at 16 (width) and 20 (height) |
-| JPEG | `FF D8 FF`, at least 4 bytes | the first start-of-frame marker (C0-C3, C5-C7, C9-CB, CD-CF), walking the markers from byte 2; a segment length below 2 or past the end, `D9` or `DA` before it: `null`; markers `D8`, `01`, `D0`-`D7` have no length; frame length at least 7; height then width big-endian 16-bit at 3 and 5 after the length |
+| JPEG | `FF D8 FF`, at least 4 bytes | the first start-of-frame marker (C0-C3, C5-C7, C9-CB, CD-CF), by the walk below |
 | WebP `VP8 ` | `RIFF`, bytes 8-11 `WEBP`, 12-15 `VP8 `, at least 30 bytes | bytes 23-25 must be `9D 01 2A`; little-endian 16-bit at 26 and 28, low 14 bits |
 | WebP `VP8L` | as above with `VP8L`, at least 25 bytes | byte 20 must be `2F`; little-endian 32-bit at 21: width = bits 0-13 plus 1, height = bits 14-27 plus 1 |
 | WebP `VP8X` | as above with `VP8X`, at least 30 bytes | little-endian 32-bit at 16 at least 10; 24-bit little-endian at 24 and 27, each plus 1 |
 | GIF | `GIF87a` or `GIF89a`, at least 10 bytes | little-endian 16-bit at 6 and 8 |
 
 The text taken is the trimmed text as received.
+
+**JPEG walk.** Start at byte 2 and repeat while at least 2 bytes remain: the byte must be `FF`, else `null`; skip it and
+any further `FF` (fill); the next byte is the marker. `D8`, `01` and `D0`-`D7` have no length: go on. `D9` or `DA`: `null`.
+Otherwise the next two bytes are the segment length, big-endian, counting themselves; below 2 or reaching past the end:
+`null`. For a start-of-frame marker the length must be at least 7; with offsets counted from the **first length byte**,
+height is the big-endian 16-bit at 3 and width at 5. Any other marker: move forward by the length. Running out: `null`.
 
 ### 5.7 Vectors (*computed*)
 
@@ -474,14 +528,15 @@ The text taken is the trimmed text as received.
 | H1 | profile hash of P1 | `4BCC1A51E9148CF5E5384C8E10A583D25433B7801D77808B24BBC59C0AB79802` |
 | G1 | part of a settings section: `BounceLevel` 1, `Ai` null, `SearchEngine` `<ä>&'+"`, the default `QuickReactions`, `MutedApps` empty, `Bounce` true; stamps 1767000000000 and 0 | `{"Values":{"BounceLevel":1,"Ai":null,"SearchEngine":"<ä>&'+\"","QuickReactions":["❤️","\uD83D\uDE02","\uD83D\uDE2E","\uD83D\uDE22","\uD83D\uDE21","\uD83D\uDC4D"],"MutedApps":[],"Bounce":true},"Stamps":{"BounceLevel":1767000000000,"Ai":0}}` |
 | A1 | achievements: `Songs` 70, `FirstSong` at 300 s, streak `2026-11-17` | `{"Counters":{"Songs":70},"Unlocked":{"FirstSong":300},"StreakDay":"2026-11-17"}` |
-| F1 | friends: Lena, topic `abc_DEF-123`, key text `KEY` (a placeholder, not a valid key), added 1767000000000; one removal | `{"Friends":[{"Name":"Lena","Topic":"abc_DEF-123","Key":"KEY","Server":null,"Picture":null,"Status":null,"Color":null,"Added":1767000000000}],"Removed":{"OLDKEY":1766000000000}}` |
-| I1 | identity with key text `PKCS8B64` (a placeholder) | `{"Topic":"abc_DEF-123","Server":null,"Key":"PKCS8B64","Stamp":1767000000000}` |
+| F1 | friends: Lena, topic `abc_DEF-123`, public test key A (`formats-identity` P1), added 1767000000000; test key B removed | `{"Friends":[{"Name":"Lena","Topic":"abc_DEF-123","Key":"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVtxLOuqW7V9elCLImX1GvnSHoe6aeEVkvzYK6sVFqeqe-2xjwNLnXx9UnKgUUYLF4pfcFKHkHTZfTR0hjoM1tQ","Server":null,"Picture":null,"Status":null,"Color":null,"Added":1767000000000}],"Removed":{"MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEFsJKwAEz0F1yHLivRKOq8eXdGBNaH71PSaRAYV43nl_gSaz3ukFTRLbaX6XrIN4WDfONtGbiPM5KwYThKxiIEQ":1766000000000}}` |
+| I1 | identity with test key A (`formats-identity` K1) | `{"Topic":"abc_DEF-123","Server":null,"Key":"MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgjHlXHjYUF4uEfQ79k5ln5WdqrOSX9nXOJuujD3NYJWehRANCAARW3Es66pbtX16UIsiZfUa+dIeh7pp4RWS/NgrqxUWp6p77bGPA0udfH1ScqBRRgsXil9wUoeQdNl9NHSGOgzW1","Stamp":1767000000000}` |
+| I1F | fingerprint of I1 | `abc_DEF-123\|MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVtxLOuqW7V9elCLImX1GvnSHoe6aeEVkvzYK6sVFqeqe-2xjwNLnXx9UnKgUUYLF4pfcFKHkHTZfTR0hjoM1tQ` |
 | J-BOM | plain bytes `EF BB BF 7B 7D` as a section | refused |
-| J-F1 | F1 read: entry with key `KEY` | skipped (not a P-256 key); the section still counts |
+| J-F1 | F1 read with the entry's key changed to `KEY` | skipped (not a P-256 key); the section still counts |
 | J-N | plain JSON `null` | the account does not have the section |
 
-G1 shows the encoder only; a real settings section has all 76 names. F1 and I1 show the layout; a complete vector with
-a real test key pair is *missing* (section 10).
+G1 shows the encoder only; a real settings section has all 76 names. F1, I1 and I1F are put together from the key vectors
+of `formats-identity`, not produced by a serializer (section 10).
 
 ## 6. Server rules
 
@@ -516,7 +571,7 @@ permissions is in `formats-files`. Old Holm writes it only while signed in; sign
 
 | Member | Type | Meaning |
 | --- | --- | --- |
-| `Email` | text or `null` | email as the service returned it |
+| `Email` | text or `null` | new Holm: the normalized email it sent (2.1). 2.10.1: the email as the service returned it. Before keys are derived from it again, it is normalized by 2.1 |
 | `Uid` | text or `null` | uid; `null` or a missing file means signed out |
 | `RefreshToken` | text or `null` | standard Base64 of the refresh token's UTF-8, sealed for this user with the purpose bytes `Holm account` (`48 6F 6C 6D 20 61 63 63 6F 75 6E 74`) by the user seal of `formats-files` |
 | `DataKey` | text or `null` | standard Base64 of the 32-byte data key, sealed the same way |
@@ -540,11 +595,17 @@ permissions is in `formats-files`. Old Holm writes it only while signed in; sign
 **Raw text in `SettingsValues`.** 2.10.1 compares the raw text of each value here, as it stands in the file, with the
 relaxed text of the current setting. A different escape (`\u00E4` for `ä`), number form (`1.0`) or spacing counts as a
 change made on this computer, gets a new stamp and overwrites the account. When 2.10.1 writes the file again it writes
-texts in the relaxed form and numbers as they were read. New Holm writes every value in exactly the form of 5.1
-(`docs/architecture.md` 7.3).
+texts in the relaxed form and numbers as they were read.
 
-Reading: unknown members are ignored; a missing `State` is the empty state. A file that is not JSON or whose members
-have the wrong kind is refused as a whole (`formats-basics` 5.13); what the user then sees is ACC-008 and SET-017.
+So new Holm writes here, for each name, the relaxed text (5.1) of the value **this computer has** after the merge. Where
+the account keeps another value on purpose (an unreadable one, `Ai` = `custom`), this is still the local value, never the
+account's text; the stamp beside it is the merged one (`account-sync.md` M1). Reading a file that 2.10.1 wrote, new Holm
+compares an entry with the current setting **by value**, so another number form or escape is no change (ACC-020). Raw texts
+are compared only in the tie rule between the account and this computer (`account-sync.md` M1).
+
+Reading: unknown members are ignored; a missing or `null` `State`, and a missing or `null` member of `State`, give the
+default. A file that is not JSON, or a member of another kind than shown, refuses the whole file, not only that member
+(as 2.10.1; `formats-basics` 5.13); what the user then sees is ACC-008 and SET-017.
 
 ### 7.1 Vectors (*computed*)
 
@@ -574,7 +635,8 @@ A complete `account.json` with real sealed members needs the user seal of `forma
 
 ## 9. What new Holm writes differently from 2.10.1
 
-Nothing on the wire or on disk. The fixes of the account chapter (checking the vault write, not syncing after a failed
+The layout is the same on the wire and on disk. Contents differ in three places: `Email` in `account.json` (section 7),
+`Ai` only as 5.1 says, and skipped friend entries stay in the section (5.4). The fixes of the account chapter (checking the vault write, not syncing after a failed
 load, keeping unreadable sections) change when something is written, not its form.
 
 ## 10. Open points
@@ -582,8 +644,10 @@ load, keeping unreadable sections) change when something is written, not its for
 | Point | Test that settles it |
 | --- | --- |
 | All vectors are *computed*, none *recorded* | CI job *reference data* (`ci.md`) runs 2.10.1's key derivation, sealing and section serialization on K1-K8, S1-S2, P1, G1, A1, F1, I1, AJ1 and on all 76 settings with emoji, umlauts, whole and broken numbers and empty lists, and compares bytes |
-| Complete F1, I1 and `account.json` vectors with real test keys | the same job with a fixed P-256 test key and a test user seal |
-| Every unit where .NET's invariant lower case differs from Rust's | a .NET program lowers every BMP unit and writes the table that new Holm carries; a test compares |
+| A complete `account.json` with sealed members; F1, I1 confirmed by a serializer | the same job with a test user seal |
+| NFC in Rust and in .NET give the same bytes (their Unicode versions can differ) | the same job normalizes every code point and a set of combining sequences in both and compares |
+| Every unit where .NET's invariant lower case differs from Rust's | a .NET 10 program runs `char.ToLowerInvariant` on every unit 0000 to FFFF and writes the pairs that change into the table that new Holm carries; a test compares |
+| Every BMP unit where the invariant simple upper case differs from the unit; `same_name` in `holm-base` carries the table (`crypto.md` H) | the same .NET 10 program writes the table with `char.ToUpperInvariant` on every unit 0000 to FFFF; a test compares |
 | The live server rules equal section 6 | the owner compares them in the Firebase console (account chapter, *Check 1*); no test may contact the service |
 | Exact answers of the service for each error code | recorded once against the Firebase emulator, not the live service |
 | Whether a section document can carry fields other than `data` written by some earlier version | not found in 2.10.1; the rules allow only `data`. Reading takes only `data` |
