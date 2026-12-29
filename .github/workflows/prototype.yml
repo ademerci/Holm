@@ -36,7 +36,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           python -m pip install psutil
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0 libfontconfig1-dev pkg-config; fi
 
       # No live names (prototype.md A, baseline.md): the live services point to 127.0.0.1.
       - name: Hosts entries
@@ -127,6 +127,7 @@ jobs:
       - name: M4 TLS probe (local server, platform certificate check, 127.0.0.1 only)
         run: |
           # Test root and server certificate made anew each run; the root goes into this runner's store only.
+          export MSYS2_ARG_CONV_EXCL='*' # Git bash would turn -subj /CN=... into a Windows path
           d=$RUNNER_TEMP/m4; mkdir -p "$d"
           openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj "/CN=M4 test root" \
             -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
