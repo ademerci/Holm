@@ -122,6 +122,61 @@ jobs:
               DISPLAY=:99 $(which python) ../tools/measure.py '$exe' --label prototype-m1 --out ../out/m1/measure.json"
           fi
 
+
+      # m4-tls
+      - name: M4 TLS probe (local server, platform certificate check, 127.0.0.1 only)
+        run: |
+          # Test root and server certificate made anew each run; the root goes into this runner's store only.
+          d=$RUNNER_TEMP/m4; mkdir -p "$d"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj "/CN=M4 test root" \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+            -keyout "$d/root-key.pem" -out "$d/root.pem"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=localhost" -keyout "$d/key.pem" -out "$d/req.pem"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > "$d/ext.cnf"
+          openssl x509 -req -in "$d/req.pem" -CA "$d/root.pem" -CAkey "$d/root-key.pem" -CAcreateserial -days 1 -extfile "$d/ext.cnf" -out "$d/cert.pem"
+          if [ "$RUNNER_OS" = Windows ]; then
+            certutil -addstore -f Root "$(cygpath -w "$d/root.pem")"
+            ./target/release/probe-tls-server.exe 8443 "$d/cert.pem" "$d/key.pem" & sleep 1
+            ./target/release/probe-tls.exe 8443 | tee "$d/m4.md"
+          else
+            sudo cp "$d/root.pem" /usr/local/share/ca-certificates/m4-test-root.crt && sudo update-ca-certificates
+            $CUT bash -c "
+              ip link set lo up
+              ./target/release/probe-tls-server 8443 '$d/cert.pem' '$d/key.pem' & sleep 1
+              ./target/release/probe-tls 8443" | tee "$d/m4.md"
+          fi
+          grep -q "certificate check: passed" "$d/m4.md"
+          cat "$d/m4.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # m3-backends: prototype.md C job M3, Windows only; each backend alone, then all in one process.
+      - name: M3 backend probes
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p ../out/m3
+          exe="$(cygpath -w "$PWD/target/release/probe-backends.exe")"
+          powershell -NoProfile -Command "New-NetFirewallRule -DisplayName 'prototype probe-backends' -Direction Outbound -Program '$exe' -Action Block | Out-Null"
+          ./target/release/probe-backends | tee ../out/m3/m3.md
+          cat ../out/m3/m3.md >> "$GITHUB_STEP_SUMMARY"
+
+      # painter-vello: prototype.md B4 candidate 1, the capture-free pictures (closed, closed-neon, p5, p7, report).
+      - name: Painter vello_cpu pictures
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y fonts-noto-color-emoji; fi
+          cargo build --release --locked --offline -p shell --features paint-vello
+          cargo test --release --locked --offline -p paint-vello
+          mkdir -p ../out/paint-vello
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/shell --pictures ../out/paint-vello
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              DISPLAY=:99 ./target/release/shell --pictures ../out/paint-vello'
+          fi
+          cat ../out/paint-vello/report.txt
+          for f in closed.png closed-neon.png p5.png p7.png report.txt; do test -s ../out/paint-vello/$f; done
+          grep -q "^backend: vello_cpu" ../out/paint-vello/report.txt
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
