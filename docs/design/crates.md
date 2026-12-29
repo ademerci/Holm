@@ -11,8 +11,13 @@ Conflicts for the planner (each is also named under *Not in this document*):
    `holm-wire`; `holm-core` and `holm-tools` through `holm-data` (the `Identity` type, `totp`). `holm-data` has no edge to
    `holm-platform`; the program `holm` hands it the system seal as a function. The edge check forbids the direct edge.
 3. Architecture 2.4 says the forbidden list holds for "`holm-core` or anything below it". "Below" also contains
-   `holm-platform`, but both backends depend on `holm-platform` and must use `windows`, `x11rb` and `zbus`. This document
-   reads "below" as "the crates `holm-core` depends on", which is the only reading that can pass (table F1).
+   the two backends, which must use `windows`, `x11rb` and `zbus`, and `holm-net` and `holm-ui`, which carry TLS and the
+   toolkit. This document reads "below" as every crate of a lower level except these four (table F1).
+4. Architecture 2.4 names one crate that may be in the tree twice (`windows`, for `fontique`). The versions of table O1 and
+   the toolkit's own dependencies make more than that certain or likely (table D1). This document lists every second version
+   by name; a crate that is not listed still fails. The planner decides whether that list is accepted.
+5. Architecture 2.1 and 2.3 list no edge from `holm-core` to `holm-update`. Table E1 has it (reason under *Not in this
+   document*), and the checker reads E1.
 
 ## Purpose
 
@@ -27,12 +32,13 @@ the onboarding brief, and the build rows of architecture 10.3.
 
 ## State
 
-- **The edge table** (section *Steps*, table E1) and the outside crate tables (O1, F1) in this file are the only state.
+- **The edge table** (section *Steps*, table E1) and the outside crate tables (O1, F1, D1, L1) in this file are the only state.
   They live in the repository and change only in a commit that changes `Cargo.toml` files in the same way.
 - **`Cargo.lock`** is committed. It holds the exact versions in use; the versions in table O1 are the lowest allowed and
   the ones that were read on crates.io on 2026-12-22 (architecture 2.5).
-- **`deny.toml`** at the root holds the licence list (L1), the `windows` exception
-  named under F1 and the dated advisory exceptions of *When something goes wrong*, nothing else.
+- **`deny.toml`** at the root holds the licence list (L1) as `allow`, the second versions (D1) as `skip`, the two targets,
+  the settings that make a second version, a yanked version and an unmaintained crate fail, and the dated advisory
+  exceptions of *When something goes wrong*. It skips and ignores nothing else.
 - The compiler version is pinned in `rust-toolchain.toml`: 1.100.1.
 - Nothing is kept while the app runs; this document has no run-time state.
 
@@ -56,20 +62,30 @@ are `extra edge`, `missing edge`, `outside crate not allowed`, `forbidden in tre
 ### How the tables are read
 
 The checker finds each table by its heading (`### Table E1` and so on) and its columns by their header names. Columns named
-`Notes` and all text outside tables are for people and are not read. A cell of any other column holds only the words
+`Notes` and all text outside tables are for people and are not read; where a heading has two tables, only the first is
+read. A cell of any other column holds only the words
 defined here; anything else is `table unreadable`. Backticks are ignored. A list is separated by commas and `—` is the
 empty list. Own crates are written without `holm-` (`holm` and `xtask` as they are).
 
 | Table | Cell words |
 | --- | --- |
 | E1 | `Level`: a number or `—` (no level, only `xtask`). `N`, `B`, `D`: list of own crates |
-| O1 | `Named by`: list of own crates, or `*` (every own crate but `xtask`), each optionally followed by one bracket: `(windows)`, `(linux)`, `(build windows)`, `(dev)`; without a bracket: a normal dependency on both targets. `Default`: `on` or `off`. `Features`: list of feature names, or `any` |
+| O1 | `Outside crate`: one crate name. `Version`: a version number or `not read`. `Seen`: a date or `not read`. `Named by`: list of own crates, or `*` (every own crate but `xtask`), each optionally followed by one bracket: `(windows)`, `(linux)`, `(build windows)`, `(dev)`; without a bracket: a normal dependency on both targets. `Default`: `on` or `off`. `Features`: list of feature names, or `any` |
+| D1 | `Crate`: one crate name. `Pulled in by`: list of crates |
+| L1 | `Allowed`: list of licence names |
 | F1 | `Outside crates`: list. `Not reachable from`: list of own crates, or `*`. `Except`: list of own crates. `Allowed below`: list of crates, own or outside |
-| M1 | `Areas`, `Shared`: list of names of folders or single files directly under `src/`. `Extra uses`: list of `from>to`, `*>to` |
+| M1 | `Crate`: one own crate. `Areas`: list of folders directly under `src/`. `Shared`: list of folders or single files there. `Extra uses`: list of `from>to`, `*>to` |
 
 A crate may have two rows in O1 when its features differ by who names it. `Default` and `Features` are compared with what
 the own crate's `Cargo.toml` declares (`uses_default_features`, `features` in `cargo metadata`), not with the features
-Cargo unifies for the build. The declared set must equal the row's set; `any` accepts every set.
+Cargo unifies for the build. The declared set must equal the row's set; `any` accepts every set. The declared version
+requirement (`req`) must be `^` followed by the row's `Version`; a row with `not read` accepts every requirement.
+
+`cargo metadata` does not drop a declared dependency of the other target, so the checker reads each dependency's `target`
+member itself. Holm's manifests use only `cfg(windows)` and `cfg(target_os = "linux")`; any other text there is a finding.
+A bracket `(windows)` or `(linux)` in O1 means the dependency stands under that section, also in a backend crate; no
+bracket means it stands under none. A backend edge or a bracketed crate declared elsewhere is `extra edge` or
+`outside crate not allowed`.
 
 ### Table E1: edges between own crates
 
@@ -111,21 +127,32 @@ Rules that hold beside the table:
    of the other system as missing on each target.
 4. **`xtask`** depends on no own crate. It is not a member of the release build.
 5. **Functions handed in.** Where a crate needs what only a crate without an edge can do, the program `holm` hands it a
-   function or a trait object of types from `holm-base` or from the crate itself. This adds no edge. The cases:
+   function or a trait object of types from `holm-base` or from the crate itself. This adds no edge. The cases (a new one
+   gets a row here):
 
    | Crate that needs it | What is handed in | Made by |
    | --- | --- | --- |
    | `holm-data` | the system seal | a backend |
    | `holm-data` | the replacing rename with write-through (`storage.md` S5 step 6); on Linux and in tests `std::fs::rename` | `holm` with `windows` |
    | `holm-data` | local time of a given moment, for log lines | a backend |
-   | `holm-net` | take one screen picture and encode it as JPEG; decode a received JPEG (`streams-and-calls.md`) | a backend and `holm-media` |
+   | `holm-net` | grab one screen picture; encode a picture as JPEG (two functions, the pixels are compared between them); decode a received JPEG (`streams-and-calls.md`) | a backend and `holm-media` |
    | `holm-net` | the list of network adapters with addresses and masks (`transfer.md` H.1, nearby broadcast) | a backend |
    | `holm-net` | the system proxy answer for an address (`dialler.md`) | a backend |
    | the camera thread of a backend | scale a camera frame and encode it as JPEG (`streams-and-calls.md`) | `holm-media` |
    | `holm-platform-linux` | decode a PNG; decode a JPEG | `holm` with `holm-media` |
-   | `holm-tools` | open a foreign seal, the user name, rows of another program's SQLite file (`platform-windows.md`) | a backend |
+   | `holm-tools` | open a foreign seal, the user name, the computer name, rows of another program's SQLite file (`platform-windows.md`) | a backend |
+   | `holm-data`, `holm-net`, `holm-tools` | each other function under *Plain functions* of `platform-windows.md`, for example `known_folder`, `locale`, `mono_now`, `pointer_x`, `info` and `run` of processes, and the same from the Linux backend | a backend |
 
    `holm-core` has an edge to `holm-platform` and takes the local offset from its traits. No crate for time zones is added.
+6. **HTTPS for the program.** The jobs that run in `holm` (account, update) name no HTTP crate. `holm-net` offers one
+   function for them: one request through the dialler (method, address, headers, body, limits), answered with status,
+   headers and the body, in memory or written into a writer the caller gives. `holm` gets no `ureq` row.
+7. **The Packer** of `transfer.md` (the job that lists, packs and checks files for Beam) is code of `holm-net`, so `zip`
+   is named there and `holm-social` touches no file.
+8. **Lyrics.** The lyrics job in `holm` builds the URL and parses with `holm-tools` and sends the request with the dialler of
+   `holm-net` (rule 6).
+9. **Feature `update-test`** (test builds only): `holm/update-test` turns on `holm-update/update-test`, whose key constants
+   hold test keys. `holm` does not compile with it and `HOLM_BUILD=release`.
 
 ### Table O1: outside crates, who may name them directly, version
 
@@ -139,6 +166,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `zeroize` | 1.9.2 | 2026-11-17 | crypto, data, account | on | derive |  |
 | `aws-lc-rs` | 1.20.0 | 2026-12-12 | crypto | on | prebuilt-nasm | the feature matters on Windows only |
 | `serde` | 1.0.230 | 2026-12-08 | wire, data, account, update, tools, view, net, platform-linux (linux) | on | derive | `net`: relay frame; `platform-linux`: D-Bus types |
+| `serde` | 1.0.230 | 2026-12-08 | base | on | — | the visitor that keeps every member and its raw text, `formats-basics.md` |
 | `serde_json` | 1.0.157 | 2026-12-07 | wire, data, account, update, tools, view, net | on | — | the exact output is our own formatter, architecture 7.3 |
 | `serde_json` | 1.0.157 | 2026-12-07 | base | on | raw_value | splits a document into members with their raw text, `formats-basics.md` |
 | `unicode-normalization` | 0.1.26 | 2026-10-16 | base, crypto | on | — |  |
@@ -147,11 +175,12 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `gif` | 0.14.2 | 2026-04-09 | media | off | — |  |
 | `zune-jpeg` | 0.5.17 | 2026-12-16 | media | off | — |  |
 | `jpeg-encoder` | 0.7.1 | 2026-07-27 | media | off | — |  |
-| `png` | 0.18.1 | 2026-02-14 | media, xtask | off | — | `xtask`: picture comparison |
+| `png` | 0.18.1 | 2026-02-14 | media | off | — |  |
 | `image-webp` | not read | not read | media | off | — | covers and the Focumon picture (first frame) |
 | `zune-bmp` | not read | not read | media | off | — | covers (`media.md`) |
 | `qrcode` | 0.15.0 | 2026-11-19 | media | off | — |  |
 | `rqrr` | 0.11.0 | 2026-09-02 | media | off | — |  |
+| `socket2` | not read | not read | net | on | — | TCP keep-alive on the transit and nearby connections (`dialler.md`) |
 | `zip` | 9.10.0 | 2026-12-18 | update, net, xtask | off | deflate | `xtask`: package check |
 | `rustls` | 0.23.49 | 2026-12-11 | net | off | aws_lc_rs, std, tls12 |  |
 | `rustls-platform-verifier` | 0.7.1 | 2026-09-24 | net | on | — |  |
@@ -160,6 +189,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `kurbo` | 0.13.2 | 2026-12-17 | view, ui | on | — |  |
 | `windows` | 0.101.0 | 2026-11-30 | platform-windows (windows), holm (windows) | off | any | the API modules that the code calls |
 | `windows` | 0.101.0 | 2026-11-30 | net (windows) | off | Win32_Networking_WinSock | `WSAPoll` for the relay loop (architecture 3.6) |
+| `windows-core` | not read | not read | platform-windows (windows) | on | — | the COM callbacks (`IMMNotificationClient` and others) are written with its `implement` macro |
 | `x11rb` | 0.14.0 | 2026-07-16 | platform-linux (linux) | off | shape, xfixes, xkb, shm, randr, composite, xinput | `xinput`: click watch (LNX-010) |
 | `zbus` | 5.19.0 | 2026-08-09 | platform-linux (linux) | on | — | its own executor, no `tokio` |
 | `rustix` | 1.1.7 | 2026-12-22 | platform-linux (linux) | on | fs, event, net, process, mm, time | `mm`: shared memory pictures; `time`: `timerfd` |
@@ -182,11 +212,22 @@ higher in the same compatible range. A change of the major part (or of the minor
 The documents of `formats-neighbours.md` (designs, Focumon, AI tools, exports) are read with Holm's own small JSON reader
 (its section 2.2: last duplicate wins, optional comments and commas at the end, depth limit, numbers beyond the float range),
 which lives in `holm-base`; `serde_json` cannot do this with the listed features. The checks of a Focumon status, of a shown
-name and of the picture address (its sections 3.3 to 3.6) are in `holm-wire`.
+name and of the picture address (its sections 3.3 to 3.6) are in `holm-wire`. The topic and note checks and the reader of
+relay lines, messages and refusal bodies (`formats-relay.md` 2) are in `holm-wire` too; `net::relay` calls them on every
+frame it receives.
+
+`holm-base` also holds the picture size and quality functions of `formats-streams.md` 6.1 and 6.2, so that `holm-media` and
+`holm-net` can both call them, and the types `Rect`, `Screen`, `ScreenId` and `WindowId`, which `holm-view` and
+`holm-platform` share.
 
 For CRY-034, the crates that do cryptography or guard secrets, with their purpose: `aws-lc-rs` every primitive (`crypto.md`);
 `rustls` TLS to servers; `rustls-platform-verifier` checking server certificates against the system's store; `zeroize`
 wiping keys from memory.
+
+The `windows` row with `any` lists no API modules: each module is a Cargo feature, added in the commit that adds the call
+that needs it (the calls are named in `platform-windows.md`).
+
+A test reads JSON vectors under `tests/data/` with the reader of `holm-base`; no `(dev)` row for `serde_json` is needed.
 
 The toolkit rows (`vello_cpu`, `tiny-skia`, `skia-safe`) are open until the prototype decides (architecture 5.5). After the
 decision the losing rows are deleted in the same commit that removes the crate. Rows marked "not read" have no version
@@ -200,34 +241,52 @@ through a crate of `Allowed below` is not followed for that row.
 
 | Outside crates | Not reachable from | Except | Allowed below | Notes |
 | --- | --- | --- | --- | --- |
-| `windows`, `windows-sys`, `x11rb`, `zbus`, `winit`, `accesskit_winit`, `ureq`, `rustls`, `tungstenite`, `parley`, `vello_cpu`, `tiny-skia`, `skia-safe`, `taffy` | core, base, data, wire, crypto, tools, social, account, view, platform, update, media | — | — | the core tree |
-| `tokio`, `async-std`, `smol` | * | platform-linux, ui, holm | — | architecture 3.6; in those three only through `zbus` or the toolkit |
+| `windows`, `windows-sys`, `windows-core`, `x11rb`, `zbus`, `winit`, `accesskit_winit`, `ureq`, `rustls`, `tungstenite`, `parley`, `vello_cpu`, `tiny-skia`, `skia-safe`, `taffy` | core, base, data, wire, crypto, tools, social, account, view, platform, update, media | — | — | the core tree |
+| `tokio`, `async-std`, `smol` | * | platform-linux, ui, holm | — | architecture 3.6; those three are exempt, O1 refuses a direct dependency, so it comes only through `zbus` or the toolkit |
 | `ring`, `openssl`, `openssl-sys`, `native-tls` | * | — | — | one library for cryptography (architecture 8.4) |
 | `p256`, `aes-gcm`, `hkdf`, `hmac`, `pbkdf2`, `sha2`, `aes`, `cbc`, `ed25519-dalek` | * | — | — | until architecture 8.4 switches to its alternative; then only `holm-crypto`, and `aws-lc-rs` leaves it |
 | `sha1` | * | — | tungstenite | the WebSocket handshake needs it; it protects nothing. Same later rule as the row above |
 | `libpulse-binding`, `libpulse-sys`, `rusqlite`, `libsqlite3-sys`, `softbuffer` | * | — | — | a missing system library must hide a feature, not stop the program (architecture 6.3, 5.4) |
 | `aws-lc-rs`, `aws-lc-sys` | * | crypto | crypto, rustls | a direct dependency is already refused by O1 (conflict 1) |
 
-Exception known in advance: `fontique` (through `parley`) asks for `windows` 0.62.2 (architecture 2.4). It may appear in the
-tree of `holm-ui` and `holm` only. Two versions of `windows` are allowed in `deny.toml` for this one crate, and for no
-other, until `fontique` follows.
+### Table D1: crates that may be in the tree in two versions
+
+Each row is a second version that an outside crate forces. `deny.toml` skips exactly these; a row is added only with the
+planner's word, and goes when the crate named in `Pulled in by` follows. Holm's own crates name each outside crate in one
+version only (O1). `fontique` (through `parley`) asks for `windows` 0.62.2 (architecture 2.4), which may appear in the tree
+of `holm-ui` and `holm` only. The other rows are expected from the toolkit and were not built (see *Guesses*).
+
+| Crate | Pulled in by | Notes |
+| --- | --- | --- |
+| `windows` | fontique |  |
+| `windows-core` | fontique | part of the `windows` family |
+| `windows-result` | fontique | part of the `windows` family |
+| `windows-strings` | fontique | part of the `windows` family |
+| `windows-sys` | winit | older than other crates ask for |
+| `x11rb` | winit | winit 0.30 asks for an older `x11rb` than O1 |
+| `x11rb-protocol` | winit | with `x11rb` |
+| `rustix` | winit | the same for `rustix` |
+| `linux-raw-sys` | winit | with `rustix` |
 
 ### Table L1: licences
 
 The repository is under Apache 2.0, and the release packages carry one program with everything linked in. `cargo-deny`
-allows: `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`,
-`Unicode-3.0`, `MPL-2.0` (file-level, no change to our files), `OpenSSL` and `CC0-1.0`. Every other licence, GPL, LGPL and
-AGPL included, fails the build. A crate with no licence field fails.
+allows the licences of this table. Every other licence, GPL, LGPL and AGPL included, fails the build. A crate with no
+licence field fails.
 
-`cargo-deny` also fails on any advisory of the RustSec database for a crate in `Cargo.lock`, unmaintained ones included, on a yanked version, and on two
-versions of one crate except the exception above.
+| Allowed | Notes |
+| --- | --- |
+| `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `MPL-2.0`, `OpenSSL`, `CC0-1.0` | `MPL-2.0` is file-level; no change to our files |
+
+`cargo-deny` also fails on any advisory of the RustSec database for a crate in `Cargo.lock`, unmaintained ones included, on a
+yanked version, and on two versions of one crate that is not in table D1.
 
 ### Table M1: the rule for modules
 
 Modules inside one crate can form circles; the compiler allows it (architecture 2.4). For `holm-tools`, `holm-social` and
 `holm-core` the rule is:
 
-1. Each **area** is one folder directly under `src/`, with one public file `mod.rs`. Other files of the folder are private
+1. Each **area** is one folder (never a single file) directly under `src/`, with one public file `mod.rs`. Other files of the folder are private
    (`mod`, not `pub mod`). Another folder reaches the area only through names that `mod.rs` makes public.
 2. A **shared** folder or single file is named in column `Shared`. Every area may use it; it uses no area.
 3. Which area may use which. An area uses itself, the shared names of its crate and what `Extra uses` lists, nothing else.
@@ -235,21 +294,29 @@ Modules inside one crate can form circles; the compiler allows it (architecture 
 | Crate | Areas | Shared | Extra uses |
 | --- | --- | --- | --- |
 | `holm-tools` | calculator, notes, reminders, timers, clipboard, weather, lyrics, messengers, downloads, ai_usage, achievements, screenshots, authenticator, focumon, dictation, search, quiet, vpn, picker, shelf, clock | common | — |
-| `holm-social` | friends, chat, beam, streams, calls | common, inbox, pacing | *>friends |
+| `holm-social` | friends, chat, beam, calls | common, inbox, pacing | *>friends |
 | `holm-core` | system, overlay, look, media, notify, tools, outside, ai, hub, data, relay, friends, chat, beam, calls, account, update | common, facts, scheduler | — |
 
    One tool never uses another (architecture 2.2). Send later is part of `beam` (`transfer.md`). `door` (`friends.md`) is a
-   function of `inbox`. The areas of `holm-core` are those of `events-and-effects.md`, in lower case. The silence table is a
+   function of `inbox`: what it needs of the friends area (friends' keys, blocked keys, own device ids) is passed in as
+   values of types from `holm-data`, `holm-wire` or `inbox`; the gate's numbers and counters are in `pacing`. Streams and
+   calls are one area, `calls` (`streams-and-calls.md`). The areas of `holm-core` are those of `events-and-effects.md`, in lower case. The silence table is a
    private file of `overlay`; the winter generator is a private file of `look`. The pure functions of the picker window
    (magnifier place, pixel read, arrow moves) are in `holm-view`.
 4. **Root files** are the files directly under `src/` that no column names: `lib.rs`, the top message types, `TimerKey`,
    the dispatch over the fact table, the clipboard order and the cleaning of intent texts. They may use anything in the
    crate. An area names nothing in them: it returns its own types and `lib.rs` wraps them. So `facts` holds only the `Fact`
    type and the table of which area hears which fact (by an area id of its own), and `scheduler` is generic over the key.
+   Each area's events and effects, disk and job ones included, are enums in the area's own folder; a payload type that
+   several areas need comes from a lower crate or a shared folder. The program's `route.rs` turns them into worker requests.
 5. The checker removes comments and string literals from each file of an area or shared name, test modules included, and
-   reads every `crate::<name>` path, every name in a grouped `use crate::{…}` and every `super::` path that leaves the
-   folder. A `<name>` that is not allowed, a root name included, is a finding. A folder under `src/` that no column names
-   is `unknown folder`. It refuses any circle among shared names. It is a text check (about 100 lines, architecture 2.4); a `use` built by a macro escapes it, so macros that
+   reads every `crate::<name>` path, every name in a grouped `use crate::{…}` (nested braces included) and every `super::`
+   path that leaves the folder. A path leaves when it has more `super` parts than its place is deep: `mod.rs` or a shared
+   single file is 0, another file of the folder 1, each inline `mod … {` adds 1 (so `use super::*` in a test module stays
+   inside). The name after the last `super` is then read like `crate::<name>`. Other ways to reach the crate root
+   (`use crate as …`, `self as` in a group, `extern crate self`) are findings. A `<name>` that is not allowed, a root name
+   included, and any area used by a shared name, is `area uses area`. A folder under `src/` that no column names is
+   `unknown folder`. A circle among shared names, or one made by `Extra uses`, is `module circle`. It is a text check (about 100 lines, architecture 2.4); a `use` built by a macro escapes it, so macros that
    name paths of another area are not allowed.
 6. A new area is a new entry here in the same commit.
 
@@ -257,11 +324,11 @@ Modules inside one crate can form circles; the compiler allows it (architecture 
 
 1. Run `cargo metadata` for the Windows target. Read the own crates (workspace members) and their direct dependencies with
    their kinds and targets.
-2. Read tables E1, O1, F1 and M1 from this file. A table that cannot be read (missing, wrong columns, a cell word not defined) is a finding
+2. Read tables E1, O1, F1 and M1 (D1 and L1 are read by a test, *Tests*) from this file. A table that cannot be read (missing, wrong columns, a cell word not defined) is a finding
    `table unreadable` and ends the check with 1: an unreadable table never counts as "no rules".
 3. Compare own-crate edges with E1 in both directions.
-4. Compare the direct outside dependencies of each own crate with O1, with `Default` and `Features` (*How the tables are
-   read*). A dependency in a row but not yet used by the crate is no finding.
+4. Compare the direct outside dependencies of each own crate with O1, with `Version`, `Default`, `Features` and the
+   target section (*How the tables are read*). A dependency in a row but not yet used by the crate is no finding.
 5. Walk the resolved tree for F1.
 6. Read the area folders for M1.
 7. Repeat steps 1 and 3 to 5 for the Linux target.
@@ -278,7 +345,7 @@ Modules inside one crate can form circles; the compiler allows it (architecture 
 | 4 | a new outside crate or feature | `holm-view: outside crate not allowed: image` | exit 1 |
 | 5 | an update of an outside crate pulls a forbidden one | `holm-core: forbidden in tree: windows (via …)` with the path | exit 1; the update is not taken, or the planner changes F1 |
 | 6 | a circle between areas | `holm-social: area uses area: chat -> beam` | exit 1 |
-| deny | a licence, an advisory, two versions | `cargo-deny` report | exit 1; an advisory that does not touch our use may get an entry in `deny.toml` with the reason and a date one release ahead, and the planner names it in the release notes |
+| deny | a licence, an advisory, two versions | `cargo-deny` report | exit 1; an advisory that does not touch our use may get an entry in `deny.toml` with `reason = "<why>; until <YYYY-MM-DD>"`, the date one release ahead, and the planner names it in the release notes |
 
 Nothing here runs in the user's program; the user never sees these messages.
 
@@ -289,7 +356,7 @@ Nothing here runs in the user's program; the user never sees these messages.
 | Own crates | 16 libraries, 1 program, `xtask` | architecture 2.1 |
 | Levels | 0 to 5 | rule 1 above |
 | Development edges between own crates | 0 | Cargo allows a circle through them (architecture 2.4) |
-| Versions of one outside crate | 1, except `windows` for `fontique` | architecture 2.4 |
+| Versions of one outside crate | 1, except the rows of D1 | architecture 2.4, conflict 4 |
 | Compiler | 1.100.1, pinned | architecture 2.5; `parley` needs at least 1.96 |
 | Time of the check | under 30 s in CI, besides `cargo metadata` | it runs on every push on both systems (architecture 10.3) |
 | Size of the module checker | about 100 lines | architecture 2.4 |
@@ -315,7 +382,8 @@ Nothing here runs in the user's program; the user never sees these messages.
 | `xtask edges` on the real workspace | E1, O1, F1, M1 hold | CI, both systems, every push (architecture 10.3) |
 | Unit tests of `xtask` with small fake metadata files: one extra edge, one missing edge, one development edge, one forbidden crate three levels deep, one feature not allowed, one area that uses another, one unknown folder, one unreadable table | each finding kind is found and named, and every check runs to the end | CI, both systems |
 | A test that reads E1 and checks that every edge goes one level down | rule 1 | CI |
-| A test that reads this file: all four tables parse | *How the tables are read* | CI |
+| A test that reads this file: all six tables parse | *How the tables are read* | CI |
+| A test in `xtask` that reads L1, D1 and `deny.toml` as text: the `allow` names are exactly L1, the `skip` crates exactly D1 | the two lists do not drift | CI, both systems |
 | `cargo deny check` | L1, advisories, duplicate versions | CI, Linux (architecture 10.1) |
 | Release build of both targets | static C runtime on Windows, glibc 2.31 on Linux, both backends only on their system | CI, release job |
 
@@ -326,18 +394,21 @@ No part needs a real device or desktop.
 - **Neighbours:** `docs/architecture.md` chapter 2 (why these borders), `ci.md` (the jobs that run the check), `crypto.md`
   (which functions of `aws-lc-rs` are used), `prototype.md` (which toolkit row stays), `platform-windows.md` and
   `platform-linux.md` (which system calls and which `windows` API modules).
-- **Conflicts 1 and 3** at the top wait for the planner; conflict 2 is settled there.
+- **Conflicts 1, 3, 4 and 5** at the top wait for the planner; conflict 2 is settled there.
 - `holm-core` uses `holm-update` because the core holds `Offer`, `CheckVerdict`, `InstallError`, `VerifiedPackage` and `Plan`,
   whose only constructors are in `holm-update` (architecture 8.5). `update` is level 2 and `core` level 4, so the graph stays acyclic.
 - Groups are a private folder of the `chat` area, not an area of their own.
 - **Guesses**, each to be confirmed:
   - The feature names in O1 (for example `rustls-no-provider` of `ureq`, the `x11rb` extension names, `rustix` modules) were
     not read from the crates' current documentation; the first build corrects them here.
-  - `raw-window-handle`, `cargo_metadata`, `libc`, `image-webp` and `zune-bmp` have no version read.
+  - `raw-window-handle`, `cargo_metadata`, `libc`, `windows-core`, `socket2`, `image-webp` and `zune-bmp` have no version read.
+  - That `socket2` is still maintained was not checked.
   - `zune-bmp` is the choice for BMP covers (one small decoder, the family of `zune-jpeg`); that it is maintained and reads
     every BMP that 2.10.1 shows was not checked.
   - Which crates of the real tree pull `sha1`, `sha2`, `windows-sys` or a second version of one crate is not known; the
-    first build shows it, and a row changes only with the planner's word.
-  - `holm-net` naming `zip` is assumed for folders in Beam (architecture 2.5 "folders in Beam"); it may belong in `holm-social`.
-  - The licence list L1 was not checked against the actual tree.
+    rows of D1 are expectations. The first build shows it, and a row changes only with the planner's word.
+  - On Linux `rustls-platform-verifier` may use `rustls-webpki` directly, which reaches `aws-lc-rs` beside `rustls`. If the
+    first build shows it, F1 needs `rustls-webpki` under *Allowed below*, with the planner's word.
+  - The licence list L1 was not checked against the actual tree; a certificate-list crate under a licence not in L1 would
+    fail the build and is then the planner's decision.
 - **Left open on purpose:** whether a second set of crypto crates enters for suite 2 (architecture 8.6, owner's decision).

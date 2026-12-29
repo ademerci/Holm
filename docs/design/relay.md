@@ -19,7 +19,9 @@ wording in a chapter yet.
 2. **Names of answers.** `transfer.md` uses
    `Pace::Ask` and `Timer(Pace(op))`; `architecture.md` 4.2 uses `Inbox::Note` and `Relay::Post`. This document defines the
    `Relay` area's types in *Inputs and outputs*; the mapping is: `Inbox::Note` = `Relay::Note`, `Pace::Ask` = `Relay::Ask`. The other
-   documents take these names in the same commit as the code.
+   documents take these names in the same commit as the code. An area never calls another area (architecture 2.6), so where
+   another document writes `Relay::Post` or `Post` as the effect of a sending area, it means the fact `SendNote`; `Posted`,
+   `Later` and `PostFailed` mean the three answers of the fact `PostAnswer`; `Cards` means `CardsFetched`.
 3. **Where the gatekeeper runs.** `architecture.md` 3.2 lists one relay thread that waits on the socket, and 8.1 lets notes go by
    `POST` on a kept connection "used by the relay gatekeeper". A `POST` waits up to 20 s for its answer; done on the relay thread it
    would hold back the keep-alive of the follower. This document keeps the gatekeeper as **one object in `holm-net` behind one lock**:
@@ -68,21 +70,22 @@ All core state lives in the `Relay` area on the main thread; the gatekeeper and 
 
 | What | Owner | In memory | On disk | Lost at the end |
 | --- | --- | --- | --- | --- |
-| Connection state (table in *Steps*), and whether the self-note of Q2 was posted in this run | core, `Relay` | two values | no | yes; a start begins at `Off` |
+| Connection state (table in *Steps*), and whether the self-note of Q2 was posted for this identity in this run | core, `Relay` | two values | no | yes; a start begins at `Off` |
 | Retry wait: the next wait (2 s to 120 s) and when the current connection opened | core | yes | no | yes |
 | Two last closes, each with its code, reason and how long the connection held (for C1) | core | yes | no | yes |
 | Relay ids seen on this and the previous connection | core | set of at most 2,000 ids, oldest out | no | yes; the replay ids cover restarts |
-| Tickets: every delivered note not yet done. `Ticket` is a running number; with it the relay id, the replay id once opened, the relay `time` and the follower it came from | core | ordered list | no | yes; the position has not passed them, so the relay delivers them again |
+| Tickets: every delivered note not yet done. `Ticket` is a running number; with it the relay id, the replay id once opened, the clamped `time` and the follower it came from | core | ordered list | no | yes; the position has not passed them, so the relay delivers them again |
 | Inbox positions (catch-up point, relay contract 4.3; another server: 7.3) | core | Unix seconds | `settings.json` `FriendsRelaySince`; for another server `FriendsSince` | no |
 | Handled note ids with their times | core | list plus a set, and per sender a queue (memory only, at most 256 senders) | `settings.json` `FriendsSeen`, `FriendsSeenTimes` | the per-sender queues are; the list is not |
-| Pace record: per inbox and class, the times notes went, last 24 h | `pacing` (`holm-social`) | yes | `holm3.json` `Pace` | no |
-| Last "no" per friend, with its step; `Kind` is always `offer`, because files, streams and calls share one pause (CRY-023) | `pacing` | yes | `holm3.json` `LastNo` | no |
+| Posts and polls under way: for each `OpId` of this area, the asking area, its `post` number and the request | core, `Relay` | map | no | yes; what must survive is kept by the asking area |
+| Pace record: per inbox and class, the times notes went, last 24 h | one `Pacer` value (type of `pacing`, `holm-social`), owned by the core root and handed to each area's handler like the scheduler | yes | `holm3.json` `Pace` | no |
+| Last "no" per friend, with its step; `Kind` is always `offer`, because files, streams and calls share one pause (CRY-023) | the same `Pacer` | yes | `holm3.json` `LastNo` | no |
 | Relay quiet: until when no follower opens (after 401); posts go on | core | yes | `holm3.json` `RelayQuietUntil` | no |
-| Pauses after 429: a `scope` (one topic, new topics, all notes, everything, own follower) and its end | gatekeeper; a copy in core | until-times | `holm3.json` `RelayPauses` (new member) | no |
+| Pauses after 429: a `Scope` text (`topic:<topic>`, `new`, `all`, `follow`) and its end | gatekeeper; a copy in core | until-times, and the doubling step (memory only) | `holm3.json` `RelayPauses` (new member) | the step is; a stored pause still ends at its time |
 | Sliding windows of the relay's limits (relay contract 2.10) | gatekeeper | send times, last hour; topics used, last 24 h | no; seeded from `Pace` at start (G2) | yes |
-| Cut off (C2) | gatekeeper, set by core | one flag | no | yes |
+| Cut off (C2): the flag, and when the last opening was tried | core; the flag also in the gatekeeper | flag and time | `holm3.json` `RelayCutOffTry` (new member; a time, or null when not cut off) | no |
 | Stopped for a malformed answer (G4) | gatekeeper | one flag per request kind | no | yes |
-| The kept HTTPS connection | gatekeeper | at most one, closed after 60 s unused | no | yes |
+| The kept HTTPS connection | gatekeeper | at most one idle one, closed after 60 s unused | no | yes |
 | Inbox name, read token, base address | core, from identity (`crypto.md`) and settings | yes | owned by `storage.md` and `formats-identity.md` | no |
 
 `FriendsRelaySince`, `FriendsSince`, `FriendsSeen` and `FriendsSeenTimes` are written 1.5 s after the last change (`storage.md`), and only by the
@@ -100,11 +103,12 @@ note already checked against relay contract 2.5; `RawNote { relay_id, time, text
 
 | Effect | Target | Meaning |
 | --- | --- | --- |
-| `SeedGate { sent, pauses }` | gatekeeper | the last 24 h of `Pace` and the stored `RelayPauses`; carried out by a direct call when the effect is dispatched, before any later effect is queued. Sent once, when `holm3.json` is loaded |
+| `SeedGate { sent, pauses }` | gatekeeper | the last 24 h of `Pace` and the stored `RelayPauses`; carried out by a direct call when the effect is dispatched, before any later effect is queued. Sent once, when `holm3.json` is loaded; no `Follow`, `Post` or `PollInvite` comes before it (R1) |
 | `SetCutOff(bool)` | gatekeeper | direct call as above (C2) |
 | `Follow { op, base, inbox, token, since }` | `Net` (relay thread) | open one follower; `token` only for `Relay` |
 | `Unfollow(op)` | `Net` | close the follower with code 1000 |
-| `Post { op, base, topic, note: NoteText, live: bool, class: PaceClass }` | `Net` (job) | one `POST` through the gatekeeper; `base` is a server `friends.md` S2 allows (relay, the user's own server, ntfy.sh); the ntfy.sh repeat of S6 is chosen by this area (O3) |
+| `Post { op, base, topic, note: NoteText, live: bool, class: PaceClass }` | `Net` (job) | one `POST` through the gatekeeper; `op` is this area's own number; `base` is a server `friends.md` S2 allows (relay, the user's own server, ntfy.sh) |
+| `ViewUpdate::Relay(RelayView { problem: None, Locked, CutOff or Stopped })` | UI | the friends page shows the text of Q1, C2 or G4 for it; sent on every change |
 | `PollInvite { op, topic }` | `Net` (job) | one poll of an invite inbox |
 | `Save(Holm3)`, `Save(Settings)` | `Disk`, through `storage.md` | the stored members of *State* |
 
@@ -115,21 +119,38 @@ note already checked against relay contract 2.5; `RawNote { relay_id, time, text
 | `Opened { op, relay_now }` | relay thread | the `open` message came (relay contract 2.7) |
 | `Note { op, note: RawNote, relay_now }` | relay thread | one `message` line whose text starts with `wnf1 `; `relay_now` is the largest clamped `time` of any line of this connection (relay contract 4.3) |
 | `Quiet { op }` | relay thread | no message for 1 s after `open` (R4) |
-| `Closed { op, code, reason, held_ms }` | relay thread | the follower ended; `code` is a close code, `Refused(status, text)`, `Network(error)` or `NotYet(at)` (the gatekeeper gave no permit, so nothing was opened) |
-| `Posted(op)` | job | the relay answered 2xx |
+| `Closed { op, code, reason, held_ms, pause: Option<(scope, at)> }` | relay thread | the follower ended; `code` is a close code, `Refused(status, text)`, `Network(error)` or `NotYet(at)` (the gatekeeper gave no permit, so nothing was opened); `pause` is set when a refusal started one (G3) |
+| `Posted(op)` | job | the server answered 2xx |
 | `Later { op, at: Mono, scope: Option<scope>, status: Option<u16> }` | job (gatekeeper) | not sent; the gatekeeper's windows or a 429 say "not before `at`"; `scope` and `status` are set when the answer is the server's own 429, unset when the gatekeeper's windows hold the note back |
-| `PostFailed { op, error: Network \| Status(u16) \| Bug }` | job | not sent and not to be sent again by itself: a malformed answer, a stop, a status of G3's last row, a network error, the 20 s timeout, or cut off (C2; `Network`) |
+| `PostFailed { op, error: Network \| Status(u16) \| Bug \| Stopped }` | job | not sent and not to be sent again by itself. `Bug`: a form check of G1 or O1 failed. `Stopped`: the relay refused this request kind as malformed, now or earlier (G3, G4). `Status`: the last-but-one row of G3. `Network`: the last row, or cut off (C2) |
 | `Cards { op, cards: Vec<RawNote> }` | job | invite poll answer, already cut to 32 cards, newest first |
 | `Timer(Relay(Retry | Renew | Quiet | Held))` | main loop | scheduler entries of this area |
 
-**Used by other areas.** `pacing` is a shared folder of `holm-social`, so friends, chat, Beam and calls call it directly:
-`pacing::ask(to, class) -> Go | Wait(at)` (P2; the names `Relay::Ask` and `Pace::Ask` in other documents mean this call) and
-`pacing::no(friend)` (`Relay::No`, P4). On `Wait` the calling area arms its own timer. Areas of the core do not call each
-other, so how a note was finished travels as facts that only `relay` hears: `NoteDone(ticket)`, `NoteHeld(ticket)`,
-`NoteDropped(ticket)` (`Relay::Done`, `Hold`, `Drop`; R6).
+**The pacer.** Friends, chat, Beam and calls call the `Pacer` they are handed: `ask(to, class, now) -> Go | Wait(at)` (P2; the
+names `pacing::ask`, `Relay::Ask` and `Pace::Ask` in other documents mean this call) and `no(friend, now)` (`pacing::no`,
+`Relay::No`, P4). On `Wait` the calling area arms its own timer. The caller of `ask` or `no` marks `holm3.json` changed
+(`Save(Holm3)`).
 
-**Facts it sends**: `RelayState(Off | Connecting | Live | Waiting | Locked | CutOff | Stopped)` for the friends page and the chat
-bubbles; `CaughtUp` once per connection (R4); `Opened(NoteForArea)` with `waited: bool` for every note that passed the chain (R5).
+**Facts it hears.** Areas of the core do not call each other, so the sending areas reach this area by facts.
+
+| Fact | From | Meaning |
+| --- | --- | --- |
+| `SendNote { from: area, post, base, topic, note, live, class, friend_on_relay: bool }` | friends, chat, Beam, calls | this area takes its own `OpId`, keeps `from` and `post` with it and sends `Post`. `post` is a number the asking area counts itself, never reused within a run. `friend_on_relay` is set when the receiver is a friend whose card is on the relay (O3) |
+| `FetchCards { post, topic }` | friends | this area sends `PollInvite` |
+| `NoteDone(ticket)`, `NoteHeld(ticket)`, `NoteDropped(ticket)` | every area that got a note | `Relay::Done`, `Hold`, `Drop` (R6) |
+
+The relay area also hears `DiskEvent::PermitChanged`, `Data::Loaded` of `Settings`, `Identity` and `Holm3`, and the friends
+facts `SwitchChanged` (Beam) and `IdentityChanged`.
+
+**Facts it sends**
+
+| Fact | Heard by | Meaning |
+| --- | --- | --- |
+| `PostAnswer { to: area, post, answer }` | the area in `to` | `answer` is `Posted`, `Later { at, status }` or `Failed(error)` with the values of the events above. Exactly one per `SendNote` |
+| `CardsFetched { post, cards }` | friends | the answer to `FetchCards`; on a failed poll `post` and the error |
+| `NoteToDoor { note: NoteForArea, seen: bool }` | friends only | one opened note (R6 step 4) |
+| `RelayState(Off, Connecting, Live, Waiting, Locked, CutOff or Stopped)` | friends, chat | the connection state |
+| `CaughtUp` | friends, chat | once per connection (R4) |
 
 ## Steps
 
@@ -138,9 +159,9 @@ bubbles; `CaughtUp` once per connection (R4); `Opened(NoteForArea)` with `waited
 **G1. Form, before any byte leaves.** For every request to the relay (other servers: O1), in this order; the first that fails ends it with `PostFailed(Bug)`
 and an `error.log` line, and nothing is sent:
 
-1. The base address is the relay or, in a development build, the address of a local relay from the build's configuration.
-   The live address `relay.holmnotch.ch` is compiled in only in a `release` build (`ci.md` B1;
-   prereleases are release builds and are the approved test builds of SRV-028, SRV-034); a `dev` build refuses it.
+1. The base address is the relay or, in a `dev` build, the local relay named by `HOLM_DEV_RELAY` (`dialler.md`). A `dev`
+   build never connects to `relay.holmnotch.ch`: the dialler refuses it (`LiveInDevBuild`, `ci.md` B1; here `PostFailed(Bug)`
+   or `Closed`). Prereleases are `release` builds and are the approved test builds of SRV-028, SRV-034.
 2. The path is one of the three of relay contract 2.5 to 2.7 and nothing else; `/`, `/robots.txt`, `/.well-known/security.txt`
    and `/admin` cannot be built (SRV-001, SRV-015).
 3. The topic matches relay contract 2.2 for its kind; a `wnf1` note goes only to an inbox, an `hinv1` card only to an invite
@@ -154,14 +175,18 @@ and an `error.log` line, and nothing is sent:
 **G2. Pace, before sending.** The gatekeeper keeps sliding windows (60 s and 3,600 s) of what this computer sent to the relay:
 per topic, per topic and kept or live, all notes, all reads and openings, all requests, and the set of topics used in the
 last 24 h. A request is counted **when its permit is given**, before the first byte, whatever the answer: a timed-out post may
-have been counted by the relay. `SeedGate` fills the windows after a start; a seeded entry counts as kept and as live. A
+have been counted by the relay. The lock of the gatekeeper is held only while a permit is taken or an answer is counted,
+never while bytes travel. A job takes the kept connection out of the gatekeeper and gives it back after the answer; without
+one it opens its own, and a second idle connection is closed. `SeedGate` fills the windows after a start; a seeded entry counts as kept and as live. A
 request goes only if every window stays at or below the reserved limit of *Limits* and no pause of G3 covers it. Otherwise the
 answer is `Later { at }`, the moment the first window lets it pass. A topic not used by this computer in the last 24 h counts as
 new; at most 16 new topics an hour.
 
 When little allowance is left, the classes go in this order (architecture 8.2): chat, files and calls, profile, presence
 (column *Share* of the *Pacing table*). A class may take a place in a window only while the window's use after it stays at or
-below its share of the reserved limit: chat 100 %, files and calls 90 %, profile 75 %, presence 50 % (*proposal*).
+below its share of the reserved limit: chat 100 %, files and calls 90 %, profile 75 %, presence 50 % (*proposal*). Follower
+openings and invite polls have no class and may use 100 %. The shares do not apply to the hourly window of one invite inbox,
+which only cards use (V1).
 
 **G3. Answers.**
 
@@ -170,21 +195,23 @@ below its share of the reserved limit: chat 100 %, files and calls 90 %, profile
 | 2xx | nothing more (counted in G2) | `Posted` |
 | 429, text "from this address to this inbox" (plain, "kept" or "live") or "this inbox takes no more notes" | pauses that whole topic: 60 s, or 3,600 s when the text names kept or live notes (SRV-027 10) | `Later` |
 | 429 "too many new inboxes" | pauses new topics 3,600 s | `Later` |
-| 429 "too many followers" | pauses only the own follower 3,600 s | `Closed { Refused(429) }` |
-| 429 "too many notes, wait a minute" | pauses all notes 60 s | `Later` |
-| 429 any other text, or none | pauses everything 60 s | `Later` |
-| 400, 403, 404, 405, 413, 426 with the relay's refusal form and a text of relay contract 2.9 | the request was malformed: our mistake. That request kind (post, poll, follow) stops until the program ends; one `error.log` line with the status | `PostFailed(Bug)` |
+| 429 "too many followers" | pauses only the own follower (`follow`) 3,600 s | `Closed { Refused(429) }` |
+| 429 any other text, or none ("too many notes, wait a minute" included) | pauses everything (`all`) 60 s (SRV-027 10) | `Later`, `Closed` for the follower |
+| 400, 403, 404, 405, 413, 426 with the relay's refusal form and a text of relay contract 2.9 | the request was malformed: our mistake. That request kind (post, poll, follow) stops until the program ends; one `error.log` line with the status | `PostFailed(Stopped)`, `Closed` for the follower |
 | 401 | only on the own inbox: step Q1 | `Closed { Refused(401) }` |
 | any other status (5xx, 3xx, 407, a 403 a company proxy wrote) | nothing is paused; no redirect is followed | `PostFailed(Status(n))`, `Closed` for the follower |
 | no answer in 20 s, network error | nothing is paused | `PostFailed(Network)`, `Closed` for the follower |
 
 A refused request is never repeated at once. When a scope is refused again before any request in it was accepted, its pause
 doubles, up to 4 hours (architecture 8.2). A 429 is no failure for the area that sent it: it waits and asks again. The core
-saves each pause in `RelayPauses` (from `Later.scope`, for the follower from `Closed`), so a restart does not end it.
+saves each pause in `RelayPauses`, so a restart does not end it: from `Later.scope` and `at`, and for the follower from
+`Closed`, which carries the same two values when its refusal started a pause.
 
 **G4. Stops.** A stop by G3 (a 4xx our checks did not predict) holds until the program ends: the same mistake would repeat on every
-request. A stopped follower is state `Stopped`. The friends page shows *text wanted* "Messages can't be sent right now. Please
-update Holm." (log cause `relay.stopped`; no error code, `storage.md` S9 has a fixed set). New chat messages show "Not sent".
+request. A stopped follower is state `Stopped`; a stopped post or poll leaves the follower and `RelayState` as they are. In
+all three cases `RelayView.problem` is `Stopped` and the friends page shows *text wanted* "Messages can't be sent right now. Please
+update Holm." (log cause `relay.stopped`; no error code, `storage.md` S9 has a fixed set). With posting stopped, new chat
+messages show "Not sent".
 
 **G5. What the relay can see** (SRV-029). The note keeps the sender's public key in clear text (`formats-notes.md` 2), because old
 Holm reads only this format. No text in the app says that the relay sees "only ciphertext" or cannot know who writes to whom. A
@@ -194,22 +221,24 @@ how long a note waits says 7 days (SRV-010).
 ### P. Sending a note
 
 **P1. From an area.** An area (friends, chat, transfer, calls) builds and seals the note (`holm-wire`, `crypto.md` C.2), then asks
-the pacer (P2). Live-only (`live: true`, header `Cache: no`): presence (`ping`, `here`) and own-device notes (`device`), SRV-003.
+the pacer (P2). On `Go` it sends the fact `SendNote`. Live-only (`live: true`, header `Cache: no`): presence (`ping`, `here`) and own-device notes (`device`), SRV-003.
 Every other kind is kept, and so is the one `device` note of Q2.
 
-**P2. The pacer.** `pacing::ask(to, class)` checks the receiver rows of the *Pacing table* (what an old receiver accepts,
+**P2. The pacer.** `ask(to, class, now)` checks the receiver rows of the *Pacing table* (what an old receiver accepts,
 FRD-031), counted in the pace record over everything sent to that inbox. `to` is the inbox the note goes to (a card: the
-invite inbox). The answer is `Go`, which also writes the time into the pace record and marks `holm3.json` changed, or
+invite inbox). The answer is `Go`, which also writes `now` into the pace record, or
 `Wait(at)` with the earliest moment. `chat.md` asks its own buckets first and this pacer last; for class `chat` this pacer only
 records. The relay's limits are not asked here: the gatekeeper holds them (G2).
 
-**P3. Posting.** On `Go`, the area sends `Post`. The gatekeeper checks G1 and G2 and posts. On `Later` the area keeps the note
+**P3. Posting.** On `SendNote` the relay area sends `Post`; the gatekeeper checks G1 and G2 and posts; the relay area passes the
+answer back as `PostAnswer` (after O3, if that applies). Before the write permit is `Open` and before `Settings`, `Identity`
+and `Holm3` are loaded it posts nothing and answers `Later { at: now + 10 s }` with no status. On `Later` the area keeps the note
 in its own waiting state, arms a timer for `at`, then asks again; the user sees "Waiting to send…" (`chat.md`). The record of
 a note that did not leave stays, which only makes the next one wait longer. On `PostFailed` the area shows its failure.
 A `files` offer is the exception to "a 429 is no failure": on `Later` with a status, or `PostFailed`, `transfer.md` S.3 ends the
 send with `HM-I01` and the number (BEA-023); `Later` without a status waits.
 
-**P4. A friend's "no".** `pacing::no(friend)` records the time and steps the pause of FRD-031: 30, 60, 120, 240, then 300 s; ten
+**P4. A friend's "no".** `no(friend, now)` records the time and steps the pause of FRD-031: 30, 60, 120, 240, then 300 s; ten
 minutes without a "no" start again at 30 s. A "busy" answer to a call is no "no": the 15 s spacing from the sent time is all
 (CAL-031). Kept in `LastNo`. This is the sending side only. The pause on the receiving side is the gate of `friends.md` G3;
 an offer it drops never reaches an area.
@@ -235,26 +264,30 @@ chat messages then show "Not sent" with the reason of C2.
 ### V. Invite cards
 
 **V1. Leaving a card.** A sealed card (`hinv1`, `crypto.md` G) goes as a kept note to the invite inbox on the relay, class `profile`, at most 4
-an hour to one invite inbox (reserve of 6).
+an hour to one invite inbox (reserve of 6; the class share of G2 does not apply to this window).
 
 **V2. Fetching cards.** `PollInvite` sends `GET /<invite inbox>/json?poll=1&since=12h` without a read token (relay contract 2.6).
 Invite inboxes are only polled, never followed. The own inbox is never polled.
 
-**V3. Reading the answer.** The job reads at most 256 KiB, takes only `message` lines whose text starts with `hinv1 `, keeps at most
-32, newest first (relay contract 4.2), and sends `Cards`. Opening and checking them is `friends.md`.
+**V3. Reading the answer.** The job reads at most 256 KiB, takes only `message` lines whose text starts with `hinv1 `, keeps the
+first 32 such lines in answer order (the oldest) and reverses them, so the newest is first (relay contract 4.2), and sends
+`Cards`; the relay area passes them on as `CardsFetched`. Opening and checking them is `friends.md`.
 
 ### R. Receiving: the follower
 
 **R1. When it runs.** While an identity exists and Beam is on (FRD-008), and the state is not `Locked` or `Off`. One follower per
-computer (SRV-027 11). It starts after the first drawing (architecture 3.7 step 5) and not before the write permit is open
-(`first-start.md`): until then the state is `Off` and nothing is sent. With `FriendsServer` set it follows that server (O2)
-instead of the relay.
+computer (SRV-027 11). It starts after the first drawing (architecture 3.7 step 5) and only once `Settings`, `Identity` and
+`Holm3` are loaded. An absent or damaged `holm3.json` counts as loaded and empty (`storage.md` S3, step 13); while one of the
+three is `Failed`, the state is `Off` and nothing is sent. It does not wait for the write permit: while the permit is `Quiet`,
+`BackingUp` or `Never` it receives, and positions, handled ids and received messages stay in memory (`first-start.md` P2,
+step 3); nothing is posted (P3). A v1 inbox (Q2) needs a post first, so its follower waits for `Open`. With `FriendsServer`
+set it follows that server (O2) instead of the relay.
 
 **R2. Opening.** `Follow` with `since` = the inbox position; while `settings.json` holds none, the present time minus 7 days, which is
 what the relay keeps (SRV-010, relay contract 3.3). A new or replaced identity writes its own position (`crypto.md` A.7). The relay thread takes a permit for one reading opening from the gatekeeper (G2), opens
 `wss://…/<inbox>/ws?since=<n>` with the read token, and waits at most 20 s for `101` (relay contract 3.2).
 
-**R3. Reading.** The relay thread waits on the socket at most 30 s, then sends a protocol ping; no pong within 30 s ends the
+**R3. Reading.** The relay thread waits on the socket at most 30 s, then sends a protocol ping (on a quiet line every 30 s); no pong within 30 s ends the
 connection (`Closed { Network(Timeout) }`). It never sends a text or binary frame. Each message is checked by relay contract 4.2
 (text only, at most 64 KiB); a message that is not a JSON object is skipped. `open` gives `Opened`; a `message` whose text starts with
 `wnf1 ` gives `Note`; other messages count only for their `time` (relay contract 4.3).
@@ -272,14 +305,18 @@ heard (CHT-004, FRD-013). Age for freshness is `formats-notes.md` 6.6.
 **R6. The chain and the position.** For each `Note`, in this order (FRD-012, architecture 4.2):
 
 1. The relay id was seen on this or the previous connection, or an open ticket holds it: dropped.
-2. A ticket with the note's `time` is added at the end of the ticket list.
+2. A ticket with the note's clamped `time` is added at the end of the ticket list.
 3. `crypto.md` C.3 opens it. `NotForUs`: `NoteDropped`.
-4. The core calls `door` (shared folder `inbox` of `holm-social`, `friends.md` D1 to D3, G) once, with the opened note,
-   `waited`, the handled list, the replay ids of the open tickets and, for a group kind, chat's answer whether the sender is in
-   the group. `door` does every further check (blocked, time, server, silenced, replay id, sorting, gate); this document
-   repeats none.
-5. `door` answers *drop* (`NoteDropped`), *queued* in the sender's line (the ticket stays open; the gate hands the note out
-   later) or *pass*, and the note goes to its area as `Opened(NoteForArea)`.
+4. `seen` = the replay id is in the handled list or on another open ticket. The replay id is written on the ticket, and the
+   relay area sends the fact `NoteToDoor { note, seen }`.
+5. The friends area, which owns friends, blocked keys and the gate, calls `door` (shared folder `inbox` of `holm-social`,
+   `friends.md` D1 to D3, G) once, as `door(gate, known, now, note)`, with `seen` as the "replay id known" input and, for a group
+   kind, `Member`, `UnknownGroup` or `Refused` from its copy of chat's group membership (chat's fact `GroupsChanged`). The
+   friends area is the one caller, not this area: it owns what the gate reads. `door` does every further check (blocked, time, server, silenced, replay id,
+   sorting, gate); this document repeats none. *Drop*: the friends area sends `NoteDropped`. *Queued* in the sender's line: it
+   sends `NoteHeld` and hands the note out later. *Pass*, at once or after the wait: it handles a friend kind itself and sends
+   every other note as the fact `NoteForArea { area, note }` to chat, Beam or calls (which call it `Opened(NoteForArea)`). No
+   other document or area delivers a note, so each is delivered once.
 6. The area answers `NoteDone` when what the note caused is on disk (`chats.json`, `settings.json` or `holm3.json` written; for
    a note that changes nothing on disk, such as a `files`, `ping` or `waiting` note: at once), `NoteHeld` while the note waits
    in memory (a group message before its list, parts of an unfinished group list, a message while `chats.json` is not loaded),
@@ -288,7 +325,7 @@ heard (CHT-004, FRD-013). Age for freshness is `formats-notes.md` 6.6.
    is added and nothing is marked for saving; the position
    moves in memory and is written with the next save that has another reason (FRD-012).
 
-The position moves only when a ticket is done and never past a ticket that is not: it becomes the `time` of the oldest ticket
+The position moves only when a ticket is done and never past a ticket that is not: it becomes the clamped `time` of the oldest ticket
 not done, or, when all are done, the largest `time` of the done ones (never 0, never back). Each follower has its own position
 and counts its own tickets. Because the relay sends notes with `time` ≥ `since`, a note of the same second comes again after a
 restart and is caught by step 4 or by its message id. Position and replay ids reach `settings.json` only after the files of
@@ -308,7 +345,7 @@ step 6 hold the note (architecture 4.2 step 6).
 | any other close or status, network error, ping timeout | a lost connection: R8 |
 
 **R8. Again after a lost connection.** Wait 2 s, then double up to 120 s; the wait goes back to 2 s only after a connection that
-held at least 60 s (SRV-027 11). Each wait gets a spread of up to 10 % on top, from `Seed`. `Resumed` ends a running wait at
+held at least 60 s (SRV-027 11). From each wait up to 10 % is taken off, by `Seed`, so it is never longer than 2 minutes. `Resumed` ends a running wait at
 once, but never sooner than 2 s after the last try; after a network drop the wait of at most 2 minutes brings the follower back
 (FRD-008). Notes that came on the lost connection keep their tickets; the new connection starts from the position, so nothing
 is lost.
@@ -323,6 +360,7 @@ is lost.
   1. On adding: first every id older than 605,400 s (7 days and 10 minutes, `storage.md` S3.9) is taken from the front. If the sender already has 1,500 ids, that sender's
      own oldest go. If the list still holds 20,000, one id goes: the oldest of the first tracked sender who is not a friend or
      own computer; else the oldest of the sender with the most ids, if that is more than 750; else the oldest id of the list.
+     "First" means tracked longest; of two senders with equally many ids, the one tracked longer.
   2. At most once a minute, and at the first add after a start: ids that are blank or longer than 256 characters go, a second copy
      of an id goes, a time ≤ 0 or more than 300 s ahead becomes now (so ids taken over without a time stay 7 more days, FRD-012),
      ids older than 605,400 s go, and of more than 20,000 the newest 20,000 stay.
@@ -331,19 +369,27 @@ is lost.
 
 ### Q. Refusal of the own inbox
 
-**Q1. 401** (SRV-027 8, FRD-008). The state becomes `Locked`; `RelayQuietUntil` = now + 24 h, saved at once. No follower with this
-token opens before then, across restarts too (saved with the next `holm3.json` write, `storage.md`). The friends page shows *text wanted* "Holm can't fetch your messages right now. It
+**Q1. 401** (SRV-027 8, FRD-008). The state becomes `Locked`; `RelayQuietUntil` = now + 24 h, and `Save(Holm3)` goes out in the
+same call (written 1 s later, `storage.md`). No follower with this token opens before then, across restarts too. The friends page shows *text wanted* "Holm can't fetch your messages right now. It
 tries again tomorrow." (log cause `relay.locked`). Sending to friends goes on (posts carry no token). After 24 h one try;
 another 401 starts the next 24 h. A new token (a new identity, an account change) ends `Locked` at once.
 
 **Q2. Old-style inbox** (SRV-031). The inbox is *v1* when its name differs from the name derived from its token (relay contract 2.2).
-For a v1 inbox, before the first opening of each program run and before the one try after a `Locked` day,, Holm leaves one kept
-note in its own inbox: a `device` note of this computer with `H` null (`formats-notes.md` 5 and 6.5), which own computers
-already understand and ignore as a question (P1: it is kept, not live-only). Only after its `Posted` does the follower open
-(*proposal* of SRV-031 a, which a test on a local relay must confirm first; if it fails, the planner takes SRV-031 b: no note,
-one try a day by Q1). While it is under way the state is `Connecting`. `Later`: ask again at `at`. `PostFailed(Network)` or
-`Status`: `Waiting`, and the retry of R8 posts it again. `PostFailed(Bug)`: the follower opens without it. In `CutOff` it is not
-posted. The inbox name never changes.
+For a v1 inbox, before the first opening of each program run, of a new identity and of the one try after a `Locked` day, Holm
+leaves one kept note in its own inbox: a `device` note of this computer with `H` null (`formats-notes.md` 5 and 6.5), which own
+computers already understand and ignore as a question (P1: it is kept, not live-only). The relay area builds it and sends `Post`
+itself, class `hello`, without asking the pacer. Only after its `Posted` does the follower open (*proposal* of SRV-031 a, which
+a test on a local relay must confirm first; if it fails, the planner takes SRV-031 b: no note, one try a day by Q1). The inbox
+name never changes. While the note is under way the state is `Connecting` and there is no follower:
+
+| Answer to the self-note | In `Connecting` | In any other state |
+| --- | --- | --- |
+| `Posted` | `Follow` | ignored |
+| `Later { at }` | `Waiting`, Retry at `at`; then the note is posted again | ignored |
+| `PostFailed(Network)` or `Status` | `Waiting`; the retry of R8 posts it again | ignored |
+| `PostFailed(Bug)` or `Stopped` | `Follow` without it | ignored |
+
+In `CutOff` it is not posted and the hourly opening goes ahead without it.
 
 ### O. Another server (own inbox server, ntfy.sh)
 
@@ -353,14 +399,16 @@ matches the inbox pattern; both Holm headers, never the read token; dialler kind
 2xx is `Posted`, anything else `PostFailed`, with no pause and no stop.
 
 **O2. Following.** `GET <base>/<topic>/json[?since=]` (relay contract 7.2, 7.3), one line per message, at most 64 KiB; no line for 100 s is a
-lost connection (R8); no ping, no `Quiet` rule of its own beyond R4, no Q or C step. The position is `FriendsSince`; with none,
-no `since`. An `Own` server takes the relay follower's place and drives `RelayState`.
+lost connection (R8); no ping, no `Quiet` rule of its own beyond R4, no Q or C step. Every answer that is not 2xx, 401 and 403
+included, is a lost connection; such a server never makes the state `Locked` or `Stopped`. The position is `FriendsSince`. While none is saved, a
+reconnect of the same run writes as `since` the largest clamped `time` above 0 of any line received in this run (`open` and
+`keepalive` included), kept in memory only; without one, no `since` (relay contract 7.3). An `Own` server takes the relay follower's place and drives `RelayState`.
 
 **O3. Legacy ntfy.sh** (FRD-011). With `AllowLegacyNtfy`, a second follower of the same code runs on its own thread for as long
 as the main one runs, with its own `op`, retry wait and tickets. It changes no state shown and sends no `CaughtUp`. Which posts
-are repeated there is `friends.md` S6, and this area does the repeating: a post to a friend on
-the relay that ends `PostFailed` (not `Later`), of class `chat`, `profile`, `presence` or `hello`, is posted once more with `base`
-`Ntfy` under the same `op`, and the sending area hears only that second result. Classes `offer`, `stranger` and `answer` are never
+are repeated there is `friends.md` S6, and this area does the repeating: a post with
+`friend_on_relay` that ends `PostFailed` for any reason, cut off included (not `Later`), of class `chat`, `profile`, `presence`
+or `hello`, is posted once more with `base` `Ntfy` under a new `OpId`, and the `PostAnswer` carries only that second result. Classes `offer`, `stranger` and `answer` are never
 repeated. Chosen over a repeat in every sending area (fewest parts); a `request` to someone who is already a friend (class
 `profile`) is repeated too, and the receiver drops a second copy by its replay id.
 
@@ -369,7 +417,9 @@ repeated. Chosen over a repeat in every sending area (fewest parts); a `request`
 **C1. Recognising it** (SRV-012). A close 1000 `idle` 50 to 70 s after opening counts once. Two such closes in a row (no other
 close between them) make the state `CutOff`. One alone is treated as a lost connection.
 
-**C2. While cut off.** The core sends `SetCutOff(true)`. The gatekeeper then lets only one follower opening an hour pass and
+**C2. While cut off.** The core sends `SetCutOff(true)` and saves the time of the last opening tried in `RelayCutOffTry`, at
+each hourly try again. A start that finds a time there begins in `CutOff`, sends `SetCutOff(true)` after `SeedGate` and opens
+no sooner than one hour after it (SRV-012). The gatekeeper then lets only one follower opening an hour pass and
 answers every relay post and invite poll, automatic or started by the user, with `PostFailed(Network)`, so each area shows its
 own failure. Chat does not post: new messages show "Not sent" with *text wanted* "The relay isn't letting messages from this
 network through." (log cause `relay.cutoff`). The friends page shows *text wanted* "Messages from this computer don't get
@@ -378,16 +428,17 @@ messages stay waiting and visible.
 
 **C3. Leaving it.** Only a connection that holds 90 s ends `CutOff`: on `Opened` the core arms `Timer(Held)`, and when it fires
 with that connection still open, it sends `SetCutOff(false)`, the message goes, the state becomes `Live`, the retry wait goes
-back to 2 s and chat releases its waiting messages. A failed opening or an early close changes nothing.
+back to 2 s, `RelayCutOffTry` becomes null and chat releases its waiting messages. A failed opening or an early close changes nothing.
 
 ### State table of the connection
 
 `Live` includes the catch-up burst. `Waiting`: between tries (R8). `Locked`: after 401 (Q1). `CutOff`: C2. `Stopped`: G4.
-`Off`: no identity, Beam off or no write permit yet. `Timer(Held)` acts only in `CutOff` (C3) and is disarmed by any close.
+`Off`: no identity, Beam off, or `Settings`, `Identity` or `Holm3` not loaded (also a v1 inbox before the permit is `Open`, R1).
+The three events that are not in the wide table follow it in a second one.
 
 | State \ Event | Start (identity and Beam on) | Stop (Beam off, identity gone, `Ending`) | `Opened` | `Note` | `Quiet` | Close 4001, lost connection or `NotYet` | Close `idle` at 50–70 s | `Refused(401)` | `Refused(429)` | `Timer(Retry)` | `Timer(Renew)` | `Resumed` | `Timer(Quiet)` (24 h over) | G4 close |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `Off` | `Connecting` (R2; Q2 first for v1); `Locked` and Quiet armed if `RelayQuietUntil` is ahead | stays | cannot happen | dropped (late) | dropped | stays | stays | stays | stays | ignored | ignored | stays | `RelayQuietUntil` cleared; stays | ignored |
+| `Off` | `Connecting` (R2; Q2 first for v1); `Locked` and Quiet armed if `RelayQuietUntil` is ahead; else `CutOff` if `RelayCutOffTry` is set (C2) | stays | cannot happen | dropped (late) | dropped | stays | stays | stays | stays | ignored | ignored | stays | `RelayQuietUntil` cleared; stays | ignored |
 | `Connecting` | stays | `Unfollow`; `Off` | `Live`; Renew armed 14 d | cannot happen | cannot happen | `Waiting` (R8) | cannot happen | `Locked` (Q1) | `Waiting`, at least the G3 pause | ignored | ignored | stays | ignored | `Stopped` |
 | `Live` | stays | `Unfollow`; `Off` | renewal's new connection: Renew armed 14 d | R6 | `CaughtUp` once | `Waiting` (R8); tickets kept | C1: first one `Waiting`, second one `CutOff` | `Locked` (Q1) | `Waiting`, at least the G3 pause | ignored | renewal (R9) | stays | ignored | `Stopped` |
 | `Waiting` | stays | Retry disarmed; `Off` | cannot happen | dropped (late) | dropped | dropped (late) | cannot happen | cannot happen | cannot happen | `Connecting` | ignored | Retry moved to now (at least 2 s after the last try) | ignored | cannot happen |
@@ -395,8 +446,15 @@ back to 2 s and chat releases its waiting messages. A failed opening or an early
 | `CutOff` | stays | `Unfollow`; `Off` | the hour's connection is open; `Timer(Held)` armed | R6 | `CaughtUp` once | stays; Retry armed one hour | stays; Retry armed one hour | `Locked` (Q1) | stays; Retry one hour | the hour's try; state stays `CutOff` | ignored | stays (no earlier try) | ignored | `Stopped` |
 | `Stopped` | stays | `Off` | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | ignored | ignored | stays | ignored | cannot happen |
 
-`WorkerDied` for the relay thread: from `Connecting`, `Live` or `CutOff` with a connection, the connection is gone (`Waiting`, or
-stays `CutOff`); Retry is armed on `WorkerBack`. In every other state nothing changes.
+| State \ Event | `Timer(Held)` | `WorkerDied` (relay thread) | `WorkerBack` |
+| --- | --- | --- | --- |
+| `Off` | cannot happen (disarmed) | stays | stays |
+| `Connecting` | cannot happen | `Waiting` | cannot happen |
+| `Live` | cannot happen | `Waiting`; tickets kept | cannot happen |
+| `Waiting` | cannot happen | stays; Retry disarmed | Retry armed (R8) |
+| `Locked` | cannot happen | stays | stays |
+| `CutOff` | C3 | stays; connection gone, Retry and Held disarmed | Retry armed one hour after `RelayCutOffTry` |
+| `Stopped` | cannot happen | stays | stays |
 
 A replaced identity (new token) in any state but `Off`: `Unfollow`; tickets, held notes and the seen relay ids are dropped;
 position and handled list are read again from `settings.json`; `RelayQuietUntil` cleared; `Connecting`, or `Stopped` if the
@@ -404,11 +462,11 @@ follower was stopped.
 
 ### State table of one post
 
-| State \ Event | `Go` from the pacer | `Posted` | `Later { at }` | `PostFailed(Network)` | `PostFailed(Bug)` | `Timer(Pace)` | `CutOff` begins | `Ending` |
+| State \ Event | `Go` from the pacer | `Posted` | `Later { at }` | `PostFailed(Network)` or `Status` | `PostFailed(Bug)` or `Stopped` | `Timer(Pace)` | `CutOff` begins | `Ending` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Asked | Posting | cannot happen | cannot happen | cannot happen | cannot happen | ask again | Held (chat: a waiting message stays waiting; only one sent or retried while cut off shows "Not sent", `chat.md` O2); others post and get `PostFailed` (C2) | the owning area keeps it by its own document |
 | Held (`Wait(at)`) | cannot happen | cannot happen | cannot happen | cannot happen | cannot happen | Asked | stays | as above |
-| Posting | cannot happen | Done | Held until `at` | the area's failure (chat: "Not sent · Click to try again") | the area's failure, kind stopped (G4) | cannot happen | the answer counts; chat shows "Not sent" whatever it is | `Cancel(op)`; the area keeps it |
+| Posting | cannot happen | Done | Held until `at` | the area's failure (chat: "Not sent · Click to try again") | the area's failure; with `Stopped` G4 | cannot happen | the answer counts; chat shows "Not sent" whatever it is | `Cancel(op)`; the area keeps it |
 
 ## When something goes wrong
 
@@ -449,7 +507,7 @@ follower was stopped.
 | Answer timeout | 20 s; opening 20 s | relay contract 3.2 |
 | Kept HTTPS connection | 60 s unused | architecture 8.1 |
 | Ping, pong | a ping after 30 s without a message; 30 s to answer | SRV-006, FRD-008 |
-| Retry wait | 2 s doubling to 120 s; reset after 60 s held; spread 10 % | SRV-027 11 |
+| Retry wait | 2 s doubling to 120 s; reset after 60 s held; up to 10 % taken off | SRV-027 11 |
 | Catch-up done | 1 s quiet after `open`, at most 30 s | *proposal* (R4) |
 | Waited note | relay age over 30 s | CHT-004, R5 |
 | Renewal | 14 days | SRV-006 |
@@ -483,10 +541,10 @@ small fake server, and never against the live relay (SRV-028).
 | T6 | one kept note, then connect, then a note left afterwards: each handled once; the last note of the previous connection comes again and is skipped; a 75 s quiet line stays the same connection; at 14 days a renewal loses nothing (SRV-006) |
 | T7 | position: a held note (friend flood queue, group message before its list) and a restart: the note is delivered again; 30 waiting messages, ended in the middle and started again, all show once and in order (FRD-025, architecture 4.2) |
 | T8 | handled list: 25 rotating strangers do not push out a friend's ids; over 20,000 and over 1,500 per sender the order of R9; old settings without times keep their ids 7 more days (FRD-012, CRY-013); the reference-data job compares with 2.10.1 on the same list |
-| T9 | old Holm 2.10.1 and new Holm on one local relay exchange an invite, a request and chat messages; nothing in `relay/`, `firebase/`, `extension/` or `website/` changed (SRV-026) |
-| T10 | every text of the app is searched: none says "only ciphertext" or that the relay cannot know who writes to whom, and each that names the waiting time says 7 days (SRV-029, SRV-010) |
+| T9 | old Holm 2.10.1 and new Holm on one local relay exchange an invite, a request and chat messages; nothing in `relay/`, `firebase/`, `extension/` or `website/` changed for the new app, text corrections of SRV-029 aside (SRV-026) |
+| T10 | every text of the app, `relay/README.md` and `website/` is searched: none says "only ciphertext" or that the relay cannot know who writes to whom, and each that names the waiting time says 7 days (SRV-029, SRV-010) |
 | T11 | a `dev` build refuses `relay.holmnotch.ch` and needs a local address (SRV-028, SRV-034) |
-| T12 | cut-off: a local relay set to cut this client off; after two `idle` closes the friends page shows the C2 text and new messages show "Not sent"; an ordinary lost connection shows nothing; after *Let out* the text goes and waiting messages leave (SRV-012) |
+| T12 | cut-off (also across a restart: no second opening within an hour): a local relay set to cut this client off; after two `idle` closes the friends page shows the C2 text and new messages show "Not sent"; an ordinary lost connection shows nothing; after *Let out* the text goes and waiting messages leave (SRV-012) |
 | T13 | an old-style inbox, empty and unknown to the relay: with the self-note of Q2 the first friend's note arrives within 2 minutes and the score stays 0 for a week of played time (SRV-031) |
 | T14 | `CaughtUp` comes once per connection after the burst; notes of the burst have `waited` and take no flood token (R4, R5, CHT-005) |
 | T15 | connection state table: every cell, as events on a fake clock |
@@ -506,5 +564,10 @@ WebSocket (relay contract 6, only with the owner's consent, SRV-034).
 - The operator console *Holm Watch* (SRV-014), the anonymous counts (SRV-013, server side), publishing the relay by hand
   (SRV-016): they belong to the relay, which stays as it is (SRV-026); the app contains nothing for them. The check list the owner
   answers before the first live use (SRV-034) is an operations step; `ci.md` owns the build mark that T11 checks.
+- Acceptance lines that are the relay's own behaviour, proven by the tests in `relay/`, which stays as it is: the banner text of
+  `/` (SRV-001, first line), the order of polled notes (SRV-005; the app polls only invites and keeps their order, V3), the 403
+  for a wrong client (SRV-008, second line), and SRV-014, SRV-016 and the owner's check list of SRV-034.
+- The wording of the relay's README and of the website (SRV-029) is not part of the app; correcting it is
+  `open-decisions.md` SRV-029, question 13. T10 searches them too.
 - Open: the catch-up quiet time of R4, the class shares of G2, the self-note of Q2 and the cut-off texts wait for a test or the
   planner; the texts need entries in `docs/open-decisions.md` and the catalogue of `widgets-and-text.md`.

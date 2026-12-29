@@ -108,21 +108,29 @@ A ZIP file as read by the .NET `ZipArchive` (central directory; ZIP64 is readabl
 | `Holm.exe` | exactly once, this spelling (ordinal); stated uncompressed size 1 to 536,870,912 bytes. "Stated" is the size in the central directory (its ZIP64 extra field where used) |
 | Other entries | name exactly `LICENSE` (ordinal), or ending in `.txt`, `.md` or `.pdb` (the ending in any case); stated uncompressed size at most 16,777,216 bytes |
 | Content of `Holm.exe` | when unpacked, exactly its stated size, and at most 536,870,912 bytes |
-| Compression | Stored (method 0) or Deflate (method 8) in a release; the reader also opens Deflate64 (method 9); no encryption |
+| Compression | Stored (method 0) or Deflate (method 8) in a release; the old reader also opens Deflate64 (method 9); no encryption. New Holm's own reader is stricter (section 4) |
 
 The ending is the text from the last `.` of the name. Only `Holm.exe` is checked for appearing once: a second `LICENSE` or other allowed name is accepted by the old updater; the release job writes every name once. Any entry that breaks a rule refuses the whole package. Other
 entries are never unpacked; only `Holm.exe` is copied, everything else is thrown away (UPD-026).
 
 ### 2.5 `Holm.exe`
 
-A Portable Executable read with the .NET `PEReader` and `FileVersionInfo`:
+A Portable Executable read with the .NET `PEReader` and `FileVersionInfo`. The layout is Microsoft's public PE and
+version-resource format. Where a reader of our own needs positions: the 32-bit number at file offset `0x3C` points to
+`PE\0\0`; from there `Machine` is at +4, `Characteristics` at +22, the optional header starts at +24 with magic `0x20B`
+(PE32+), and in it `Subsystem` is at +68 and data directory 2 (resources) at +128. The version resource is type 16; it
+holds `VS_VERSION_INFO` with `VS_FIXEDFILEINFO` (signature `0xFEEF04BD`, then `dwFileVersionMS` at +8 and
+`dwFileVersionLS` at +12), then `StringFileInfo` with one string table per language block, every entry aligned to 4 bytes.
+A release has exactly one version resource in one language; new Holm's own reader refuses a file with more than one, or
+with another signature.
+
 
 | Field | Required value |
 | --- | --- |
 | COFF `Machine` | `0x8664` (AMD64) |
 | COFF `Characteristics` | bit `0x2000` (DLL) clear |
 | Optional header `Subsystem` | `2` (Windows GUI); a console program (`3`) is refused (UPD-023) |
-| `VS_FIXEDFILEINFO` file version | `dwFileVersionMS = X << 16 \| Y`, `dwFileVersionLS = Z << 16 \| 0`, so `X.Y.Z.0`; each part at most 65535 (UPD-024). For a four-part tag (never published by us) the number is the tag's four parts |
+| `VS_FIXEDFILEINFO` file version | `dwFileVersionMS = X << 16 \| Y`, `dwFileVersionLS = Z << 16 \| 0`, so `X.Y.Z.0`; each part at most 65535 (UPD-024). In general the number is the four parsed parts of the tag (2.1), so a four-part tag (never published by us) needs its fourth part here, not 0 |
 | `ProductName` string | exactly `Holm`, compared ordinally (case-sensitive) by the downloader (UPD-025) |
 | `FileVersion` string | not empty, in the same string block as `ProductName` |
 
@@ -145,21 +153,34 @@ updater's helper (Windows PowerShell 5.1) does this, in this order:
 3. Checks that the program now has the new SHA-256.
 4. Starts the program: no arguments, working folder = the program's folder, not through the shell, with the "no console window" flag (which has no effect on a GUI program).
 5. Waits 5 s. If **that** process has ended by then, for any reason and with any exit code, it puts the backup
-   back, starts the old program and shows a message titled `Holm update` (unless errors are hidden for that update). The failed new program is kept as `.winnotch-failed-<id>.exe` (2.7).
+   back, starts the old program, deletes the failed new program and shows a message titled `Holm update` (unless errors
+   are hidden for that update).
 6. Otherwise deletes the backup.
 
 While it copies (before the old Holm ends), the helper compares the file version once more with `X.Y.Z.0`, using the
-four numbers of `VS_FIXEDFILEINFO`, not the `FileVersion` text (UPD-024). The old helper leaves the
-`.winnotch-failed-<id>.exe` of step 5 behind; "no failed copy is left" in UPD-008 is about new Holm's own helper.
+four numbers of `VS_FIXEDFILEINFO`, not the `FileVersion` text (UPD-024).
 
-So new Holm, started without arguments, keeps the very first process alive for at least 6 s whatever happens
-(UPD-027) and changes no old data file in that time (UPD-028, `docs/architecture.md` 4.4).
+When the swap does not happen or is undone:
+
+| Case | Installed program | Old Holm | `Holm update` message |
+| --- | --- | --- | --- |
+| Helper reports an error, or is not ready within 30 s | untouched | keeps running (it creates `cancel`) and shows the error itself | no |
+| Old process still there after 90 s | untouched | keeps running | no |
+| A hash of step 2 differs after the old process ended, or the file is still locked after 10 s, or the replace fails otherwise | untouched | started again if the program file still has its old SHA-256, else not | yes |
+| Step 3 or 4 fails, or step 5 | backup put back | started again | yes |
+| Putting the backup back fails | the new program | not started; the message names the backup, which is kept | yes |
+
+"Yes" is still subject to errors not being hidden. The failed new program is deleted after the backup is back; it stays as
+`.winnotch-failed-<id>.exe` only if that deletion fails (the helper does not retry).
+
+So new Holm, started without arguments, keeps the very first process alive for at least 6 s (UPD-027; only Windows shutting
+down or signing out may end it sooner) and changes no old data file in that time (UPD-028, `docs/architecture.md` 4.4).
 
 ### 2.7 Names the old updater leaves behind
 
 `<id>` is 32 lower-case hex digits. Beside the program: `.winnotch-write-<id>` (write probe),
 `.winnotch-update-<id>.tmp` (new copy), `.winnotch-previous-<id>.exe` (backup), `.winnotch-failed-<id>.exe`
-(failed new program). In the temp folder: `Holm-update-<id>\<id>\Holm.exe` (download) and the helper's work folder
+(failed new program). In the temp folder: `Holm-update-<id>\<id2>\Holm.exe` (download; two different ids) and the helper's work folder
 under the private `Updates` folder (`install.ps1`, `ready`, `cancel`, `error.txt`). Which of these new Holm removes,
 and never a backup, is UPD-035 and `update.md`.
 
@@ -167,7 +188,8 @@ and never a backup, is UPD-035 and `update.md`.
 
 `Holm-X.Y.Z-linux-x64.tar.gz`: a gzip tar of `Holm`, `LICENSE`, `README.txt`, `THIRD-PARTY.txt` (UPD-022) at the top, written as
 `./Holm` and so on with a `./` folder entry. Modes: `Holm` and `./` 0755, the other files 0644. README with LF line ends
-(its text is in `ci.md`, *Licence files*). No updater reads it; old
+(its text is in `ci.md`, *Licence files*). Entry order, owner, time stamps and tar variant are free, as long as
+`tar -xzf` reads it. No updater reads it; old
 Holm on Linux only announces the release (after the checks of 2.2, so the Windows package must exist) and opens
 `https://github.com/ademerci/Holm/releases/tag/vX.Y.Z`. The other rules of a release for both systems are in `ci.md`.
 
@@ -180,9 +202,10 @@ What the release job and the build produce for the old updater. The release also
    then carry four parts too).
 2. A published, non-prerelease release marked *Latest*, created after the package is uploaded and its draft has been
    read back: one asset of the exact name, state `uploaded`, a `digest` equal to the SHA-256 of the file built, size in
-   range, whole answer at most 1,048,576 bytes. After publishing, the job reads `releases/latest` and compares
-   `browser_download_url` with the address of 2.1 (UPD-021). If GitHub still answers with another tag, or with 403 or
-   429, the job asks again every 30 s for at most 10 minutes (*proposal*), then fails and says so.
+   range, whole answer at most 1,048,576 bytes. After publishing, the job reads `releases/latest`, checks the size of
+   that answer again (it now holds the signature asset too) and compares `browser_download_url` with the address of 2.1
+   (UPD-021). While there is no 200 answer with this tag (another tag, any other status, no answer), the job asks again
+   every 30 s for at most 10 minutes (*proposal*), then fails and says so.
 3. The package: entries in this order `Holm.exe`, `LICENSE`, `README.txt`, `THIRD-PARTY.txt` (the planner's default for
    UPD-022, `docs/open-decisions.md`; vector Z3); ASCII names, each once; no folder entries; Deflate or Stored; CRC and
    sizes in the local header (no data descriptor); no ZIP64 (nothing is that large); no encryption; external attributes
@@ -202,6 +225,14 @@ What the release job and the build produce for the old updater. The release also
 
 The order in which the old updater checks, and what a refusal means. New Holm's own updater applies at least the same
 checks in the same order (`update.md`), except the public-address rule of 2.3 (UPD-032); the signature comes on top.
+
+Where new Holm's own reader is stricter or has to choose:
+
+- JSON: UTF-8 without a byte-order mark, no comments, no trailing commas; `size` is a plain whole number (no decimal point,
+  no exponent). Anything its reader cannot parse, too deep nesting included, is the error of step 3.
+- Both downloads carry one header of 2.2 only, `User-Agent: Holm-Updater/1.0`.
+- ZIP: any compression method other than 0 and 8, an encrypted entry (any entry) and a wrong CRC of `Holm.exe` refuse the
+  package. The release writes none of these; whether the old reader refuses them is not relied on.
 
 **Check** (on both systems, every 2 hours and by hand):
 
@@ -234,7 +265,7 @@ form as in 9, address as in 10), without a new request to GitHub. Then:
 On any error the operation folder is deleted and the installed program is untouched (UPD-006).
 
 **Install** (Windows only): version strictly higher than the running one; the new file and the running program are
-not the same path, not links, the folder is not a link and is writable; file version equals `X.Y.Z.0`. Then 2.6.
+not the same path, not links, the folder is not a link and is writable; file version equals the offer's version, four parts (2.5; `X.Y.Z.0` for our releases). Then 2.6.
 
 ## 5. Vectors
 
@@ -260,7 +291,8 @@ All *computed* on 2026-12-27 by a throwaway Python program from the rules of thi
 | T14 | `latest` | no update | |
 
 For T2 the address is `.../releases/download/3.0.0/Holm-3.0.0-win-x64.zip`. A package for T3 needs file version
-`2.10.1.1` (2.5).
+`2.10.1.1` (2.5). "Offered" is the old updater's result. New Holm gives the same results when the answer also holds the
+signature asset of 5.2; without it, every "offered" becomes `Unsigned`.
 
 ### 5.2 Answer about the latest release (accepted)
 
@@ -273,7 +305,15 @@ For T2 the address is `.../releases/download/3.0.0/Holm-3.0.0-win-x64.zip`. A pa
 ```
 
 Result for the old updater: update to 3.0.0, size 304, digest as given (the package of 5.3). New Holm judges this answer,
-which has no signature asset, as `Unsigned` (`update.md` A.6, test U1). Each change below gives the result named:
+which has no signature asset, as `Unsigned` (`update.md` A.6, test U1). With this third asset added, new Holm offers the
+update too:
+
+```json
+{"name":"Holm-3.0.0-win-x64.zip.sig","state":"uploaded","size":100,"digest":null,
+ "browser_download_url":"https://github.com/ademerci/Holm/releases/download/v3.0.0/Holm-3.0.0-win-x64.zip.sig"}
+```
+
+Each change below gives the result named:
 
 | ID | Change | Result |
 | --- | --- | --- |
@@ -287,6 +327,10 @@ which has no signature asset, as `Unsigned` (`update.md` A.6, test U1). Each cha
 | R8 | `browser_download_url` with `/v3.0.0/` replaced by `/3.0.0/` | error |
 | R9 | body of 1,048,577 bytes | error |
 | R10 | status 404 | no update |
+| R11 | `assets` removed | error |
+| R12 | status 403 | error "limiting" |
+| R13 | status 429 | error "limiting" |
+| R14 | status 500 | error |
 
 ### 5.3 Package layout (Z1)
 
@@ -326,28 +370,79 @@ Archive rules, base `Holm.exe`, `LICENSE`, `README.txt`, plus:
 | Z15 | 18 files `f0.txt` … `f17.txt` (21 entries) | refused |
 | Z16 | only `LICENSE`, no `Holm.exe` | refused |
 | Z17 | `Holm.exe` with stated size 0 | refused |
+| Z18 | an entry named `a\b.txt` | refused |
+| Z19 | an entry named `C:x.txt` | refused |
+| Z20 | an entry named `.` | refused |
+| Z21 | an entry named `..` | refused |
+| Z22 | an entry with an empty name | refused |
+| Z23 | `Holm.exe` of 536,870,913 bytes (zeros, Deflate) | refused |
+| Z24 | `Holm.exe` with a stated size one more than its content | refused |
+| Z25 | `x.txt` with general-purpose bit 0 (encrypted) set | new Holm: refused; old: not relied on |
+| Z26 | `x.txt` with compression method 12 | new Holm: refused; old: not relied on |
+
+Download and program, each one change to an accepted package; all refused:
+
+| ID | Change |
+| --- | --- |
+| D1 | `Content-Length` is `size` + 1 |
+| D2 | no `Content-Length`, the last byte missing |
+| D3 | no `Content-Length`, one byte too many |
+| D4 | one byte of the package changed (SHA-256 differs) |
+| P1 | `Holm.exe` with `Machine` `0x014C` |
+| P2 | `Holm.exe` with the DLL bit set |
 
 ### 5.4 Complete package (*missing*)
 
-A package built by the release job whose `Holm.exe` passes 2.5, installed by the unchanged code of 2.9.1 and 2.10.1;
-and the refused variants of UPD-030: `ProductName` `holm`; no `FileVersion` text; console subsystem; an extra DLL;
-`LICENSE-MIT`; file version not equal to the tag; a program that ends with code 0 after 1 s (old file restored). Made by
-the CI job of UPD-030 (`ci.md`), *recorded*.
+A package of the build in hand (the test build on every push, the release build in the release job) whose `Holm.exe`
+passes 2.5, installed by the unchanged code of 2.9.1 and 2.10.1; and the refused variants of UPD-030, each a package with
+one fault. "Empty program" is a GUI program from `tools/fakes/versions/` that stays alive 30 s, with the version resource
+of 3.5 for the release's version:
+
+| Variant | How it is made |
+| --- | --- |
+| `ProductName` `holm` | empty program with that string |
+| no `FileVersion` text | empty program without the string |
+| console subsystem | empty program linked as a console program |
+| extra DLL | the real package plus an entry `a.dll` |
+| `LICENSE-MIT` | the real package plus that entry |
+| file version not equal to the tag | empty program with `X.Y.(Z+1).0` |
+| ends after 1 s | empty program that exits with code 0 after 1 s (installs, then the old file is restored) |
+
+Made by the CI job of UPD-030 (`ci.md`), *recorded*.
 
 **How the old code is driven** (Windows runner, once per tag):
 
-1. Check out the tag and build, unchanged, its plain library project that holds the update code.
-2. A small .NET console program references it. It takes the assembly name of the tag's test project, which that library already lets see its
-   internal types, so no old source is edited.
+1. Check out the tag (`v2.9.1`, `v2.10.1`) into its own folder. The update code is in the one library project whose
+   code declares `namespace WinNotch.Updates` (`net10.0`); it is built unchanged.
+2. A small .NET console program in `tools/old-updater/` (`net10.0`) references that project. Its `AssemblyName` is the
+   entry ending in `.Tests` in that project file's `InternalsVisibleTo` list, so the library lets the harness see its
+   internal types and no old source is edited. What it calls, the same in both tags:
+
+   ```
+   record UpdateRelease(Version Version, string Tag, Uri ReleaseUrl, Uri DownloadUrl, long Size, string Sha256)
+   class  UpdateService(HttpClient? client)
+            Task<UpdateRelease?> CheckAsync(Version currentVersion, CancellationToken ct = default)
+            Task<string> DownloadAsync(UpdateRelease release, string stagingDirectory,
+                                       IProgress<int>? progress = null, CancellationToken ct = default)
+   static class UpdateInstaller
+            InstallPlan CreatePlan(string target, string stagedExecutable, Version expectedVersion, Process parent,
+                                   string workDirectory, bool showErrors = true)
+            Process StartHelper(UpdateInstaller.InstallPlan plan)
+            Task WaitUntilReadyAsync(UpdateInstaller.InstallPlan plan, Process helper, CancellationToken ct)
+   ```
 3. The update service takes an HTTP client in its constructor. The harness hands it one whose message handler answers
    from memory: the JSON of 2.2 for the request of 2.2, and the package bytes for the address of 2.1. For 2.10.1 the
    handler first answers that address with a 302 to a `githubusercontent.com` address; for 2.9.1 it does not. No socket,
    proxy or certificate is involved, and the built-in GitHub addresses stay as they are.
-4. It calls, in this order: `CheckAsync(<tag's version>)`; `DownloadAsync(release, <temp>\Holm-update-<new 32 hex>)`;
+4. It calls, in this order: `CheckAsync(<the old tag's version, the running one: 2.9.1 or 2.10.1>)`; `DownloadAsync(release, <temp>\Holm-update-<new 32 hex>)`;
    on the installer, `CreatePlan(<target>, <returned path>, release.Version, <own process>, <new empty work folder>,
    showErrors: false)`, `StartHelper(plan)` and `WaitUntilReadyAsync`. Then it exits, so the helper's wait ends.
 5. The job then observes files and processes from outside (`update.md` U30). A refused variant fails in `DownloadAsync`;
    the program that ends after 1 s is put back by the helper.
+6. The same program runs the vectors of 5.1 to 5.3 against both tags, running version 2.10.1: T and R vectors with
+   `CheckAsync` alone; Z, D and P vectors with `CheckAsync` and `DownloadAsync`, the answer of 5.2 carrying the size and
+   digest of that package (for D4, of the unchanged one), `Holm.exe` being the empty program unless the vector says
+   otherwise. Results marked "not relied on" are printed, not judged.
 
 This does not run the old program's own HTTP stack (redirects followed by the runtime, public addresses only) or its
 closing; the updates by hand of section 6 cover those.
@@ -356,7 +451,7 @@ closing; the updates by hand of section 6 cover those.
 
 | Point | Test that settles it |
 | --- | --- |
-| The order of version-resource blocks in 2.5 comes from the .NET runtime, not from a measurement | 5.4 with three programs, read by 2.10.1: strings only in `040904B0` (expected: accepted); only in `040904E4` (accepted); `ProductName` without `FileVersion` (refused). Another result for the second or third corrects 2.5 and changes nothing in 3; a refused first one stops the release |
+| The order of version-resource blocks in 2.5 comes from the .NET runtime, not from a measurement | 5.4 with three programs, read by 2.10.1: strings only in `040904B0` (expected: accepted); only in `040904E4` (accepted); `ProductName` without `FileVersion` (refused). Each program has the file version of 3.5, `FileVersion` and `ProductName` as there unless left out, and a `Translation` naming its own block (`0x0409` with `0x04B0` or `0x04E4`). Another result for the second or third corrects 2.5 and changes nothing in 3; a refused first one stops the release |
 | Updaters 1.5.1 to 2.9.1 are represented by 2.9.1 only | UPD-030 runs 2.9.1; before the first Rust release one install by hand from a real 1.12.11 and one from a real 2.10.1 (UPD-030) |
 | The signature asset (decided in `update.md` E.7) does not disturb the old updater | The vector of 5.4 with the signature asset present |
 | The ZIP written by the Rust release tooling (item 3 of section 3) is read by old Holm | 5.4 built with that tooling and read by 2.9.1 and 2.10.1 |

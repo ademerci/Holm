@@ -76,7 +76,7 @@ A stream reconnect and a call reconnect of the same secret and attempt never giv
 ### 4.1 Layout
 
 `WN-` then 26 Base32 characters (`formats-basics.md` 6.5) of the 16-byte secret, in five groups of 5, 5, 5, 5 and 6
-characters joined by `-`: 32 ASCII characters in all. 128 bits fill 25 characters and 3 bits; the 26th character holds
+characters joined by `-`: 33 ASCII characters in all (3 for `WN-`, 26 Base32, 4 hyphens). 128 bits fill 25 characters and 3 bits; the 26th character holds
 those 3 bits and two zero bits on the right.
 
 ### 4.2 Writing
@@ -93,7 +93,8 @@ those 3 bits and two zero bits on the right.
    groups of characters of the set `A-Z 2-7` (also `a-z`), of lengths 5, 5, 5, 5 and 6, joined by `-`.
 3. The character just before the match and just after it must not be an ASCII letter (`A-Z`, `a-z`) or digit (`0-9`).
    Any other character, also `é`, `_` or a blank, or the start or end of the text, is a valid border. If the first place
-   fails this rule, the search goes on to the right.
+   fails this rule, the search goes on to the right. (A second match that starts inside a rejected one would have a
+   letter or digit before it, so where exactly the search resumes cannot change the result.)
 4. Join the 26 characters, take them as upper case, and read Base32 most significant bit first. The first 16 whole bytes
    are the secret; the last 2 bits of the 26th character are dropped whatever they are.
 5. The code is then written again as in 4.2 (so it is always shown in capitals, with zero end bits).
@@ -127,23 +128,33 @@ is in `docs/architecture.md` 8.1.
 ### 5.1 Writing
 
 1. Pick the address from the setting `Relay` (text or null, `formats-files`), then connect by TCP.
-   1. No value, or only white space: `transit.magic-wormhole.io`, port 4001.
-   2. Split at the **last** `:`. Before it is the host, which must not be empty; after it is the port: decimal digits for
-      1 to 65535, with an optional leading `+`; blanks, tabs and line breaks around it are ignored.
+   1. No value, empty, or only white space (Unicode `White_Space`): `transit.magic-wormhole.io`, port 4001.
+   2. Split at the **last** `:`. Before it is the host, which must not be empty; after it is the port: decimal digits
+      (leading zeros allowed) with a value of 1 to 65535, with an optional leading `+` directly before the digits.
+      Around this, and nowhere inside it, any number of the characters U+0009 to U+000D and U+0020 are ignored.
    3. A value that does not split like this is unreadable and counts as none: use the default.
-   4. The host is taken as it stands (no trimming). One pair of `[ ]` around an IPv6 address is removed.
+   4. The host is taken as it stands (no trimming). One pair of `[ ]` around an IPv6 address is removed; other brackets
+      stay (the host of `[]:4001` is `[]`, which resolves to nothing).
 2. Connection rules, the same for the default and for `Relay`: plain TCP, never TLS, never through a system proxy. Resolve
-   the host once. Every address must be public (`dialler.md`, *Limits*), also if only one of several is not; else nothing
-   connects, the meeting ends at once with "this relay address is not allowed" and is not retried. A readable but refused
-   `Relay` never falls back to the default. Try IPv4 addresses before IPv6, 5 s each. Set TCP keep-alive with 60 s. A name
-   that does not resolve or an address that cannot be reached is a failed try (5.2 step 5).
+   the host once. Only the **addresses** are checked, not the form of the host name (`relay` or `box.home` with a public
+   address is allowed). Every address must be public (the list in `dialler.md`, *Limits*), also if only one of several is
+   not; else nothing connects, the meeting ends at once and is not retried, and the user of every use (files, code, stream,
+   call) is told "this relay address is not allowed". A readable but refused `Relay` never falls back to the default. Try
+   IPv4 addresses before IPv6, 5 s for each, every address in turn; there is no other time limit for a try than the wait of
+   the use (5.2 step 5), which also ends a name lookup that hangs. Set TCP keep-alive with an idle time of 60 s; probe
+   interval and probe count stay the system's. A name that does not resolve or an address that cannot be reached is a
+   failed try (5.2 step 5).
+
+The *Result* column below is what step 1 gives; the address rule of step 2 comes after it (the documentation address of A3
+would be refused there).
 
 | ID | `Relay` | Result |
 | --- | --- | --- |
 | A1 | null, `""`, `relay.example.org`, `relay.example.org:`, `relay.example.org:0`, `relay.example.org:65536`, `:4001`, `relay.example.org:x` | default address |
 | A2 | `relay.example.org:4001`, `relay.example.org: +4001 ` | host `relay.example.org`, port 4001 |
 | A3 | `[2001:db8::1]:4001`, `2001:db8::1:4001` | host `2001:db8::1`, port 4001 |
-| A4 | `10.0.0.5:4001`, `127.0.0.1:4001` | refused, "this relay address is not allowed" |
+| A5 | `relay.example.org:0004001` | host `relay.example.org`, port 4001 |
+| A4 | `10.0.0.5:4001`, `127.0.0.1:4001` | read as host and port, then refused by step 2: "this relay address is not allowed" |
 
 3. Send, in ASCII, exactly: `please relay ` || the 32-byte meeting token as 64 lower-case hex digits || ` for side ` ||
    the side as 16 lower-case hex digits || one LF (`0A`). No CR. Nothing else is sent before the answer.
@@ -160,15 +171,16 @@ is in `docs/architecture.md` 8.1.
 3. The answer `ok` (exactly the two bytes `6F 6B`) means the other side is there: from the next byte on, the
    connection carries the channel of section 7. `ok` does not prove that the other side is still alive (the relay may
    have paired an own lost connection), so each use limits the wait for the first message: `transfer.md` M.7 (10 s for a
-   Beam receiver, then a new try within the same wait), `streams-and-calls.md` for streams and calls.
-4. Any other answer, also `ok` with a CR before the LF, means the try failed. The answer is never shown to the user
-   (BEA-024). If it is logged, keep only the bytes 20 to 7E, at most the first 120 of them.
+   Beam receiver, then a new try within the same wait), `streams-and-calls.md` for streams and calls. A side that has
+   already written a frame does not try again with the same secret (7.5).
+4. Any other answer, also `ok` with a CR before the LF, means the try failed. The answer is never shown to the user and
+   never written to a log (BEA-024); a log line says only that the try failed.
 5. A failed try is repeated after 3 s with a new connection, until the wait of that use is over (the waits are in the
    chapters: BEA-028, CAL).
 
-Vector G1 (*computed*): token S2, side `0001020304050607` gives the 103 bytes
-`please relay a7d6f4f7b951c242f30437ef2801029c824006a3304b14ae0ec9ed7e800fc3e8 for side 0001020304050607` followed
-by `0A`.
+Vector G1 (*computed*): token S2, side `0001020304050607` gives 104 bytes: the 103 ASCII bytes
+`please relay a7d6f4f7b951c242f30437ef2801029c824006a3304b14ae0ec9ed7e800fc3e8 for side 0001020304050607` and one
+`0A`.
 
 | ID | Answer bytes | Result |
 | --- | --- | --- |
@@ -177,8 +189,8 @@ by `0A`.
 | G4 | `69 6D 70 61 74 69 65 6E 74 0A` (`impatient`) | failed |
 | G5 | 200 bytes `41` and no LF | failed after the 200th byte |
 | G6 | `6F` then the connection closes | failed |
-| G7 | `62 61 64 07 C3 A9 21 0A` | failed; the log keeps `bad!` |
-| G8 | 130 bytes `41`, then `0A` | failed; the log keeps 120 `A` |
+| G7 | `62 61 64 07 C3 A9 21 0A` | failed; nothing of it is shown or logged |
+| G8 | 130 bytes `41`, then `0A` | failed; nothing of it is shown or logged |
 
 ## 6. Nearby key exchange
 
@@ -231,16 +243,20 @@ Key A is the initiator, key B the responder.
 | N6 | check code | `465838` |
 | N7 | M sits between A and B with key M toward both | A shows `170010`, B shows `789174`: different |
 
-Refusals (*computed*, .NET's import checked for N9 to N13):
+Refusals (*computed*; .NET's import was checked on 2026-12-27 for keys of the kinds N9 to N13, the bytes written out here
+were made on 2026-12-29 and not fed to .NET):
 
 | ID | Received | Result |
 | --- | --- | --- |
 | N8 | length `00 1F` or `02 01` | refused before reading the key |
-| N9 | A's key compressed (L = 59, point `02` + X) | refused |
-| N10 | N1 with its last byte changed (point not on the curve) | refused |
-| N11 | N1 followed by one byte `00`, L = 92 | refused (not all bytes taken) |
-| N12 | a P-384 key | refused |
-| N13 | A's key with the curve written out instead of named | refused |
+| N9 | A's key compressed: `00 3B`, then `3039301306072A8648CE3D020106082A8648CE3D030107032200020217E617F0B6443928278F96999E69A23A4F2C152BDF6D6CDF66E5B80282D4ED` | refused (L is not 91) |
+| N10 | `00 5B`, then N1 with its last byte `94` changed to `95` (point not on the curve) | refused |
+| N11 | `00 5C`, then N1 and one byte `00` | refused (L is not 91) |
+| N12 | a P-384 key: `00 78`, then `3076301006072A8648CE3D020106052B8104002203620004386E767EA5CB716C9CD620FF7342129C892A6FCCEFE612140C80BFF59E943468019DDA16E5079B0C1D9001D23A624B6DD088D0C3826394194787403E8A7D07E5E22F7E9C0B8E80FA1FAFF5D28B4BB597B267F0B87023CA61FC8454BDDEFD2E0E` | refused (L is not 91) |
+| N13 | A's key with the curve written out instead of named: `01 4F`, then the 335 bytes below | refused (L is not 91) |
+
+N13's bytes (made with OpenSSL 3.5.8, `-param_enc explicit`):
+`3082014B3082010306072A8648CE3D02013081F7020101302C06072A8648CE3D0101022100FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF305B0420FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFC04205AC635D8AA3A93E7B3EBBD55769886BC651D06B0CC53B0F63BCE3C3E27D2604B031500C49D360886E704936A6678E1139D26B7819F7E900441046B17D1F2E12C4247F8BCE6E563A440F277037D812DEB33A0F4A13945D898C2964FE342E2FE1A7F9B8EE7EB4A7C0F9E162BCE33576B315ECECBB6406837BF51F5022100FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551020101034200040217E617F0B6443928278F96999E69A23A4F2C152BDF6D6CDF66E5B80282D4ED194A7DEBCB97712D2DDA3CA85AA8765A56F45FC758599652F2897C65306E5794`
 
 ## 7. Encrypted channel
 
@@ -259,7 +275,8 @@ reverse. Each direction counts its frames from 0. A message is 0 to 1,048,576 by
 ### 7.2 Writing
 
 1. A message longer than 1,048,576 bytes is refused before anything is sent; the channel stays usable.
-2. A send after 2^48 frames have been sent is refused, nothing is written and the send direction is closed.
+2. A send after 2^48 frames have been sent is refused with the error of a closed direction, nothing is written and the
+   send direction is closed.
 3. Encrypt with the next counter, then write the whole frame. Two sends never interleave: one frame is written
    completely before the next starts.
 4. A send has begun once it has taken its counter. If it then fails or is cancelled, even before the first byte is
@@ -268,7 +285,8 @@ reverse. Each direction counts its frames from 0. A message is 0 to 1,048,576 by
 
 ### 7.3 Reading, in this order
 
-1. A receive after 2^48 frames have been received is refused before reading and closes both directions.
+1. A receive after 2^48 frames have been received is refused with the error of a closed direction, before reading, and
+   closes both directions.
 2. Read 4 bytes: F. If F is below 16 or above 1,048,592 (a negative number counts as below), the channel is broken:
    both directions close. This happens before any memory is reserved for the frame.
 3. Read F bytes.
@@ -277,6 +295,10 @@ reverse. Each direction counts its frames from 0. A message is 0 to 1,048,576 by
 5. If the connection ends or the read is cancelled during 2 to 4, the receive direction is closed for good. This also
    covers a length changed on the way that is still in range but larger than what follows.
 6. Once a direction is closed, every later send or receive on it fails at once.
+
+"Closing a direction" is a state of the channel only: the channel does not touch the connection under it. When a
+direction closes, or the user cancels, the owner of the connection shuts the TCP socket down in both directions, which
+also ends a read or write blocked on another thread (`architecture.md` 4.3).
 
 ### 7.4 Vectors (*computed*)
 
@@ -306,6 +328,17 @@ Channel key S1. F1 is checked with .NET.
 | F11 | a message of 1,048,577 bytes, then `hello` as the first real send | the first is refused and writes nothing; the second gives F1 |
 | F12 | a test sets the send counter to 2^48 and sends | refused, nothing written, send direction closed |
 | F13 | a test sets the receive counter to 2^48 and receives | refused before reading, both directions closed |
+
+### 7.5 One secret and more than one connection
+
+The counters of 7.1 start at 0 on every connection while the key comes from the secret alone, so a second connection with
+the same secret uses the same nonces again. Therefore:
+
+1. A side that has written a frame, or started to (7.2 step 4), **never meets again with that secret**. This binds the
+   initiator from its first message on, also when the connection closes a moment after `ok` and nothing came back: the try
+   is over, and any further send, stream or call uses a new secret (or the next reconnect secret of section 3).
+2. A side that has written nothing may meet again within the same wait: the Beam receiver of 5.2 step 3, and every
+   failed try before `ok`.
 
 ## 8. Things new Holm must not change
 

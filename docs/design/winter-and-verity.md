@@ -7,11 +7,12 @@ Conflicts for the planner:
    that the effects show in December. This document follows DSN-025: the subtitle stays, and one extra line under it reads
    "Winter effects show in December." (*proposal* for the exact words; the chapter gives none). HUB-014's text is the old
    behaviour and is to be corrected in the chapter.
-2. **Random numbers.** Verity's rests, blinks, yawns and hops and the start places of the snow are random in 2.10.1.
-   `crates.md` names no crate for random numbers that are not secret. This document uses one small non-cryptographic
-   generator inside `holm-core` (64-bit SplitMix, a few lines), seeded once per run from the first 8 bytes of the `Seed`
-   of `Started` (`events-and-effects.md`), so tests fix it. It is never used for keys, codes or anything secret (those come
-   from `crypto.md`). If the planner prefers a crate, it goes into `crates.md`.
+2. **Random numbers.** Verity's rests, blinks, yawns and hops and the start places of the snow are random. One small
+   non-cryptographic generator in a private file of `look` (`crates.md`) makes them: 64-bit SplitMix, seeded once per run
+   from the first 8 bytes, little-endian, of the `Seed` of `Started` (`events-and-effects.md`), so tests fix it. A number
+   in 0..1 is the top 53 bits of a draw times 2^-53, and a range a..b is a + that x (b - a). The order of draws is not
+   part of this design; the accepted pictures of the self-test follow the code. It is never used for keys, codes or
+   anything secret (those come from `crypto.md`).
 3. **The date check.** DSN-025 says the date is checked every minute, and twice a second while the notch is open. The
    refresh timer of the open notch is heard only by `notch-cards.md`. This document arms one timer for the next instant at
    which something changes (W1) and works the day out again on `Resumed` and `ClockChanged`. What the user sees is the same.
@@ -82,8 +83,9 @@ Everything lives in `holm-core`, area `Look`, in one value `Decor` with two part
 
 The member `Verity` of old settings files is an unknown member and is never read (DSN-016, `storage.md` S3 step 7).
 
-**S1 `Phase` of Verity's body:** `Resting { until }`, `Hopping { from, to, start }`, `Somersault { start }` (this is the
-"leap"), `Held`, `Flying`, `Eating { start }`. Dancing, sleeping and going to the cookie are not phases: they are what
+**S1 `Phase` of Verity's body:** `Resting { t, rest }`, `Hopping { from, to, t }`, `Somersault { t }` (this is the
+"leap"), `Held`, `Flying`, `Eating { t }`. `t` is the time spent in the phase, added up by ticks (at most 0.1 s each), so
+it stands still while no tick runs. At the start of a run she is `Resting` for 1 s, looks ahead and faces right. Dancing, sleeping and going to the cookie are not phases: they are what
 `Resting` and `Hopping` do under the mood or with a cookie on the floor (V6).
 
 **S2 `Mood`**, first that fits (DSN-017): `Happy` (2.5 s after a pet), `Dancing` (music plays), `Asleep` (23:00 to 6:59),
@@ -106,8 +108,8 @@ a change arrives as `SettingsChanged`.
 | `System(Timer(Look(DecorStep)))` | main loop | W1, W7, W8, G1: the next instant a still picture changes |
 | `System(Timer(Look(DecorFrame)))` | main loop | W6 to W11, while a moving decoration is seen |
 | `System(Resumed)`, `System(ClockChanged)` | platform | V3, W1: mood, winter day and timers are worked out again at once |
-| `Ui(Look(Floor(Option<Floor>)))` | UI, after a layout pass whose result differs from the last one sent | V6: width of Verity's row or seat and the left and right of each control in it, in that row's coordinates; none while no row or seat is laid out |
-| `Ui(Look(VerityPointer(Moved(Option<(x, lift)>), Pressed(x, lift), Released, Lost)))` | input | V6 to V8. `Moved` for every movement over the open notch, none when it leaves; `Pressed` only for the left button on her box |
+| `Ui(Look(Floor(Option<Floor>)))` | UI, after a layout pass whose result differs from the last one sent | V6: width of Verity's row or seat and the left and right of each control in it (V2), in that row's layout px, before the notch's scales; none while no row or seat is laid out |
+| `Ui(Look(VerityPointer(Moved(Option<(x, lift)>), Pressed(x, lift), Released, Lost)))` | input | V6 to V8. `x` from the floor's left and `lift` of the pointer above the floor line, up positive, in the same px as `Floor`. `Moved(Some)` for every movement over the open notch and, while the button pressed on her is down, anywhere; `Moved(None)` when the pointer leaves with no such button down. `Pressed` only for the left button on her box; the UI keeps that press to itself (no `Notch::Pressed`, no `Notch::Clicked`), so it neither drags the notch nor wobbles it. `Released` when that button comes up; `Lost` instead when the pointer capture ends without it |
 | `Ui(Look(VerityMenu(FeedVerity or PetVerity)))` | menu on her box | V7, V9 |
 
 **Facts in**
@@ -129,14 +131,32 @@ a change arrives as `SettingsChanged`.
 
 | Message | Target | When |
 | --- | --- | --- |
-| `Data(SaveSettings)` with `VerityFedAt` or `WinterSleighSeen` | `Disk` | V1, V9, W8 (through `storage.md`'s one writer) |
+| `Disk::Save(Settings, change, due 0)` with `VerityFedAt` or `WinterSleighSeen` | `Disk` | V1, V9, W8 (`storage.md` S4: due at once) |
 | fact `Counted("verity", 1)` | `hub.md` | V1 |
 | view update `Look(DecorView)` | `Ui` | every batch in which something drawn changed |
 
-`DecorView` holds what the painter draws: Verity's place, angle, squash, gaze, face, hat, hint text, hearts, "z", cookie,
-prints, snowball; the greeting text; per surface the flakes' positions (as fractions), snow edge, lights, village,
-countdown text, sparkle, sleigh, logo hat; and the flags for winter colours, frost, ribbon and candle. The painter
-(`view-models.md`) draws only from it.
+`DecorView` holds what the painter draws, and only from it the painter (`view-models.md`) draws. Lengths are in the
+layout px of the floor or surface; light or dark colours are the painter's, from the design.
+
+```rust
+struct DecorView {
+    verity: Option<VerityView>, cookie: Option<(f32 /*x*/, f32 /*height*/, f32 /*left, 1 to 0*/)>,
+    prints: Vec<(f32 /*x*/, f32 /*y above floor*/, f32 /*age, 0 to 1*/)>, snowball: Option<(f32, f32)>,
+    greeting: Option<Text>, countdown: Option<Text>, village: bool,
+    notch: Option<SceneView>, window: Option<SceneView>,          // the two surfaces of W5
+    sparkle: Option<f32 /*seconds since 00:00:00; 0 with Animations off*/>,
+    sleigh: Option<f32 /*progress 0 to 1; 0.72 of the width with Animations off*/>,
+    logo_hat: bool, music_colours: bool, frost: bool, ribbon: bool, candle: bool,
+}
+struct VerityView {
+    closed: bool, x: f32, lift: f32, angle: f32, squash: f32, gaze: f32 /* -1 to 1 */,
+    eyes: Eyes /* Open, Shut, Round, Happy */, mouth: Mouth /* Smile, Pout, Oh, Yawn(open), Chew(c), OpenSmile */,
+    zzz: bool, hearts: Option<f32 /*0 to 1 of 1.4 s*/>, hat: bool, hint: Text,
+}
+struct SceneView { flakes: Option<Flakes { all: [Flake; 44], n: u8, t: f32 }>, edge: bool, lights: bool }
+```
+
+The painter knows each surface's size, so it applies the formulas of W6 and the sleigh's x; the core needs no surface size.
 
 ## Steps
 
@@ -149,8 +169,13 @@ and if `VerityFedAt` is none set it to now and save ("arrives fed"); a value is 
 or is already on at `Started`, shows her in the same batch and does neither. Switching off removes her, the cookie, prints
 and snowball; her body is kept for this run.
 
-**V2. Where she is.** In one place at most. Open: `NotchSpot(Open)` and a `Floor` (30 px, V6), on every page of the open
-notch that lays out her row or seat. Closed: `NotchSpot(ClosedRoom)` and both switches (16 px, V5). Else nowhere. The first
+**V2. Where she is.** In one place at most. Open: `NotchSpot(Open)` and a `Floor` (30 px, V6). The UI lays her floor out
+while `ShowVerity` is on. While the player shows, it is a seat 44 px wide, the last column of the player's head row (cover,
+title and artist, seat), centred in its height. Else it is the whole tool row, on home (unless the Start page hides it) and
+on every tool page; the tool words beside the clock then keep 44 px free to their left (8 px with her off). A view with
+neither has no floor. The row or seat is at least 32 px high; her floor line is 2 px above its bottom. The controls of
+`Floor` are every visible item of that row, texts such as the clock and weather included, not only buttons; the seat has
+none. She is drawn over the row and may rise above it (lift, cookie) without reserving room; only her own box takes clicks. Closed: `NotchSpot(ClosedRoom)` and both switches (16 px, V5). Else nowhere. The first
 time in a run that she gets a floor, her middle is put 30 px from its right end, then in the nearest free stretch. Later she
 is where she was: phase, cookie and motion stand still while she is not in the open notch and go on when she is back.
 
@@ -159,24 +184,35 @@ becomes seen. A pet whose `Wall` time is later than now does not count. With `Ve
 she is seen, from 21:00 to 22:59 and `Awake` or `Hungry`, a yawn cue starts 8 to 28 s after that first holds, then every
 25 to 55 s.
 
-**V4. Face.** *Drawing measures*, DSN-018, from mood, cue and gaze, plus: closed eyes (asleep, blinking or yawning) are
+**V4. Face.** *Drawing measures*, DSN-018, from mood, cue and gaze. Gaze moves the eyes by gaze x 10 % of r and the mouth
+by 60 % of that. The cue decides first: *Cheer* has `^ ^` eyes and the filled smile, *Surprised* the "o" mouth and round
+eyes; asleep or blinking closes the eyes over *Surprised* but not over *Cheer*, and the "z" stays. Chewing shows only
+with neither *Surprised* nor *Yawn*. Plus: closed eyes (asleep, blinking or yawning) are
 a curve from .09r left to .09r right of the eye centre, ends .04 r below it, middle .1 r below; `^ ^` eyes span .1r each
 side, ends .06r below, middle .1r above; the pout is shown only when hungry with no cue; the smile of *Cheer* is filled;
-chewing is an ellipse (.2 - .06c)r by (.03 + .1c)r with c = |sin(3 pi t)|; the "z" stands .75r right of her middle, at the
-top of her box. Asleep: eyes closed and a "z". Blinks of 140 ms come every 2.5 to 6.5 s, the first after 1.5 to 4.5 s, only
+chewing is an ellipse (.2 - .06c)r by (.03 + .1c)r with c = |sin(3 pi t)|; a yawn is an ellipse .17r wide and
+r x (.06 + .22 sin(pi p)) high, p the part of the cue gone; the "z" stands .75r right of her middle, at the top of her
+box. Heart i (0 to 2) of size s = 14 % of her size has progress k = 1.4 p - 0.2 i (p the part of the 1.4 s gone), shows
+while 0 < k < 1 with opacity 1 - k, at (middle + (i - 1) x .75r, top of the ball + .2 ball - .45 k size); it is the outline
+from (0, .9s) by cubics over (-1.1s, .2s), (-.5s, -.6s) to (0, 0), then over (.5s, -.6s), (1.1s, .2s) back to (0, .9s).
+The cookie is a disc of radius 4.5 x left (at least .15 of it) resting on its bottom, with chips of radius .2 of that at
+(-.4, -.3), (.35, -.1) and (-.05, .4) radii from the centre. Asleep: eyes closed and a "z". Blinks of 140 ms come every 2.5 to 6.5 s, the first after 1.5 to 4.5 s, only
 while `Awake` or `Dancing`. Cues last 1.6 s; *Cheer* also shows hearts; a yawn cue is ignored while asleep or happy. Hearts
 last 1.4 s. Hearts and "z" only at a size of 24 px or more. With that size, or with the hat, the ball fills 82 % of her
-box, else all. All of this also happens with Animations off.
+box, else all. All of this also happens with Animations off, except that no hearts are drawn (they only rise).
 
 **V5. Closed notch.** `notch-cards.md` owns the view choice and adds her 24 px (16 for her, 8 for the gap; its step 2.5);
-`ClosedRoom` is true exactly when it does. Beside the time she is the last item on the right; beside music she stands left
+`ClosedRoom` is true exactly when it does. So she is not there in the slim bar, nor beside a timer (running or paused), a
+call, the volume or a pop-out. Beside the time she is the last item on the right; beside music she stands left
 of the badge and equaliser. She takes no clicks and has no gaze. With Animations on: only while `Awake`, a hop (22 % of the
 ball, 0.5 s) first after 3 to 9 s, then every 5 to 13 s; while `Dancing`, two hops a second, 8 % high, squashed up to 6 %
-on the floor. A reaction (V10) adds one hop.
+on the floor. A reaction (V10) adds one hop. With p from 0 to 1 over a hop, lift = 4p(1 - p) x height; squash .14(1 - p/.15)
+while p < .15, .14(p - .85)/.15 while p > .85, else -.07. Dancing: lift = |sin(2 pi t)| x height, squash .06(1 - |sin(2 pi t)|).
 
 **V6. Roaming the open notch.** The free stretches are the floor's width minus each control widened by 4 px on both sides,
-without stretches under 30 px. If none is left, the whole width is one stretch. Her middle stays 15 px inside her stretch
-(the one she is on, else the nearest). The player's seat is a floor 44 px wide with no control. With Animations on, each
+without stretches under 30 px. If none is left, the whole width is one stretch. Her stretch is the one she is on, else the
+nearest. The places she picks and rests at keep her middle 15 px inside it; on the way there (a hop back, a drag, a flight)
+her middle is only kept 15 px inside the whole floor width. With Animations on, each
 tick moves her by the time since the last one, at most 0.1 s:
 1. `Resting`, mood `Dancing`, no cookie, inside her stretch: she bounces on the spot, 9 px high every 0.5 s.
 2. Else `Resting`: with a cookie on the floor, she eats if her middle is within 2 px of it, else hops to it. Outside her
@@ -187,49 +223,58 @@ tick moves her by the time since the last one, at most 0.1 s:
    follows at once, without a rest; asleep and inside her stretch she stops instead. A new rest is 1.2 to 4 s.
 4. `Somersault`: 0.8 s on the spot, one turn toward the side she last went, 16 px high.
 
+With p from 0 to 1 over a hop, somersault or bounce beat, lift = 4p(1 - p) x height; the somersault's angle is
+360 p^2 (3 - 2p) degrees toward that side. Breathing is squash .025 sin(2 pi t / 2.6). Squash s draws the ball (1 + s)
+wide and (1 - s) high with its bottom in place.
+
 Her lift is never above 16 px. Squash (above 0 flat, below 0 tall): breathing 2.5 % every 2.6 s while resting, asleep too;
 crouch 16 % in the first 12 % of a hop, then -7 %; somersault 20 % in the first 10 %, then -8 %; dancing 14 % in the first
 15 % of a beat, else -6 %; held -10 %; flying -6 %; floor bounce 20 %; chewing 5 % times |sin(6 pi t)|; after a landing
-20 % fading over 0.16 s. Gaze (V4): in a hop toward its side; else, resting and awake, toward the pointer, full at 80 px;
-else ahead; eased at 10 per second. A turned body is eased back upright at 12 per second.
+20 % fading over 0.16 s. Gaze (V4): in a hop toward its side; else, resting and not asleep, toward the pointer, full at 80 px;
+else ahead. Each tick gaze += (target - gaze) x min(1, 10 dt). A turned body loses angle x min(1, 12 dt), the short way,
+and is upright below 0.5 degrees.
 
-With Animations off she does not move from her place; face, blinks and yawns change. Turning Animations off puts her at
+With Animations off she does not move by herself (the user can still drag her, V8); face, blinks and yawns change. Turning Animations off puts her at
 once upright on the floor in the nearest stretch, `Resting`; a cookie is eaten at once (V9).
 
-**V7. Pet.** A click on her (press and release with less than 4 px of movement in either direction): with Animations on, a somersault from the
-floor (not while held, flying or eating; it replaces a hop or a somersault), three hearts, `Happy` for 2.5 s, and in
-December the snowball of W11. *Pet Verity* in her menu does the same without the somersault. The pointer resting on her
+**V7. Pet.** A click on her (press and release with less than 4 px of movement in either direction): `Happy` for 2.5 s and,
+only with Animations on, three hearts, a somersault from the floor (not while held, flying or eating; it replaces a hop or
+a somersault) and the snowball of W11. *Pet Verity* in her menu does the same without the somersault. The pointer resting on her
 shows the hint "Verity: click to pet her, drag to throw her, right-click to feed her", in the user's language, as any other
 tooltip (`widgets-and-text.md`), with the hand cursor.
 
-**V8. Drag and throw.** 4 px or more with the button down makes her `Held`: her middle follows the pointer sideways, 12 px
-(.41 of her size) under it, kept on the floor's width and 0 to 16 px high. Her drag speed starts at 0; each movement more
+**V8. Drag and throw.** 4 px or more in either direction with the button down makes her `Held`: her middle follows the
+pointer sideways, 12 px (.41 of her size) under it, kept 15 px inside the floor's width and 0 to 16 px high. Her drag speed starts at 0; each movement more
 than 5 ms after the last sample sets it to half the old speed plus half of distance over time. On `Released` it is used,
 limited to 900 px/s sideways and 600 up or down; if the last movement is more than 80 ms old, or on `Lost`, it is 0
 (dropped). `Flying`: gravity 900 px/s², middle kept 15 px inside the whole floor width (not the stretch), side bounce 0.6,
 bounce off the 16 px top 0.3. On reaching the floor: falling faster than 150 px/s she bounces with 0.45 of that speed and
 keeps 70 % of the sideways speed; else she stops at once, `Resting` if inside a stretch, else hopping (V6 step 3) to the
-nearest one. She rolls with her sideways speed (distance over her radius) and comes upright at 12 per second. With
+nearest one. Each tick, in this order: x += vx dt, lift += vy dt, vy -= 900 dt, angle += vx dt / 15 (radians: she rolls), then walls,
+top and floor. She comes upright afterwards (V6). With
 Animations off there is no flight: on release she is put at once on the floor in the nearest stretch.
 
-**V9. Feed.** Right-click on her opens a menu with *Feed Verity* and *Pet Verity*; the notch stays open while it shows
+**V9. Feed.** Right-click on her (not while held) opens a menu with *Feed Verity* and *Pet Verity*; the notch stays open while it shows
 (`Menu::Opened` of `notch-cards.md`; the program sends `WindowShowing` for the menu, `overlay-window.md`). *Feed Verity*, with no cookie out: a 9 px cookie starts 46 px above the floor, 20 to
 50 px beside her toward the middle of the floor, then kept inside her stretch (on the seat this can be next to nothing).
-It falls with 540 px/s² (about 0.4 s). Once it lies and she is `Resting`, V6 step 2 applies; this comes before dancing and
+It falls with speed += 540 dt, height -= speed x dt (about 0.4 s). If a new `Floor` leaves the cookie outside every
+stretch, it moves to the nearest place of her stretch. Once it lies and she is `Resting`, V6 step 2 applies; this comes before dancing and
 sleep. `Eating` lasts 1.6 s, the cookie shrinks to 15 %, then: cookie gone, `VerityFedAt` = now, saved, cue *Cheer*. With
 Animations off she eats at once: save and cheer in the same batch. A second *Feed* while a cookie is out does nothing.
 
-**V10. Reactions.** Only while she is seen (V2); in the same batch as the fact:
+**V10. Reactions.** While `ShowVerity` is on, each of these sets its cue in the same batch, seen or not: a cue ends after
+1.6 s by time and arms nothing while she is unseen, so the order of facts in a batch does not matter.
 - `MessageHeard` (a messenger's new message that quiet hours and *Mute pop-outs* do not silence, whether or not a pop-out
   can show): cue *Surprised*.
 - `VolumeLevel` at 90 % or more while the last one seen was below 90 %: cue *Surprised*. Muted counts as 0. The first one
   after the start only sets the last one seen. The last one seen is kept up to date also while she is not seen.
 - `AchievementUnlocked`, her own too (also with achievement pop-ups off): cue *Cheer*.
-With Animations on she also leaps: in the open notch the somersault of V7, in the closed notch one hop.
+With Animations on she also leaps if she is in a place when the fact arrives: in the open notch the somersault of V7, in
+the closed notch one hop.
 
 **V11. Timers.** One key, `VerityTick`, tolerance 0. `Every(33 ms)` while Animations are on and she is in the open notch
 (asleep too: she breathes), or in the closed notch while dancing, hopping or showing hearts or a cue. Otherwise, while she
-is seen, `Once` at the earliest of: next blink, yawn or closed hop, end of a cue, the hearts or `Happy`, and the next mood
+is seen, `Once` at the earliest of: next blink, the end of a running blink, next yawn or closed hop, end of a cue, the hearts or `Happy`, and the next mood
 change by the clock (7:00, 21:00, 23:00, `VerityFedAt` + 8 h). Disarmed while she is not seen.
 
 ### Greeting
@@ -239,12 +284,15 @@ change by the clock (7:00, 21:00, 23:00, `VerityFedAt` + 8 h). Disarmed while sh
 5:00 to 22:59 it adds ", " and the first name: the first word of the profile name if it is 1 to 20 characters, each a
 letter of any alphabet, `-` or `'`; else no name. No profile name gives no name; the computer's user name is never used.
 12 px semibold; colour: the left sky colour of `look.md` (DSN-024) mixed 55 % toward white, or ink `A6` when there is no
-sky. It is worked out on `NotchSpot(Open)`, `ProfileNameChanged`, `ClockChanged`, `Resumed` and `DecorStep`.
+sky. "No sky" means `SkyColors` off or a design without one; a song hiding the sky keeps the sky's colour. The large clock
+has no greeting. The greeting, the countdown and "Happy New Year!" are catalogue texts in the user's language. It is worked
+out on `NotchSpot(Open)`, `ProfileNameChanged`, `ClockChanged`, `Resumed` and `DecorStep`.
 
 ### Winter
 
 **W1. Winter day.** From the local date: `December` (1 to 31 December), `NewYearMinute` (1 January 00:00:00 to 00:00:59) or
-`Off`. It is worked out on `Started`, `Resumed`, `ClockChanged` and `DecorStep`. `DecorStep` is armed `Once` (`Wall`,
+`Off`. It is worked out, and `DecorStep` armed anew, on `Started`, `Resumed`, `ClockChanged`, `DecorStep`, `NotchSpot`,
+`HubWindow` and `SettingsChanged`, so a countdown or greeting is current when it comes into sight. `DecorStep` is armed `Once` (`Wall`,
 tolerance 0) at the earliest of: the next local midnight; 1 January 00:01:00; and, only while the thing is seen, the next
 second of the countdown, 00:00:10 on 1 January, the end of the sleigh, and the next greeting hour (G1). A change updates
 `DecorView` in the same batch.
@@ -278,12 +326,13 @@ Bits above 15 are ignored. Reading and writing `WinterFeatures` is `storage.md`'
 in the Holm window.
 
 **W4. The Winter page (HUB-014).** It sits in the Holm window, sidebar key `winter`, title "Winter", subtitle "Choose winter
-effects for any design.", then the line of conflict 1. It lists 16 switch rows in the order, texts and icons of `hub.md`'s
-table *Switches* (Winter), all on by default. The page is shown all year. Its switches are a draft until *Apply*, and
+effects for any design.", then the line of conflict 1. It lists 16 switch rows in the order, texts and icons of the table
+*Switches* (Winter) in `docs/features/hub.md`, all on by default. The page is shown all year. Its switches are a draft until *Apply*, and
 *Reset to defaults* stages all 16 on (HUB-006, owned by `hub.md`).
 
 **W5. Surfaces.** Two: the open notch (seen while `NotchSpot(Open)`) and the Holm window's page area (seen while
-`HubWindow(Open)` and not minimised). Snow, edge, lights, village, sparkle, sleigh, prints and snowball never draw in the
+`HubWindow(Open)` and not minimised; not while locked; a window merely covered by another counts as seen, since no fact
+says so). Snow, edge, lights, village, sparkle, sleigh, prints and snowball never draw in the
 closed notch. The colours and touches of W9 and Verity's hat apply wherever their thing shows, closed notch included.
 
 **W6. Snow, snow edge, lights (DSN-026).** Behind the controls, also over the cover. Number of flakes n: with *Match local
@@ -319,9 +368,11 @@ the candle replaces the timer icon and stands beside a Focumon focus session (no
 **W10. Hats (DSN-030).** The logo hat on the 30 px logo of the Holm window's sidebar, and Verity's hat on her wherever she
 shows, each by its own switch; it turns with her somersault.
 
-**W11. Prints and snowball (DSN-031).** In the open notch with Animations on. Prints: while she is on the floor (lift under
-1 px) and not held, each time her middle is 8 px or more from the last mark, a print is left at that mark, at most 6 (the
-oldest goes), each fading in 1.6 s; every other one 3 px higher. Snowball: on a pet while not held, from her middle toward
+**W11. Prints and snowball (DSN-031).** In the open notch with Animations on. Prints: on ticks where she is on the floor
+(lift under 1 px) and not held, the first such place becomes the mark; later, when her middle is 8 px or more from the mark,
+a print is left at the mark and she becomes the new mark. A hop (34 px) so leaves one print, on landing; 8 px is the least
+distance. At most 6 (the oldest goes), each fading in 1.6 s, 2 px above the floor line, 3 px higher when an odd number of
+prints is already there. Snowball: on a pet while not held, from her middle toward
 the side of the floor with more room, up to 64 px or half the floor, in 0.75 s. Both are cleared when the notch closes or
 Animations go off.
 
@@ -338,14 +389,14 @@ phase.
 | --- | --- | --- | --- | --- | --- | --- |
 | Tick | V6 steps 1, 2 | moves; at landing next hop or Resting | turns; then Resting | stays | physics; Resting or Hopping | at 1.6 s save, Cheer, Resting |
 | Click on her | Somersault, Happy | Somersault, Happy | starts again, Happy | - (no click) | Happy only | Happy only |
-| *Pet Verity* | Happy | Happy | Happy | menu cannot open | Happy | Happy |
+| *Pet Verity* | Happy | Happy | Happy | menu does not open | Happy | Happy |
 | Drag 4 px | Held | Held | Held | stays | Held | Held, cookie lies again |
 | Released, pointer lost | stays | stays | stays | Flying | stays | stays |
-| *Feed*, no cookie | cookie falls | cookie falls | cookie falls | menu cannot open | cookie falls | ignored (cookie out) |
+| *Feed*, no cookie | cookie falls | cookie falls | cookie falls | menu does not open | cookie falls | ignored (cookie out) |
 | Music starts or stops | bounce starts or stops | stays | stays | stays | stays | stays |
 | Falls asleep, wakes | rest and pick stop or go on | stops at next landing inside | stays | stays | stays | stays |
 | Reaction (V10) | Somersault | Somersault | starts again | face only | face only | face only |
-| Floor changes, she or her hop target now outside | nearest stretch at once | nearest stretch, Resting | nearest stretch, Resting | stays | stays, new walls | nearest stretch, Resting, eating starts over |
+| Floor changes, she or her hop target now outside | nearest stretch at once | nearest stretch, Resting | nearest stretch, Resting | stays, 15 px inside the new width | stays, new walls | nearest stretch, Resting, eating starts over |
 | Animations off | on the floor in a stretch | same, Resting | same, Resting | stays; V8 on release | same, Resting | cookie eaten at once |
 | Animations on | rests again | - | - | stays | - | - |
 | Notch closes or floor gone | kept, still | kept, still | kept, still | dropped (speed 0), kept | kept, still | kept, still |
@@ -412,7 +463,7 @@ run in the self-test of `ci.md` (OVL-046) on both systems. Pictures with random 
 | --- | --- |
 | DSN-016 `{"Verity":true}` shows nothing; achievement once | core: load fixture, no Verity in `DecorView`; switch on, off, on: `VerityFedAt` set once; with `hub`, one unlock; synced on: no `Counted` |
 | DSN-017 moods at 23:30, 6:59, 7:00, noon fed 8 h ago, 21:30 | core: mood rule table test |
-| DSN-018 asleep: eyes closed, "z", no blink; closed notch without her: no redraw | core: `DecorView` face fields; `Elsewhere`: no `VerityTick` armed |
+| DSN-018 asleep: eyes closed, "z", no blink; closed notch without her: no redraw | core: `DecorView` face fields; a blink ends after 140 ms with Animations off; `Elsewhere`: no `VerityTick` armed |
 | DSN-019 24 px wider; not beside a timer | core of `notch-cards`: width and `NotchSpot` |
 | DSN-020 four lines (stretches, 2 min roam, seat, 20 s layout) | core: simulated ticks with fake clock |
 | DSN-021 fed within 8 s; dropped on controls; thrown 900 px/s; hint text | core: simulation (Animations on and off), hint text in `DecorView`; languages test of `widgets-and-text.md` |

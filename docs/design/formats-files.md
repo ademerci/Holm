@@ -7,7 +7,8 @@ file uses. **State:** not finished. Every vector below is *computed*: made on 20
 (SDK 10.0.402, Windows) that uses the same library calls and the same classes as 2.10.1, and checked a second time with
 Python (`cryptography` package) from the text of this contract. Still *missing*: a Windows seal (vector S3,
 DPAPI output is random and bound to one user) and every *recorded* vector; section 12 names the jobs. Vectors G2 and A2
-are computed from the text of this contract with Python only. Read a second time against the code of 2.10.1, field by field, on 2026-12-28.
+are computed from the text of this contract with Python only, as is the `DataKey` value of A3; G3, A4 and LG1 were written
+by hand from the text. Read a second time against the code of 2.10.1, field by field, on 2026-12-28.
 
 Words used below, beyond those of `formats-basics.md`:
 
@@ -37,11 +38,14 @@ so every file here must stay readable by 2.10.1 after the new Holm wrote it (SET
 
 **Place.** Windows: `%APPDATA%\Holm`, that is the *Roaming* application data folder of the user plus `Holm`. Linux:
 `$XDG_CONFIG_HOME/Holm` if `XDG_CONFIG_HOME` is set to an absolute path, else `~/.config/Holm`. The name is `Holm` with a
-capital H on both systems. Old Holm creates the folder and on Linux its parents (`~/.config`) if they are missing.
+capital H on both systems. The Microsoft Store copy may keep a folder of the same layout at
+`%LOCALAPPDATA%\Packages\HolmTeam.HolmforWindows_2jmhnt2pkv2gj\LocalCache\Roaming\Holm` (SET-035, open point on the Store);
+new Holm only reads it, for the take-over of `first-start.md` P2. Old Holm creates the folder and on Linux its parents (`~/.config`) if they are missing.
 A developer build of 2.10.1 takes `HOLM_DATA=<folder>` instead; a release build ignores it (SET-028).
 
 **Rights on Linux.** The folder is made 0700. At every start 2.10.1 sets each *direct* entry of the folder that is not a
-link to 0600 (file) or 0700 (folder); subfolders are not entered and links are never followed. New Holm does the same.
+link to 0600 (file) or 0700 (folder); subfolders are not entered and links are never followed. New Holm does the same, but
+only in the start that holds the lock of 11.1: a second start changes no rights (`storage.md` S1, step 5).
 
 **Entries.** Every name is case-sensitive on Linux. The table is complete for 2.10.1; "not found" means no other name
 was found in the old code.
@@ -54,7 +58,7 @@ was found in the old code.
 | `totp.json` | `HOLMTOTP1.` plus a sealed list | 8 | old, new |
 | `achievements.json` | JSON, default encoder | 9 | old, new |
 | `secret.key` | Linux only, 32 raw bytes | 4.3 | old, new |
-| `designs/custom-<slug>.json` | the user's own design text, byte for byte | 10.1 | old, new |
+| `designs/custom-<slug>.json` | the user's own design text, unchanged | 10.1 | old, new |
 | `gifs/<32 hex>.gif` | a cache of downloaded GIFs | 10.2 | old, new |
 | `Later/<32 hex>/<file>` | files waiting for an offline friend | 10.3 | old, new |
 | `tmp/<purpose>/` | Linux only, private short-lived files when the runtime folder cannot be used | 10.4 | old, new |
@@ -84,6 +88,10 @@ was found in the old code.
 
 `achievements.json` is written differently by 2.10.1: always to the fixed helper name `achievements.json.tmp`, not
 private, then moved over the target. New Holm writes it as in steps 1 to 6.
+
+**Link**, in every section of this contract: on Linux a symbolic link; on Windows any file or folder with the attribute
+`FILE_ATTRIBUTE_REPARSE_POINT` (symbolic link, junction or any other reparse point), as in 2.10.1. A link that points
+nowhere is a link.
 
 **Helper files at a later start.** New Holm deletes, and never reads as data, exactly these names: `<name>.<12 hex>.tmp`,
 where `<name>` is any name that is not empty, in the data folder, `designs/` and `gifs/`; `achievements.json.tmp`; `.secret-<16 hex>.tmp`; and in the Linux autostart
@@ -142,8 +150,10 @@ key file means refused (opening never creates a key). Then AES-256-GCM decrypt; 
 file `.secret-<16 hex>.tmp` (8 random bytes, lower case) in the data folder, flushed to the disk, then published with
 `link(2)` to `secret.key`. If `link` fails because the name exists, another process won: its key is read and used. Only on a
 file system without hard links (`EPERM`, `EXDEV`, `EMLINK`, `EOPNOTSUPP`, `ENOSYS`) a rename that does not overwrite is
-used instead. The helper name is deleted in every case. New Holm creates a key the same way, but never while sealed data
-exists without a key (SET-013).
+used instead. The helper name is deleted in every case. New Holm creates a key the same way. If neither the link nor the
+rename without overwriting works, no key is made and the seal fails. New Holm then forces the data folder to the disk
+(`fsync`) before it writes anything sealed with the new key. While sealed data exists without a key it makes a new one only
+after the user has agreed (SET-013, `crypto.md` A.7 and D.2, `storage.md` S7).
 
 ### 4.4 Text form of a sealed value
 
@@ -211,7 +221,11 @@ queued send means and what `Later/` holds is in `formats-transfer`.
 
 ### 5.5 The former member `Scale`
 
-`Scale` is read, never written. While reading, its number (null counts as 1) is the value of `CollapsedScale` and
+`Scale` is read, never written. A `Scale` that is neither a number nor `null` is a wrong type: 2.10.1 refuses the file; new
+Holm ignores the member (the two sizes get nothing from it), sets the file aside as for any wrong type (`storage.md` S3,
+step 6) and leaves `Scale` out at the next save. A number that reads as infinity (`formats-basics` 5, item 9) is ignored too.
+A `CollapsedScale` or `ExpandedScale` that is in the file with a wrong type, also `null`, counts as in the file: it takes
+its default, not the value of `Scale`. While reading, the number of `Scale` (null counts as 1) is the value of `CollapsedScale` and
 `ExpandedScale` for each of the two that is **not** in the file, wherever `Scale` stands. Example: `{"Scale":0.85,"CollapsedScale":1.1}`
 gives closed 1.1 and open 0.85 (*computed*, vector F4).
 
@@ -223,8 +237,11 @@ New Holm adds one member that 2.10.1 does not know, so that it can see whether a
 (`architecture.md` 4.4, steps 7 and 10):
 
 - Name `Holm3`, value a JSON text: the version of the new Holm that wrote the file, in the form `MAJOR.MINOR.PATCH`
-  (for example `"3.0.0"`), written by the default encoder.
-- New Holm writes it as the **last** member, after `SettingsLockHash`, at every save after the write permit is `Open`.
+  (for example `"3.0.0"`), written by the default encoder. A test build or dev prerelease writes these three numbers only;
+  a fourth number and any suffix are left out.
+- New Holm writes it as the **last** member, after `SettingsLockHash`, at every save after the write permit is `Open`,
+  except: on a start whose kind is not `Same`, it is left out until the filtered `holm3.json` of that start is written
+  (`first-start.md` P2, step 9).
 - 2.10.1 ignores an unknown member when it reads and does not write it back, so a file without `Holm3` was last written by
   an old Holm (proven by the reading rule of `formats-basics` 5 and by 5.1: old Holm writes only its own members).
 
@@ -237,7 +254,7 @@ What 2.10.1 accepts, and so what new Holm must accept from any file 2.10.1 or an
    of two equal names wins, unknown names are ignored, no comments, no comma at the end.
 3. A member of the file that is missing takes its default from F1; members inside objects follow 5.9. New Holm counts a
    list given as `null` as an empty list (SET-002); 2.10.1 takes the `null` as it is (what it then does with it was not
-   followed further: not found).
+   followed further: not found). A `null` item in one of these lists follows 5.9.
 4. 2.10.1 accepts a file only if every member has its type; a member of another type (`"Animations":"yes"`,
    `"Animations":null`, `"ExpandedWidth":"520"`) makes 2.10.1 refuse the whole file. So new Holm never writes a value of
    its own in another type or form than F1 and 5.3 show. One case only is carried over: a member that new Holm *found* with
@@ -247,22 +264,37 @@ What 2.10.1 accepts, and so what new Holm must accept from any file 2.10.1 or an
    although 2.10.1 takes the `null`.
 5. The document `null` and an empty file are refused.
 6. Date and time texts are read by the rules of `formats-basics` 4, in every file of this contract. A text without a zone
-   in a member that 5.3 calls UTC is taken as UTC.
+   in a member that 5.3 calls UTC is taken as UTC. `WinterSleighSeen` is a date, not a time: only exactly `yyyy-MM-dd` is
+   accepted, anything else (also `2026-12-24T00:00:00`) is a wrong type (*computed* with .NET 10).
+7. A floating point number too large for 64 bits reads as infinity (`formats-basics` 5, item 9). It is not a wrong type: the
+   member keeps its raw text until the user changes it, and on use it follows `storage.md` S3, step 8; an infinite
+   `WeatherLatitude` or `WeatherLongitude` counts as `null`. New Holm never writes a number that is not finite.
 
-2.10.1 sets no size limit on this file (not found). The limit of new Holm belongs to `storage.md`.
+2.10.1 sets no size limit on this file (not found). The limits of new Holm for this and every other file are the table
+*Limits* of `storage.md`; they are checked on the open handle before any byte is held in memory (`storage.md` S3, step 3).
 
 ### 5.8 Writing
 
-New Holm writes the members of F1 in its order, each with the encoder, number and time forms of `formats-basics`, then
-`Holm3`. Members whose value did not change may keep their earlier text (`architecture.md` 7.3); 2.10.1 reads any valid form.
+A new file has the members of F1 in its order, then `Holm3`. In a file that was read, every member keeps its place, and a
+member whose value did not change keeps its raw text (`architecture.md` 7.3, `storage.md` S5); 2.10.1 reads any order and
+any valid form. A member of F1 that the file lacks goes before the next F1 member that the file has, else before `Holm3`.
+`Holm3` is moved to the end, also behind unknown members. A new or changed value has the encoder, number and time forms of
+`formats-basics`.
 New Holm never writes `Scale` and adds no other member of its own. Unknown members of the top-level object that it read
 stay, with their raw text, at every save (`architecture.md` 7.3, step 3). Unknown members *inside* an object of a list or
 map are kept only while the top-level member that holds them keeps its earlier text; when new Holm writes that member
 anew, they are left out, as 2.10.1 leaves them out at every save.
 
+The same holds in `chats.json`, `account.json` and `achievements.json`: unknown members of the top-level object stay, those
+inside a nested object or list item stay only while the top-level member that holds it keeps its raw text. In the list of
+`totp.json` an entry that did not change keeps its raw text and a changed one is written anew. An entry that new Holm does
+not understand keeps its raw text (8); such a message stays only in the set-aside copy (6.3).
+
 ### 5.9 Members missing or `null` inside objects
 
-This applies to the objects of 5.3, to groups, group members and messages (6.2), to `State` (7) and to TOTP entries (8).
+This applies to the objects of 5.3, to groups, group members and messages (6.2), to `State` (7) and to TOTP entries (8),
+and, for `null` and missing values, to the top-level members of `chats.json` (6.2): a missing or `null` `Chats`, `Unread`,
+`Groups` or `LeftGroups` is empty, and a `null` conversation in `Chats` is an empty list.
 Versions of 2.10.1 and earlier wrote fewer members than listed; such an object is read, never dropped or refused.
 
 | Member as 5.3, 6.2, 7 or 8 type it | When it is missing |
@@ -279,7 +311,9 @@ Versions of 2.10.1 and earlier wrote fewer members than listed; such an object i
 | `Algorithm` | `"SHA1"` |
 
 An explicit `null` for a text, list or object is read like a missing member (2.10.1 takes the `null`); for a list or map
-this gives an empty one. A `null` item in a list is left out. An explicit `null` for a number, a true-or-false member or a
+this gives an empty one. A `null` item in a list of texts or objects is left out; in `FriendsSeen` it counts as an empty
+id, so that `storage.md` S3, step 9 drops it together with its time. A `null` item in a list of whole numbers is a wrong type
+(`formats-basics` 5, item 7). An explicit `null` for a number, a true-or-false member, an enum (the `State` of a message) or a
 time that is never null is a wrong type. A wrong type inside an object counts as a wrong type of the file's top-level
 member that holds it (`settings.json`: 5.7, item 4), except in `chats.json` (6.3).
 
@@ -351,14 +385,15 @@ What the values mean and how they arrive is `formats-notes`; this contract fixes
 4. JSON as in 5.7, items 2 and 6, and 5.9. Enum names are also accepted in other upper and lower case and as whole
    numbers, 0 to 3 being the four states in their order; new Holm writes only the four names. 2.10.1 also takes any other
    number; to new Holm a message with such a state, or with a member of a wrong type, is one it cannot understand: it is
-   not shown, its raw text stays in the file, and the file is copied aside before the first write (`chat.md` B1). A wrong
+   not shown, and the file is copied aside before the first write (`chat.md` B1); the message stays in that copy only,
+   because a later save writes only what 2.10.1 understands. A wrong
    type outside a single message refuses the whole file.
 5. After reading, 2.10.1 keeps only the first 64 groups and the last 500 left groups, and writes each member key and
    each `Gone` key in its canonical form (`formats-identity`); a key that is not a valid key stays as it is. It keeps at
    most 300 messages per conversation when one is added. New Holm does the same three things; the conversation keys of
    `Chats` and `Unread` stay as read.
 
-2.10.1 sets no size limit on this file (not found).
+2.10.1 sets no size limit on this file (not found); new Holm: `storage.md` *Limits*.
 
 ## 7. `account.json`
 
@@ -400,12 +435,13 @@ At most 500 entries. **Reading:** the file text with white space at both ends re
 is Base64, the opened bytes are the JSON list. Any failure makes the whole file unreadable; it is kept (SET-017). Each entry
 is then tidied as 2.10.1 does: `Secret` loses white space, `-` and `=` and is turned to upper case; `Algorithm` is trimmed
 and turned to upper case; an `Id` that is empty or white space gets a new one, any other is trimmed; `Title` and `Account`
-are trimmed and cut to their lengths. Two entries with the same `Id`: the later one counts. An entry that still breaks a
-rule of `Secret`, `Digits`, `Period` or `Algorithm` is not shown, but new Holm keeps it in the file, as read (SET-017;
-2.10.1 dropped it at its next save). Of two entries with one `Id` the earlier one is gone at the next save of the list, as
-in 2.10.1. A cut to 80 or 120 units never splits a surrogate pair; it ends one unit earlier. A list with more than 500
+are trimmed and cut to their lengths. An entry that still breaks a rule of `Secret`, `Digits`, `Period` or `Algorithm` is not
+shown, but new Holm keeps it in the file, as read (SET-017; 2.10.1 dropped it at its next save). Then, of two **valid**
+entries with the same `Id`, the later one counts and the earlier one is gone at the next save of the list, as in 2.10.1; an
+invalid entry never replaces a valid one. A cut to 80 or 120 units never splits a surrogate pair; it ends one unit earlier. A list with more than 500
 entries is read and shown in full; none is added until it has fewer than 500. A wrong type anywhere in the list refuses the
-whole file. New Holm never writes the list unsealed.
+whole file. New Holm never writes the list unsealed. 500 entries with long non-ASCII titles and accounts (6 bytes a unit
+with the default encoder) make a file of more than 1 MiB, so a size limit for `totp.json` must be at least 4 MiB.
 
 ## 9. `achievements.json`
 
@@ -430,9 +466,10 @@ null. A wrong type anywhere refuses the whole file, as in 2.10.1; new Holm keeps
 
 ### 10.1 `designs/`
 
-One file per imported design, named `custom-<slug>.json`, holding the user's design text byte for byte as it was imported.
+One file per imported design, named `custom-<slug>.json`, holding the imported file's text
+unchanged: decoded by its byte order mark and written as UTF-8 without one (`formats-neighbours.md` 4.4).
 The slug and the text are laid down in `formats-neighbours`. 2.10.1 reads every name ending in `.json` in this folder (not only
-`custom-*`), in ordinal order of the full path ignoring case; it skips links and files over 64 KiB, keeps at most 64
+`custom-*`; on Windows the ending in any case, on Linux only in lower case), in ordinal order of the full path ignoring case; it skips links and files over 64 KiB, keeps at most 64
 designs that read, and looks at no more than 128 names. The id of a design comes from its text, not from the file name. New Holm writes the file as in section 3.
 
 ### 10.2 `gifs/`
@@ -458,7 +495,9 @@ a beamed text). The folder is private. 2.10.1 follows only ids that are 32 hex d
 
 Not in the data folder on Windows: `%TEMP%\Holm\<purpose>`. On Linux `$XDG_RUNTIME_DIR/holm/<purpose>` if
 `XDG_RUNTIME_DIR` is an absolute path to a real directory (not a link) owned by the effective user without group or other
-mode bits; else `<data folder>/tmp/<purpose>`. Each level is private. Purposes in 2.10.1: `Beam`, `Text`, `Clipboard`,
+mode bits; else `<data folder>/tmp/<purpose>`. Each level is private. If the data folder itself is a link, `tmp/` in it is
+never used: without a usable runtime folder that purpose has no folder, the action that needs it fails, and for `Wake` 11.2
+applies. Purposes in 2.10.1: `Beam`, `Text`, `Clipboard`,
 `Screenshots`, `Badges`, `Later` (the place of the waiting files before they moved to `Later/`), `Updates`, `Screen`,
 `Sound`, `handy`, `Wake`. A purpose that is empty or white space, or contains `..`, `/` or `\`, is refused.
 
@@ -517,7 +556,9 @@ A second start that does not get the lock wakes the running one, which then open
 
 **Folder tag** = the first 8 bytes of SHA-256, as 16 lower-case hex digits, of the UTF-8 bytes of the data folder's full path,
 with every trailing `\` and `/` removed, and on Windows first turned into lower case. *Full path* means made absolute and
-cleaned of `.`, `..` and doubled separators as text only; links are not resolved. *Lower case* is the simple mapping of
+cleaned of `.`, `..` and doubled separators as text only; links are not resolved. On Windows it is what `GetFullPathNameW`
+returns (`/` becomes `\`), and, if that holds a `~`, with the short 8.3 names of the existing part expanded
+(`GetLongPathNameW`); on Linux `/` is the only separator and nothing else is changed. *Lower case* is the simple mapping of
 each character by itself, without regard to language or neighbours; U+0130 stays as it is (so a Greek capital sigma at the
 end of a word becomes `σ`, and no character becomes two).
 
@@ -527,7 +568,8 @@ end of a word becomes `σ`, and no character becomes two).
   `<private temp folder Wake>/wake-<folder tag>.sock` (10.4). The running Holm deletes any file of that name, binds, sets
   0600, listens with a backlog of 4, and treats every accepted connection as one wake-up; it reads nothing. The second start
   connects within 500 ms and closes; it sends nothing. If the data folder or `settings.json` is a link, the socket is the
-  one in the private fallback folder, not behind the link. If the path to use is longer than a socket address takes
+  one in the private fallback folder, not behind the link. If the data folder is a link and there is no usable runtime folder
+(10.4), there is no socket: nothing is created, Holm runs without a wake-up listener and a second start only ends. If the path to use is longer than a socket address takes
   (107 bytes), or the bind fails, Holm runs without a wake-up listener: a second start then only ends.
 
 ### 11.3 Start at sign-in
@@ -540,7 +582,10 @@ Not in `settings.json` and not synced (SET-008).
 **Windows.** The value `Holm` (type `REG_SZ`) under `HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Run`, data:
 the full path of the running program in double quotes, nothing else, for example `"C:\Users\Test\AppData\Local\Programs\Holm\Holm.exe"`.
 Off means the value is deleted. The switch counts as on when the value is a text that contains the program's full path,
-ignoring case. A value `WinNotch` is the former name (SET-006, not built).
+ignoring case, **and** Windows' own switch is not off: the value `Holm` under
+`HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run` whose first byte is odd means off
+(`platform-windows.md`, the autostart step; the bit is a *proposal* until recorded; 2.10.1 does not read it). Holm never
+writes that value. A value `WinNotch` is the former name (SET-006, not built).
 
 **Linux.** The file `$XDG_CONFIG_HOME/autostart/holm.desktop` if `XDG_CONFIG_HOME` is set to an absolute path, else
 `~/.config/autostart/holm.desktop` (2.10.1 takes any non-empty value; a relative one names no fixed place), written as in section 3 (private). Its text, each line ending in LF, the last one too:
@@ -684,6 +729,17 @@ characters.
 **A1, `achievements.json`:** `{"Counters":{"streak":3,"mb-sent":5000000000},"Unlocked":{"friend-1":1798000000},"StreakDay":"2026-12-27"}`.
 Accepted as well, with all counters kept: the same with `"StreakDay":"2569-12-21"`.
 
+**G3, a group and a group reaction** (`chats.json`, plain, one line in the file):
+
+```text
+{"Chats":{"group:00112233445566778899aabbccddeeff":[{"Id":"m2","Mine":true,"Text":"Go","Sent":1798000000,"State":"Sent",
+"MyReaction":null,"TheirReaction":null,"Gif":null,"SenderKey":null,"SenderName":null,"GroupReactions":{"K":"\uD83D\uDC4D"},
+"Edited":false}]},"Unread":{},"Groups":[{"Id":"00112233445566778899aabbccddeeff","Name":"Trip","Color":"#3B82F6","Version":1,
+"Members":[{"Key":"K","Name":"Lena","Topic":"TOPIC","Server":null}],"Gone":[],"Created":1798000000}],"LeftGroups":[]}
+```
+
+**LG1, a log line** (Linux, ends in LF; on Windows in CR LF): `2026-12-27 14:30:00 Wake listener: SocketException`.
+
 **A2, `account.json`** (the refresh token is the sealed value of S2; one line in the file, broken here only for reading):
 
 ```text
@@ -694,9 +750,15 @@ Accepted as well, with all counters kept: the same with `"StreakDay":"2569-12-21
 
 Refused as a whole: the same with `"LastSync":"1"`.
 
+**A3, `DataKey`.** The 32 bytes `00 01 … 1f` as data key, key L1, purpose `Holm account`, nonce `N(0x60)`: A2 with
+`"DataKey":"AWBhYmNkZWZnaGlqaydIUM+U9rdPI6UNyXqY+Sn7plhkkOQ72AqSjKy80Ny7GEeovAg3LK6MbbFZmVYOFw=="`.
+
+**A4, refused `achievements.json`** (each as a whole): `{"Counters":{"streak":"3"}}`, `{"Unlocked":{"friend-1":1.5}}`,
+`{"StreakDay":20261227}`.
+
 **W1, folder tag.** `C:\Users\Test\AppData\Roaming\Holm` (Windows, lower-cased first) gives `4953f5624c7851c0`, so the event
 is `Local\Holm_Wake_4953f5624c7851c0`; the same path with a trailing `\` gives the same tag. `/home/test/.config/Holm` (Linux)
-gives `2b6c5f85189daf72`; its socket is `/home/test/.config/Holm/holm-wake.sock` (40 bytes, under 100).
+gives `2b6c5f85189daf72`; its socket is `/home/test/.config/Holm/holm-wake.sock` (38 bytes, under 100).
 
 **G1, GIF cache name.** `https://media.giphy.com/media/abc/giphy.gif` gives `gifs/93D7889A7E8C82543E6BFA380389FBF2.gif`.
 
@@ -718,4 +780,4 @@ bytes under any other file name.
 | `VerityFedAt` and other local times read back with their offset: how 2.10.1 writes a local time it read from a file | write F2's `VerityFedAt` with an offset, let 2.10.1 load and save, compare |
 | How 2.10.1 sorts `designs/` names "ordinal ignoring case" for non-ASCII names | fixture with names differing only in non-ASCII case, read by 2.10.1 |
 | The Microsoft Store copy's data folder (SET-035) | look at an installed Store copy 2.4.2 |
-| Size limits of new Holm for `settings.json`, `chats.json`, `account.json`, `totp.json`, `achievements.json`; 2.10.1 has none | decided in `storage.md`, with the largest real files of test users as the measure |
+| Size limits of new Holm for `settings.json`, `chats.json`, `account.json`, `totp.json`, `achievements.json`; 2.10.1 has none | the proposals of `storage.md` *Limits*, checked against the largest real files of test users |

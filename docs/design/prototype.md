@@ -51,6 +51,10 @@ Every build that is measured is a release build with the static C runtime on Win
 optimisation level 3, stripped, `panic = "unwind"` (architecture 9), and the built-in fonts of `widgets-and-text.md` inside the file
 (*proposal*, the settings the real program is expected to ship with).
 
+One program per painter build holds all pieces; `--piece p1` to `p7` and `--pose closed|open` choose what it shows, and
+`tools/measure.py` gets an option that passes such arguments through. `--resumed-after <seconds>` makes it send itself
+`Resumed`. With no core, a small handler in the prototype turns each intent into the next hand-written view model.
+
 ## Inputs and outputs
 
 The prototype has no core and no workers. It uses only the shapes the real program will use, so that what is measured is what is built:
@@ -70,76 +74,102 @@ Each candidate builds all seven on Windows and on Linux (architecture 5.5). Each
 
 | No. | Piece | Pass line |
 | --- | --- | --- |
-| P1 | Closed notch over other windows, at the top of the primary screen, with shadow, design Classic | stays above a normal and a maximized window; no black or grey corner; after `Resumed` still above (CI sends the event itself, a hand check sleeps the computer); the process has no graphics device (no graphics library in the dependency scan); `closed.png`, posed as in OVL-046, within the comparison rule of architecture 5.3 against 2.10.1 and between the two systems |
-| P2 | Opening and closing with the springs, between the closed shape (150 x 30, radius 15, ear 10) and an open one of 520 x 300, radius 32, ear 10, scale 1, filled with the design's background, the clock text and eight icons; the table values of `motion.md` M4 (Grow to open, Shrink to close), without softening or jelly (the open content is *proposal*) | width, height, radius, ear and scale at 0, 16, 33, ... ms equal the spring table within 0.001 (scale: 0.00001); between two presents never more than 33 ms in 120 steps (longest and median gap and drawing time are written down, also on a 120 Hz screen by hand, `motion.md` conflict 1); drawing stops when the springs rest (0 frames in the next 10 s) |
+| P1 | Closed notch over other windows, at the top of the primary screen, design Classic (it has no shadow or glow there) | stays above a normal and a maximized window; no black or grey corner; after `Resumed` still above (`--resumed-after`; CI reads the window order: on Windows no visible window of the probe is above it in the `GetWindow(GW_HWNDPREV)` walk; a hand check sleeps the computer); the process has no graphics device (no graphics library in the dependency scan); `closed.png`, posed as in OVL-046, within the comparison rule of architecture 5.3 against 2.10.1 and between the two systems; a second closed picture in design Neon (edge and inward glow of blur 10, DSN-010) shows both and is compared between systems and candidates |
+| P2 | Opening and closing with the springs, between the closed shape (150 x 30, radius 15, ear 10) and an open one of 520 x 300, radius 32, ear 10, scale 1, filled with the design's background, the clock text and eight icons (the glyphs, sizes and places of `open.png` of the 2.10.1 reference, as far as eight go); the table values of `motion.md` M4 (Grow to open, Shrink to close), without softening or jelly (the open content is *proposal*) | a fixed-step test of the spring function gives width, height, radius, ear and scale at 0, 16, 32, ... ms (k x 16) equal to the spring table within 0.001 (scale: 0.00001); in the running piece, driven by the frame entry of `motion.md` M3, opening and closing are repeated until 120 frames were presented, never more than 33 ms apart, on Windows with the raised timer resolution of `platform-windows.md` C.25 (longest and median gap and drawing time are written down; by hand also on a 120 Hz screen, with processor time, for `motion.md` conflict 1); drawing stops when the springs rest (0 frames in the next 10 s) |
 | P3 | Click-through beside the notch | a click 1 px outside the hit rectangle reaches a probe window below, which logs the button press; a click on the rim reaches the notch (clicks are injected: `SendInput` on Windows, XTEST on X11); Windows: on the light design Paper, over a white window, the alpha 1 rim of `overlay-window.md` differs by at most 1 of 255 from alpha 0 in a screen capture taken with exclusion off, and a person looking at the screen sees no rim |
-| P4 | A window with a text field: German with umlauts, Japanese through the system input method, Arabic text right to left | composed text shows at the cursor; candidate box at `ime_cursor_area`; selection and word movement work in all three; Narrator and Orca read the field's name and value |
+| P4 | A window (980 x 740 at scale 1, Classic colours) with one text field named `Test`: German with umlauts, Japanese through the system input method, Arabic text right to left | composed text shows at the cursor; candidate box at `ime_cursor_area`; selection and word movement work in all three (word borders as `parley` gives them); Narrator and Orca read the field's name and value |
 | P5 | The emoji "family" (one joined sequence) and one flag | each drawn as one glyph with colour, from the system emoji font on both systems (Windows has no flag glyphs in its font; there the two letter signs are the pass) |
 | P6 | One GIF, in the window of P4 | frames at their own times (within 16 ms); no frames drawn while the window is hidden or minimized, or covered where `winit` reports it; decoded frames dropped when it closes |
-| P7 | A list of the 200 bubbles that scrolls | wheel, Up, Down, Page Up, Page Down, Home and End scroll; only bubbles in view are laid out and drawn; one changed bubble redraws only its rectangle; screen reader reaches each bubble |
+| P7 | A list of the 200 bubbles that scrolls | wheel, Up, Down, Page Up, Page Down, Home and End scroll; only bubbles in view are laid out and drawn; a bubble whose text changes without changing its height redraws only its rectangle; all 200 are nodes of the screen reader tree, in view or not |
 
 The **spring table** is made once from the equations of `motion.md` M2 by a short Python script, a second implementation, and committed
-in `prototype/fixtures/`. Nothing is recorded from 2.10.1 for it (`ci.md`, *Steps* V).
+in `prototype/fixtures/`. Ear and scale do not move between the two shapes of P2, so the table holds a second, made-up run in
+which all five move (ear 10 to 6, scale 0.7 to 1). Nothing is recorded from 2.10.1 for it (`ci.md`, *Steps* V).
 
 **Reference pictures.** Only `closed.png` exists on both sides. It is made by running the released 2.10.1 with `HOLM_SELFTEST` in a
 fresh runner profile with the settings of `ci.md` *Steps* V (table, last row); this step needs no recorder and is the first thing P1
-needs. 2.10.1 has no picture of P5 or P7: their pictures are compared between Windows and Linux and between the two candidates, and the
-owner looks at them once.
+needs. 2.10.1 has no picture of P5 or P7: the share of differing pixels between Windows and Linux and between the two candidates
+is written down but has no limit (the emoji fonts differ); they pass when the owner has looked at them once and accepted them.
 
-The exclusion from screen capture is on for every piece on Windows (`WDA_EXCLUDEFROMCAPTURE`; on a Windows that refuses it the result
-is written down, as `overlay-window.md` step 12 expects). It is checked with a whole-screen capture by the system's own call (`BitBlt`):
+The exclusion from screen capture (`WDA_EXCLUDEFROMCAPTURE`) is on for every piece on Windows, except while P1 (corners) and P3
+(rim) take a capture that must see the notch. On a Windows that refuses the exclusion the result is written down, as
+`overlay-window.md` step 12 expects. It is checked with a whole-screen capture by the system's own call (`BitBlt`):
 the notch must be missing. X11 has no exclusion (`overlay-window.md`, `platform-linux.md`: windows are painted black by the real
 program when a screen is shared), so there is nothing to check on Linux and no candidate fails for it.
 
-**Hand checks.** A runner has no person, no sleep, no Japanese input, no screen reader and no desktop with a compositor. The hand checks
-are: P1 after real sleep and on a real desktop, P1 and M1 on Windows 10, P3's rim, P4, P5 on the real desktop, the screen reader part of
-P7, M3 with music, and the runs marked "by hand" in M2 to M7. The owner, or a tester the owner names, does them on his or her own
-machines, with made-up content only. Each gives one line in `docs/prototype-results.md`: check, candidate, system and desktop, who,
-date, passed or failed. A check without a line is not passed, and part D waits for it.
+**What CI checks on Linux** (Xvfb, no window manager, no compositor): the P2 numbers and gaps, the P3 click, the capture-free
+pictures, P6 and P7. The corners, maximized window and staying above of P1, and P5 on the desktop, are hand checks there.
+
+**Hand checks.** A runner has no person, no sleep, no Japanese input, no screen reader and no desktop with a compositor. The owner,
+or a tester the owner names, does them on his or her own machines, with made-up content only. Each gives one line in
+`docs/prototype-results.md`: check, candidate, system and desktop, who, date, passed or failed. These lines are required; a missing
+one is not passed, and part D waits for it:
+
+| Check | Systems and desktops | Candidates |
+| --- | --- | --- |
+| M1 (see-through, click beside it, exclusion) and P1 with real sleep, corners, maximized window | Windows 10, Windows 11, GNOME X11, GNOME Wayland (XWayland), KDE X11, KDE Wayland (XWayland) | both (M1: none) |
+| P3 click; on Windows the rim | the same six | candidate 1 (shell code) |
+| P4 input methods; screen reader on P4 and P7 | Windows 11, one GNOME session, one KDE session | candidate 1 (shell code); candidate 2 once on Windows 11 |
+| P5 on the real desktop | the same three | both |
+| P2 gaps on a 120 Hz screen; precise clock of M7 on a 60 Hz screen | Windows 11 (120 Hz: also one Linux session) | both |
+| M3 with music; three fullscreen signals of M7 | Windows 11 | none |
+| Skia program starts | a Windows 10 without build tools | candidate 2 |
 
 ### B. Order of work
 
-1. **Library run** of `crypto.md` with `aws-lc-rs` on both systems (needs no window).
+1. **Library run** of `crypto.md` with `aws-lc-rs` on both systems (needs no window). It runs the *computed* vectors; those marked
+   *missing* there are listed as not run.
 2. **M1, the floor:** an empty transparent `winit` window with our presenter, both systems. This answers the first question of
    architecture 5.4: does `winit` plus the presenter keep half see-through pixels and the input region on Windows 10, Windows 11,
-   X11 and XWayland, and the capture exclusion on Windows. If not, the backend creates the notch window itself (way out of risk 1) and M1 is repeated.
+   X11 and XWayland, and the capture exclusion on Windows. M1 has its own probes for this (a click beside a drawn square, a capture
+   with exclusion off and on). If not, the backend creates the notch window itself (way out of risk 1) and M1 is repeated.
 3. **M3 and M4** (all Windows backends one by one; TLS with the platform certificate check). Steps 2 and 3 need no painter; they tell
    whether 35 and 43 MiB are possible at all.
 4. **P1 to P7 with candidate 1**, then **with candidate 2.** Candidate 2 needs Skia built from source with the static C runtime in CI
-   (architecture 5.4); if within one week (*proposal*) of the first commit of `paint_skia` two clean CI runs of one commit do not both
-   build it, candidate 2 is ruled out by its own rule.
-5. **M2, M5, M6, M7** per candidate (part C).
+   (architecture 5.4); if within one week (*proposal*) of the first commit of `paint_skia` there are not two CI runs of one commit,
+   both with empty caches, that build it on both systems, candidate 2 is ruled out by its own rule. The CI import check of
+   architecture 10.2 (only system libraries) and one hand start (table above) show that it starts on a clean Windows.
+5. **M2, M5, M6, M7** for every candidate that reaches Measuring (part C).
 6. **Decision** (part D), written into `docs/prototype-results.md`, then the losing rows of `crates.md` are deleted.
 
 ### C. The measuring plan
 
-Sizes, memory, start time and processor time are taken by `tools/measure.py` with the method of `baseline.md` (same runners, 25 s rest,
-60 s of processor time, start time as the median of 10 starts, the live service names pointed at 127.0.0.1); the whole script runs 3
-times and the median counts, on `windows-latest` and `ubuntu-latest`. Extra steps needed by a job are added to that script, not to a
-second one. P2's frame gaps follow the same rule: the longest gap of each of 3 runs, the median of those.
+Sizes, memory, start time and processor time are taken by `tools/measure.py` as `ci.md` *Steps* M says (the method of `baseline.md`
+extended: 10 starts, 3 idle readings after 25 s, one idle window of 10 minutes, medians, live service names pointed at 127.0.0.1),
+with one program, on `windows-latest` and `ubuntu-latest`. Extra steps needed by a job are added to that script, not to a
+second one. Hand runs never use the script; the program or probe logs its own numbers. P2's frame gaps: the longest gap of each
+of 3 runs, the median of those.
 
 | Job | What | Compared with |
 | --- | --- | --- |
-| M1 | empty window and presenter: private memory, working set, first picture | architecture 11.2 step 1 (1.5 MiB private, 12.7 MiB working set without `winit`) |
-| M2 | closed notch by each candidate: private memory, working set, peak working set, program size | private at most 20 MiB on Windows (part D); 11.1 rows "Painter and pixel buffers" and "Fonts", and the file budget |
+| M1 | empty window and presenter: private memory, working set, first picture; see-through, input region, capture exclusion (part B) | architecture 11.2 step 1 (1.5 MiB private, 12.7 MiB working set without `winit`) |
+| M2 | closed notch by each candidate: private memory, working set, peak working set, program size | private at most 20 MiB on Windows (part D); M2 minus M1 against the sum of the 11.1 rows "Painter and pixel buffers" and "Fonts" (7 MiB, one number cannot be split), and the file budget |
 | M3 | Windows only. One probe per backend that architecture 11.1 names (media sessions, Core Audio volume and meter, network, Bluetooth, devices, notifications, location, root certificates, SQLite) and one for the camera and microphone notices: it registers or reads once as the real backend would, then only pumps messages. Each started alone, then all in one process; on the runner idle, once by hand with music playing | 11.1 first row: 5 MiB for the process with all of them |
 | M4 | the TLS probe: a connection to a local test server with the platform certificate check, memory before and after. The test root certificate is added to the trust store of the CI runner only, never to a person's computer | 11.1 row "TLS" (3 MiB) |
-| M5 | snow: a window of 980 x 740 at scale 1 showing the still page of P7, with 44 flakes moving every 33 ms as `winter-and-verity.md` W6 and W12; once redrawing only the old and new boxes of the flakes, once everything; seconds of processor time a minute | the variant with flakes only, against 2.8 / 7.3 s (Windows / Linux); the old program used 11.3 / 29 s |
+| M5 | snow: a window of 980 x 740 at scale 1 showing the still page of P7, with 44 flakes moving every 33 ms as `winter-and-verity.md` W6 and W12; once redrawing only the old and new boxes of the flakes, once everything; seconds of processor time a minute | the variant with flakes only, against the snow layer's share of 11.1, 60 % of 2.8 / 7.3 s, that is 1.7 / 4.4 s (Windows / Linux); the old program used 11.3 / 29 s for everything |
 | M6 | wake-ups a minute at rest, counted by the app and from outside for 10 minutes, as `ci.md` *Steps* M | Linux 10, Windows 50 (`events-and-effects.md`) |
-| M7 | the R9 questions below, on the winning candidate and, where the number depends on the painter, on both | below |
+| M7 | the R9 questions below, on every candidate in Measuring | below |
 
 P1 additionally measures, on Windows, the window box fixed versus following the picture (conflict 2): private memory and time per
 picture for the open and closed notch. The pieces themselves use the fixed box of `overlay-window.md`.
 
-**M7: when a remedy is needed.** Each remedy is measured off and on. The result is a number and the word "needed" or "not needed".
+**The floor** of risk 2 is M1, plus on Windows the growth from M3's empty process to all backends in one, plus the growth
+across M4's connection (private memory and working set, each added). It is over the limit above 20 MiB private or 43 MiB working
+set. On Linux M1 plus M4 is written down against 75 MiB.
+
+**OVL-045 and UPD-016** need no variant: no graphics card build is made. M2 and M5 on the processor are the result; a broken limit is
+a new question for the owner (`ci.md` *Steps* M point 5).
+
+**M7: when a remedy is needed.** Each remedy is measured off and on. The result is a number and a word: "needed", "not needed" or
+"open" (measured again on the finished program).
 
 | Remedy | Measured | Needed if (limits marked *proposal*) |
 | --- | --- | --- |
-| Giving memory back (UPD-015, WIN-008, LNX-006) | open the notch, open the window with GIF and bubbles, close it; read working set or resident memory 5 s and 60 s later, and at rest | without it: working set over 43 MiB (Windows) or resident over 75 MiB (Linux) (11.1), and with it below |
-| Efficiency mode (UPD-041, WIN-054) | idle processor time of 60 s; P2's gaps; by hand, Task Manager shows the mode | idle processor time at least 20 % lower, beyond the spread of the 3 runs, and P2's 33 ms line still holds (*proposal*) |
-| Precise clock during animation (WIN-007) | by hand on a 60 Hz screen: gaps between presents | without it any gap over 25 ms, so a skipped frame, and with it none (*proposal*) |
-| High-resolution wait of `events-and-effects.md` | a 40 ms entry, 1,000 times | it must be within 2 ms on average |
-| Three fullscreen signals together (architecture 3.5) | by hand, 60 minutes of normal use of Windows 11: the 1.5 s check, the front window event and `ABN_FULLSCREENAPP`; the log holds time, signal and yes or no, never a title or a program name (*proposal*) | the 1.5 s check goes only if the two events together miss no change; if not run, it stays |
+| Giving memory back (UPD-015, WIN-008, LNX-006) | open the notch, open the window with GIF and bubbles, close it; read working set or resident memory 5 s and 60 s later, and at rest | "needed" if without it the working set plus the growth of M3 and M4 is over 43 MiB (Windows) or resident memory over 75 MiB (Linux) (11.1); over also with it: the owner is told; else "open", since core and chat are missing |
+| Efficiency mode (UPD-041, WIN-054): process power throttling of execution speed with idle priority class | idle processor time of the 10-minute window; P2's gaps; by hand, Task Manager shows the mode | idle processor time at least 20 % lower, beyond the spread of the 3 runs, and P2's 33 ms line still holds (*proposal*) |
+| Precise clock during animation (WIN-007) | P2 with the raised resolution (as designed) and once without; by hand on a 60 Hz screen: gaps between presents | without it any gap over 25 ms, so a skipped frame, and with it none (*proposal*) |
+| High-resolution wait of `events-and-effects.md` | Windows: a 40 ms entry, 1,000 times, resolution raised and not | a pass line, not a remedy: raised, it is late by at most 2 ms on average |
+| Three fullscreen signals together (architecture 3.5) | by hand, 60 minutes of normal use of Windows 11: the 1.5 s check, the front window event and `ABN_FULLSCREENAPP`; the log holds time, signal and yes or no, never a title or a program name (*proposal*) | only written down: whether the two events saw every change the check saw. The 1.5 s tick itself stays whatever the result, because it also finds a window that covers the notch (WIN-005) |
 
 ### D. How the painter is chosen
 
@@ -148,30 +178,37 @@ The order of judgement is that of architecture 5.5 and is not changed here. Each
 | Step | Judged | A candidate passes when |
 | --- | --- | --- |
 | 1 | hard rules of the brief | one file, static C runtime, no graphics card, both systems, no own cryptography |
-| 2 | private memory on Windows at rest | M2 at most 20 MiB: the early sign of risk 2, since the prototype lacks core, designs, chat and TLS (11.1) |
+| 2 | private memory on Windows at rest | M2 (closed notch) at most 20 MiB: the early sign of risk 2, since the prototype lacks core, designs, chat and TLS (11.1) |
 | 3 | picture comparison (architecture 5.3, with its text exception) | `closed.png` as in P1; P5 and P7 accepted by the owner |
-| 4 | drawing time with snow | M5 with flakes only at most 2.8 s (Windows) and 7.3 s (Linux) a minute |
+| 4 | drawing time with snow | M5 with flakes only at most 1.7 s (Windows) and 4.4 s (Linux) a minute |
 | 5 | screen reader | it reads the test window on both systems (P4, P7) |
 | 6 | lines of code we must own | no pass line: the two numbers of Rust lines, without tests and fixtures, are written down |
 
-A candidate that meets a "ruled out if" line of architecture 5.4 is out before step 2 (so candidate 1 is out above 11.3 s a minute with
-snow, and merely fails step 4 between 2.8 and 11.3 s). The first step at which one candidate passes and the other fails decides. If none
-of steps 1 to 5 separates them, the smaller program file wins (*proposal*; a smaller file also tends to mean fewer C parts). If both
-fail step 2, the owner is told and the limit is not raised quietly.
+A candidate that meets a "ruled out if" line of architecture 5.4 is out before step 2. For these lines "the limit" of private memory
+is the 35 MiB of architecture 11.1 (20 MiB is only the pass line of step 2), and the snow line is the old figure of each system:
+more than 11.3 s (Windows) or 29 s (Linux) a minute. The first step at which one candidate passes and the other fails decides. If
+none of steps 1 to 5 separates them because both pass all, the smaller program file wins (*proposal*; a smaller file also tends to
+mean fewer C parts). If both fail step 2, the owner is told and the limit is not raised quietly; the later steps are still judged.
+No painter is chosen, no row of `crates.md` is deleted and the numbers go to the planner and the owner when both are out, when both
+fail the same step for painter reasons, or when the candidate ahead fails a later step. A failure of shell code (below) hits both
+and is not counted in the choice.
+
+**Painter lines and shell lines.** Painter lines are those of P1 (pictures, no graphics device), P2, P5, P6 and P7 (drawing and
+scrolling). Shell lines are P1's window behaviour, P3, P4 and every screen reader line: both builds share that code. A failing shell
+line is written down, goes to the planner as risk 1 or 3, and holds back neither Measuring nor the painter choice.
 
 ### State table of one candidate
 
 | State \ Event | build passes | build fails | piece passes | piece fails | measurement within limit | measurement over limit |
 | --- | --- | --- | --- | --- | --- | --- |
 | Building | Pieces | Out if the build rule of 5.4 is broken, else fix and stay | not possible | not possible | not possible | not possible |
-| Pieces | stay | Building | stay; Measuring when P1 to P7 pass | stay and fix; Out if a "ruled out if" line is met | not possible | not possible |
+| Pieces | stay | Building | stay; Measuring when the painter lines of P1 to P7 pass | stay and fix; Out if a "ruled out if" line is met | not possible | not possible |
 | Measuring | stay | Building | stay | Pieces | stay; Judged after M7 | write the number and stay; Judged after M7; Out only by part D or a "ruled out if" line |
 | Judged | stay | stay | stay | stay | stay | stay |
 | Out | stay | stay | stay | stay | stay | stay |
 
 "Not possible" means the event cannot occur in that state. The table is the planner's bookkeeping in `docs/prototype-results.md`, not
-code. P4 and most of P6 and P7 are the shared shell: when they fail after two weeks, that is risk 3 (next section) and strikes neither
-candidate.
+code. "Piece passes" and "piece fails" mean painter lines only; shell lines are in the same results file and move no candidate.
 
 ## When something goes wrong
 
@@ -179,7 +216,7 @@ candidate.
 | --- | --- | --- | --- |
 | Library run | `crypto-check`, written from the format documents with the computed vectors of `crypto.md` *Tests*: a vector differs, the 138-byte key is not read or written, a bad point is accepted | `holm-crypto` takes the alternative of architecture 8.4 (`crypto.md`); the painter work is not blocked | with the alternative |
 | M1 | black corners, clicks caught beside the notch, on Windows a capture shows the notch | risk 1: backend creates the notch window itself | M1 again with the own window |
-| M1, M3, M4 | floor already over 20 MiB private or 43 MiB working set (risk 2; a floor over it means M2 is over it too) | the owner is told before any painter work (risk 2) | after the owner's answer |
+| M1, M3, M4 | the floor (part C) is over 20 MiB private or 43 MiB working set (risk 2) | the owner is told before any painter work (risk 2) | after the owner's answer |
 | Skia build | not reproducible, exe does not start on a clean Windows | candidate 2 is out (its own rule) | no |
 | P4 | Japanese input or Narrator still failing after two weeks, or the test window over 3,000 lines | risk 3; Slint is looked at again for the Holm window alone (architecture 5.6) | by the planner's choice |
 | Picture compare | text alone breaks 1 % | text areas by position, width and mean brightness; the owner sees both pictures once (architecture 5.3 point 6) | no |
@@ -193,9 +230,9 @@ All limits are those of architecture 11.1 and `baseline.md`; none is set here. T
 
 | What | Value | Reason |
 | --- | --- | --- |
-| Runs per measurement | 3, median (start time: 10 starts in each) | `baseline.md` |
+| Runs per measurement | 10 starts, 3 idle readings, one 10-minute window; P2 gaps: 3 runs | `ci.md` *Steps* M |
 | Frame time in P2 | at most 33 ms | risk 9 |
-| Code of the test window (its own `.rs` files, without tests and fixtures) | 3,000 lines | risk 3 |
+| Code of the test window (shell, text, layout, screen reader and P4 `.rs` files, without presenters, tests and fixtures) | 3,000 lines | risk 3 |
 | Time box for P4, from its first commit | two weeks | risk 3 |
 | Time box for a reproducible Skia build | one week | *proposal* |
 | Clean CI build | at most 20 minutes; longer is written down as the early sign of risk 8 and rules nothing out | risk 8 |
@@ -223,8 +260,10 @@ All limits are those of architecture 11.1 and `baseline.md`; none is set here. T
 | Capture probe | exclusion from screen capture | Windows |
 | Input method check of P4 with the system's Japanese input | composing, cursor area | yes, both, by hand |
 | Screen reader reading P4 and P7 | names and values | yes, both, by hand |
+| Frame log of P6: gaps of its frames, none while hidden or minimized, a counter of decoded frames dropped at close | P6 | CI |
+| Counters of P7: bubbles laid out, rectangles redrawn after one change | P7 | CI |
 | `tools/measure.py` jobs M1 to M7 | numbers for part D and for R9 | CI, plus the hand runs of parts A and C |
-| Dependency scan of `prototype/`, TLS probe left out | no network crate, no graphics library, no crate forbidden by `crates.md` table F1 | no |
+| `cargo tree` of the two painter builds only (`crypto-check` and the probes are programs of their own and left out) | none of `ureq`, `rustls`, `tungstenite`, `hyper`, `reqwest`, `native-tls`; none of `wgpu`, `ash`, `glow`, `glutin`, `vulkano`, `softbuffer`; no `windows` feature naming Direct3D or Dxgi; `skia-safe` without `gl`, `vulkan`, `d3d`; no crate of `crates.md` table F1 rows 2 to 6 | no |
 
 ## Not in this document
 
