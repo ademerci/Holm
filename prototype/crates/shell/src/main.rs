@@ -128,6 +128,12 @@ impl ApplicationHandler<UserEvent> for App {
         self.note(format!("system: {system}"));
         self.note(format!("scaling: {scale}"));
 
+        #[cfg(feature = "paint-vello")]
+        if let Some(dir) = self.args.pictures.clone() {
+            self.exit_code = paint_vello::pictures(&dir, system, scale).map_or_else(|e| { eprintln!("pictures: {e}"); 1 }, |_| 0);
+            el.exit();
+            return;
+        }
         if let Some(dir) = self.args.pictures.clone() {
             // No painter is built yet (B4), so only report.txt; no picture is faked.
             let _ = std::fs::create_dir_all(&dir);
