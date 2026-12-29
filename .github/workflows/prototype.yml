@@ -146,6 +146,7 @@ jobs:
               ./target/release/probe-tls-server 8443 '$d/cert.pem' '$d/key.pem' & sleep 1
               ./target/release/probe-tls 8443" | tee "$d/m4.md"
           fi
+          mkdir -p ../out && cp "$d/m4.md" ../out/m4.md
           grep -q "certificate check: passed" "$d/m4.md"
           cat "$d/m4.md" >> "$GITHUB_STEP_SUMMARY"
 
