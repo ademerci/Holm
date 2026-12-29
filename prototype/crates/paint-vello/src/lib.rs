@@ -238,6 +238,12 @@ impl Text {
         b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
         let mut l = b.build(text);
         l.break_all_lines(max.map(|m| m * scale));
+        if l.is_rtl() && max.is_some() {
+            // parley aligns right-to-left lines to the right of `max`; the bubble is as wide as the text,
+            // so break again at the text's own width to keep it inside, aligned right.
+            let w = l.width().ceil();
+            l.break_all_lines(Some(w));
+        }
         l
     }
 }
@@ -388,6 +394,19 @@ mod tests {
             n += 1;
         }
         assert_eq!(n, 30);
+    }
+
+    #[test]
+    fn right_to_left_text_stays_inside_its_box() {
+        let mut t = Text::default();
+        let l = t.layout("مرحبا، هذا نص يُقرأ من اليمين إلى اليسار", 13.0, 400.0, 2.0, Some(360.0));
+        assert!(l.is_rtl());
+        let xs: Vec<f32> = l.lines().flat_map(|line| line.items().collect::<Vec<_>>()).filter_map(|i| match i {
+            PositionedLayoutItem::GlyphRun(g) => Some(g.positioned_glyphs().map(|g| g.x).collect::<Vec<_>>()),
+            _ => None,
+        }).flatten().collect();
+        assert!(!xs.is_empty());
+        assert!(xs.iter().all(|x| (-1.0..=l.width() + 1.0).contains(x)), "{xs:?} outside 0..{}", l.width());
     }
 
     #[test]

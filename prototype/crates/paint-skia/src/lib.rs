@@ -243,6 +243,12 @@ impl Text {
         b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
         let mut l = b.build(text);
         l.break_all_lines(max.map(|m| m * scale));
+        if l.is_rtl() && max.is_some() {
+            // parley aligns right-to-left lines to the right of `max`; the bubble is as wide as the text,
+            // so break again at the text's own width to keep it inside, aligned right.
+            let w = l.width().ceil();
+            l.break_all_lines(Some(w));
+        }
         l
     }
 }
