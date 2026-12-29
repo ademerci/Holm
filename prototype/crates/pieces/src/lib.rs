@@ -94,7 +94,8 @@ impl Win {
         let mut a = Window::default_attributes()
             .with_title(title)
             .with_decorations(false)
-            .with_transparent(true)
+            // Only the notch is see-through: X redirects ARGB windows, and a redirected cover would never occlude P6.
+            .with_transparent(notch)
             .with_resizable(false)
             .with_inner_size(sz)
             .with_position(pos);
