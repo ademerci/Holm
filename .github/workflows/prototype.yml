@@ -1,0 +1,131 @@
+# The prototype of docs/design/prototype.md: library run (crypto-check) and job M1 (the floor).
+# Not a gate of ci.md: a number over a limit is recorded; a failed check turns the run red.
+name: Prototype
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "prototype/**"
+      - ".github/workflows/prototype.yml"
+      - "tools/measure.py"
+
+permissions:
+  contents: read
+
+jobs:
+  prototype:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest] # never drop either (AGENTS rule, prototype.md)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototype
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          python -m pip install psutil
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool; fi
+
+      # No live names (prototype.md A, baseline.md): the live services point to 127.0.0.1.
+      - name: Hosts entries
+        run: |
+          names="relay.holmnotch.ch ntfy.sh transit.magic-wormhole.io"
+          if [ "$RUNNER_OS" = Windows ]; then
+            printf '\r\n127.0.0.1 %s\r\n' "$names" >> /c/Windows/System32/drivers/etc/hosts
+          else
+            echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+          fi
+          for n in $names; do
+            a=$(python -c "import socket,sys; print(socket.gethostbyname(sys.argv[1]))" "$n")
+            echo "$n -> $a"
+            [ "$a" = 127.0.0.1 ] || { echo "::error::$n resolves to $a"; exit 1; }
+          done
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Build (release, offline)
+        run: |
+          start=$(date +%s)
+          cargo build --release --locked --offline
+          echo "clean build: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # prototype.md Tests: no network crate and no graphics-card crate in the shell's tree.
+      - name: Shell tree check
+        run: |
+          cargo tree --locked --offline -p shell --target all -e normal --prefix none > ../shell-tree.txt
+          if grep -E '^(ureq|rustls|tungstenite|hyper|reqwest|native-tls|wgpu|ash|glow|glutin|vulkano|softbuffer) ' ../shell-tree.txt; then
+            echo "::error::forbidden crate in the shell build"; exit 1
+          fi
+
+      - name: Linux network namespace
+        if: runner.os == 'Linux'
+        # Everything that runs a program below runs in a namespace with only loopback (ci.md N2).
+        run: echo "CUT=sudo -E env PATH=$PATH unshare --net --" >> "$GITHUB_ENV"
+
+      - name: Windows outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($exe in "crypto-check.exe", "shell.exe") {
+            $p = Join-Path $PWD "target\release\$exe"
+            New-NetFirewallRule -DisplayName "prototype $exe" -Direction Outbound -Program $p -Action Block | Out-Null
+          }
+
+      - name: Library run (crypto-check)
+        run: |
+          mkdir -p ../out
+          $CUT ./target/release/crypto-check | tee ../out/crypto-check.log
+
+      - name: M1 floor
+        run: |
+          mkdir -p ../out/m1
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/shell --log ../out/m1 --resumed-after 2 & pid=$!
+            sleep 8; kill $pid || true
+            ./target/release/shell --pictures ../out/m1
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              export DISPLAY=:99
+              timeout 8 ./target/release/shell --log ../out/m1 --resumed-after 2; [ $? -eq 124 ] || exit 1
+              ./target/release/shell --pictures ../out/m1'
+          fi
+          cat ../out/m1/m1.log ../out/m1/report.txt
+          grep -q "first picture: presented" ../out/m1/m1.log
+          grep -q "input region: set" ../out/m1/m1.log
+          grep -q "resumed: kinds reasserted" ../out/m1/m1.log
+          ! grep -q FAILED ../out/m1/m1.log
+
+      - name: M1 measurement (tools/measure.py)
+        run: |
+          exe=$PWD/target/release/shell
+          if [ "$RUNNER_OS" = Windows ]; then
+            python ../tools/measure.py "$exe.exe" --label prototype-m1 --out ../out/m1/measure.json
+          else
+            $CUT bash -c "
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap \"kill \$!\" EXIT; sleep 2
+              DISPLAY=:99 $(which python) ../tools/measure.py '$exe' --label prototype-m1 --out ../out/m1/measure.json"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prototype-${{ runner.os }}
+          path: |
+            out/
+            shell-tree.txt

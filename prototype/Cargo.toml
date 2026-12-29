@@ -1,0 +1,18 @@
+# Throwaway prototype (docs/design/prototype.md): its own workspace, outside the real crates.
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+publish = false
+license = "Apache-2.0"
+
+# Every measured build: prototype.md State (architecture 9).
+[profile.release]
+lto = "fat"
+codegen-units = 1
+opt-level = 3
+strip = true
+panic = "unwind"

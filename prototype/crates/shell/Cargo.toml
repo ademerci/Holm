@@ -1,0 +1,17 @@
+[package]
+name = "shell"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The shell of docs/design/prototype.md: winit window, presenter per system, input region.
+# No network crate and no graphics-card crate may enter this tree (prototype.md Tests).
+[dependencies]
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape"] }

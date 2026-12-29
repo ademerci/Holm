@@ -62,10 +62,13 @@ else:
         return set(out.split())
 
 
+EXTRA_ARGS = []  # --args: passed to every start (prototype.md: --piece, --pose)
+
+
 def start(exe):
     before = visible_windows() if not WINDOWS else set()
     t0 = time.perf_counter()
-    proc = psutil.Popen([exe], cwd=os.path.dirname(exe))
+    proc = psutil.Popen([exe] + EXTRA_ARGS, cwd=os.path.dirname(exe))
     return proc, t0, before
 
 
@@ -152,7 +155,9 @@ def main():
     ap.add_argument("--sample", type=int, default=60)
     ap.add_argument("--out", default="measure.json")
     ap.add_argument("--shots", help="Linux: file prefix for two screenshots of the idle screen")
+    ap.add_argument("--args", default="", help="arguments for the program, split at blanks")
     a = ap.parse_args()
+    EXTRA_ARGS[:] = a.args.split()
     exe = os.path.abspath(a.exe)
 
     result = {"label": a.label, "system": platform.platform(), "cpus": psutil.cpu_count(),
