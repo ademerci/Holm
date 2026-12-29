@@ -36,7 +36,7 @@ jobs:
         run: |
           rustup show active-toolchain || rustup toolchain install
           python -m pip install psutil
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0; fi
 
       # No live names (prototype.md A, baseline.md): the live services point to 127.0.0.1.
       - name: Hosts entries
@@ -73,7 +73,7 @@ jobs:
       - name: Linux network namespace
         if: runner.os == 'Linux'
         # Everything that runs a program below runs in a namespace with only loopback (ci.md N2).
-        run: echo "CUT=sudo -E env PATH=$PATH unshare --net --" >> "$GITHUB_ENV"
+        run: echo "CUT=sudo env PATH=$PATH unshare --net --" >> "$GITHUB_ENV"
 
       - name: Windows outbound block
         if: runner.os == 'Windows'
