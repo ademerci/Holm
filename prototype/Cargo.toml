@@ -2,6 +2,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# paint-skia is left out: its Skia build from source runs only in the painter-skia step (add new crates here).
+default-members = ["crates/crypto-check", "crates/paint-vello", "crates/pieces", "crates/probe-backends", "crates/probe-tls", "crates/shell"]
 
 [workspace.package]
 edition = "2024"

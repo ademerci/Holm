@@ -1,0 +1,20 @@
+[package]
+name = "pieces"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The piece runs of prototype.md part A for candidate 1: P2 springs, P3 click, P6 GIF, P7 scroll,
+# and `compare`, the picture rule of ci.md Steps P3 and P5. Each run ends by itself with 0 or 1.
+[dependencies]
+paint-vello = { path = "../paint-vello" }
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
+png = "=0.18.1"
+gif = "=0.14.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape", "xtest"] }

@@ -134,6 +134,12 @@ impl ApplicationHandler<UserEvent> for App {
             el.exit();
             return;
         }
+        #[cfg(feature = "paint-skia")]
+        if let Some(dir) = self.args.pictures.clone() {
+            self.exit_code = paint_skia::pictures(&dir, system, scale).map_or_else(|e| { eprintln!("pictures: {e}"); 1 }, |_| 0);
+            el.exit();
+            return;
+        }
         if let Some(dir) = self.args.pictures.clone() {
             // No painter is built yet (B4), so only report.txt; no picture is faked.
             let _ = std::fs::create_dir_all(&dir);
@@ -252,6 +258,10 @@ fn main() {
             std::process::exit(2);
         }
     };
+    #[cfg(feature = "paint-vello")]
+    if let Some(p) = args.piece.as_deref().filter(|p| pieces::NAMES.contains(p)) {
+        std::process::exit(pieces::run(p, args.log.as_deref()));
+    }
     if let Some(p) = &args.piece {
         // The pieces come with the painters (prototype.md B4); M1 is the run without --piece.
         eprintln!("piece {p} (pose {}) is not built yet", args.pose.as_deref().unwrap_or("closed"));
