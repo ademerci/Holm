@@ -1,0 +1,32 @@
+[package]
+name = "probe-backends"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Job M3 of docs/design/prototype.md part C: Windows backend probes, alone and all in one process.
+# SQLite is the system's winsqlite3.dll, loaded at run time (architecture 6.3): no C compiler needed.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "=0.101.0", features = [
+  "Foundation",
+  "Media_Control",
+  "Networking_Connectivity",
+  "Devices_Bluetooth",
+  "Devices_Enumeration",
+  "Devices_Geolocation",
+  "UI_Notifications",
+  "UI_Notifications_Management",
+  "Win32_Foundation",
+  "Win32_Media_Audio",
+  "Win32_Media_Audio_Endpoints",
+  "Win32_Security_Cryptography",
+  "Win32_System_Com",
+  "Win32_System_Com_StructuredStorage",
+  "Win32_System_LibraryLoader",
+  "Win32_System_ProcessStatus",
+  "Win32_System_Registry",
+  "Win32_System_Threading",
+  "Win32_System_Variant",
+  "Win32_UI_WindowsAndMessaging",
+] }
