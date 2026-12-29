@@ -171,7 +171,7 @@ The value of `K`, exactly as written here (lower case, ASCII). There are 22.
 | `n` | text | the group's name |
 | `c` | text | colour `#RRGGBB`; left out when the group has none |
 | `v` | whole number | the group's version, 1 to 1,000,000 |
-| `p` | whole number | index of this part, from 0 |
+| `p` | whole number | index of this part, from 0; a part without it reads as 0 (basics 5, item 6) |
 | `q` | whole number | number of parts, 1 to 16 |
 | `m` | list | members of this part, each an object below |
 
@@ -188,7 +188,9 @@ One part is at most **1600 bytes** of UTF-8. A group has at most 16 members.
 
 ## 5. Writing
 
-New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 say more.
+New Holm writes what 2.10.1 writes, and only that, except for: the GIF length rule of 4.2; the own notes of item 2 and the
+echoes of item 9 as `docs/features/friends.md` (FRD-020) sends them, which may be later; the shortening of item 11; and the group
+name of 5.1, item 1.
 
 1. Build the object of section 4 with all 25 members in the order of the table. Members the kind does not use are `null`.
 2. `F`: the user's profile name as one clean line (basics 7.3) of at most 40 grapheme clusters **and** at most 40 UTF-16
@@ -198,24 +200,31 @@ New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 s
    instead, not cleaned: the name .NET's `Environment.MachineName` gives, which is the NetBIOS computer name on Windows and
    the host name up to its first `.` on Linux. The platform backend supplies it; `holm-wire` takes it as a value.
 3. `T`: the present Unix time in seconds. A `chat` or `group-chat` note takes the time of the message instead; a retry within
-   7 days keeps it (`docs/features/chat.md`, CHT-006).
-4. `J`: a fresh nonce for every note: 12 random bytes as base64url without padding. A note sent again, on retry or as a second post of the same offer, is built and sealed again: new `J`, new GCM nonce, `T` by item 3, the same secret or message id. Posting the same bytes twice would be dropped by the receiver as a replay (6.8).
+   7 days keeps it (`docs/features/chat.md`, CHT-006). A message more than 604,800 s old goes with the present time instead, in a
+   1:1 chat also as a new message with a new `I` (`docs/design/chat.md`, step O2). The time of an echo is item 9's.
+4. `J`: a fresh nonce for every note: 12 random bytes as base64url without padding. A note that a server may already hold, and that is sent again (a retry after a failure, a second post of the same offer), is built and sealed again: new `J`, new GCM nonce, `T` by item 3, the same secret or message id. The receiver drops the same bytes posted twice to one inbox as a replay (6.8).
+   Two cases post the same bytes, both on purpose: a note answered with `Later` reached no server, so the sender may keep it and
+   post it as it is, with its older `T` (`docs/design/friends.md`, step P1); and the second post on ntfy.sh of
+   `docs/design/relay.md`, step O3, is the same note, which the receiver then takes only once.
 5. `B`: `holm`. Old Holm refuses a note whose `B` is anything else (6.3).
 6. `G` is `true` or `null`, never `false`. `H` is `true` or `null`, never `false`.
 7. Texts are cleaned before writing: names, status and activity texts by basics 7.3 with the limits of 4.2 and item 2; a group
    name by basics 7.3 with 40 (and then by 5.1); a message by the message rule of 4.2; a reaction must pass the reaction rule of
    6.5 and what is written is the text as that rule leaves it, only trimmed, with no character removed (so tag characters stay), else no note is made (taking a reaction away writes `M` `null`). A text longer than 1500 bytes or with more than 40 LF goes as several messages
-   (`docs/features/chat.md`, CHT-003). An edit is never split.
+   (`docs/features/chat.md`, CHT-003; where the cuts fall is `docs/design/chat.md`, step O1, item 4). An edit is never split.
 8. `S`, `P`, `M`: standard Base64 with padding (basics 6.1).
 9. **Echoes.** A `chat`, `react` or `chat-edit` to a friend (not to the user's own key) has an echo: an own note with the
    same `K`, `T`, `M`, `I` and `G`, a new `J` and a new GCM nonce, `F` = the computer's name, `C` = the friend's public key
    text and `D` = this computer's device id. Each group action has an echo with the same `K`, `T`, `M`, `I`, `E` and `G`,
    `F` = the computer's name and `D`: one per action, not one per member, except that a group list has one echo per part.
-   An echo's `T` is the `T` item 3 gave when the action was done, the same as in the notes to the others; an echo posted late
-   or again keeps it (with a new `J` and nonce). This is the one exception to item 4 and to 5.1 item 4.
+   An echo's `T` is, for a message or GIF, the message's time (the new one, once step O2 of `docs/design/chat.md` has given
+   it one; the present time if the message is more than 604,800 s old when the echo is sealed). For every other action
+   (reaction, edit, group list, leaving) it is the time the user did it. It need not equal the `T` of the notes to the others.
+   An echo posted late or again keeps this `T`, with a new `J` and nonce; this is an exception to item 3 and to 5.1, item 4.
    When an echo is sent is decided in `docs/features/friends.md`, FRD-020.
 10. Serialize with the relaxed encoder (basics 3.2), seal (section 3) with a fresh random nonce, write the outer text (section 2).
-11. A note whose outer text has more than 4096 characters is not sent. With the limits of 4.2 and item 2, a chat, reaction,
+11. A note whose outer text has more than 4096 characters is not sent (`seal_note` answers `TooLarge`,
+    `docs/design/crypto.md`, F6). With the limits of 4.2 and item 2, a chat, reaction,
     edit, group note and group list part stay below it. Activity texts and a status are limited in grapheme clusters, not in
     bytes, so a `ping`, `here` or `profile` can pass it: new Holm then drops whole grapheme clusters from the end of `W`,
     then of `V` (in a profile: of `U`) until the note fits, without trimming again. A text left empty is written as `null`.
@@ -225,6 +234,8 @@ New Holm writes what 2.10.1 writes, and only that, except where items 2 and 11 s
 1. Take the members of the stored group record (`formats-files` 6.2), in its order, with the key, name, inbox name and inbox
    server the record holds. For each, `n` is the member's name cut to at most **120 bytes** of UTF-8 between whole
    grapheme clusters (basics 7.1); the group's `n` is cut the same way to **160 bytes**.
+   A member name of which nothing is left is written as an empty text (the receiver reads it as `Friend`, 6.7). A group name of
+   which nothing is left (a first cluster over 160 bytes) is written as `Group`, because a receiver refuses a part without a name.
    A record gets its entries like this: whoever creates a group puts an entry of their own first (the user's name of item 2,
    own key, inbox name and inbox server) and then one per chosen friend, copied from the friends list; an added friend is
    copied the same way; entries that came in a list are kept as `docs/design/chat.md`, step I7, says. Members who are not
@@ -300,7 +311,7 @@ and case included, not changed. A device id (6.2) allows no white space.
 | `removed`, `wave`, `waiting` | always | nothing more |
 | `ping`, `here` | always | activity and count below |
 | `profile` | always | profile below |
-| `chat` | `M` gives a message (below) and `I` is a GUID "N" | text, `I`; `C` only if at most 200 units, kept as written (matched to a friend by the key it holds, in canonical form); `G` = `true` makes it a GIF if the message text passes checks 1 to 3 of `formats-neighbours` 8.1; the GIF's link is then the clean form of it, else the message is plain text |
+| `chat` | `M` gives a message (below) and `I` is a GUID "N" | text, `I`; `C` only if at most 200 units, kept as written (matched to a friend by the key it holds, in canonical form); `G` = `true` makes it a GIF if the message text passes checks 1 to 3 of `formats-neighbours` 8.1; the GIF's link is then the clean form of it (the length limit is checked on the text as it came only, not again on the clean form), else the message is plain text |
 | `react` | `I` is a GUID "N", and `M` is null or gives a reaction | emoji or none; `C` as in `chat` |
 | `device` | `D` is a device id | `H` = `true` is a question |
 | `group-invite` | `E` is a GUID "N"; `M` has at most 2136 units, is standard Base64 (basics 6.2) and decodes to 1 to 1600 bytes | the part's text, read by 6.7 |
@@ -324,7 +335,7 @@ cluster; refused if it is one unit that is a letter (basics 7.4) or a decimal di
 letter, U+1F600 is not; *computed* on .NET 10), or if its first unit is
 ASCII punctuation (general category P*: ``!"#%&'()*,-./:;?@[\]_{}``, not `` $+<=>^`|~ ``) and it has more than 3 units.
 
-**Activity (`ping`, `here`):** none if `Y` is not one of the five kinds or `V` is empty after basics 7.3 with 80. Otherwise
+**Activity (`ping`, `here`):** none if `Y` is not exactly (case included) one of the five kinds or `V` is empty after basics 7.3 with 80. Otherwise
 title `V` and detail `W` by basics 7.3 with 80, start `Z` (null gives 0, below 0 gives 0). `Q` is kept only if 0 to 10,000, also when the activity is none.
 
 **Profile:** name = `F` (after 6.2) by basics 7.3 with 40, or empty; status `U` by basics 7.3 with 60; colour `O` only if `#` and
@@ -360,7 +371,8 @@ The wave limit is owned by FRD-017.
 2. It is read as JSON by basics 5 (names case-sensitive, `id` not `Id`).
 3. `id` is a GUID "N", and equals the note's `E` exactly (ordinal, so the case must match).
 4. `n` gives a name by basics 7.3 with 40; empty refuses.
-5. `q` is 1 to 16, `p` is 0 to `q - 1`, `v` is 1 to 1,000,000.
+5. `q` is 1 to 16, `p` is 0 to `q - 1`, `v` is 1 to 1,000,000. A missing one of the three counts as 0, so a part without `q` or
+   `v` is refused; a `null` or a value that is not a whole number refuses the part.
 6. `m` has 1 to 16 entries, counted before duplicates are dropped; a missing or `null` `m`, or an entry that is `null` or not an
    object, refuses the part. Each entry: `k` and `t` not null; `t` an inbox name; `k` a P-256 key (kept canonical); `s` null or,
    after trimming and cutting every trailing `/` (a blank `s` becomes `https://ntfy.sh`), at most 200 characters and a safe inbox server (`formats-identity`); `n` by
@@ -469,16 +481,60 @@ Each input is a note from Ann to Ben, sealed as in V1 (same nonce) around the pl
 | R11 | `{"k":"chat","F":"Ann","T":1798358400}` | unopened (`k` does not fill `K`) |
 | R12 | `{"K":"poke","F":"Ann","T":1798358400}` | unopened (unknown kind) |
 
-*Missing*, named here, made by the CI job of section 8: one complete note of each of the 22 kinds and one own note per kind
-that has one; a refusal for every other rule of 6.1 to 6.7 (4097 characters, sealed note of 29 bytes, `response` with `C`,
-`device` with `Y` = `phone`, `M` of 2001 characters, 41 LF, a reaction of two emoji, a group part of 1601 bytes, `q` = 17,
-`E` in upper case against `id` in lower case); the replay id of a note with padding (6.8).
+### 7.6 Vectors still missing
+
+The job of section 8 records these. Each name is the `<case>` of its file (`docs/design/ci.md`, step V2); the V and R vectors
+above use their ids as they stand. Inputs not given are those of V1 (Ann to Ben, `F`, `T`, `J`).
+
+**One note per kind**, `K-<kind>` for the note to a friend and `O-<kind>` for the own note (`files`, `chat`, `react`, `chat-edit`
+and the group kinds have both; `device` has only `K-device`, which is itself an own note). An own note is from Ann to Ann.
+Members take these values, only where 4.1 gives the kind the member:
+
+| Member | Value |
+| --- | --- |
+| `S` | bytes 00 to 0F |
+| `C` | `K-` notes: Ann's friend code (`formats-identity`) with the server `https://relay.holmnotch.ch`; own notes: Ben's public key text |
+| `R` / `X` | `11111111111111111111111111111111` / `0123456789abcdef0123456789abcdef` |
+| `A`, `H` | `true` |
+| `M` | the message "Hi 👋"; for `react` and `group-react` the emoji 👍; for `group-invite` the bytes of V3 |
+| `I`, `E` | the message id of V1, the group id of V3 |
+| `U` / `O` / `P` | `Busy` / `#FF8800` / the 9 bytes FF D8 FF E0 00 00 00 00 00 |
+| `Y` / `V` / `W` / `Z` / `Q` | `music` / `Song` / `Artist` / `T` / 3 |
+| `D` / `N` / `F` of own notes | 31 zeros and `1` / 31 zeros and `2` / `ANN-PC` |
+
+**Writing** (`W`):
+
+| ID | Input | Expected |
+| --- | --- | --- |
+| W1 | profile name: 39 times `a`, U+1F600, `b` | `F` is the 39 `a` |
+| W2 | `here` with `Y` = `music`, `V` = `Song`, `W` = 80 clusters of `a` with 100 times U+0301 each | `W` loses whole clusters from its end until the outer text has at most 4096 characters; new Holm only, not recorded |
+| W3 | the group of V3 with Ann followed by Ben's entry 11 times | the parts, as texts |
+| W4 | reactions 👍; 31 FE0F 20E3; U+2764 U+FE0F; U+1F1E8 U+1F1ED; `a`; `👍👍`; `7` | the first four are written as they are, the last three make no note |
+
+**Reading** (each must give the result of the rule named):
+
+| ID | Input | Result |
+| --- | --- | --- |
+| R13 | V1 lengthened with `A` to 4097 characters | refused (6.1) |
+| R14 | a sealed part of 29 bytes | refused (6.1) |
+| R15 | `response` with `R`, `A` and `C` = `x` | refused (6.3) |
+| R16 | `device` with `D` and `Y` = `phone` | refused (6.3) |
+| R17 | `chat` with an `M` of 2001 times `A` | unopened |
+| R18 | `chat` whose message has 41 LF | unopened |
+| R19 | `react` with two emoji | unopened |
+| R20 | a group part of 1601 bytes | unopened (6.5) |
+| R21 | a group part with `q` = 17 | opens; part thrown away (6.7) |
+| R22 | a `group-invite` whose `E` is the group id in upper case, the part's `id` in lower case | opens; part thrown away (6.7) |
+| P1 | V2 with `==` appended to the sealed part | replay id as V2 (6.8) |
+
+The writer's tests compare the plain JSON and the parts. Byte-for-byte outer texts (V1, V2) need the fixed nonce: they are
+tests inside `holm-crypto`, on its private sealing step that takes the nonce; no public function takes one.
 
 ## 8. Open points
 
 | Point | Test that settles it |
 | --- | --- |
-| No vector is *recorded* from 2.10.1 | CI job *reference data* (`ci.md`): a small program calls the unchanged 2.10.1 sealing and opening with the test keys of 7.1 and a fixed nonce, for all 22 kinds, one own note per kind that has one, every refusal of 7.5 and everything 7.5 names as *Missing*, and compares with new Holm |
+| No vector is *recorded* from 2.10.1 | CI job *reference data* (`ci.md`): a small program seals the cases of 7.6 with the unchanged 2.10.1 code and the test keys of 7.1 and stores the plain JSON inside (2.10.1 draws its nonce and `J` itself; the recorder puts the `J` of V1 in their place), and records what 2.10.1 does with V1, V2, R1 to R22 and P1; new Holm is compared with these |
 | The sender key rules of 6.1 item 4 are not *recorded* | The same job opens V1 with the sender key padded with `=` (opens) and with a compressed key (refused) |
 | The byte order mark refusal of 6.1 item 6 is *computed*, not *recorded* | The same job with `EF BB BF` before V1's JSON (refused) |
 | What 2.10.1 shows for a name split by the 40-unit cut (6.2) | The same job with a 41-unit name whose unit 40 is a high surrogate: it must give U+FFFD when stored, as new Holm does |

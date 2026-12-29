@@ -26,7 +26,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
 - **Source:** `analysis/beam.md BEA-001`; `P2T` S-090; `P2C` C019; `P2F` *Described by at least one area*; running stream: CAL-009
 
 ### BEA-002 Drop files on the notch to choose a target
-- **Behaviour:** Dragging files or folders onto the notch replaces its content with the share view: a title (`Send “name”` or `Send N files`), a hint line, and one chip per target, in this order: all friends (star badge, green dot when online), own computers, up to 6 LAN peers as `Name (LAN)`, Phone, Shelf, Code. The chip under the pointer is highlighted; dropping on it sends. Opening the view asks nearby Holms and the first 8 friends again who is there (nobody more than once a minute, FRD-013), so chips and green dots appear within a second or two.
+- **Behaviour:** Dragging files or folders onto the notch replaces its content with the share view: a title (`Send “name”` or `Send N files`), a hint line, and one chip per target, in this order: all friends (star badge, green dot when online), own computers, up to 6 LAN peers as `Name (LAN)`, Phone, Shelf, Code. The chip under the pointer is highlighted; dropping on it sends. Opening the view asks nearby Holms and the first 8 friends again who is there (no friend more than once a minute, FRD-013; the local network is asked at every opening), so chips and green dots appear within a second or two.
 - **Edge cases:**
   - Hint line, first match wins:
     1. choosing by click (BEA-003): "Click where it should go."; with Beam off "Click Shelf to keep it here."
@@ -176,7 +176,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - Given the sender cancels while the question is open, then it closes at once with "Sender cancelled".
   - Given an offer with a negative size or 100 GiB + 1 byte, then no question appears.
   - Given 1000 files on a slow drive, when the two Holms meet, then the complete offer is with a 2.10.1 receiver within 10 s and it asks.
-  - Given a receiver that gets no offer, then the connection ends after 10 s and the notch is free again.
+  - Given a receiver that gets no offer, then the connection ends after 10 s; nearby the notch is free at once, for a friend or own computer it tries again and is free when its 25 s wait is over.
   - Given an offered name `holiday` + U+202E + `gpj.exe`, then the question shows `holiday_gpj.exe`.
 - **Status:** `keep`
 - **Source:** `analysis/beam.md BEA-010`; `P2S` T099, T105, T109, T110, T113; `P2C` C014, C054, C200, C233; `FileTransferTests.Declined_offers_write_nothing`, `.Sender_names_lose_text_direction_marks`, `.Only_an_offer_can_open_a_transfer`, `FileTransferAcceptLaterTests`, `FileTransferUncancellableReadTests` (all), `SecurityRemediationTests.FileTransfer_ParseOffer_rejects_int64_overflow_and_negative_sizes`
@@ -201,7 +201,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - An offer that is held back gets no answer. The sender sees "couldn't reach", and the send may wait for later.
   - Each held-back offer counts against the friend; three in 10 minutes silence **all** notes of that friend for 5 minutes, then 30 minutes, then 24 hours (CRY-022 to CRY-024, FRD-025). The new app must not run into this as a sender: BEA-026.
   - A no more than 10 minutes after the last one starts again at 30 s.
-  - Silent or hostile connections in the LAN cannot block Holm: at most 4 at once and one per address while connecting, 20 s to make a valid offer, one nearby transfer at a time. The one place is taken only when a valid offer has arrived.
+  - Silent or hostile connections in the LAN cannot block Holm: at most 4 at once and one per address while connecting (4 from the computer itself), 20 s to make a valid offer, one nearby transfer at a time. The one place is taken only when a valid offer has arrived.
 - **Platform:** both.
 - **Acceptance:**
   - Given B declined an offer from a LAN peer, when the peer sends again within 60 s, then B sees nothing.
@@ -439,7 +439,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
 - **Edge cases:** This is the Beam side of FRD-031, which has the full table. Repeated tries of a waiting send (BEA-019) obey the same rule. Own computers and LAN peers are exempt.
   The friend's Holm counts when the offers arrive, in whole seconds, so the sender leaves a second or two more than the limit. The user's other computers use up the same limit. A nearby send that switches to the friend's way (BEA-009) counts too.
 - **Platform:** both.
-- **Acceptance:** Given a friend on 2.10.1, when three sends are started at once, then the offers go out at 0, 15 and 30 s at the earliest, a fourth not before 60 s, all four are shown or answered, and a chat message sent afterwards still arrives.
+- **Acceptance:** Given a friend on 2.10.1, when three sends are started one after another, each as soon as Holm is free, then the offers go out at 0, 15 and 30 s at the earliest, a fourth not before 60 s, all four are shown or answered, and a chat message sent afterwards still arrives.
 - **Old behaviour:** Old Holm did not space its offers: quick sends were dropped unseen, and three such offers made the friend's Holm ignore this user completely for 5 minutes or more.
 - **Status:** `keep, fix` (a new duty of the sender)
 - **Source:** `analysis/beam.md BEA-012` and contract section 5 ("Spacing"), *Second verification* correction 2; FRD-031, CAL-017, CRY-022 to CRY-024
@@ -464,7 +464,7 @@ For a feature with Status `decide`, the text describes the planner's default fro
   - The wait covers everything until the two have met: finding the server, connecting, waiting, pauses. It does not limit the transfer. Within it Holm tries again 3 s after every failure, a hang-up or an unexpected answer of the relay. Each address of the relay gets 5 s, IPv4 first, so a network that swallows IPv6 does not use up the wait.
   - Holm uses no proxy for this connection.
   - The relay belongs to others: it can be slow, limited or gone. Its published source (release 0.5.0 of 2026-03-02, read on 2026-12-24; which version the public server runs is not known, and nothing was tried against it) has no limit for waiting, size or speed, and says nothing while one side waits.
-  - **Two connections meet when their token is the same and their `side` is different; any two.** After a change of network a lost connection of our own can still be waiting there, and a new try with a new `side` would meet it: "X's notch is open" with nobody there. So the new app keeps **one `side` for all tries of one meeting**, sets the connection's keep-alive to 60 s, and connects again when the network changes while it waits. What remains: the partner can meet our lost connection once. Then the relay hangs up on our waiting one, and both sides try again within the same wait. A receiver that hears nothing for 10 s after `ok` does the same instead of showing an error.
+  - **Two connections meet when their token is the same and their `side` is different; any two.** After a change of network a lost connection of our own can still be waiting there, and a new try with a new `side` would meet it: "X's notch is open" with nobody there. So the new app keeps **one `side` for all tries of one meeting**, sets the connection's keep-alive to 60 s, and connects again when the network changes while it waits. What remains: the partner can meet our lost connection once. Then the relay hangs up on our waiting one, and both sides try again within the same wait, as long as neither side has written a message of the transfer. A receiver that hears nothing for 10 s after `ok` does the same instead of showing an error.
   - The relay holds back up to about 10 MB for a slow receiver. The sender's bar can be that far ahead and stand at 100 % for a while; this is no reason to give up (BEA-013).
   - When one side hangs up, the relay still delivers what it has, but it may leave the other connection open. Each side knows from the messages when a transfer is over and never waits for the hang-up.
   - Any new way must be announced so that an old Holm is not affected; an old Holm knows only port 4001 (CRY-038). Only extra fields in the offer, the friend's note or the nearby announcement are safe; any new or changed message in the transfer itself makes an old Holm end it with `HM-P01`. A code has no room for such a field.

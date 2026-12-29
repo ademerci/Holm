@@ -21,13 +21,9 @@ Open-Meteo, Focumon, setup keys and Handy are in `formats-neighbours.md` (sectio
 4. `dialler.md` (conflict 3 there) makes the Focumon picture host a *named* host, refused with `ProxyNoCheck` when a
    proxy is set. Then a user behind a proxy sees the first letter instead of the monster. TLB-025 does not allow for
    that; this draft accepts it (the first letter is the chapter's own fallback) and the planner confirms it.
-5. Neighbouring documents must still take over some things of this one: a card button that is off and the tooltip of a
-   card's picture (`notch-cards.md`), a screenshot folder that appears later (`platform-windows.md`), a save of the codes
-   refused with `Changed` (`storage.md`), the sorting crate of A4 (`crates.md`), `SnipDue`, `PageShown`, `Closed(how)`,
-   the scan window and the Linux forms of the messages below.
 
 Names chosen where neighbours' requests differed from this draft (behaviour unchanged, fewest parts): the 2FA offer is the
-card kind `CopyOffer` (`CodeOffer` is `transfer.md`'s); *Send* uses `SendFiles` (`transfer.md`) and *Shelf* uses
+card kind `CopyOffer` (`CodeOffer` is `transfer.md`'s); *Send* uses `ShareFiles` (`transfer.md`) and *Shelf* uses
 `ShelfAdd` (`tools.md`); after a copied key was added this document sends only `KeyTaken(seq)`, and `tools.md` C6
 clears the clipboard.
 
@@ -84,15 +80,17 @@ All of it lives in the core on the main thread, area `Outside`, except where a r
 | --- | --- | --- | --- |
 | Switches `Weather`, `WeatherAutoLocation`, `Screenshots`, `ScreenshotText`, `Dictation`, `Totp`, `ClearPasswords`, `Focumon`, `WebSearch`, `SearchEngine`, `SkyColors` | settings snapshot | `settings.json` (`storage.md`) | no |
 | Weather place: `WeatherPlace`, `WeatherLatitude`, `WeatherLongitude` | text or null, two floats or null | `settings.json`; never synced | no |
-| Forecast | `Forecast { at: Mono, place_key, temp, code, is_day, rain: Option<RainNote> }` | none | yes |
+| Forecast | `Forecast { at: Mono, place_key, temp, code, is_day, rain: Option<RainNote> }`; `place_key` is the pair of saved latitude and longitude | none | yes |
 | Weather phase | `WeatherPhase` (state table *Weather*) and the `OpId` of the request | none | yes |
 | Position: asked this run, its state (*Position* table) and request | `bool`, `Position` with the `OpId` while *Asking* | none | yes |
 | Place field | `PlaceField { text, suggestions (≤ 5, each with a `u32` id from a counter that never repeats), highlighted, op: Option<OpId>, take_first: bool }` | none | yes |
-| Code changes waiting, scan | `VecDeque<Change>`; `Scan { state, OpId, window, picture handle, title }`, whether the colour picker is open | none | yes |
+| Code changes waiting, scan | `VecDeque<Change>`; `Scan { state, OpId, window, picture handle, scale, title }`, whether the colour picker is open | none | yes |
 | Screenshot watch | folder path and `named_only` (S1), waiting file, tries, card file, card file is saved (not a kept copy), card shown at, `OpId` of a running decode | none | yes |
 | Kept clipboard snips | files in the private temporary folder `Screenshots` | `storage.md` S8 | no; deleted after 2 days |
 | Text reading | `OpId` and result of the running reading | none | yes |
 | Code store | `CodeStore { state: StoreState, entries: Vec<Entry>, kept_aside: Vec<FileName> }`; `StoreState` is *NotRead*, *Reading*, *Open*, *Writing*, *Busy*, *Unreadable* or *Locked* (A1); secrets sit in `holm-crypto`'s secret type | `totp.json`, sealed (`formats-files.md` 8) | no |
+| Clipboard write under way | `Option<(OpId, CopyTarget)>`; the target is a code id (with where it was clicked: notch or page) or the screenshot text | none | yes |
+| Holm window's display | `Option<ScreenId>` from `HubScreen`, and the notch's `ScreenId` from `NotchScreen` | none | yes |
 | Last offered copy, offer card | the set of secrets of the copy (in memory only), card id, the clipboard sequence number and text; whether the Handy card shows | none | yes |
 | Focumon status | `FocumonStatus { phase, down, anchor: i64, name: CleanText, picture: Option<Url>, arrived: Mono }`; `anchor` is in milliseconds on the scale of `Mono` and may lie before the start of the program (below 0) | none | yes |
 | Focumon picture | decoded pixels, at most one | none | yes |
@@ -113,10 +111,12 @@ in this document are UTF-16 units, and a cut never splits a pair.
 | `PlacesFound(OpId, Vec<Place>)` / `PlacesFailed(OpId, NetError)` | jobs (`formats-neighbours.md` 6.1) | answer of a place search |
 | `ForecastDone(OpId, ForecastData)` / `ForecastFailed(OpId, NetError)` | jobs (6.2) | answer of a forecast |
 | `PageShown(Page)`, `Closed(how)` | `notch-cards.md` facts | which page the open notch shows; the notch closed |
+| `NotchScreen { id, .. }` / `HubScreen(ScreenId)` | `overlay-window.md` facts | the display of the notch; the display that holds the centre of the Holm window (Q2) |
 | `SourceChanged(PickerOpen(bool))` | `tools.md` fact | the colour picker runs or ended (Q2) |
 | `WorkerBack(worker)` | `System` | a worker was started again (*When something goes wrong*) |
 | `PageShown(Totp)` / `PageLeft(Totp)` | `hub.md` facts | the Authenticator page shows or stops showing |
 | `Capability(name, ..)` | platform backend (`System`) | the names used are `Location`, `TextRecognition`, `ScreenPicture`, `Dictation`, `FileChooser` |
+| `Loaded(Settings)` | disk thread | only after `Started` carried a failure: a later read worked (*Settings that could not be read*) |
 | `Loaded(Holm3)` / `LoadFailed(Holm3, reason)` | disk thread | `Answers.handy` is known, or cannot be read (D2) |
 | `WindowCreated(OpId, ok)`, `KeyboardGone` | `OverlayWindow` | the scan window (Q2); `KeyboardGone` means another window took the keyboard |
 | `FilePicked { op, path }` | UI (file dialog) | the import file, or no path |
@@ -135,7 +135,7 @@ in this document are UTF-16 units, and a cut never splits a pair.
 | `ClipboardText(ClipText { seq, text })` | `Tools` fact (`tools.md` C1) | the text of an ordinary copy that holds no Holm code; private, "not for the history" and Holm's own private copies never arrive |
 | `ListenerUp` / `ListenerBusy` | listener thread | port taken by Holm, or by someone else |
 | `FocumonStatus(Status)` | listener thread, after `formats-neighbours.md` 3.3 | a checked status (or *gone*) |
-| `PictureFetched(OpId, bytes)`, `PictureDone(OpId, picture)` / `PictureFailed(OpId)` | network, jobs | the monster picture |
+| `PictureFetched(OpId, bytes)`, `PictureDone(OpId, picture)` / `PictureFailed(OpId)` | network, jobs | the monster picture; `PictureFetched` ends the fetch, and `DecodePicture` gets a new `OpId` |
 | `HandyListening(bool)`, `HandyFound(Option<PathBuf>)`, `HandyOverlayOff` | platform `Dictation` | Handy records; where Handy is; its bar is switched off |
 | `AnimationsInForce(bool)` | `motion.md` fact (M8.4) | whether the Listening dot breathes (D1) |
 | `Opened(OpId)` / `OpenFailed(OpId)` | platform `Shell` | a page or a file was opened |
@@ -146,7 +146,7 @@ in this document are UTF-16 units, and a cut never splits a pair.
 `NetFailed` in this document means one of `PlacesFailed`, `ForecastFailed` or `PictureFailed`: the area's own failure answer
 to `Net(Get)`; its `NetError` carries the `DialError` of `dialler.md` or the HTTP failure.
 
-**Effects out:** `Net(Get { service, url })` through the dialler; `Platform`: `Want(Screenshots or Dictation, bool)`,
+**Effects out:** `Net(Get { op, service, url })` through the dialler; `Platform`: `Want(Screenshots or Dictation, bool)`,
 `AskPosition(OpId)`, `ReadText(OpId, file)`, `GrabScreen(OpId, screen id)`, `HideHub(bool)`, `Open(OpId, target)` (files
 and pages), `Job(FindHandy)`, `StartHandy(path)`, `MoveHandyBar` (Windows), `ReadClipboard(OpId, Picture)`,
 `WriteClipboard(OpId, content, Private or None)`;
@@ -161,10 +161,10 @@ and pages), `Job(FindHandy)`, `StartHandy(path)`, `MoveHandyBar` (Windows), `Rea
 
 | Fact | To |
 | --- | --- |
-| `Card(Request { kind: Screenshot, CopyOffer or Dictation, .. })`, `CardDone(kind, id)`; `Popout(Request { kind: ToolLine or Status, .. })`; `CloseNotch { stay_closed }` (true for web search) | `notch-cards.md` |
+| `Card(Request { kind: Screenshot, CopyOffer or Dictation, .. })`, `CardDone(kind, id)`; `Popout(Request { kind: ToolLine or Status, .. })`; `CloseNotch { stay_closed }` (true for web search, false for the Focumon chip) | `notch-cards.md` |
 | `SourceChanged(dictation)`, `SourceChanged(focumon_live)` (true only during focus or break), `SourceChanged(choosing_place)` (true while the place field is open) | `notch-cards.md` |
-| `WeatherNow(Option<(code, is_day)>)`, at each change | `look.md` (sky colours), `winter-and-verity.md` (snow) |
-| `SendFiles { paths }` / `ShelfAdd(paths)` | `transfer.md` (D.8) / `tools.md` (I1) |
+| `WeatherNow(Option<(code, is_day)>)`, at each change | `look.md` (sky colours) |
+| `ShareFiles(paths)` / `ShelfAdd(paths)` | `transfer.md` (D.8) / `tools.md` (I1) |
 | `HideHub(bool)`, `WindowShowing(WindowId, Rect)` (the scan window) | `hub.md`, `overlay-window.md` |
 | `OpenNotch`; `OpenWindow(Hub(Totp, none))` | `notch-cards.md`; `hub.md` |
 | `KeyTaken(seq)` | `tools.md` (C6): the history entry of that `seq` is removed and the clipboard cleared if it still holds it |
@@ -176,7 +176,7 @@ Every `Card` of this document has `waits: false` and `running: false` unless a s
 alone runs its time (again from the start while the pointer rests on it).
 
 **Intents:** `WeatherClicked`, `PlaceTyped(text)`, `PlaceMove(up or down)`, `PlaceHover(id)` (the pointer is on a suggestion), `PlaceChosen(id)`, `PlaceEnter`,
-`PlaceEscape`, `UseApproximateLocation`, `ScanQr { screen: id of the Holm window's display, title }`,
+`PlaceEscape`, `UseApproximateLocation`, `ScanQr { title }`,
 `ScanBox(rect in picture pixels)`, `ScanCancel`, `CodeCopy(id)`, `CodeDeleteConfirmed(id)`,
 `AddTyped { title, text }`, `ImportClicked`, `OpenCodesPage`, `FocumonChip`, `Search(text)`, `EngineChosen(name)`. Card buttons and
 clicks arrive through `notch-cards.md`. Button ids: screenshot card 0 *Send*, 1 *Shelf*, 2 *Copy text*; `CopyOffer` 0
@@ -185,7 +185,7 @@ clicks arrive through `notch-cards.md`. Button ids: screenshot card 0 *Send*, 1 
 **View updates** (shapes: `view-models.md`): weather { shown text, icon, degrees, tooltip, menu: weather on, place label or none, position running, position offered }; place field { open, text, `text_rev`,
 hint, suggestions with their ids, highlighted }; codes { `taken: u32`, warning, rows of id, title, account, code, next, seconds, red, copied; page
 message and its colour, scan button on, import button shown }; scan { window, picture handle, scale, hint, reading }; "Listening" (shown); Focumon { letter or picture, name, phase, down, clock, orange, chip } (the UI words the tooltip from name, phase and direction); search field
-{ `taken: u32`, message }. Cards and lines go as facts, not as views. The UI holds the typed text of the codes page and
+{ `taken: u32`, chosen engine, hint line }. Cards and lines go as facts, not as views. The UI holds the typed text of the codes page and
 the search field (`view-models.md` D2.4) and empties it when `taken` rises; a refusal or error leaves it. The
 place field is filled from `text` when `text_rev` changes, and the area raises that number only when it changes the text
 itself (opened, emptied, cut at 80). The codes `taken` rises on every green success of A2 on the page, not only for a
@@ -193,12 +193,19 @@ typed entry: TLB-018 and 2.10.1 empty both fields on any success.
 
 ## Steps
 
+### Settings that could not be read
+
+While `settings.json` is not read (`Started` carried a failure and no `Loaded(Settings)` has come, `storage.md` SET-002), the
+switches and the place are unknown. `Weather`, `WeatherAutoLocation`, `Screenshots`, `Dictation`, `Focumon` and the offer of A3 count as off: no watch, request, position, listener, Handy search or sweep, and nothing of
+this area in the closed notch. What only acts on the user's own click works at its default: the 2FA tool and page (the store is
+loaded at `PageShown`), the QR scan and web search (Google). Nothing of this area is saved to `settings.json`. On
+`Loaded(Settings)`, do what `Started` does; `Loaded(Holm3)`, if it came already, then counts for D2 and D3.
+
 ### Weather
 
 **W1. Which text shows.** Shown only with `Weather` on. A forecast is *fresh* if it is for the present place and under
 3 hours old. With a fresh forecast the closed idle notch shows icon and degrees instead of the clock; otherwise the
-clock, and the open notch shows the first that holds: no place and no position asked → "+ Weather"; a position request running → "Finding approximate location…"; position failed → "Choose weather city"; request running → "Loading weather…";
-last request failed → "Weather unavailable · will retry".
+clock, and the open notch shows one text. With no saved place, by the position state (*Position* table): *Not asked* → "+ Weather"; *Asking* → "Finding approximate location…"; *Failed* → "Choose weather city". With a saved place, by the forecast: request running → "Loading weather…"; last request failed → "Weather unavailable · will retry".
 
 **W2. The place field (TLB-003).** `WeatherClicked` (the weather, "+ Weather" or the menu) sends
 `OpenNotch` and opens the field (the player returns afterwards). On each
@@ -211,7 +218,8 @@ without a second Enter (nothing found: the W2 hint). The next key clears `take_f
 nothing. Up and Down wrap; `PlaceHover` moves the highlight, so Enter takes what the pointer highlights. Enter without suggestions also disarms `Outside(Suggest)`, so a pause that was still running cannot cancel its search. An answer is taken only if its `OpId` is the stored one
 and the field is still open (`events-and-effects.md` A.1 drops all others). Choosing saves `WeatherPlace` (the label),
 `WeatherLatitude`, `WeatherLongitude` at once, cancels a running forecast and starts W4 at once. `PlaceEscape` and
-`Closed(how)` (every close of the notch, OVL-050) cancel the search and save nothing.
+`Closed(how)` (every close of the notch, OVL-050) cancel the search, close the field and save nothing. `PageShown` of a tool page and
+`Weather` going off do the same.
 
 **W3. Approximate position (TLB-004).** At `Started`, and when `WeatherAutoLocation` or `Weather` goes on, if both are on,
 no place is saved and no position was asked in this run: send `AskPosition`. Switching either of the two on forgets that
@@ -228,15 +236,14 @@ decimals in the address) and nothing else about the user. It is started by: `Sta
 switched on (here or by sync) unless a forecast under 30 minutes old for this place is in memory; `Resumed` with a forecast in memory 30
 minutes old or more, or with none; `Outside(WeatherTick)` every 30 min after the last success; `Outside(WeatherRetry)`
 5 min after a failure. Switched on with such a forecast in memory, no request is sent, and the tick and the stale timer
-are armed for 30 min and 3 h after that forecast's success. Only one request runs; a new place cancels the running one and starts at once. With `Weather` off or no place no request is sent and `WeatherTick` and `WeatherRetry` are disarmed. `WeatherStale` is never disarmed while a forecast is in memory, also with `Weather` off: it fires 3 hours after the success that brought that forecast and drops it, so no forecast can show longer. An answer without `current` (`formats-neighbours.md` 6.2) brings no forecast: with one
+are armed for 30 min and 3 h after that forecast's success. Only one request runs; a new place cancels the running one and starts at once. With `Weather` off or no place no request is sent and `WeatherTick` and `WeatherRetry` are disarmed. `WeatherStale` is never disarmed while a forecast is in memory, also with `Weather` off: it fires 3 hours after the success that brought that forecast and drops it, so no forecast can show longer. An answer without `current` (`formats-neighbours.md` 6.2) brings no forecast: with a forecast for the present place
 in memory it counts as a success for the tick, and the stale timer stays; with none it counts as a failure.
 
 **W5. What a forecast shows (TLB-001).** From the answer, at its arrival: degrees rounded half away from zero, never
 `-0`; summary word and icon by the code tables of TLB-001 (unknown code: cloudy; missing day mark: day); city = label up
 to its first comma; the rain note by `formats-neighbours.md` 6.2 (slots from 0.1 mm overlapping the next 60 minutes; sum;
 minutes to the first; millimetres with a decimal point, as the contract writes them): "Rain now · X mm in the next hour" when the minutes are 0, else "Rain in N min · X mm". The note
-is fixed until the next forecast and goes through the text catalogue, so it is translated. "Choose weather city" shows
-only while no place is saved; with a saved place the forecast's own phase shows. If rain is due the closed
+is fixed until the next forecast and goes through the text catalogue, so it is translated. If rain is due the closed
 notch uses the rain icon; the open notch and the player keep the icon of the weather now.
 
 **W6. Icons and the small weather (TLB-002, TLB-007).** Eight line icons in a 16×16 box, stroke 1.3, round ends, round joins, no fill, one colour from the design (quiet text colour closed, main text colour open), sun or moon by `is_day` for clear and partly cloudy; the shapes are in the table below. Sizes 12, 16, 24 as TLB-001 and TLB-007. Beside the player: shown with media, `MediaControls` on and the field
@@ -258,8 +265,8 @@ closed; the tooltip from the catalogue (summary, full label, rain note, "Click t
 
 **W7. Menu and settings (TLB-006).** Right-click › Customize › Weather and Holm window › Weather as TLB-006. The texts
 about what is sent say that rounded coordinates go with every forecast request (*Limits*, *New texts*; the "once" texts
-of 2.10.1 are not used). Entries for the position are hidden where `Location` is `Missing`, except the Linux switch, which
-shows even without GeoClue (TLB-004).
+of 2.10.1 are not used). While `Location` is `Missing` the menu entry for the position is hidden on both systems; the row in the Holm window is hidden on
+Windows and always shown on Linux, also without GeoClue (TLB-004, `hub.md` S5.7).
 
 ### Screenshots
 
@@ -269,23 +276,24 @@ backend finds the folder and reports it with `ShotFolderChanged`, also when it a
 Screenshots known folder. Linux: `Screenshots` in the pictures folder, `named_only` false; while that is missing, the
 pictures folder itself with `named_only` true, and the backend changes over as soon as `Screenshots` appears. With
 `named_only` a file counts only if its name starts with a prefix a screenshot tool writes (`Screenshot`,
-`Bildschirmfoto`, `Spectacle_`, *proposal*: the list is settled by a test on the four tools of TLB-011). Both backends must watch a folder that appears later (conflict 5).
+`Bildschirmfoto`, `Spectacle_`, compared without regard to letter case, *proposal*: the list is settled by a test on the four tools of TLB-011). Both backends watch a folder that appears later.
 
 **S2. A file arrives.** `ShotFile` counts for a `.png` (any case) created or renamed into the folder itself, whose name does
 not start with `.`. A new file replaces the waiting one and its count of tries and cancels a running decode. Arm `Outside(ShotQuiet)` 400 ms after the
 last change; when it fires, `DecodePng`. `ShotUnreadable` with `retry` arms it again; the job sets `retry` for a file that is empty, locked, or starts as a PNG and ends before its image data is complete (still being written; no backend reports writes). after 10 tries in
-all the file is dropped. Without `retry` it is dropped at once.
+all the file is dropped. Without `retry` it is dropped at once; a file over the limits of Q1
+(bytes, side, pixels) counts as that. The thumbnail is at most 80 pixels high, its proportions kept.
 
 **S3. Showing the card.** A *picture* arrives as `ShotReady` (saved file) or `SnipSaved` (kept copy). If a screenshot card
-was shown less than 4 s before it arrives, no second card comes: a saved file becomes the card's file (the buttons then
-use it, also if the card is already gone nothing happens); a kept copy changes nothing. Otherwise the card is asked for
+was shown less than 4 s before it arrives, no second card comes: a saved file becomes the card's file, so the buttons of a card that
+still shows use it (if the card is gone, nothing happens); a kept copy changes nothing. Otherwise the card is asked for
 only if `NotchCanShow` is true (no card shows, the notch is not hidden), no share view shows, `Busy` is false (the Beam
 slot is free), no update installs and the phone view is off; else the picture is dropped for good. The card: picture 54×36, filled and cropped (not squeezed), corners 6, tooltip "Open", "Screenshot", "Saved in <folder>" (the folder's name), buttons Send, Shelf, and Copy
-text where the capability for reading text is there and `ScreenshotText` is on; `auto_hide` 6 s. On `CardShown`:
+text where the capability for reading text is there and `ScreenshotText` is on; `auto_hide` 6 s. The icon is the picture itself. On `CardShown`:
 `Counted("screenshots", 1)` for `shots-25`, and the 4 s start. `CardRefused` forgets the picture.
 
 **S4. The card's life (TLB-008, TLB-029).** Picture click: `Open` of the card's file, the card goes ("Can't open the
-screenshot" on `OpenFailed`). *Send*: the card goes, `SendFiles { paths }` with the card's file (BEA-003: the share view, then a
+screenshot" on `OpenFailed`, a line with symbol U+E783). *Send*: the card goes, `ShareFiles(paths)` with the card's file (BEA-003: the share view, then a
 click on a chip). *Shelf*: the card goes, `ShelfAdd(paths)` (TLA-028). A click on an empty spot: the card goes, nothing is
 opened, no file is touched. `CardTimedOut`, `CardDismissed` and a newer card forget the picture and cancel a running
 text reading.
@@ -299,8 +307,8 @@ the copy. `DeleteOldSnips` runs at `Started` and then every 24 h (`Outside(SnipS
 last write is more than 2 days old and that are not on the shelf (`Shelf` of the settings snapshot), never following a
 link. While `settings.json` failed to load, no sweep runs.
 
-**S6. Copy text (TLB-010).** *Copy text* leaves the card up: the same card is sent again with the button "Reading…", off (`off: true`, a member of `CardButton`, conflict 5; the button also `stays`), and `running: true`; `ReadText` of the card's file. The result: lines trimmed, empty lines dropped; none → "No text
-found"; else `WriteClipboard` and, on `Ok`, "Text copied · N lines" ("1 line" for one), button "Copied" and off. Every result text of this step replaces the card's second line; the title stays "Screenshot".
+**S6. Copy text (TLB-010).** *Copy text* leaves the card up: the same card is sent again with the button "Reading…", off (`off: true`, a member of `CardButton`; the button also `stays`), and `running: true`; `ReadText` of the card's file. The result: lines trimmed, empty lines dropped; none → "No text
+found"; else `WriteClipboard` (kept as the write under way) and, on `Ok`, "Text copied · N lines" ("1 line" for one), button "Copied" and off. Every result text of this step replaces the card's second line; the title stays "Screenshot".
 `Busy` → "Clipboard busy, try again". `TextFailed` gives exactly one of: `NoLanguage` (Windows) → "Windows can't read
 text: add a language with OCR"; `NotInstalled` (Linux: `tesseract` was there at start and is gone now) → "Install
 tesseract to read text from pictures"; `Unreadable` (every other failure, time-out or too large a picture) → "Couldn't
@@ -314,13 +322,16 @@ order, time limits and cropping are `platform-linux.md`'s (LNX-027); this docume
 display, or `Err`. Pictures over 32 MiB, 16384 pixels a side or 64 million pixels are `Err`.
 
 **Q2. The scan (TLB-012).** `ScanQr` (only in *Idle* and while the colour picker is not open; `PickerOpen(true)` during a scan ends it; the button is off until the end): `HideHub(true)`, arm
-`Outside(ScanDelay)` 250 ms (as `tools.md` F1), then `GrabScreen` of the intent's display (the one with the Holm window,
-`open-decisions.md` TLB-012). On `ScreenGrabbed(Ok)` the scan window is made as the colour picker's window is
+`Outside(ScanDelay)` 250 ms (as `tools.md` F1), then `GrabScreen` of the Holm window's display (`open-decisions.md` TLB-012): the id of
+the last `HubScreen`, read at `ScanQr`; if none has come, the notch's display. On `ScreenGrabbed(Ok)` the scan window is made as the colour picker's window is
 (`tools.md` F3): `Create` with kind `Picker`, then `Place`, `SetHitRect`, `Show` with `WindowShowing`, `TakeKeyboard`.
-The UI draws it from the view `scan`: the picture dimmed over that display with the hint "Drag a box around the QR code ·
+The UI draws it from the view `scan`: the picture over the whole display, a crosshair pointer, black at 53 % (`#88000000`) over
+everything outside the dragged box (over all of it while nothing is dragged), the box with a 2 px accent border and corners 4, and
+28 from the top, centred, the hint in a pill (fill `#E6101014`, 1 px border `#44FFFFFF`, corners 18, padding 16 by 8, white 13
+medium): "Drag a box around the QR code ·
 Esc or right-click cancels"; with `x11_only` the hint gets the sentence of LNX-027 (*New texts*). A failed `Create` ends
 as a failed grab. `ScanCancel` (Escape, right-click), `KeyboardGone` (another window in front) or `WindowLost` of the scan window ends without a message.
-A box under 12 window units a side (12 × scale pixels) is ignored. A box: hint "Reading the QR code…", `ReadQr` on that
+A box with either side under 12 window units (12 × scale pixels) is ignored. A box: hint "Reading the QR code…", `ReadQr` on that
 part (`holm-media`; rotated and light-on-dark codes); from now on only Escape cancels, and `KeyboardGone` is ignored.
 **Every end of a scan** (cancel, result, failure) cancels its running operation, sends `Destroy` if a window was asked
 for, and `HideHub(false)`, so the Holm window is back. The picture is dropped then and never written.
@@ -348,13 +359,18 @@ file over 4,000,000 bytes → *too large*, not readable → "Couldn't read file:
 2FAS file or a ZIP (`formats-neighbours.md` 5.6) → *encrypted*, whose message asks for an unencrypted export (TLB-018).
 The text of a file is decoded as `formats-neighbours.md` section 2 says for authenticator files (byte order mark,
 damaged bytes replaced). A Google export that is one part of several (5.5) says in its message which part it was. Each
-entry is checked by 5.3 and 5.4. A typed title replaces the name only for a single typed or scanned entry. An entry
-whose secret is already stored (hidden ones count) is not added; for *typed* only, the stored entry takes the new title
-and account and the message says it was renamed. Entries are added until 500 valid ones; the rest are counted. One
+entry is checked by 5.3 and 5.4. A title typed in the title field replaces the name only for a single typed or scanned entry. An entry
+whose secret is already stored (hidden ones count) is not added. For *typed* only, the stored entry takes what the user gave:
+a non-blank title field replaces its title, else the title written in a typed link does; an account written in a typed link
+replaces its account. A derived title (`Authenticator` for a bare key) and a missing account change nothing, so a bare key
+typed without a title leaves the stored entry as it is. Entries are added until the list holds 500, hidden ones counted
+(`formats-files.md` 8); the rest are counted. One
 change is one `Disk::Save` of the whole list (the disk thread seals it and writes it in one step, 0600 on Linux, never
-through a link); a new id is 16 bytes of the call's `Seed` as 32 lower-case hex digits. While a save runs, further
+through a link). A new id is the first 16 bytes of the `Seed` of the call that applies the change, the last 4 of them XORed with the
+entry's position (0, 1, …; big-endian) among the entries this call adds, as 32 lower-case hex digits: no two are equal. While a save runs, further
 changes wait in a queue, in order; each is applied to the list as it stands after the answer before it (after
-`SaveFailed`: the old list), then saved. The lists are refreshed on `Written` and on `Loaded`. `SaveFailed(Changed)` is not a failure and shows nothing: another program wrote the file, the disk thread has read it again (`storage.md` S5; `FileChanged`, then `Loaded`), and the core applies the same change to that newest list and saves again. If that read failed instead (`LoadFailed`), this change and the waiting ones are refused and the store takes the state of A1. Which message comes (TLB-018; green on success, so `taken` rises and both fields empty; red on error, fields kept):
+`SaveFailed`: the old list), then saved. The lists are refreshed on `Written` and on `Loaded`. `SaveFailed(Changed)` is not a failure and shows nothing: another program wrote the file, the disk thread has read it again (`storage.md` S5; `FileChanged`, then `Loaded`), and the core applies the same change to that newest list and saves again. If that read failed instead (`LoadFailed`), this change and the waiting ones are refused and the store takes the state of A1; the list in memory is kept and still shown, and a later change in *Unreadable* saves
+that list with the change, after the set-aside copy of A7, so no code is lost. Which message comes (TLB-018; green on success, so `taken` rises and both fields empty; red on error, fields kept):
 
 | Case | Message |
 | --- | --- |
@@ -370,28 +386,39 @@ changes wait in a queue, in order; each is applied to the list as it stands afte
 | *encrypted*, *not readable* | the texts above and *New texts* |
 | save failed, other than `Changed` | "Couldn't save the code securely." |
 
+A message of the page stays until the next one replaces it or the page is left (`PageLeft(Totp)`).
+
 **A3. Offer for a copied key (TLB-019).** On `ClipboardText`, with `Totp` on and the store *Open*: skipped if over 8192
 characters or not a key by `formats-neighbours.md` 5.8; skipped if every key in it is stored, or its set of secrets equals
-that of the last offered copy; skipped if `Busy`, `NotchCanShow` is false or a scan runs. Else A `CopyOffer` card with the
-texts and buttons of TLB-019 and `auto_hide` 18 s. *Add* → A2 with origin *offer*, then a `ToolLine` ("Added X", "Added N
-codes", or the reason, including how many did not fit). After `Written`, and only if every key of the copy is now stored: only the fact `KeyTaken(seq)` (a copy that did not fit completely stays, so the rest is not lost), `seq` from
+that of the last offered copy; skipped if `Busy`, `NotchCanShow` is false or a scan runs. Else a `CopyOffer` card: icon symbol
+U+E8D7, the texts and buttons of TLB-019 and `auto_hide` 18 s. The texts count the entries not yet stored: one → "Add X to
+Authenticator?" (X its title) over "2FA key found on the clipboard"; several → "Import N 2FA codes?" over "Google Authenticator
+export found on the clipboard". *Add* takes the entries as 5.8 read them (not read again by 5.7, so a bare key is stored as
+`New 2FA Code`, not translated, also in the line "Added New 2FA Code") through the duplicate check, the limit and the save of A2 with origin *offer*, then sends a `ToolLine` with symbol
+U+E8D7: one added → "Added X", more → "Added N codes", else the reason of TLB-019; lines carry no full stop. After `Written`, and only if every key of the copy is now stored: only the fact `KeyTaken(seq)` (a copy that did not fit completely stays, so the rest is not lost), `seq` from
 `ClipboardText` (`tools.md` C6 removes the history entry and clears the clipboard, so a later copy is not touched,
 TLB-017). *Not now*, `CardTimedOut` and `CardDismissed` remember the copy as last offered; `CardRefused` remembers nothing. The text
 is never logged.
 
-**A4. The 2FA tool (TLB-016).** Tiles sorted by title, two to a row: by the language's sorting rules without regard to letter case (the `icu_collator` crate, conflict 5), equal titles by id; the cards of A6 have the same order. Codes by `crypto.md` F19 (RFC 6238); the clock is
+**A4. The 2FA tool (TLB-016).** Tiles sorted by title, two to a row: by the language's sorting rules without regard to letter case (the `icu_collator` crate), equal titles by id; the cards of A6 have the same order. Codes by `crypto.md` F19 (RFC 6238); the clock is
 `now.wall`. While the tool or the page shows (between `PageShown(Tool(Totp))` and the next `PageShown` or `Closed`, or between
 `PageShown(Totp)` and `PageLeft(Totp)`), `Outside(CodeSecond)` arms at the next whole second, tolerance 0; it is
 disarmed otherwise. Seconds left = period − (unix seconds mod period); "next" is the code of the next period. From 5 s
 left code and seconds are red. Formatting: 6 digits "123 456", 8 "1234 5678", 7 without gap. A click computes the code
-at that moment and copies it (A5); "Copied" 1.4 s (`Outside(Copied)`), or "Clipboard busy, try again". Empty store → "No authenticator codes
-yet." with the row to the page (the row and "+" send `OpenCodesPage`: `CloseNotch { stay_closed: false }` and
-`OpenWindow(Hub(Totp, none))`); *Unreadable*, *Locked* or a set-aside copy with no codes → the warning of A7 instead.
+at that moment and copies it (A5); the tile shows "Copied" or "Clipboard busy, try again" for 1.4 s (`Outside(Copied)`). Empty store → "No authenticator codes
+yet." with the row to the page (the row and "+" send `OpenCodesPage`: `OpenWindow(Hub(Totp, none))` alone, because the hub
+closes the notch on every opening, `hub.md` S2.1); *Unreadable*, *Locked* or a set-aside copy with no codes → the warning of A7 instead.
 
 **A5. A copied code (TLB-017).** `WriteClipboard(.., Private)`: the backend adds the system's private marks, so the history
 of `tools.md` and others that respect them skip it, and the wipe of P1 applies.
 
-**A6. The page (TLB-020).** Heading "Your codes", note "Encrypted on this computer", one card per visible entry: left the
+**A6. The page (TLB-020).** From the top: the warning of A7 if due; a card (padding 14, corners 12) with the heading "Add
+authenticator code" (14 semibold), the line "Snip any QR code on your screen (including Google Authenticator export QR codes),
+paste a secret key or otpauth:// link, or import a backup file." (12, dim), the buttons "Scan QR on screen" (main) and "Import
+file (Google Auth / Aegis / 2FAS)", then one row, gaps 8: the title field (180 wide, hint "Title (e.g. GitHub, Google)"), the key
+field (the rest of the width, hint "Secret key, otpauth:// link, or Google Authenticator export") and the button "Add" (Enter in the
+key field does the same); under it the page message (12, green or red, wraps). The file dialog is titled "Import authenticator
+backup (JSON or otpauth:// text)", with the filters "Authenticator exports" (the patterns of A2) and all files. Then the heading "Your codes", note "Encrypted on this computer", one card per visible entry: left the
 title (14 semibold) and, only if there is one, the account (11.5) below it, both cut with "…"; then "Next 123 456" (10.5)
 above the current code (20 bold, fixed-width digits), the seconds ("12s"), Copy, Delete. Red as A4. Messages "Copied code
 for X.", "Removed X.". *Delete* asks first (*New texts*); the question is the UI's own and sends nothing until confirmed; `CodeDeleteConfirmed` saves the list without that entry; on
@@ -401,7 +428,8 @@ follows changes made elsewhere while the page is open.
 **A7. Unreadable store (TLB-021).** Nothing moves by itself. The first change in *Unreadable* is an ordinary `Disk::Save`:
 the disk thread first copies the original bytes to `totp.json.unreadable`, or, if that is taken, to the name of `storage.md` S6 rule 5, checks
 them, and only then writes; it answers `SetAside(name)` and `Written`. If the copy fails it answers `SaveFailed` and the
-file is unchanged. While the file is in place (*Unreadable* or *Locked*), page and tool say "Your authenticator codes couldn't be unlocked." (`storage.md` S6). Once a copy exists, the text is "Previously saved authenticator codes couldn't be unlocked on this computer. They were kept aside so nothing is lost." followed by the newest copy's file name in brackets; it shows above the list also when the store is *Open* again, at every start while such a copy exists (the load answer names it). A save that fails is not
+file is unchanged. While the file in place cannot be opened (*Unreadable* or *Locked*), page and tool say "Your authenticator codes couldn't be unlocked." (`storage.md` S6). While a copy exists, they say "Previously saved authenticator codes couldn't be unlocked on this computer. They were kept aside so nothing is lost." followed by the newest copy's file name in brackets (the latest time in the name, then the highest number; the
+undated `totp.json.unreadable` counts as oldest); if both apply, both lines show. The second shows above the list also when the store is *Open* again, at every start while such a copy exists (the load answer names it). A save that fails is not
 tried again and not remembered: the old list stays. A fresh Linux computer has no `secret.key` and no sealed value: the
 first save creates the key (`crypto.md` D). A missing key with sealed data, or a refused key file, is *Locked*; the key is
 never replaced.
@@ -425,11 +453,21 @@ orange in a break; idle shows the chip without a clock. `Outside(FocumonSecond)`
 second, tolerance 0, only while a status with a clock shows. `Outside(FocumonStale)` fires 150 s after the last status and
 clears it. Place among the views: OVL-007.
 
+Look (that of 2.10.1). Each form is the picture (or the first letter) and the clock; with no clock only the picture. The picture
+box has the cover placeholder fill; the letter is semibold in the dim text colour, in capitals, shown only until the picture is
+there. The clock is the display font, semibold, in the text colour, in a break `#FF9F0A`. The candle is `winter-and-verity.md`'s.
+
+| Where | Picture box, corners, letter size | Clock size | Placement |
+| --- | --- | --- | --- |
+| Closed notch, 190 × 30 | 20, 6, 11 | 13 | padding 10 left, 14 right; picture at the left edge, clock at the right edge |
+| Beside music (the Media view) | 18, 5, 10 | 13 | only while music plays and no timer shows: takes the equalizer's place, gap 6, 2 free on the right |
+| Chip in the open notch's top row | 22, 7, 11 | 12 | a button 30 high, left of the sleep timer button; content padding 5 left, 10 right, gap 7, 2 free on the right |
+
 **F4. The chip.** `FocumonChip` sends `CloseNotch { stay_closed: false }` and opens `https://focumon.com/app` in the browser ("Can't open Focumon"
-on `OpenFailed`). Tooltip from the catalogue as TLB-023.
+on `OpenFailed`, a line with symbol U+E7FC). Tooltip from the catalogue as TLB-023.
 
 **F5. The picture (TLB-025).** Only an address passing `formats-neighbours.md` 3.6 is fetched (8 s, 512 KiB, no redirect,
-at most 1024 px, through the dialler as a *named* host); one request per new address. The bytes go to `DecodePicture`:
+at most 1024 px, through the dialler as a *named* host); one request per new address, and a new address cancels the running one. The bytes go to `DecodePicture`:
 PNG, GIF or WebP by their first bytes, of an animated file the first picture only. Until it arrives, and after a failure,
 the first letter of the name shows. Pixels are drawn with nearest-neighbour scaling.
 
@@ -451,15 +489,19 @@ nothing) with `Dictation` on and no `Answers.handy` of *no*, and on `SettingsCha
 `FindHandy` (`formats-neighbours.md` 10.2; never the Downloads folder). With `LoadFailed(Holm3)` nothing is started or
 offered at start. `HandyFound` is acted on only if `Dictation` is still on and no sync stored *no* meanwhile. Found:
 `StartHandy(path)` (10.3: only if not running, the path found again right before, `--start-hidden`, no shell). It needs a
-`UserAct`: the core makes it from the click that switched `Dictation` on, or at start from this computer's own stored
-switch and answer (`view-models.md` intent rule 4). Missing, and `Busy` false and `NotchCanShow` true: the `Dictation` card of TLB-014 for
-15 s with *Get Handy* and *Not now*; `CardRefused`, `CardTimedOut`, `CardDismissed` and *Not now* store nothing. *Get Handy* is a button that `stays`. The
+`UserAct`. The one of the click is gone when `HandyFound` arrives (it is never stored), so the core always makes it from
+this computer's stored consent, the `Dictation` switch with `Answers.handy` not *no* (`view-models.md` intent rule 4): at
+start, and after a click here, which stores *yes* before `FindHandy` (D3). A sync stores *no* first, so it never starts
+anything. Missing, and `Busy` false and `NotchCanShow` true: the `Dictation` card of TLB-014 for
+15 s (icon symbol U+E720, the two texts of TLB-014) with *Get Handy* and *Not now*; `CardRefused`, `CardTimedOut`, `CardDismissed` and *Not now* store nothing. *Get Handy* is a button that `stays`. The
 capability `Dictation` `Missing("not installed")` does not hide the switch. Windows: `HandyOverlayOff` gives the line
-"Turn Handy's overlay on" / "Handy › Settings" for 5 s, a `Popout` of kind `Status`. No card or line of this document plays a sound.
+"Turn Handy's overlay on" (the peek's text) with "Handy › Settings" (its value) for 5 s, a `Popout` of kind `Status`
+with symbol U+E720, icon and value in the ink colour. No card or line of this document plays a sound.
 
 **D3. Switched on by sync.** `SettingsChanged(Dictation, Synced)` to on without `Answers.handy` *yes*: store *no*, send
 `NeedsClick(Dictation, true)`, start no program and show no card, now or after a restart. At `Loaded(Holm3)` with `Dictation` on and the answer *no*,
-send `NeedsClick(Dictation, true)` again, so *Allow here* is offered after a restart too. A click here (*Allow here*, or
+send `NeedsClick(Dictation, true)` again, so *Allow here* is offered after a restart too. If a sync switches it on while
+the answer is *yes*, nothing is found or started until the next start, which does D2. A click here (*Allow here*, or
 switching it on) is `SettingsChanged(Dictation, User)`: store *yes* (`Disk::Save(Holm3)`, not synced), `NeedsClick` false, D2.
 An install with `Dictation` on and no answer, such as after the upgrade, starts Handy as 2.10.1 did. D1 follows a Handy
 that already runs.
@@ -468,18 +510,23 @@ that already runs.
 `https://github.com/cjpais/Handy/releases/latest` on both systems; on `Opened`, if the card still shows, it says "Handy's release page is open" / "Holm hooks in once it's installed" with the button *OK* for 5 s; after it has gone no new card is made. Holm downloads and starts nothing. While `Dictation` is on the backend keeps
 watching for Handy's window or microphone use, so the first recording after an install shows without a restart.
 `OpenFailed` → the same card, if it still shows, says "Can't open Handy's release page" (*New texts*; LNX-031 gives no wording). The download path of answer 21a is not built (question 21 answered "page");
-`formats-neighbours.md` 10.4 keeps its contract in case the owner brings it back.
+TLB-015 keeps the installer's checks in case the owner brings it back.
 
 ### Search and browsers
 
 **E1. Web search (TLB-027, OVL-049).** `Search(text)`: the text is trimmed; blank does nothing. Else the address is the engine's prefix plus the
 text escaped by RFC 3986 (`formats-neighbours.md` 2.1): Google `https://www.google.com/search?q=`, DuckDuckGo
 `https://duckduckgo.com/?q=`, Bing `https://www.bing.com/search?q=`, Ecosia `https://www.ecosia.org/search?q=`, Brave
-`https://search.brave.com/search?q=`; an unknown `SearchEngine` is Google. No length limit on the address; the field takes
-500 characters, so the address stays under the 8192 that opening allows on both systems (`storage.md` S11, TLB-027; this is the limit that holds, not the shorter one of LNX-031). `Open` with the default
+`https://search.brave.com/search?q=`; an unknown `SearchEngine` is Google. No length limit on the address; the core takes
+at most 500 characters of the text, so the address stays under the 8192 that opening allows on both systems (`storage.md` S11, TLB-027; this is the limit that holds, not the shorter one of LNX-031). `Open` with the default
 browser; on `Opened` `taken` rises (the UI empties the field) and `CloseNotch { stay_closed: true }` is sent; on `OpenFailed`
 "No browser to open the results" shows and the text stays. Nothing is sent before Enter and the text is never kept or
 logged. The tool is hidden on the Start page when `WebSearch` is off (OVL-034).
+
+The tool shows the title "Search", the field (hint "Search the web"), one pill each for Google, DuckDuckGo, Bing, Ecosia and Brave
+(the chosen one in the accent; a press sends `EngineChosen`, which saves `SearchEngine`), and the hint line "Enter opens <engine> in
+your browser". After `OpenFailed` that line reads "No browser to open the results" until the page is shown again or an engine is
+chosen. The field has no limit of its own (`view-models.md`, text is raw): at `Search` the core takes the first 500 characters.
 
 ### State tables
 
@@ -513,24 +560,24 @@ With no place saved every row behaves as *Idle* or *Off* and sends nothing.
 
 **Scan**
 
-| State \ Event | `ScanQr` | `ScanDelay` | `ScreenGrabbed` ok / err | `WindowCreated` ok / err | `ScanBox` | `QrRead` | `ScanCancel` | `KeyboardGone` | `WindowLost` | `Ending` |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Idle | Waiting | dropped | dropped | dropped | dropped | dropped | nothing | nothing | nothing | nothing |
-| Waiting | ignored | Grabbing | dropped | dropped | dropped | dropped | end | nothing | nothing | Idle |
-| Grabbing | ignored | dropped | Opening / message, end | dropped | dropped | dropped | end | nothing | nothing | cancel, Idle |
-| Opening | ignored | dropped | dropped | Selecting / message, end | dropped | dropped | end | nothing | end | Idle |
-| Selecting | ignored | dropped | dropped | dropped | Reading (small box: stays) | dropped | end | end | end | Idle |
-| Reading | ignored | dropped | dropped | dropped | dropped | Q3, end | end (Escape only) | nothing | end | cancel, Idle |
+| State \ Event | `ScanQr` | `ScanDelay` | `ScreenGrabbed` ok / err | `WindowCreated` ok / err | `ScanBox` | `QrRead` | `ScanCancel` | `KeyboardGone` | `WindowLost` | `Ending` | `PickerOpen(true)` | `WorkerDied` (of its step) |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Idle | Waiting | dropped | dropped | dropped | dropped | dropped | nothing | nothing | nothing | nothing | noted | nothing |
+| Waiting | ignored | Grabbing | dropped | dropped | dropped | dropped | end | nothing | nothing | Idle | end | nothing |
+| Grabbing | ignored | dropped | Opening / message, end | dropped | dropped | dropped | end | nothing | nothing | cancel, Idle | end | message of a failed grab, end |
+| Opening | ignored | dropped | dropped | Selecting / message, end | dropped | dropped | end | nothing | end | Idle | end | failed `Create`: message, end |
+| Selecting | ignored | dropped | dropped | dropped | Reading (small box: stays) | dropped | end | end | end | Idle | end | nothing |
+| Reading | ignored | dropped | dropped | dropped | dropped | Q3, end | end (Escape only) | nothing | end | cancel, Idle | end | "No QR code found in the selected area.", end |
 
 "end" is the *every end* of Q2 and goes to *Idle*.
 
 **Dictation** (with the switch off every event but the switch going on is ignored)
 
-| State \ Event | switch on by user / by sync without *yes* | `Loaded(Holm3)` | `HandyFound` some / none | `HandyListening(true)` / `(false)` | switch off |
+| State \ Event | switch on by user / by sync without *yes* / by sync with *yes* | `Loaded(Holm3)` | `HandyFound` some / none | `HandyListening(true)` / `(false)` | switch off |
 | --- | --- | --- | --- | --- | --- |
-| Off | On, D2 / Unconfirmed, D3 | by the switch and answer: stays Off, Unconfirmed, or On with D2 | dropped | ignored | stays |
-| Unconfirmed (on, answer *no*) | On, D2 / stays | stays, `NeedsClick` | dropped | view up / down | Off |
-| On | stays, D2 / stays | D2 | start / card | view up / down | view down, Off |
+| Off | On, D2 / Unconfirmed, D3 / On, nothing searched | by the switch and answer: stays Off, Unconfirmed, or On with D2 | dropped | ignored | stays |
+| Unconfirmed (on, answer *no*) | On, D2 / stays / not possible | stays, `NeedsClick` | dropped | view up / down | Off |
+| On | stays, D2 / stays / stays | D2 | start / card | view up / down | view down, Off |
 
 **Focumon**
 
@@ -589,7 +636,7 @@ With `Focumon` off a status is dropped.
 | D2 | Handy missing | the card of TLB-014 | the switch | next start, switch on |
 | D2 | start fails or `FindHandy` dies | nothing (log line) | the switch | next start |
 | D4, E1, F4 | no browser | "Can't open Handy's release page", "No browser to open the results", "Can't open Focumon" | the search text | on the next click |
-| any worker | `WorkerDied` | as the failure of that step | as that step | as that step; on `WorkerBack`, `Want(Screenshots, ..)`, `Want(Dictation, ..)` and `Session(Listen)` are sent again where the switch is on |
+| any worker | `WorkerDied` | as the failure of that step: `ReadImport` "Couldn't read file: X"; `GrabScreen` "Couldn't read the screen right now."; `ReadQr` "No QR code found in the selected area."; `TextRead` "Couldn't read the text"; `DecodePng`, `SaveSnip`, `DecodePicture`, `FindHandy` nothing new (as `ShotUnreadable` without retry, `SnipFailed`, `PictureFailed`, a log line) | as that step | as that step; on `WorkerBack`, `Want(Screenshots, ..)`, `Want(Dictation, ..)` and `Session(Listen)` are sent again where the switch is on |
 
 No text shown here carries an `HM-` error code of `storage.md` S10. Every failure writes one `Log::Error(Outside, code,
 cause)`: the code is none, except `HM-S01` for `ScreenGrabbed(Err)`; the cause is one of `outside.weather`,
@@ -629,7 +676,7 @@ cause)`: the code is none, except `HM-S01` for `ScreenGrabbed(Err)`; the cause i
 | Delete question (A6) | "Delete the code for X? Without its setup key you may lose access to that service." with *Delete* and *Keep* |
 | Renamed a stored entry (A2) | "Renamed X." |
 | Handy page not opened (D4) | "Can't open Handy's release page" |
-| Not all fitted (A2) | the success text without its full stop, then " and K could not be added." (before the Google part sentence) |
+| Not all fitted (A2) | the success text without its full stop, then " and K could not be added." (before the Google part sentence); a line of A3 ends without the last full stop |
 | Encrypted export (A2) | "That backup is encrypted. Export it again without a password." |
 | Split Google export (A2) | the usual message, then " That was part N of M of the export." |
 | Weather, what is sent (W7) | "Your city's or rounded position's coordinates go to Open-Meteo with every forecast request." |
@@ -684,6 +731,7 @@ cause)`: the code is none, except `HM-S01` for `ScreenGrabbed(Err)`; the cause i
 | Unchanged extension 1.0.13 in a test browser against a local copy of the page | TLB-026, SRV-017 | both, manual (never the live site) |
 | Search addresses for every engine; `a b&c`; 500 Japanese characters; no browser | TLB-027, OVL-049 | Linux without `xdg-open` once |
 | Empty-space click closes, no `OpenFile` | TLB-029 | no |
+| Two entries imported in one change have different ids; `settings.json` failed at start: nothing watched, asked or listening, then `Loaded(Settings)` starts them; `StartHandy` after a later `HandyFound`, by click and at start; a bare key typed without a title leaves the stored entry | TLB-014, TLB-018 | no |
 | Scan, Position, Dictation and Focumon tables, every cell; Handy not started before `Loaded(Holm3)` | TLB-004, TLB-012, TLB-014, TLB-023 | no |
 
 No test contacts Open-Meteo, focumon.com or GitHub; all answers come from canned files or a local test server.

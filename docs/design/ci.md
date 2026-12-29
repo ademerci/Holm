@@ -6,16 +6,17 @@ Conflicts for the planner (each is also named under *Not in this document*):
    key's daily counterpart (8.7)". `update.md` (merged from three drafts) keeps both private keys outside GitHub: the job stops
    after the draft and the maintainer signs by hand. This document follows `update.md` (step R5), because a key the job can read
    is in the hands of whoever takes over the GitHub account. Architecture 10.3 needs the same correction.
-2. **Threshold of the picture comparison.** OVL-047 says a pixel differs "if a channel is off by more than 24"; SRV-023,
-   UPD-040 and architecture 5.3 say "24 or more". The comparison tool of 2.10.1 counts 24 as different. This document uses
-   **24 or more** (step P3); OVL-047's wording needs the same correction.
+2. **Idle processor time against 2.10.1.** UPD-036 wants the new Holm *lower* than 2.10.1; `docs/baseline.md` says it cannot be
+   measurably better here and sets "not worse". This document follows UPD-036 (step M4), so that one line can turn the gate
+   red although every limit holds. Only the owner can change it.
 3. **Account jobs in tests.** `account-sync.md` N1 and `formats-account.md` 4 say that under automated tests no account job
    is started and the service is never contacted. Job *interop* must run the account job (account merge, SRV-019). This
    document reads both sentences as the *live* service: against the account fake or the local emulator the job runs.
 4. **Checks of OVL-046 that need the core, not a picture.** OVL-046 lists checks on content (notifications after a restart,
    read marks without sender) inside the self-test. Architecture 5.3 says the self-test uses view models written by hand, which
    cannot test a restart. UPD-040 allows either. This document moves every check that tests logic into ordinary core tests
-   (table T2) and keeps in the self-test only what needs a drawn picture or the real window.
+   (table T2), among them *volume feedback* and *weather while playing* of OVL-046, and keeps in the self-test only what needs a
+   drawn picture or the real window.
 5. **New against old, random pictures.** Architecture 5.3 item 4 compares every new picture with 2.10.1. Some pictures of
    2.10.1 hold random places (Verity, snow) that no new program can repeat. Step P4 names them; the maintainer compares them
    with the reference by eye before the first acceptance.
@@ -89,9 +90,10 @@ program crate before `Started`:
 | `HOLM_SELFTEST_HUB=<page>` | every build, only with `HOLM_SELFTEST` | also `hub.png` of that page of the Holm window; `<page>` is a page key of `hub.md`, any other value fails the check `hub page` |
 | `HOLM_DATA`, `HOLM_DEV_TOP` (OVL-053), `HOLM_DEV_RELAY`, `HOLM_DEV_NTFY`, `HOLM_DEV_ACCOUNT`, `HOLM_DEV_TRANSIT` (`dialler.md`) and the other `HOLM_DEV_*` | `dev` builds only (`storage.md` S2) | ignored by `release` builds |
 
-Its outputs are the picture files and `report.txt` in `<folder>`, the exit code, and nothing else: in self-test mode the
+Its outputs are the picture files and `report.txt` in `<folder>`, the log files of `storage.md` S9 in the same folder if one
+is written, the exit code, and nothing else: in self-test mode the
 program sends no effect to the disk thread, the relay, the account, the jobs that fetch from the internet, or the sign-in entry
-(`storage.md` S2, `update.md` `phase = Off`).
+(`storage.md` S2; `update.md` needs no switch of its own: the permit is `Never`).
 
 ## Steps
 
@@ -105,7 +107,8 @@ program sends no effect to the disk thread, the relay, the account, the jobs tha
    `HOLM_DEV_TOP` moves the notch down by that many device pixels, as 2.10.1 does (OVL-053). A `dev`
    build with `HOLM_DATA` runs beside the user's own Holm (`first-start.md` P1, step 3). Unit tests are
    `dev` and additionally `cfg(test)` (`storage.md` S4).
-2. **Test builds** (UPD-039). Job *build* compiles the shipped targets of architecture 10.3 with `HOLM_BUILD` unset and names
+2. **Test builds** (UPD-039). Job *build* compiles the shipped targets of architecture 10.3 with `cargo build --release` (the release
+   profile of the workspace, the same for test and release builds) and `HOLM_BUILD` unset, and names
    them, on Linux inside the container image `ubuntu:20.04` (glibc 2.31, pinned by digest, with the compiler of
    `rust-toolchain.toml`), `Holm-<version>-test-build.<n>.exe` and `Holm-<version>-test-build.<n>-linux-x64`, `<version>` from the program
    crate's `Cargo.toml`, `<n>` the run number of `ci.yml`. Both are uploaded together or not at all: each runner of the matrix first
@@ -137,10 +140,10 @@ and a feature one system cannot offer is hidden there, never split off (rule 6).
    *recorded*). The old-updater run U30 drives the old code as `formats-update.md` 5.4, *How the old code is driven*, says. The job makes the three programs of `formats-update.md` open point 1 from one empty program in
    `tools/fakes/versions/` with three version resources: the strings only in `040904B0`; only in `040904E4`; `ProductName`
    without `FileVersion`. Linux: the `tar.gz` check of architecture 10.3: one program, licences, start in a clean container
-   without libpulse and without a notification service. The container is the image of B2, with Xvfb and the X libraries the program loads installed; the check passes if the program still runs
-   10 s after its start and the archive holds `LICENSE` and a `THIRD-PARTY.txt` that is not empty. The seven refused variants
+   without libpulse and without a notification service, started with `--network none`. The container is the image of B2, with Xvfb and the X libraries the program loads installed; the check passes if the program still runs
+   10 s after its start and the archive holds `LICENSE` and a `THIRD-PARTY.txt` that is not empty. The seven bad packages (six refused, one installed and then undone)
    of `formats-update.md` 5.4 are made on the spot by `xtask package --refused` from the same empty programs and the real
-   package, one fault each; nothing of them is committed. The old-updater run needs the tags `v2.9.1` and `v2.10.1` fetched, the
+   package, one fault each; nothing of them is committed. New Holm's verifier is run over the same seven (`update.md` U2). The old-updater run needs the tags `v2.9.1` and `v2.10.1` fetched, the
    .NET 10 SDK and the harness `tools/old-updater/` (`formats-update.md` 5.4); it also runs the vectors of `formats-update.md`
    5.1 to 5.3 against both.
 7. *measure*: M on the test build of B2. It differs from a release build only in what it reads from the environment and which
@@ -156,11 +159,12 @@ and a feature one system cannot offer is hidden there, never split off (rule 6).
 `formats-update.md` section 3 item 4 (its second line is empty); for Linux the same text with `Linux x64` for `Windows x64`
 and `Run ./Holm.` for `Run Holm.exe.`, LF line ends, no final line break.
 `xtask licences` writes `THIRD-PARTY.txt` from `cargo metadata` of the target: for each shipped crate, font and sound
-that is not Holm's own, sorted by name: name, version, licence name, licence text. The text is every licence file the
+that is not Holm's own, sorted by name: one line `<name> <version> - <licence name>`, an empty line, the licence text, and a
+line of 72 `-` (UTF-8, LF). The text is every licence file the
 crate's package holds (both for "MIT OR Apache-2.0"); a crate without one gets the standard text of every licence its
 expression names from `tools/ci/licence-texts/`; a licence with no text there fails the job. Fonts, sounds, icons and pictures that are not Holm's own are listed in
 `tools/ci/licence-texts/assets.toml` (path, name, version, licence, text file), and Holm's own files in the list `own` of the
-same file; a file of the program's asset folders that is in neither fails the job. In the Linux
+same file; a file of the folder `assets/` (`look.md`) that is in neither fails the job. `assets/incoming-file.wav`, Holm's chime (`media.md` N2), is one of Holm's own files and stands in the list `own`. In the Linux
 archive `Holm` and the `./` entry have mode 0755, the other files 0644 (`formats-update.md` 2.8).
 
 ### N. No live service, no real data (SRV-028)
@@ -180,10 +184,11 @@ archive `Holm` and the `./` entry have mode 0755, the other files 0644 (`formats
    - account service in *interop*: the Firebase emulators (`firebase emulators:start --only auth,firestore --project
      holm-accounts`, rules `firebase/firestore.rules`, the tool's version pinned in `tools/fakes/package-lock.json`; the emulators run on Temurin Java 21 from `actions/setup-java`)
      (SRV-019). Holm takes one dev address for the three account hosts, so `tools/fakes/account.py` listens on one loopback
-     port and forwards by path: `/v1/projects/` to the Firestore emulator; `/v1/accounts:` and `/v1/token` to the sign-in
-     emulator, with the path prefix it expects for that host.
+     port and forwards by path: `/v1/projects/` to the Firestore emulator; `/v1/accounts:` to the sign-in
+     emulator under `/identitytoolkit.googleapis.com` and `/v1/token` to it under `/securetoken.googleapis.com`. The emulators
+     keep their default ports (Firestore 8080, sign-in 9099); the query string is passed on unchanged.
 2. **Network cut.** Cut are the steps that run Holm or its tests: the test step of *check*, the program runs of *selftest*,
-   *measure*, *interop*, *update-test*, the old-updater run of *package*, the OVL-053 run of R2 and the recording of
+   *measure*, *interop*, *update-test*, the old-updater run and the container start of *package*, the OVL-053 run of R2 and the recording of
    *reference data*. Fetching (dependencies, the 2.10.1 release files, emulators), *deny*, *website*, *relay* and uploads are
    not cut. On Linux the step runs in a new network namespace (`sudo unshare -n`, then back to the runner's user) with `lo` up and
    one `dummy` interface with an address and a broadcast address (nearby discovery sends broadcasts); on Windows the
@@ -202,10 +207,17 @@ archive `Holm` and the `./` entry have mode 0755, the other files 0644 (`formats
    the pair. The new side is the test module `interop` inside the
    program crate (marked ignored, run only by this job, so it can call the program's own jobs without a window and without a
    library target). It is a `dev` build with temporary folders, is given the same addresses, starts *peer* and runs the pairs: friend, chat, group, file, nearby discovery (BEA-008, SRV-025), stream, call signals,
-   account merge (SRV-019). The job also records the emulator's status and body for a taken email, a wrong password and a
+   account merge (SRV-019). For the direction new to old (files and seals made by new Holm: `formats-files.md` S3,
+   `formats-identity.md` K1, `chat.md` *Tests*) the test module writes the files into a temporary folder and starts the
+   recorder's third command, `record open <contract> <folder>`, which opens each with the 2.10.1 code and writes one line
+   `<file> ok` or `<file> refused` on standard output; the test fails on `refused` or a missing line. The job also records the emulator's status and body for a taken email, a wrong password and a
    refused precondition (`formats-account.md` 10); they are committed as the account fake's recorded errors. Each pair runs once with each side starting. The old tests marked *Online* or *Local* are never run.
 
-   Table N3 (`>` is a command to *peer*, `<` an event from it; values are JSON strings unless a number is obvious):
+   Table N3 (`>` is a command to *peer*, `<` an event from it). Every value is a JSON string, except: `bytes`, `width`, `height` are numbers; `members`,
+   `friends` and `groups` are arrays of names, sorted; `settings` is an object of the synced settings as `settings.json`
+   writes them; `accept` is `true` or `false`. `to`, `from` and `name` are display names as given in `start`; only
+   `add_friend` takes a code. `state` is `connected` or `declined`. For `stream`, the sending side makes its own pictures, one
+   flat colour of 320 x 180, through its own encoder:
 
    | Pair | Commands | Events |
    | --- | --- | --- |
@@ -231,7 +243,7 @@ archive `Holm` and the `./` entry have mode 0755, the other files 0644 (`formats
    therefore the one part of CI that is not written from `docs/` alone, on purpose: whoever writes them reads the code of
    the tag `v2.10.1` (read only, `git show` or the second checkout). `docs/` says what they record (the table below) and
    what *peer* is told and answers (table N3). It has two programs: *record*
-   (`record <contract> <out folder>`) and *peer* (N3). The Windows-only rows are built for the Windows target only.
+   (`record <contract> <out folder>`, and `record open` of N3) and *peer* (N3). The Windows-only rows are built for the Windows target only.
 2. **Files.** One file per case: `reference/<System>/<contract>/<case>.<type>`, `<contract>` the contract's file name without
    `.md`, `<case>` the vector or case id of the contract's table, `<type>` `bin` for bytes exactly as made, `txt` for text in
    UTF-8 without a byte order mark, `json` for text that is JSON. A refusal is a `txt` file holding `refused`.
@@ -245,29 +257,30 @@ archive `Holm` and the `./` entry have mode 0755, the other files 0644 (`formats
    The reference pictures (last row of the table) need no recorder. Their step runs alone while `tools/recorder/` does not
    exist yet, already during the prototype (`prototype.md`, part A; the push that adds the workflow starts it), with the
    released 2.10.1 on both runners. The job writes `manifest.txt` over the files it uploads and those already committed, and
-   the artifact is committed by a person as usual.
+   the artifact is committed by a person as usual. The committed reference pictures are those of this job; the pictures
+   `prototype.yml` makes are never committed.
 
 The jobs every contract names, collected (column *Contract* names the section that lists them):
 
 | Contract | What the recorder records | System |
 | --- | --- | --- |
-| `formats-basics.md` 9 | 2.10.1's serializer options and text functions on the inputs of the O, E, T, R, J, F, B, U, W, L and C vectors; every BMP code point through the relaxed encoder on the shipped runtime; the general category of every BMP unit; one file with an invalid UTF-8 byte read by 2.10.1; 10,000 random doubles and floats written by .NET; for the T and R vectors the recorder runs with the time zone Europe/Zurich (Linux: `TZ=Europe/Zurich`; Windows: `tzutil /s "W. Europe Standard Time"`) | both |
+| `formats-basics.md` 9 | 2.10.1's serializer options and text functions on the inputs of the O, E, T, R, J, F, B, U, W, L and C vectors; every BMP code point through the relaxed encoder on the shipped runtime; the general category of every BMP unit; for every scalar value `c` the grapheme lengths of `a`+`c` and `c`+`a` (one `txt` file per order, one line per range of `c` with length 1: `XXXX-YYYY`); one file with an invalid UTF-8 byte read by 2.10.1; 10,000 random doubles and floats written by .NET; for the T and R vectors the recorder runs with the time zone Europe/Zurich (Linux: `TZ=Europe/Zurich`; Windows: `tzutil /s "W. Europe Standard Time"`) | both |
 | `formats-identity.md` 10 | sections 2 to 8 on their inputs; the Windows seal of K1 both ways under one test user, and a blob with another entropy refused; a PKCS#8 of key A from OpenSSL with `[0]` and without `[1]` read by 2.10.1; 200 server texts through the host check | both; seal on Windows |
-| `formats-notes.md` 8 | sealing and opening with the test keys of 7.1 and a fixed nonce for all 22 kinds, one own note per kind that has one, every refusal of 7.5 and everything 7.5 names as *Missing*; V1 with a padded and with a compressed sender key; `EF BB BF` before V1's JSON; a 41-unit name whose unit 40 is a high surrogate | both |
+| `formats-notes.md` 8 | the cases of `formats-notes.md` 7.6 sealed by the unchanged 2.10.1 code with the test keys of 7.1, stored as the plain JSON inside (nonce and `J` are 2.10.1's own; `J` is replaced by V1's); what 2.10.1 does with V1, V2, R1 to R22 and P1; V1 with a padded and with a compressed sender key; `EF BB BF` before V1's JSON; a 41-unit name whose unit 40 is a high surrogate | both |
 | `formats-channel.md` 9 | the inputs of S, C, G, N and F; other SubjectPublicKeyInfo encodings fed to 2.10.1's import; N10 on Linux | both |
 | `formats-transfer.md` 6 | 2.10.1 sends N1 and M1, parses N2 to N21 and R1 to R14, reads W1 to W10, and makes the safe names of F1 to F21, T1 to T3, U1, U2; every BMP code point through the safe name; `CONıN$` and `cOn`; an emoji at unit 40, 64 and 150; GUID forms `N`, `B`, `P` and upper case. Also an offer with non-ASCII as plain UTF-8, read by 2.10.1 (`transfer.md`). Expected differences: F20 (new Holm replaces more) | both |
 | `formats-streams.md` 9.6 | R1 to R5 as `formats-streams.md` 9.6 lays down: the recorder's own forwarding proxy in front of the local transit relay taps and cuts the connections; made-up pictures and sound through 2.10.1's own encoders and piece cutter; json files | both |
-| `formats-relay.md` 6 | the recorder sets 2.10.1's relay address to the local relay; 2.10.1's posting function sends R3 as it stands, then an invite poll and a follow; requests and answers stored, including the exact `X-Holm-Client` text | Linux |
+| `formats-relay.md` 6 | the recorder sets 2.10.1's relay address to the local relay; 2.10.1's posting function sends R3 as it stands, R3 live-only and an invite card, then an invite poll and a follow; against a small stand-in server of the recorder on loopback, which stores each request, it sends R3 kept and live-only and follows with and without a catch-up point (`formats-relay.md` 7); requests and answers stored, including the exact `X-Holm-Client` text | Linux |
 | `formats-files.md` 12 | 2.10.1 writes every file of the contract from fixed inputs; compared byte for byte except nonces and DPAPI blobs, which are opened instead; S3: seals of every purpose of 4.1 made by new Holm open in 2.10.1 and the reverse | both; S3 on Windows |
 | `formats-account.md` 10 | key derivation, sealing and section serialization on K1 to K8, S1, S2, P1, G1, A1, F1, I1, AJ1 and on all 76 settings with emoji, umlauts, whole and broken numbers and empty lists; F1, I1 and `account.json` with a fixed P-256 test key and a test user seal; the table of every BMP unit where the invariant simple upper case differs from the unit, which `holm-base` `same_name` carries (`crypto.md` H); NFC of every code point and of combining sequences, in .NET and Rust; `char.ToLowerInvariant` on every unit 0000 to FFFF on both systems against the SHA-256 of `formats-account.md` 2.1; 2.10.1's picture check on accepted and refused WebP pictures | both |
-| `formats-neighbours.md` 11 | the 2.10.1 readers on every input of sections 3 to 10; a Handy window session and a Windows `v10` Cursor value (Windows runner); a Gemini `.json` snapshot, Pi and Antigravity transcripts and GIPHY answers, all made-up sample files; one request of 2.10.1 to a local test server for its `Holm/<version>` text; 200 time forms; 100 addresses through the URL normalisation | both; two on Windows |
+| `formats-neighbours.md` 11 | the 2.10.1 readers on every input of sections 3 to 10; a Handy window session and a Windows `v10` Cursor value (Windows runner); a Gemini `.json` snapshot, Pi, Antigravity and Copilot transcripts and GIPHY answers, all made-up sample files; the log reading rules (`formats-neighbours.md` 9.2); the Handy paths (10.2); one request of 2.10.1 to a local test server for its `Holm/<version>` text; 200 time forms; 100 addresses through the URL normalisation | both; two on Windows |
 | `crypto.md` *Tests* | the seal D.1 both ways for every purpose; every function F1 to F19 on the contracts' inputs; `char.ToLowerInvariant` and `char.ToUpperInvariant` of all 65,536 UTF-16 units on the shipped .NET 10 runtime, the two tables committed as constants (`crypto.md` E.1 and H) | both |
 | `chat.md` *Tests* | the 2.10.1 reader on recorded old files, and a file written by new Holm read by 2.10.1 | both |
 | `friends.md` F6 | the table of six badge key texts, copied unchanged | one |
 | `tools.md` TLA-013 | the display texts around the switch between plain digits and exponent; inputs: 999999999999, 999999999999.5, 1000000000000, 0.0001, 0.00009999999999999995, 0.00001, 1e-12, 9e-13, 1/3, 2/3, -1/3, 123456789012345, 1e300 (and their negatives) | both |
 | `relay.md` T8 | 2.10.1's handled list after the same notes | both |
 | `first-start.md` T19 | the data folder 2.10.1 writes from fixed inputs, and what it shows of it | both |
-| `formats-update.md` 5.4 | not here: the complete package and its seven refused variants are made by job *package* (C6) | Windows |
+| `formats-update.md` 5.4 | not here: the complete package and the seven bad packages (six refused, one installed and then undone) are made by job *package* (C6) | Windows |
 | Architecture 5.3 item 3 | the reference pictures: the unchanged 2.10.1 program run with `HOLM_SELFTEST` in an empty profile holding only `settings.json` with `{"AccountOffered": true, "WinterFeatures": 0, "WinterSidebarHat": false}`; then one more run per design of `look.md` with the member `Design` set to its id, keeping only `open.png` as `design-<id>.png` | both |
 
 Motion numbers (architecture 5.3 item 5) are *computed* from the spring equations by `motion.md`'s tests, not recorded. The
@@ -277,7 +290,7 @@ vectors of the update signature are made with test keys by `crypto.md`'s vector 
 
 1. The program reads `HOLM_SELFTEST` before anything else. If set, it creates `<folder>` (a link, or a folder that cannot be made, gives exit code 1 and
    nothing is written), holds no lock,
-   gets no write permit (`first-start.md`), and the update state is `Off` (`update.md`). In a folder that exists, files of the
+   gets no write permit (`first-start.md`), so the update permit is `Never` (`update.md`). In a folder that exists, files of the
    same name are overwritten and nothing is deleted.
 2. **Made-up content.** Before the first picture every source of personal content is replaced by the self-test's own fixture
    or by nothing (OVL-054). The view models are written by hand (architecture 5.3 item 2); no platform backend is read for
@@ -290,8 +303,11 @@ vectors of the update signature are made with test keys by `crypto.md`'s vector 
    - fullscreen watch and "Hide the notch" off; clock 09:41 local time, date 16 November 2026; no seasonal decoration;
    - every random number comes from the generator of `winter-and-verity.md`, seeded with 4 as a 64-bit number (its 8
      seed bytes are 4, 0, 0, 0, 0, 0, 0, 0);
-   - no timer of the core runs and no frame clock advances: every moving value is a field of the hand-written view model,
-     so no picture depends on elapsed time (check `Verity` feeds its own ticks of 33 ms). Every animation is at its time 0 unless a row below says otherwise: Verity
+   - no core loop runs: there is no `Started` and no timer of the core. A view model is written by hand, or made by calling an
+     area's own pure function on such a fixed state (the AI page). The UI's springs and frame clock run only for the opening
+     before `open.png` and in the checks `window steady`, `content steady` and `wide frame`; every picture is taken after
+     "set to rest". Every other moving value is a field of the view model, so no picture depends on elapsed time (check
+     `Verity` feeds its own ticks of 33 ms). Every animation is at its time 0 unless a row below says otherwise: Verity
      `Resting` at the middle of her widest free stretch, not blinking, gaze (0, 0), no squash, angle or lift; a cue at age
      0 (so *Cheer* has no heart yet) and chewing at t = 0; equaliser and other loops at t = 0; flakes at t = 1.0 s; a media
      position and a timer show exactly the value given in the row;
@@ -310,7 +326,7 @@ vectors of the update signature are made with test keys by `crypto.md`'s vector 
 | --- | --- |
 | `closed.png` | closed notch, no pointer |
 | `notification-badges.png` | strip, spacing 4: the logo (size 20) of every messenger in the order of `notifications.md`, the update icon, then the update icon at 0, 50 and 100 % |
-| `ai-launcher-icons.png` | strip, spacing 4: every AI launcher tile in its order, size 20 |
+| `ai-launcher-icons.png` | strip, spacing 4: the AI button's picture of the five services of AI-015, in the order of its table, size 20 |
 | `verity.png` | strip, spacing 8, on black, bottom aligned: Verity at 16 and 30 awake; at 96 awake, asleep, hungry, surprised, cheering, chewing |
 | `verity-moves.png` | strip, no spacing, on black: from `Resting` in the middle of a floor 480 wide without controls, one somersault (V7 of `winter-and-verity.md`) and what follows, her size 30, stepped in 1/30 s; one face after steps 3, 9, 15 and so on, 18 faces. Each item is 34 wide (2 px margin left and right) and 64 high; the face's top is at 34 minus her height above the floor, with her squash, angle and gaze |
 | `open.png` | the notch opened with animation, waited 3 s, then set to rest |
@@ -325,7 +341,7 @@ vectors of the update signature are made with test keys by `crypto.md`'s vector 
 | `winter-verity-compact.png` | the same, animations off, Verity in the closed notch, notch closed |
 | `winter-clock.png` | the same date and time, no track, a running 25-minute timer showing 25:00, large clock |
 | `winter-settings.png` | the *Winter* page of the Holm window, all switches on, animations off |
-| `account.png` | the *Account* page of the Holm window, signed out, the service details of the build present, so the sign-in form shows (nothing is contacted) |
+| `account.png` | the *Account* page of the Holm window, a hand-written view of the signed-out form, as in a build with service details (not the card of `account-sync.md` N1; nothing is contacted) |
 | `design-<id>.png` | `open.png`'s pose once in each of the 25 built-in designs, `<id>` as in `look.md` |
 | `ai-usage-<language>.png` | `ai-usage.png`'s pose in `de`, `fr`, `it`, `es` and `gsw`, `<language>` being that code (`ai-usage.md` T21) |
 | `hub.png` | only with `HOLM_SELFTEST_HUB` |
@@ -339,17 +355,18 @@ vectors of the update signature are made with test keys by `crypto.md`'s vector 
 5. **Report.** A picture that cannot be written is the line `check picture <file>: FAILED <reason>`; if the report itself
    cannot be written the exit code is 1. `report.txt`, ASCII, one `name: value` per line, in this order: `system`, `backend`, `scaling`, `animation
    frames`, `volume`, `meter`, `battery`, `media`, `state and shape` (`<state> <width> x <height>`), `window`
-   (`<width> x <height>`), `corners` (`open.png` at the left edge, right edge, middle and top left, each
-   `(x,y)=A,R,G,B`); then one line per check, `check <name>: ok` or `check <name>: FAILED <reason>`, `<name>` as in table T1;
+   (`<width> x <height>`), `corners` (`open.png`, `w` x `h` pixels, at (5, h/2), (w-6, h/2), (w/2, h/2) and (5, 2),
+   halves rounded down, each `(x,y)=A,R,G,B`); then one line per check, `check <name>: ok` or `check <name>: FAILED <reason>`, `<name>` as in table T1;
    The values: `system` the system's name and version and
    the processor architecture; `backend` `Windows` or `Linux`; `scaling` the window's scale as a decimal number;
    `animation frames` `<frames a second>/s, <90th percentile interval> ms, <count> frames` of the opening, or `no sample`;
    `volume` `0.50` (the fixture's); `meter` `follows the sound` or `bounces`, as the backend reports; `battery` `none`;
-   `media` `nothing playing`; `<state>` `Expanded`. The line `check hub page` appears only if `HOLM_SELFTEST_HUB` is set. Then one line
+   `media` `nothing playing`; `<state>` `Expanded`, its size and that of `window` in layout units. The line `check hub page` appears only if `HOLM_SELFTEST_HUB` is set. Then one line
    `text: <file> <x> <y> <w> <h>` for every run of text in every picture, and one line `box: <file> <element> <x> <y> <w> <h>`
    for every element of a notch picture that takes a click (`<element>` its id in `ui`), in pixels of that picture. Values are
    the fixture's, never a real name, text, place or title (OVL-054).
-6. Exit code 0 if every check passed (always 0 in winter-only mode), else 1. The process then ends as at *Quit*
+6. Exit code 1 if `report.txt` cannot be written, in every mode. Else 0 in winter-only mode, and otherwise 0 if every check
+   passed, else 1. The process then ends as at *Quit*
    (`events-and-effects.md` F).
 
 T1, checks inside the self-test (they need the real window or a drawn picture). A check reads the same element boxes that
@@ -360,23 +377,23 @@ T1, checks inside the self-test (they need the real window or a drawn picture). 
 | closed layout | the closed notch lays out any element of the open view |
 | media buttons | in a 42 × 42 button the middle of the drawn glyph (previous, next, play, pause) is more than 0.1 px off the button's middle, across or down |
 | phone buttons | with a file name of 240 characters, *Done* and *Copy link*, or *Accept* and *Decline*, are under 25 px high or end below the card |
-| colour picker | a visible toolbar button (colour picker, settings, Beam, AI) is not what a hit test at its middle finds, or the colour button's visibility differs from the start page settings |
-| weather while playing | with a track playing, choosing a place does not show the field, or closing it does not restore the player |
-| volume feedback | with the status line hidden, a volume change does not show the volume in the open notch |
+| colour picker | a visible toolbar button (colour picker, settings, Beam, AI) is not what a hit test at its middle finds, or the colour button's visibility differs from what the view model says |
 | wide frame | with the width spring at 1.25 times its target, an edge of the notch lies outside the window or the input region |
 | window steady | the window resizes or moves at the end of an opening or closing (OVL-001), or the closed notch keeps the open input region |
 | content steady | the middle of the open view moves more than 0.01 px across while opening |
 | small display | the window and notch layout, given a display width of 400 px as its input (no real display is changed), is wider than it |
-| reminder list | with 8 added reminders the list is not higher than its view, or does not scroll |
+| reminder list | with a view model of 8 reminders the list is not higher than its view, or does not scroll |
 | Verity | she overlaps another visible control after the first 3 s of a 20 s simulation, with and without music |
 | hub page | `HOLM_SELFTEST_HUB` names no page |
 
-T2, checks of OVL-046 and UPD-040 that are ordinary core tests on every push (conflict 4): winter decorations stand still with
+T2, checks of OVL-046 and UPD-040 that are ordinary core tests on every push (conflict 4): with a track
+playing, choosing a weather place shows the field and closing it restores the player; with the status line hidden, a volume
+change shows the volume in the open notch; the colour button follows the start page settings; winter decorations stand still with
 animations off; a Focumon session has its candle; at 00:00:03 on 1 January sparkle and no snow; the Christmas Eve sleigh runs
 once and not at the second opening; a transfer has the ribbon as progress bar; the winter page has one switch per effect, all
 on at first, each independent, the notch follows, closing the window stops its decoration; yesterday's message counts but does
 not pop out at the start; a read message stays read after a restart; a new message with an old id pops out; the saved read marks
-hold neither sender nor text. Their owners (`winter-and-verity.md`, `notifications.md`) write the tests; this document only
+hold neither sender nor text. Their owners (`notch-cards.md`, `winter-and-verity.md`, `notifications.md`) write the tests; this document only
 requires that each fails the run.
 
 ### P. Picture comparison (OVL-047, SRV-023, UPD-040)
@@ -388,9 +405,11 @@ requires that each fails the run.
    A run that has not ended after 3 minutes is killed and fails. The folder is uploaded as `selftest-<System>`.
 2. Job *compare* downloads both and runs `xtask pictures <folder with selftest-Windows and selftest-Linux> <output folder>`
    (crate `png`, `crates.md`), which works on picture and report files only; it takes `reference/` and
-   `reference/owner-looked.txt` from the root of the workspace. It exits 1 if any pair fails, else 0.
+   `reference/owner-looked.txt` from the root of the workspace (`--root <folder>` names another, for its unit tests). It exits 1
+   if any pair fails, else 0. A missing `reference/<System>/pictures/` folder, or a picture that `manifest.txt` lists and that
+   is not there, fails.
 3. **Rule.** For each pair, the red, green and blue of each picture are taken as laid over opaque black, and its transparency
-   is kept as it was. A pixel differs if the largest difference of these four values is **24 or more** of 255 (conflict 2). A
+   is kept as it was. A pixel differs if the largest difference of these four values is **24 or more** of 255. A
    pair fails if more than 1 % of its pixels differ, if the sizes differ, or if one file is missing. For each pair a
    difference picture, amplified 4 times, is written and uploaded (7 days), and the log names the 8 squares of 40 × 40 px with
    the most differing pixels. The `systems` comparison also fails if the `state and shape` lines of the two reports differ
@@ -398,7 +417,7 @@ requires that each fails the run.
    2 px (*guess*) in any of its four numbers (a moved button); steps 5 and 6 cannot accept these.
 4. **Three comparisons** (architecture 5.3 item 4):
    - new Windows against new Linux: `closed.png` and `open.png` (OVL-047);
-   - new against the 2.10.1 reference of the same system: every picture both have, except `verity-moves.png`,
+   - new against the 2.10.1 reference of the same system: every reference picture, except `verity-moves.png`,
      `verity-open.png`, `verity-open-music.png`, `snow.png`, `winter-verity-compact.png`, `winter-clock.png` and
      `winter-settings.png` (random places, conflict 5);
    - new against `reference/<System>/accepted/`: every new picture, with 0.2 % instead of 1 % (*guess*: architecture says only
@@ -407,7 +426,8 @@ requires that each fails the run.
 5. **Text exception** (architecture 5.3 item 6). Applies to a pair that fails the 1 % rule. The boxes are the `text:` lines
    of the new report; for a `systems` pair, those of both new reports. The pair passes this step only if (a) the pixels outside all boxes still differ in at most 1 % of the
    picture, and (b) in every box both pictures agree: the *ink* (pixels differing by 24 or more from the box's most frequent
-   colour) has its left edge, top, width and height within 2 px, and the mean brightness of the box differs by at most 8 of
+   colour) has its left edge, top, width and height within 2 px, and the mean brightness of the box (the plain mean of red,
+   green and blue over all its pixels, laid over black) differs by at most 8 of
    255 (both numbers *guess*). Such a pair is then *owner looks*: it is red until step 6 lists it.
 6. **Owner's acceptance.** `reference/owner-looked.txt` holds one line per accepted pair:
    `<pair> <file> <entry>`, `<entry>` being `text` or the ID in the first column of the row of
@@ -419,7 +439,8 @@ requires that each fails the run.
 ### M. Measurement (UPD-036, UPD-038, SRV-024)
 
 1. Job *measure* runs `tools/measure.py` with two programs on each system
-   (`python tools/measure.py <old> <new> --out <file>`; with one program it keeps working as today, for the baseline): the 2.10.1 release files, downloaded from the
+   (`python tools/measure.py <old> <new> --out <file>`; the script is already in the repository and with one program it keeps
+   working as today, for the baseline): the 2.10.1 release files, downloaded from the
    GitHub release page (GitHub is not one of Holm's live services), and the test build of the commit (C7), in R2 the
    release build. The script is in this repository; it is extended to what this part says.
 2. The script refuses to start if any process named Holm runs that it did not start, or if a Holm data folder exists before
@@ -461,18 +482,20 @@ published unless every step passes; the byte rules are `formats-update.md` 3 and
    `Holm-X.Y.Z-win-x64.zip` and `Holm-X.Y.Z-linux-x64.tar.gz` (download table), a heading `Requirements` and, while the build
    is not signed, the words `not signed` and `Smart App Control` (`platform-windows.md` T53); `CHANGELOG.md` has `## X.Y.Z – YYYY-MM-DD`; the secret `GIPHY_API_KEY` is set; `X.Y.Z` is strictly higher
    than 2.10.1 and than the tag of every published release of `ademerci/Holm` (UPD-009, UPD-020). Any miss stops here.
-2. **Gates on both systems.** `release.yml` calls `gates.yml` (table J) twice on this commit: kind `test`, all of C, and
+2. **Gates on both systems.** `release.yml` calls `deny.yml` and, twice, `gates.yml` (table J) on this commit: kind `test`, all of C, and
    kind `release`, where job *build* makes the release build B3 and *selftest*, *compare*, *package* (with the old updater,
-   UPD-021 to UPD-025, UPD-030) and *measure* run on it; the artifacts of this second call carry the prefix `release-`.
+   UPD-021 to UPD-025, UPD-030) and *measure* run on it; the artifacts of this second call carry the prefix `release-` (*compare* finds the two
+   `selftest-<System>` folders under it).
    *package* of kind `release` also runs the OVL-053 test (the release build with `HOLM_DATA` set uses the profile folder:
    network cut, `HOLM_DATA` an empty temporary folder, start, wait 30 s after the first window, end it; the temporary folder
    is still empty and the profile's data folder exists). **Signing** (WIN-053): a step of *build*, kind `release`, directly
    after compiling, so that the signed file is the one that is tested. It runs `tools/ci/sign.ps1 <Holm.exe>`; the script and
    its secrets are written when the owner has a certificate (its kind decides the tool), and until then the step is skipped
    because the file is not there. The script signs with a time stamp; then `signtool verify /pa /tw` must pass, else the
-   release stops. Then job *files* packs: `Holm.exe`; `Holm-X.Y.Z-win-x64.zip` (`Holm.exe`,
+   release stops. *package* of kind `release` packs `Holm.exe`; `Holm-X.Y.Z-win-x64.zip` (`Holm.exe`,
    `LICENSE`, `README.txt`, `THIRD-PARTY.txt`, `update.md` E.3); `Holm-X.Y.Z-linux-x64.tar.gz` (`./Holm`, `./LICENSE`,
-   `./README.txt`, `./THIRD-PARTY.txt`). If either system's file is missing, nothing goes further. The job uploads the
+   `./README.txt`, `./THIRD-PARTY.txt`), tests these archives (C6) and uploads them with `Holm.exe`. Job *files* packs
+   nothing again: it takes exactly the tested files. If either system's file is missing, nothing goes further. It uploads the
    artifact `release-files` with the three files, their `SHA256SUMS` and `COMMIT`.
 3. **Draft.** Job *draft* creates a draft release `vX.Y.Z`, titled `Holm X.Y.Z — <island>`, with the notes and the three files, and
    reads the draft back (`update.md` E.2): names, state `uploaded`, sizes, digests equal to the built files. A difference: the
@@ -520,9 +543,10 @@ published unless every step passes; the byte rules are `formats-update.md` 3 and
    `Holm.exe`; R2 guarantees that file. The website test feeds the page a fake GitHub answer in the form of R and checks that
    the download button leads to that release (SRV-020 acceptance). The desktop app never contacts the website.
 3. **Truthful privacy page** (SRV-033). The privacy page has one element per row of the tables under *Network inventory* in
-   the servers chapter, marked `data-host="<first cell of the row, without markup>"`, whose text names what the row's
-   *What is sent* cell says. A website test fails if a row has no element or an element no row. It also keeps one SHA-256 of
-   each *What is sent* cell in the committed file `website/privacy-inventory.sha256`: a changed cell fails until the page and that line are updated together. There is no usage counter
+   the servers chapter, marked `data-host="<first cell of the row, without markup>"`, whose text says what the row's
+   *What is sent* cell says (the wording is checked by the person who reviews the change). A website test fails if a row has no element or an element no row. It also keeps one line per row,
+   `<SHA-256 in hex of the What is sent cell, trimmed, as UTF-8> <first cell>`, in the committed file
+   `website/privacy-inventory.sha256`: a changed cell fails until the page and that line are updated together. There is no usage counter
    (`open-decisions.md`, question 23, answer a): the app contains no counter request and no switch for it, and the page must
    not describe one. The home page,
    changelog and chat page are corrected to the current invite code form and to messages waiting 7 days. The website test also
@@ -537,7 +561,10 @@ published unless every step passes; the byte rules are `formats-update.md` 3 and
 **Workflow files.** `gates.yml` holds the jobs *check* to *update-test* below (all but *deny*) and is only called
 (`workflow_call`, input `kind`: `test` or `release`), so that they can depend on each other and share artifacts.
 `ci.yml` calls it with `test` on every push and pull request; `release.yml` calls it as in R2. Kind `release` skips job
-*test builds* and, like every release build, stops without `HOLM_LIVE_APPROVED`. Each other job has a file of its own:
+*check*, *interop*, *update-test* (the `test` call has run them on the same commit) and *test builds*, and, like every release
+build, stops without `HOLM_LIVE_APPROVED`. `deny.yml` is also callable (`workflow_call`), for R2. *website* runs its steps when
+`website/`, `docs/`, `relay/README.md` or its workflow file changed, *relay* when `relay/` or its workflow file changed, against
+the base of the pull request or the commit before the push; with no such base they run. Each other job has a file of its own:
 `deny.yml`, `fuzz.yml`, `reference.yml`, `release.yml`, `publish.yml`, `prerelease.yml`, `website.yml`, `relay.yml`.
 GitHub gives rights to a whole job, so a right is held by the smallest job that needs it.
 During the prototype `prototype.yml` exists beside these files (`prototype.md`, part A); it records and is no gate, and it
@@ -575,7 +602,7 @@ State table of one release (states against events; "stop" means the run ends red
 
 | Event \ state | `Idle` | `Gating` | `Drafted` | `Signed` | `Published` |
 | --- | --- | --- | --- | --- | --- |
-| release started | R1, then `Gating` | waits (concurrency group `release`), then as `Drafted` | refused by R1: publish or delete the draft first | refused by R1 | R1 for a new version only |
+| release started | R1, then `Gating` | waits (concurrency group `release`), then taken in the state the first run left (`Idle` or `Drafted`) | refused by R1: publish or delete the draft first | refused by R1 | R1 for a new version only |
 | a gate or file fails | — | stop, `Idle`; no draft | — | — | — |
 | all gates pass | — | R3: `Drafted`; read-back differs: draft deleted, `Idle` | — | — | — |
 | `.sig` uploaded | — | — | `Signed` | replaced upload refused by R5 (two `.sig`) | — |
@@ -650,7 +677,7 @@ Error codes of the app are not involved; CI names its failures in the run summar
 | UPD-040: each listed behaviour broken makes the run red and names the check | T1 checks in the self-test; T2 core tests |
 | OVL-053: a release build with `HOLM_DATA` uses the normal folder; a dev build beside the user's own Holm | on every push a unit test of the folder choice with both build kinds, and `first-start.md`'s test of a developer folder beside the user's Holm; the release build itself in R2 |
 | OVL-054: unread messages and notes on the computer, no real sender, text, place or title in pictures or report | the second self-test run of job *selftest* (P1) |
-| UPD-017: one system's build fails, nothing is published; a release has exactly its files, is latest, the website offers it | a dry run of R against a fake GitHub in a test repository (never `ademerci/Holm`); W2 website test |
+| UPD-017: one system's build fails, nothing is published; a release has exactly its files, is latest, the website offers it | a dry run of R1 to R3 in a private test repository (never `ademerci/Holm`; the scripts take the repository from `GITHUB_REPOSITORY`) with one system's build broken on purpose; unit tests of the publish script of R5 against made-up GitHub answers (no dry run signs with a real key); W2 website test |
 | UPD-018: a prerelease is never offered | `update.md` U1 vectors and `formats-update.md` 5.1 |
 | UPD-036, UPD-038: both programs in one table per system; another Holm stops the script | job *measure*; a test of the script with a dummy process named Holm |
 | UPD-037: a Linux-only break, one clippy warning or a crate with an advisory turns the run red | three planted commits on a test branch, run once when CI is set up |
@@ -672,7 +699,7 @@ By hand before the first release: the list of real devices and desktops of archi
 - The relay's own tests and its deploy: `relay.md`; the relay deploy stays a hand step of the owner and is not changed here.
 - The Microsoft Store package: `update.md` (UPD-019); it is not part of this CI.
 - A shorter `formats-basics.md` row in *Steps* V without the invalid UTF-8 file: the file stays, so no recorded check is lost.
-- **Conflicts 1 to 5** at the top wait for the planner. This document follows `update.md` for 1, the old tool and three chapters
+- **Conflicts 1 to 5** at the top wait for the planner (2 for the owner). This document follows `update.md` for 1, UPD-036
   for 2, reads 3 as the live service, splits the checks for 4, and names the excluded pictures for 5.
 - **Left open:** where the measurement numbers live (artifact or committed file); the stricter limit against accepted pictures
   (0.2 % is a guess); whether prereleases carry the GIPHY key; the exact firewall and namespace commands of N2, which the first

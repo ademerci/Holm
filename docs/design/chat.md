@@ -17,13 +17,11 @@ Binding: `docs/design/README.md` sections 3 and 5, `docs/architecture.md` (4.2, 
    `OpenWindow` and the chat page's `PageShown` (`hub.md`); post times in `Unheard` and the effects for plain GIF files
    (`storage.md`); an unreadable message is kept in the set-aside copy only (`formats-files.md` 6.3);
    group notes pass the door while chat has not yet sent `GroupsChanged`, and removing a friend drops only the items of
-   `friends.md` itself (`friends.md`, `relay.md`); the `Owed` kind `chat-delete` (`storage.md`).
+   `friends.md` itself (`friends.md`, `relay.md`); the `Owed` kind `chat-delete`, and what `Waiting` holds for a group (`storage.md`).
 2. **An online friend who never answers.** CHT-037 (acceptance 4) rests on the friend answering the ask of O4. A friend who
    answers nothing is treated as offline: nothing is lost, messages only wait.
-3. **Retry after 7 days.** CHT-006 says such a retry "goes as a new message with the present time". In a chat with one friend
-   this document gives it a new id as well, in `chats.json` too. In a group it keeps the id, because other members already have
-   the message under it, and only the note to the missing members takes the present time. CHT-006 needs that sentence. It fits
-   the chapter's "new message": a member who is sent it never had it.
+3. **Retry after 7 days.** CHT-006 settles it: a chat with one friend gives the message a new id, a group keeps the id and only
+   the note to the missing members takes the present time.
 4. **Send later.** `docs/design/README.md` gives CHT-034 and CHT-035 to this document; the chapter says they are built once
    with BEA-019, which `transfer.md` owns. This document owns what the chat shows (P7); the queue, its state table and the Beam
    session are `transfer.md`'s.
@@ -148,7 +146,7 @@ views and cards in the `chat` area of `holm-core`.
 | --- | --- |
 | `edit`, `reaction` | the message id; `failed:` before it once both tries failed |
 | `group-message` | the message id; `failed:` before it from the moment its post starts (removed again on `Later`) |
-| `group-list` | the group version; `first:` before it while no list of this group was accepted for this member |
+| `group-list` | the group version; `first:` before it while no list of this group was accepted for this member (a newer item that replaces one keeps it) |
 | `group-left` | the group id |
 | `chat-delete` | none: a conversation to delete once the Book is `Loaded` (step B6); `To` null, `Chat` the friend's key; never posted |
 | `own-copy` | `msg:<id>`, `edit:<id>`, `react:<id>`, `group:<group id>` (new group or added member) or `leave:<group id>`; `Chat` is the conversation |
@@ -161,8 +159,9 @@ views and cards in the `chat` area of `holm-core`.
 | 1:1 message being posted | `State` `Failed` | nothing |
 | 1:1 message accepted | `State` `Sent` | nothing |
 | 1:1 message refused or timed out | `State` `Failed` | nothing |
-| group message, no member got it yet | `State` `Failed` | `Owed` `group-message` per member still to go (`failed:` once posted or cancelled) |
-| group message, at least one member got it | `State` `Sent` | `Owed` `group-message` per member still to go |
+| group message, a member still waiting or being posted | `State` `Failed` (CHT-041: it waits) | `Owed` `group-message` per member still to go (`failed:` once posted or cancelled); once one server took it also `Waiting` {`Chat`, `Id`} |
+| group message, nobody waiting, at least one server took it | `State` `Sent` | `Owed` `group-message` `failed:` per member not reached |
+| group message, nobody waiting, no server took it | `State` `Failed` | `Owed` `group-message` `failed:` per member not reached |
 | edit, reaction, group list, leaving, own copy still to go | as the Book says | `Owed` with the kind |
 
 `Sending` is never written. One known state for old Holm (CHT-041) is enough: old Holm shows a `Failed` message as "Not sent ·
@@ -195,10 +194,10 @@ comparisons of ids are ordinal. Its time `Sent` is Unix seconds.
 | State \ Event | Enter / *try again* | Turn comes (pace allows) | Post accepted | Post refused or 30 s | Server untrusted | "Too many" from relay (SRV-027) | Holm ends | Holm starts |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | (new) | `Held` | – | – | – | `Blocked` | – | – | – |
-| `Held` | stays | `Posting` | cannot happen | cannot happen | `Blocked` | stays | file: `Failed` + `Waiting` (group: `Owed`) | `Held` |
-| `Posting` | ignored | cannot happen | `Sent` (group: `Sent` or `Partly`) | `Failed` (group: `Partly` if any member took it) | cannot happen | `Held`, not a failure | file: `Failed` | `Failed` (`architecture.md` 7.7) |
+| `Held` | stays | `Posting` | cannot happen | cannot happen | `Blocked` | stays | file: `Failed` + `Waiting` (group: see *Group message*) | `Held` |
+| `Posting` | ignored | cannot happen | `Sent` (group: `Sent` or `Partly`) | `Failed` (group: `Partly` if any member took it) | cannot happen | `Held`, not a failure | file: `Failed` | `Failed` (`architecture.md` 7.7; group: the group rule over the rebuilt items) |
 | `Sent` | not offered | – | – | – | – | – | `Sent` | `Sent` |
-| `Partly` | `Held` for the members whose item is `Failed` | – | – | – | – | – | `Sent` + `Owed` | `Partly` |
+| `Partly` | `Held` for the members whose item is `Failed` | – | – | – | – | – | `Sent` + `Owed` | `Partly` (from the items and "taken") |
 | `Failed` | `Held` (O5) | – | – | – | – | – | `Failed` | `Failed` (no `Waiting` entry) |
 | `Blocked` | stays; the reason shows again | – | – | – | – | – | `Failed` | `Failed`, then `Blocked` at the first try |
 
@@ -212,7 +211,10 @@ user typed is thrown away.
 *Group message.* Its one state follows from its members' items; the first line that applies wins: any item held → `Held`
 ("Waiting to send…"); else any item posting → `Posting`; else any item failed → `Partly` if at least one server took it,
 else `Failed`; else `Sent`. A member on an untrusted server counts as a failed item, so a group message is never `Blocked`.
-The file holds `Sent` once at least one server took it, else `Failed`.
+The file holds `Failed` while any item is held or posting, because a waiting message must not look sent to old Holm (CHT-041);
+with no such item it holds `Sent` if at least one server took it, else `Failed`. While the file says `Failed` although a server
+took it, the id stands in `Waiting` with the group as `Chat`; this entry only records "taken", makes no Outbox entry, and goes
+when the file says `Sent`. So "taken" is: the file says `Sent`, or the id is in `Waiting`.
 
 *No longer owed.* When the entry of a `Held` or `Posting` message goes because it is not needed (the friend removed the user,
 the member left), the message becomes `Failed` (group: the rule above over the remaining items; none remaining and one took
@@ -236,7 +238,7 @@ a click. An `edit` or `reaction` cut off during its post goes again; the receive
 A newer item replaces an older one of the same kind and recipient for the same message (`edit`, `reaction`) or the same group
 (`group-list`; CHT-013: "changes made quickly after each other are sent as one list"). Retry times for automatic kinds
 (`group-list`, `group-left`, `own-copy`): 1 min, 5 min, 30 min, then every 6 h, and at once when the recipient is heard from
-(FRD-013) or the relay connects again (*proposal*). An `own-copy` older than 7 days is gone (FRD-020); a `group-list` or
+(FRD-013) or the relay connects again (*proposal*). An `own-copy` older than 7 days by `since` (O7) is gone (FRD-020); a `group-list` or
 `group-left` has no end and goes when it is delivered.
 
 #### Recipient pace
@@ -255,8 +257,7 @@ recipient:
 | `list` | `group-invite` parts, all groups together | 2, one per 20 min 2 s |
 
 The refill times are the old receiver's (*Limits*) plus 2 s of reserve, because it counts from arrival (*proposal*, the reserve
-of `friends.md` P2). Each post takes a token; the bucket's content at any moment, also right after a start, is what the stored
-post times leave of it.
+of `friends.md` P2). Each post takes a token; the bucket's content at any moment, also right after a start, is what the stored post times leave of it: they are replayed in order over a full bucket. In `Unheard`, `Inbox` is the recipient's inbox name and `Kind` the class name (`msg`, `group`, `small`, `list`).
 
 Per recipient: four token counts with their refill time, `unheard` (notes posted since this recipient was last heard
 from) per class, and in memory only `heard_at`, the time of the last sign of life. A friend is **heard** when `friends.md` says so (`FriendHeard`; for chat kinds chat reports the sign of life
@@ -312,7 +313,7 @@ the store read, the fetch, the walk and the decode.
 
 | State \ Event | Shown in chat, list or card | Click | Fetch done and checked | Fetch failed or check refused | Holm window closes |
 | --- | --- | --- | --- | --- | --- |
-| `Unknown` | in the store: `Loading`; else switch "Load GIFs by themselves" on or the message mine: `Loading`; off: `ClickToLoad` | – | – | – | stays |
+| `Unknown` | `Loading` (the store is read first; if it has none and the switch "Load GIFs by themselves" is off and the message is not mine: `ClickToLoad`, with no request) | – | – | – | stays |
 | `ClickToLoad` | stays ("GIF", "Click to load"; list and card: "GIF") | `Loading` | – | – | stays |
 | `Loading` | stays ("GIF") | ignored | `Ready`, cached | `Unavailable` | fetch cancelled, `Unknown` |
 | `Ready` | moves while visible, window active and *Animations* on | – | – | – | memory freed, `Unknown` (a GIF the card shows stays until the card goes) |
@@ -350,7 +351,7 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 | `Chat::GifFetched { op, link, result }`, `Chat::GifSearched { op, result }` | net worker | steps F2, F6 |
 | `Chat::GifDecoded { op, result: picture handles and delays }`, `Chat::GifChecked { op, result }` | job | steps F3, F4 |
 | `SafetyNumber(op, text)` | job (`crypto.md` F14) | step P3 |
-| `Copied { op, result: Result<u64, Busy> }` | platform | step P4 |
+| `ClipboardWritten(op, Ok(seq) or Busy)` | platform | step P4 |
 | fact `SettingsChanged(names, origin)` with `GifAutoLoad` | hub, after *Apply* on the switch (`hub.md`) | the new value is read from `holm3.json`'s copy in memory; step F2 |
 | `Ending` | program | B3; posts under way are cancelled |
 | intents `Chat::Send { chat, text }`, `Edit { chat, id, text }`, `BeginEdit { chat, id }`, `CancelEdit`, `React { chat, id, emoji or none }`, `Retry { chat, id }`, `CancelWaiting { chat, id }`, `Open { chat }`, `Front(bool)`, `ShowEarlier { chat }`, `Draft { chat, text }`, `NewGroup { name, members }`, `AddMember { group, key }`, `Leave { group }`, `DeleteConversation { chat }`, `ShowSafety { chat }`, `CopySafety`, `CopyMessage { chat, id }`, `LoadGif { link }`, `SearchGifs { words }`, `Search { text }`, `SetGifKey { key }`, `SetQuickReaction { place, emoji }`, `ResetQuickReactions` | UI | steps B6, P1 to P7 |
@@ -358,7 +359,8 @@ Types of `events-and-effects.md`. `Op` is an `OpId`.
 A `chat` id in intents, views and `OpenWindow` is the conversation key of `chats.json` (the friend's key, or `group:` and the group id).
 `Front(bool)` is sent by the UI whenever the chat page starts or stops being visible in the active Holm window. Whether that window is
 locked comes from the fact `HubWindow`.
-`Draft` is sent on each change of the message box (`view-models.md` D2): chat keeps no text, it only counts the parts.
+`Draft` is sent on each change of the message box (`view-models.md` D2): chat keeps no text, it only counts the parts. While `editing` is set it carries the edit text: chat sets no `parts` and no
+`Full`, and puts "Too long" in the line of `editing` when the text is over the limits of O6 (as 2.10.1 shows it while typing).
 `Search` is sent on each change of the search field of the conversation list: chat keeps the text, filters `rows` by name
 with it and reports it as `search`; `known` stays unfiltered. At `PageLeft(Chat)` the search text is cleared, so a page
 built anew shows the whole list and an empty field (HUB-004).
@@ -381,11 +383,12 @@ sends `transfer.md`'s `PickFiles(friend)` (P6).
 | fact `GroupsChanged(membership)`: per group id, members, left | friends area | once the chats are loaded and on every change; `friends.md` passes it to the door (`relay.md` R6) |
 | fact `OpenWindow(Hub(Chat, target))` | hub | step P6, *Reply* and the picture of a card |
 | facts `Card(Request)` of kind `Message`, `CardDone(Message, id)`, `Popout(Request)` of the kinds `ChatLine`, `ChatReaction`, `ChatReacted`, `ChatAdded` (all *Friends' chat* in the silence table) | notch cards | step P5 |
-| `Ui(Clipboard::Put(op, content))` | platform | step P4 |
+| `WriteClipboard(op, content, None)` | platform | step P4 |
 | the chat view | UI | below |
 
 **The view** (`view-models.md`, view rules): `rows` (chat id, face, name, group badge, online dot, last text, time, unread),
-`search`, `known` (ids of all conversations that exist, not filtered by `search`), `loaded`, `taken: u32` for the new-group
+`search`, `known` (the id of every row the list has with an empty search field: friends, groups and
+kept conversations, with or without messages), `loaded`, `taken: u32` for the new-group
 form (`view-models.md` D2.4, D2.5); `open`: header, `box` (`On`, `Full` with its line, or `Off` with its line), `parts` (from 2 on), `editing` (message id and refusal line),
 `messages` (id, mine, sender name and face, text or GIF handle, full time, time line, state line, reactions with names,
 `can_edit`, `can_react`, `can_cancel`), `has_earlier`; the picker (quick reactions, recent and found GIFs, key form); the members panel; the
@@ -409,8 +412,7 @@ original file is kept."
 
 At `Loaded`, in this order: `chat-delete` items are carried out (B6), the Outbox is rebuilt from the Book and `holm3.json`, `GroupsChanged` is sent, then the side list is replayed, each note
 through I3 to I8 in arrival order, without card and flood count; so a repeat changes nothing, unread counts are added, a
-group in `LeftGroups` stays left, and an edit, reaction, list or leaving finds its target. Rebuilding: a `Waiting` id whose
-message is `Failed` becomes a waiting entry again; an id whose message is not `Failed` is dropped; every `Owed` entry becomes
+group in `LeftGroups` stays left, and an edit, reaction, list or leaving finds its target. Rebuilding: a `Waiting` id of a 1:1 chat whose message is `Failed` becomes a waiting entry again (of a group it only says "taken"); an id whose message is not `Failed` is dropped; every `Owed` entry becomes
 an entry again (`failed:` ones as `Failed`); a group that has a `group-left` entry is removed and its id put in `LeftGroups`
 (a stop inside step G5). Then an `Owed` item of another kind whose group is not in the Book is dropped, except `own-copy`
 `leave:`. A message whose state is `Sending` (left by old Holm or cut off) becomes `Failed` in memory.
@@ -443,6 +445,12 @@ Until the first `GroupsChanged` the door does not know the groups, so it lets ev
 checks the sender against the Book at the replay (I3) and answers `Drop` to a stranger who is no member (I9). The side list holds at most 500
 notes (*proposal*); a further one is held (I9) but not kept, and comes again from the relay after the next start.
 
+*Read again* (`storage.md`, after another program wrote the file): the file's content is the base. The Book remembers which
+message ids, conversation counts, groups and left ids changed or went since the last `Written`, and applies only those again:
+such a message is taken as it is in memory (added if the file lacks it), a deleted message or conversation is removed again, a
+changed unread count and a changed group record are taken from memory (its members are those of both), left ids are both lists
+together, and a left group's record goes. Everything else is the file's. Then B2's limit of 300 applies.
+
 **B4. After a restart.** No message stays "Sending…". Waiting messages go on by themselves (O3). Failed ones wait for a click.
 
 **B5. Identity change.** On `IdentityChanged` the Book is sealed again under the new key; the old file is kept until the new
@@ -462,7 +470,8 @@ read, the box is off, and a right-click on it in the list offers *Delete chat…
 `DeleteConversation`: the conversation, its count and its `Former` entry go, saved at once. A kept conversation whose name is
 lost shows the first 8 characters of the key and "…". Adding the person again removes the `Former` entry.
 
-The box is off, with *Delete chat…*, for every 1:1 conversation whose key is not in the friends snapshot, however the friend
+Until the first `FriendsChanged` the view shows no conversation and `loaded` is false, so nobody is taken for a former friend
+and no blocked person's message shows. From then on the box is off, with *Delete chat…*, for every 1:1 conversation whose key is not in the friends snapshot, however the friend
 went (also by the account merge, `friends.md` B1). The name of a friend with a conversation who leaves the snapshot goes into
 `Former`; `DeleteConversation` or a removal by the user takes it out again.
 
@@ -476,10 +485,13 @@ more; their entries for groups stay.
 **O1. Send.** Intent `Chat::Send { chat, text }` (the UI sends it only while `box` is `On`, so a draft is never cleared for a
 refused send):
 
-1. If the Book is not `Loaded`, nothing happens: the box is off with the line of `storage.md` S10. If Beam went off between
+1. If the Book is not `Loaded`, nothing happens: the box is off with its line (P2). If Beam went off between
    the view and the key press (the Book is loaded), steps 2 to 5 run, but each piece is added in state `Failed` ("Not sent ·
    Click to try again") and saved, with no Outbox entry, so nothing typed is lost (the UI clears the draft when it sends,
-   `view-models.md` D2.3).
+   `view-models.md` D2.3). The same holds when the box has become `Off` for this conversation for any other reason (the friend
+   is gone, the group's new identity line): the pieces are added in state `Failed`, so nothing typed is lost. A `Send` that
+   arrives when the waiting limit of B2 would make the box `Full` is handled like any other: the limit is soft by the parts of
+   one text.
 2. Clean the text by the message rule of `formats-notes.md` 4.2. Empty after cleaning: nothing happens.
 3. If the text, trimmed, is a GIF link or a GIPHY page link that F1 turns into one, it becomes one GIF message.
 4. Otherwise split it: a piece takes whole grapheme clusters until the next would pass 1500 bytes or the 41st line break. If the
@@ -493,8 +505,7 @@ refused send):
 6. Add them to the Book in order, save it at once, and make one Outbox entry per piece and receiver (one for a friend; one
    per other member for a group, O8) and one `own-copy` item per piece (O7).
 
-**O2. One try.** When a message entry's turn comes (O3): first the server check of `friends.md` S2 on the receiver's card (an
-untrusted server makes it `Blocked` and nothing is posted; an inbox name that S2 refuses makes it `Failed` with the line
+**O2. One try.** When a message entry's turn comes (O3): first the server check of `friends.md` S2 on the receiver's card (an untrusted server makes it `Blocked` and nothing is posted (a group member's item gets `failed:` and counts as failed, so it waits for a click); an inbox name that S2 refuses makes it `Failed` with the line
 "{name} must send you a new code.", kept in memory only: after a restart the bubble says "Not sent" until a click finds it again). The card is the friend's; for a group member who is not a friend it is the inbox and
 server of the member entry in the group. Then it is marked as under way (1:1: its id leaves `Waiting`, if it was there; group: its `Item` gets `failed:`)
 and `unheard` is counted. The post starts only when the disk has answered for a `chats.json` that holds the message and, if
@@ -506,12 +517,15 @@ a time. The Outbox builds the note, sends `Post` and arms `Try(entry)` for 30 s.
 whose time is more than 604,800 s past goes with the present time (CHT-006, open point 3): in a chat with one friend as a new
 message with a fresh id, also in the Book, moved to the end of its conversation, and every entry, `Waiting` id and `Owed` item
 of the old id takes the new one; in a group under its old id, only the note's `T` being new.
+Every other waiting piece of the same text (same receiver, same time) gets the same new time (and, in a chat with one friend,
+its own new id) at that moment, so the pieces stay one text.
 `Posted` sets `Sent`. "Sent" means only that the friend's inbox server took the message; its tooltip says so (*text wanted*:
 "Taken by {name}'s inbox server. Holm can't tell whether it was read.", in a group "Taken by every member's inbox server. Holm can't tell whether it was read."). There is no state "delivered" or "read", for any
 friend, and no line says that an edit, a reaction, a list or any other new function arrived or worked on the other side
 (CHT-040). `Later` is no failure: the entry waits again, its token and its `unheard` count are given back, the id returns to
-`Waiting` (group: `failed:` goes), and it asks again at `at` (SRV-027). Any `PostFailed`, and the 30 s
-timer, set "Not sent · Click to try again", and every later waiting piece of the same text (same receiver, same time) becomes
+`Waiting` (group: `failed:` goes), and it asks again at `at` (SRV-027). A `Posted` that arrives after the 30 s timer, for the entry's last post while the message is still `Failed`, sets `Sent` (in a
+group that member is delivered); this happens when the post was repeated on ntfy.sh (`relay.md` O3), which can take 40 s.
+Any `PostFailed`, and the 30 s timer, set "Not sent · Click to try again", and every later waiting piece of the same text (same receiver, same time) becomes
 `Failed` with it. Holm never tries a message again by itself after a failure.
 
 *Cut off.* While `RelayState` is `CutOff` no chat note is posted (`relay.md` C2, P5). A message sent or retried then, and one
@@ -548,10 +562,11 @@ back only by asking (FRD-013), through the fact `WantsToKnow(friend, waiting, af
 - `waiting: false`, one ask: when an entry is made for a friend whose `unheard` is above 0; and 12 s after the last post of a
   run to a friend (nothing more due), if nothing was heard since (`Ask(friend)`; 12 s because the friend answers at most once in
   10 s). So an online friend resets the count soon after a burst, and a minute later none of 10 new messages waits (CHT-037).
-- `waiting: true`: when the first entry for a friend is held because `unheard` is at the cap, and after a start for each friend
-  in that position. `friends.md` then asks every 15 minutes for the first 2 hours, then every hour, and when the relay connects
+- `waiting: true`: each time a friend goes from no entry held *by the cap* to at least one, and after a start for each friend
+  in that position. An entry that waits only for a token or for `Later` is not held by the cap. `friends.md` then asks every 15 minutes for the first 2 hours, then every hour, and when the relay connects
   again (CHT-035, CHT-037).
-- `waiting: false`: when no entry is held any more; this ends the repeated asking.
+- `waiting: false`: when no entry is held by the cap any more (so at once when the friend is heard, even if entries still wait
+  for tokens); this ends the repeated asking. The next time the cap holds an entry, `waiting: true` is sent anew.
 
 **O5. Try again and cancel.** A click on a failed message makes it, and every failed message after it with the same time (the
 rest of a split text), a waiting entry again, with the same id within 7 days (else O2); the receiver shows it once even if the
@@ -560,10 +575,15 @@ other member; whoever has it already shows it once, by its id. Each click also m
 copies are wanted, with `since` now, under the id the message has then. "The same time" means the failed own messages directly after it that have
 its time; two texts sent within one second are retried together. Cancelling: *State*, under the message table.
 
+`Retry { chat, id }` tries again everything of that message that is `Failed`: the message, its edit and its reaction. The
+bubble shows one such line at a time: the message's, else the edit's, else the reaction's.
+
 **O6. Edits and reactions.** Applied in the Book at once. One entry per receiver and one own copy. An edit is never split; over 1500
 bytes the box says "Too long" and over 40 line breaks the box shows the same "Too long", and the text stays in the box. Saving the same text changes
 nothing. An edit that is empty after cleaning does nothing and the edit stays open; one that is a GIF link stays a text.
-*Edit* is offered (`can_edit`) on an own message that is no GIF and is `Sent` in the file (at least one server took it).
+*Edit* is offered (`can_edit`) on an own message that is no GIF and that at least one server took. *React…* (`can_react`) is offered on every message, as
+2.10.1 does; a reaction to a message that still waits goes after it (O3). *Cancel sending* (`can_cancel`) is offered on an own
+message with at least one held item.
 While the box is `Off`, no *Edit*, *React…*, double click, pill click or click on "Not sent" is offered or acts (*proposal*). An entry gets up to two tries (counted per run: one cut off by the end of Holm
 starts again at none); after the second failure the message shows *text wanted*: "{name} still has the old
 text · Try again" (edit) or "Reaction not delivered · Try again" (reaction). After a restart such an entry waits for the click.
@@ -571,11 +591,13 @@ A newer edit or reaction for the same message and receiver replaces an older ent
 any member's entry is `Failed` ("{names} still have the old text · Try again", *text wanted*), and a click retries all of them.
 
 **O7. Own copies.** When copies are wanted (`friends.md` V5; in the friends snapshot), every message, GIF, reaction, edit, new group, added member and
-leaving done here has one `own-copy` item to the user's own inbox, built as an echo (`formats-notes.md` 5, item 9). The item of
+leaving done here has one `own-copy` item to the user's own inbox, built as an echo (`formats-notes.md` 5, item 9). A copy of a message whose
+time is more than 604,800 s past goes with the present time, as in O2. The item of
 a message or GIF is made with the message but goes only once the message is `Sent` or `Partly` (a failed message is not carried
 over, CHT-011), and the other computer shows it as mine and `Sent`. It is tried again by itself: after 1, 5 and 30 minutes,
-then every 6 hours, and at once after the relay is reachable again (*proposal*), also after a restart, until 7 days have passed
-since the item was made. Own copies take no recipient bucket; only the relay windows count for them.
+then every 6 hours, and at once after the relay is reachable again (*proposal*), also after a restart, until 7 days have passed since `since`. `since` is the time the item was made; for the copy of a message
+or GIF it is set again (and saved in `Owed`) when a server first takes the message, and before that the copy has no age. So a
+message that waited for weeks is still copied. Own copies take no recipient bucket; only the relay windows count for them.
 
 **O8. Group messages.** One entry per other member, also for members who are not friends. A member for whom the first list of
 this group (`first:`) has not been accepted gets no group message before it; a later list that still waits holds nothing back.
@@ -600,8 +622,7 @@ group id, and the list is built when it leaves.
 are paced as in O3 (2, then one per 20 minutes, for all groups together, per receiver). A member not heard from gets at most 2
 parts on the way; the newest list waits until they are heard from.
 
-**G4. Add a member.** "+ {name}" in the members panel adds a friend at once, if the group has fewer than 12 members and the list
-still fits two parts. The version rises by one. Every member is owed the newest list.
+**G4. Add a member.** "+ {name}" in the members panel adds a friend at once. It is offered only while the group has fewer than 12 members and the list with that friend still fits two parts. The version rises by one. Every member is owed the newest list.
 
 **G5. Leave.** *Leave group…* asks once. Then: `holm3.json` gets a `group-left` entry for every other member, each with that
 member's inbox name and server, and one own copy if wanted;
@@ -635,8 +656,7 @@ A *stranger* is a sender who is no friend, no own computer and no member of the 
 stranger is dropped. Ids are kept letter for letter as they came.
 
 **I4. Time and presence.** The shown time is `T`, held between arrival minus 600 s and arrival; an own copy takes the smaller of
-`T` and arrival. A negative relay age counts as 0. A `chat`, `react`, `chat-edit` or group note of a friend at most 30 s old
-is a sign of life: chat sends `ChatHeard(key)`, and `friends.md` marks the friend online and answers with `FriendHeard(key)`
+`T` and arrival. A negative relay age counts as 0. A `chat`, `react`, `chat-edit` or group note of a friend whose relay age is at most 30 s (so not `waited`) is a sign of life: chat sends `ChatHeard(key)`, and `friends.md` marks the friend online and answers with `FriendHeard(key)`
 (CHT-004; `friends.md` O1). The log
 says only that a message came. Then B2.
 
@@ -666,7 +686,7 @@ A new group from a friend shows "Added to group “{name}”" over "{n} members 
 *Chat pop-outs* is on and it did not come from an own computer. The 64-groups line of rule 3 is the same pop-out.
 
 **I8. A message before its list.** A `group-chat` for a group not known yet is held, at most 10 minutes and at most 64 notes in all
-(*proposal*; a 65th drops the oldest). When its list is acted on, it is shown. After 10 minutes it is dropped.
+(*proposal*; a 65th drops the oldest). When its list is acted on, it goes through I3 again, sender check included, and is shown. After 10 minutes it is dropped.
 
 **I9. The ticket.** Every note chat gets ends in exactly one `Relay::Done(ticket)`, at once or after `Hold(ticket)`:
 
@@ -717,8 +737,9 @@ GIFs are 220 wide. Closing the Holm window frees all decoded GIFs.
 `formats-neighbours.md` 8.3. The user's key comes before the built-in one, which is the
 constant `option_env!("GIPHY_API_KEY")` in the chat area (empty or unset: the build has none; tests set it in the area's state);
 `SearchGifs` carries the key to use. Without a key the picker asks for a free key and shows
-the recent GIFs. A click on a GIF sends `Chat::Send` with its link. Answer 401 or 403: the user's key is removed and the key form shows, whatever the language. Offline, no answer
-in 12 s, or another error: one line (*text wanted* "Holm can't reach GIPHY.") and the recent GIFs. "Powered by GIPHY" stands
+the recent GIFs. A click on a GIF sends `Chat::Send` with its link. Answer 401 or 403: the user's key is removed and the key form shows, whatever the language; with the built-in key there is nothing to remove, the form shows all the same (*GIF search*). Offline, no answer
+in 12 s, or another error: one line (*text wanted* "Holm can't reach GIPHY.") and the recent GIFs. A 2xx body that is not JSON is no error: an
+empty result and no line (`formats-neighbours.md` 8.3). "Powered by GIPHY" stands
 below. A preview moves only under the mouse. Previews and the recent GIFs of the picker are fetched and walked as in F2 and F3
 whatever `GifAutoLoad` says; only the first picture is decoded (`first_only`), all pictures only for the one under the mouse.
 Previews are not written to `gifs/` and do not count among the 24 pictures in memory (*GIF picture*); they are freed when the
@@ -726,7 +747,7 @@ picker closes. A recent GIF that is in the store is read from there.
 
 ### Page
 
-**P1. List and conversation.** The list holds friends, groups and kept conversations of former friends (B6), newest first, then by name, with the last text ("You: …"), time
+**P1. List and conversation.** The list holds friends, groups and kept conversations of former friends (B6), newest first, then by name (conversations without a message come last, by name), with the last text ("You: …"), time
 (today the time, last 7 days the weekday, else the date) and unread count up to "99+". Search by name (`Search`); nothing found: "No chat
 called …". Without friends and groups: "No friends yet", "Send a friend your invite code, or type in theirs. Then chat here." and *Add a friend*. The page opens on the asked conversation, else the one
 with most unread, else the newest. Opening a conversation clears its count. The conversation opens scrolled to the end and shows
@@ -750,7 +771,7 @@ conversation keeps its own draft; an edit sets the draft aside and brings it bac
 
 The lines of a box that is `Off` (all *text wanted*): Beam off, "Turn on Beam to send messages"; a former friend, "You're no
 longer friends."; a group in which nobody else is left, "Nobody else is left in this group."; a changed identity, the line of
-B5; the Book not loaded, the line of `storage.md` S10.
+B5; the Book `Bad`, the chats line of `storage.md` S6; the Book `Busy`, `Waiting` or not yet read, "Your chats aren't open yet."
 
 **P3. Header, number, members.** As CHT-030, CHT-031 and CHT-038. An offline friend's header says "Offline · messages wait 7
 days" (CHT-005). Two friends of one name: "Duplicate name — check safety number".
@@ -758,7 +779,7 @@ The safety number comes from `crypto.md` (CRY-019, CRY-020): the window shows 60
 the same on both sides; *Copy* copies them; *Mark verified* only with one friend. A group has one number over its member list,
 the same whatever the order of the list. The members panel: "{name} ({count})", then myself as "{name} (You)", friends in
 normal colour, others dimmed as "{name} (not a friend)"; under "ADD FRIEND" one "+ {name}" per friend who is not a member and
-not in `Gone`, left out when nobody can be added or the group is full; the not-up-to-date line of G3; *Leave group* in red.
+not in `Gone`, left out when nobody can be added (G4) or the group has 12 or more members; the not-up-to-date line of G3; *Leave group* in red.
 
 **P4. Reactions and menu.** The saved `QuickReactions` are read so: every valid emoji once, in order, at most six, then filled
 up with the defaults not yet there. Double click toggles ❤️. Choosing the emoji I already have takes it away. With the mouse on a
@@ -779,13 +800,12 @@ this order, eight to a line here:
 reactions* swaps places; *Reset* gives ❤️ 😂 😮 😢 😡 👍. A pill shows the reactions with their number from 2 on and names in the
 tooltip; a click on it takes my own back. Right-click: *React…*, *Edit* (own sent texts, not GIFs), *Copy* or *Copy GIF link*, and on a waiting own message *Cancel
 sending* (*text wanted*; CHT-037). A busy
-clipboard (`Copied` with `Busy`) gives a line that nothing was copied.
+clipboard (`ClipboardWritten` with `Busy`) gives a line that nothing was copied.
 
 **P5. Cards.** A new message sends `Card(Request)` of kind `Message`, with an `id` that chat picks, to `notch-cards.md` (every
 answer and `CardDone` carries that `id`): auto-hide 10 s, not waiting, not
 running; face, name, first 80 characters (grapheme clusters) or "Sent a GIF" with the GIF moving (the card loads it by F2 even with the Holm window
-closed); buttons *Reply* and the first two quick reactions; groups show "{group}" and "{name}: …" with *Reply* and *Dismiss* and
-no GIF. A click on the GIF answers the card (`CardAnswered(.., Picture)`) and does what *Reply* does: it opens that chat. A newer
+closed); buttons *Reply* and the first two quick reactions; groups show "{group}" and "{name}: …" (a GIF: "{name}: Sent a GIF") with *Reply* and *Dismiss* and no GIF. A click on the GIF answers the card (`CardAnswered(.., Picture)`) and does what *Reply* does: it opens that chat. A newer
 chat card replaces the one shown, and the card stays while the mouse is on it (`notch-cards.md` step 4). `notch-cards.md`
 refuses this card while the notch is open, hidden or behind a fullscreen app, while the share or phone view shows, or while
 another kind of card shows. `CardDismissed` is handled like `CardTimedOut`. On `CardRefused` chat asks for the 4 s line "Message from {name}" (groups "{group} · {name}") with
@@ -812,7 +832,7 @@ queues. The queue asks the friend, sends when they are online and gives up after
 (CHT-035; `transfer.md`). Nothing of it stands in the
 conversation (CHT-032), and chat messages never use this queue. The queue (`SendQueue` in `settings.json`, so it survives a
 restart), its state table, asking, *Try again*, *Don't send* and what happens after 7 days are `transfer.md`'s (*Waiting
-send*); *Try again* on a declined send makes it due at once (`transfer.md` L.5). The user's own files are never copied or
+send*); *Don't send* takes the item out of the queue and off the list; *Try again* on a declined send makes it due at once (`transfer.md` L.5). The user's own files are never copied or
 deleted.
 
 ### State table of an Outbox entry
@@ -824,7 +844,7 @@ no longer needed). A dash: cannot happen or nothing changes.
 | Event | Waiting | Posting | Retrying | Failed | Gone |
 | --- | --- | --- | --- | --- | --- |
 | turn comes | `Posting`, `Try` armed; server refused: messages, edits, reactions `Failed`, others `Retrying` | – | – | – | – |
-| `Posted` | – | `Gone` | late answer, dropped | late answer, dropped | dropped |
+| `Posted` | – | `Gone` | late answer, dropped | a message after the 30 s timer: `Gone`, `Sent` (O2); others: dropped | dropped |
 | `Later` | – | `Waiting`, pacing later | dropped | dropped | dropped |
 | `PostFailed`, or `Try` timer | – | messages: `Failed`; edits and reactions: after the first try `Waiting`, due at once, after the second `Failed`; others: `Retrying` | dropped | dropped | dropped |
 | `Retry` timer | – | – | `Waiting` | – | – |
@@ -834,7 +854,7 @@ no longer needed). A dash: cannot happen or nothing changes.
 | `CutOff` begins | – | a message: `Failed` when the answer comes; others: `Waiting` then | – | – | – |
 | newer item replaces it | the newer one takes its place | the newer one waits behind it | the newer one, `Waiting` | the newer one, `Waiting` | – |
 | not needed: conversation or message gone, 1:1 friend removed or blocked, receiver left the group, I left (not `group-left`) | `Gone` | `Gone`, answer dropped | `Gone` | `Gone` | – |
-| 7 days since `since` (own copies) | `Gone` | – | `Gone` | – | – |
+| 7 days since `since` (own copies; none before the message is taken, O7) | `Gone` | – | `Gone` | – | – |
 | receiver's inbox or server changes | – | – | `Waiting` | – | – |
 | restart | `Waiting` (1:1 ids from `Waiting`, the rest from `Owed`) | messages: `Failed`; others: `Waiting` | `Waiting` | `Failed` (`Owed` `failed:`; a 1:1 message has no entry until the click) | `Gone` |
 | `Ending` | written as in the disk table | `Cancel`, written as under *restart* | written | written | – |
@@ -861,7 +881,7 @@ Every failure the design was built from. The step column names the step that han
 | X14 | O2 | the relay cut this address off (SRV-012) | "Not sent" with the cut-off line for new and posting messages; waiting ones keep waiting | messages `Failed` or waiting | failed: click, once the state is gone; waiting: by themselves |
 | X15 | O8 | some group members not reached | "Not sent to {n}: {names}" | `Sent` + `Owed group-message` | on click, only to them |
 | X16 | O5, B1 | killed while sending | at next start "Not sent · Click to try again" | `Failed` | on click; same id, receiver shows it once |
-| X17 | O6 | edit or reaction not delivered after two tries | "The friend still has the old text" / reaction marked not sent | `Owed` | on click, also after restart |
+| X17 | O6 | edit or reaction not delivered after two tries | "{name} still has the old text · Try again" / "Reaction not delivered · Try again" | `Owed` | on click, also after restart |
 | X18 | O7 | own copy not delivered | nothing | `Owed own-copy` for 7 days | by itself |
 | X19 | F6 | GIPHY refuses the key | key form, in every language | user key removed | no |
 | X20 | I1 | note cannot be opened, repeat, blocked, stranger, time outside the window | nothing | nothing; a counter | no |
@@ -1003,6 +1023,10 @@ All core tests are event lists with a fake `Now` and `Seed`, a fake relay and a 
 | Second list renames a member who is no friend: entry unchanged | CHT-014 |
 | Friend removed while the file is busy, restart, file free: conversation gone | CHT-017 |
 | 30 `waited` messages, then `CaughtUp`: one card | CHT-027 |
+| 30 messages to an online friend who answers asks: each time the cap holds one, one `waiting: true` goes and none waits 15 minutes | CHT-037 |
+| Group message with one member waiting: file says `Failed`; restart: still shown as waiting, then `Sent` | CHT-041, CHT-015 |
+| Message waits 8 days, then goes: the own copy is sent | CHT-011 |
+| `Posted` after the 30 s timer | CHT-006 |
 
 Needs a real system: the 2.10.1 receiver and writer in CI (`architecture.md` 10, local relay), GIF playing cost on both systems,
 input method Enter, clipboard busy.

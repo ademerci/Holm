@@ -42,7 +42,7 @@ reconnect of section 3 exists since 2.9.0 (`formats-streams.md`). Which earlier 
 | Call, also every reconnect | the caller | the person called, also when it declines | transit relay |
 | Beam to someone nearby | the side that opens the TCP connection (the sender) | the side that accepts it | direct TCP, section 6 |
 
-Which crate holds what is in `crypto.md` F15 to F17. The role is not who speaks first; which message comes first is in `formats-transfer` and `formats-streams`.
+The code for sections 3, 4, 6 and 7 is in `holm-crypto` (`crypto.md` F15 to F17); `holm-wire` re-exports it. The role is not who speaks first; which message comes first is in `formats-transfer` and `formats-streams`.
 
 ## 3. Secret, channel key and meeting token
 
@@ -139,8 +139,9 @@ is in `docs/architecture.md` 8.1.
       Around this, and nowhere inside it, any number of the characters U+0009 to U+000D and U+0020 are ignored.
    3. A value that does not split like this is unreadable and counts as none: use the default.
    4. The host is taken as it stands (no trimming). If it starts with `[`, ends with `]` and what stands between them is an
-      IPv6 address (a `%zone` included), that one pair is removed. Every other host keeps its brackets (the host of
-      `[]:4001` is `[]`, which resolves to nothing).
+      IPv6 address, alone or followed by `%` and a zone of at least one character (any characters; whether the zone
+      exists is left to the name lookup), that one pair is removed. Every other host keeps its brackets (the host of
+      `[]:4001` is `[]`, which resolves to nothing; `[fe80::1%]:4001` keeps its brackets too).
 2. Connection rules, the same for the default and for `Relay`: plain TCP, never TLS, never through a system proxy. Resolve
    the host once in each try, anew for the next one. Only the **addresses** are checked, not the form of the host name (`relay` or `box.home` with a public
    address is allowed). Every address must be public (the list in `dialler.md`, *Limits*), also if only one of several is
@@ -186,7 +187,9 @@ would be refused there).
    Holm never writes it to a log (BEA-024 would allow a cleaned, short form; none is kept); a log line says only that the
    try failed.
 5. A failed try is repeated after 3 s with a new connection, until the wait of that use is over (the waits are in the
-   chapters: BEA-028, CAL).
+   chapters: BEA-028, CAL). A try that has not read `ok` and that Holm shuts itself, because the network changed or the
+   computer woke (`transfer.md` M.5, `streams-and-calls.md`), is followed by a new one at once, without the 3 s, with the
+   same side and within the same wait.
 
 Vector G1 (*computed*): token S2, side `0001020304050607` gives 104 bytes: the 103 ASCII bytes
 `please relay a7d6f4f7b951c242f30437ef2801029c824006a3304b14ae0ec9ed7e800fc3e8 for side 0001020304050607` and one
@@ -235,7 +238,10 @@ New Holm writes L = 91 (`00 5B`). The 91 bytes are the 27 fixed bytes
 
 Every failure ends this connection only. The receiver closes it and shows nothing. At the sender, a refusal at 3 or 4
 ends the send with `HM-P01` and no switch to the friend's way; a closed connection, a failed read or write or the end of
-the time is a failed connection (BEA-009). Times: the sender has 8 s for connecting and steps 1 to 8 together; the
+the time is a failed connection (BEA-009). If instead the random source fails (step 1) or the library fails on input
+that passed steps 3 and 4, this is no failed connection: the action ends with `HM-X00` and no switch to the friend's way
+(`crypto.md` W23, W24); a receiver that has shown nothing yet only logs it. A random source that fails for the side of
+5.1 step 4 ends the action with `HM-X00` in the same way, with no try made. Times: the sender has 8 s for connecting and steps 1 to 8 together; the
 receiver has 20 s, counted from accepting the TCP connection, for steps 1 to 8 and the first frame of the channel together
 (BEA-009, CRY-018). How many connections the receiver takes at once is in `formats-transfer`.
 
@@ -351,11 +357,14 @@ the same secret uses the same nonces again. Therefore:
    initiator from its first message on, also when the connection closes a moment after `ok` and nothing came back: the try
    is over, and any further send, stream or call uses a new secret (or the next reconnect secret of section 3).
 2. A side that has written nothing may meet again within the same wait in these two cases and no other: every failed try
-   before `ok`, and the Beam receiver of 5.2 step 3 (`transfer.md` M.7). A stream or call link whose connection ends after
+   before `ok` (a try Holm shut itself, 5.2 step 5, is one of them), and the Beam receiver of 5.2 step 3 (`transfer.md` M.7). A stream or call link whose connection ends after
    `ok` does not meet again with the same secret, also if it has written nothing; what follows is the reconnect of
    `streams-and-calls.md` R, with the next reconnect secret, or the end of the stream or call.
-3. "A side" here is one running Holm and its own connections. This contract asks it to keep no record of used secrets
-   across a restart.
+3. "A side" here is one running Holm and its own connections. It remembers, in memory only and until it ends, every
+   secret with which it has started to write a frame, and makes no meeting with one of them again. This covers a secret
+   that comes back from outside, such as a Beam code entered a second time by hand or a note delivered again: the
+   operation then ends as one in which nobody came, without a connection to the relay (`transfer.md`). Nothing about used
+   secrets is written to disk.
 
 ## 8. Things new Holm must not change
 

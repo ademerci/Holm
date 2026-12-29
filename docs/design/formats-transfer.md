@@ -4,7 +4,7 @@ This contract lays down the nearby discovery packet, the messages of one Beam tr
 confirmation, cancel), how a received file name is made safe, and the waiting list of *Send later* on disk. Text, JSON,
 numbers, times and text cleaning follow `formats-basics.md` and are not repeated here. **State: not finished.** Every
 vector below is *computed* (by a throwaway Python script written from the text of this contract on 2026-12-27, with test
-values only; N16 to N23, R10 to R16 and W1 to W10 were worked out by hand from the text on 2026-12-29); no vector is
+values only; N16 to N23, R10 to R16, W1 to W10, F22 and T4 by a second such script on 2026-12-29); no vector is
 *recorded* from a running 2.10.1. The job that records them is named in section 6.
 
 Other contracts hold the parts around a transfer:
@@ -42,6 +42,8 @@ The same transfer messages run on every path (LAN, friend, own computer, code). 
 
 If port 47811 cannot be bound or the TCP listener cannot be opened, nearby is off (nothing is announced); the rest of Beam
 works (BEA-001).
+A receive or accept that fails later (Windows reports a UDP receive error after an unreachable unicast) turns nothing off:
+the call is made again after 100 ms.
 
 ### 2.2 Packet layout
 
@@ -64,8 +66,9 @@ The packet carries nothing secret, and nothing in it is verified.
 - **When:** `query` at start, again 900 ms later, then every 30 s counted from that second one; also at once when the
   computer's IP addresses change, and at every opening of the share view (these extra ones do not restart the 30 s; the
   once-a-minute limit of FRD-013 is for friends, not for this packet). `hello` only as the answer to a `query` (2.4 step 9). `bye` once when nearby stops, to the same targets as a `query`, with the real `Port`.
-  A changed profile name: `bye`, then a new `Id` and the new `Name` in a `query`; the sockets and the TCP port may stay (BEA-008: old Holm does not
-  redraw a known entry whose name changed).
+  When the `Name` as 2.2 writes it changes (not when only the stored profile text does): `bye` with the old `Id`, then a
+  new `Id`, and the schedule begins again as at start (`query`, 900 ms, every 30 s). The sockets and the TCP port may stay
+  (BEA-008: old Holm does not redraw a known entry whose name changed).
 - **To where:** `255.255.255.255:47811`, and the directed broadcast address (address OR NOT mask) of every IPv4 address
   of every network adapter that is up, is not a loopback, is not a virtual adapter and has a mask that is not all zero;
   each address once. *Virtual*: the adapter's name, a blank and its description, ignoring case, contain one of `hyper-v`,
@@ -124,7 +127,7 @@ never with the port:
 | N10 | N1 with `"Name":"\u202EHi\u0007 "` | entry named `Hi` |
 | N11 | N1 with `"Name":""` | entry named `Holm` |
 | N12 | N1, then 10 s later N1 from another local address | second one ignored; the entry keeps the first address |
-| N13 | 11 `query` datagrams from 11 local addresses within 1 s; then the first address again 1.5 s after its answer | 10 `hello`; none for the 11th; none for the repeat |
+| N13 | 11 `query` datagrams from 11 local addresses, each with its own `Id` and name, within 1 s; then the first address again 1.5 s after its answer | 10 `hello`; none for the 11th; none for the repeat |
 | N14 | 3 `query` datagrams with 3 different `Id` and names from one address | 2 entries; the third is refused and gets no `hello` |
 | N15 | N1 with `"Id":null` | ignored |
 | N16 | 64 entries (2 from each of 32 local addresses, all names different), then a new `Id` from a 33rd address | refused, no `hello` |
@@ -171,18 +174,20 @@ saved name starts from it and can differ by 3.3.
 3. **Normalize:** trim white space at both ends, then remove `.` and blanks at the end. Empty, or only dots: the name is
    `file`. A leading `.`: remove all leading dots, trim white space; empty gives `file`, else put `_` in front.
    Then the part before the first `.`, with blanks and dots removed at its end, is compared with
-   `CON PRN AUX NUL CONIN$ CONOUT$ COM0`..`COM9` `LPT0`..`LPT9`, ignoring ASCII case (U+0131 also counts as `I`); if it
-   matches, put `_` in front.
+   `CON PRN AUX NUL CONIN$ CONOUT$ COM0`..`COM9` `LPT0`..`LPT9` and `COM` or `LPT` followed by `¹`, `²` or `³` (U+00B9,
+   U+00B2, U+00B3), ignoring ASCII case (U+0131 also counts as `I`); if it matches, put `_` in front.
 4. **Length:** more than 150 units: the extension is the text from the last `.` to the end (empty if there is no `.` or
    the `.` is the last unit); an extension longer than 20 units, its dot counted, counts as empty. Keep the first 150 minus its length units,
-   add the extension, normalize again (step 3). Still more than 150 units: cut once more the same way without normalizing.
+   add the extension, normalize again (step 3). Still more than 150 units: cut once more the same way (the extension taken
+   again from the normalized name, the 20-unit rule again) without normalizing.
    New Holm cuts one unit earlier wherever a cut would split a surrogate pair.
 
 ### 3.2 A beamed text
 
-When the offer is a text (section 4.3), the one file's safe name is replaced: its stem (the safe name up to its last `.`,
-or all of it) is taken; if that is empty or only white space, the stem is `Beamed text`; the result is the safe name of
-stem + `.txt`.
+When the offer is a text (section 4.3), the one file's safe name is replaced by the safe name of stem + `.txt`. The stem
+is the safe name up to its last `.`, or all of it. The one exception: an offered name with no usable name, that is one for
+which step 3 of 3.1, the first time it runs, gave `file` because nothing was left (null, empty, only blanks and dots), has
+the stem `Beamed text` (the same English words in every language). A name that is itself `file` keeps the stem `file`.
 
 ### 3.3 Free name in the target folder
 
@@ -229,6 +234,8 @@ extension fit; then `.` and blanks at the end of the whole name are removed.
 | T1 | text offer `run.exe` | `run.txt` |
 | T2 | text offer `notes` | `notes.txt` |
 | T3 | text offer `.txt` or `....txt` | `_txt.txt` |
+| T4 | text offer with `Name` null, empty or `...` | `Beamed text.txt` |
+| F22 | `COM¹.txt` | `_COM¹.txt` |
 | U1 | `a.txt` with `a.txt` present | `a (1).txt` |
 | U2 | `file` with `file` and `file (1)` present | `file (2)` |
 
@@ -257,8 +264,11 @@ The first byte is the kind:
 4. Sender: Done. Receiver: Received. The side that sent the last message (Received, a no, or Cancelled) closes the
    connection at once; the other side reads what has arrived before it treats a closed connection as an error.
 5. Cancelled may replace any message of the sender from step 2 on. After its yes the receiver cancels by closing the
-   connection; there is no message for that. Before its yes, a receiver that stops says no (`02 00`) if the channel is
-   up. A sender that cancels before its Offer is out closes the connection without a message.
+   connection; there is no message for that. Before its yes, a receiver that stops (the person cancels, Beam off, the
+   program ends) sends `02 00` at once if the channel is up, also when the Offer has not arrived yet, and closes. A no that
+   is decided while the connection goes on (busy, *Decline*, the 60 s) goes out after the Offer has been read. A sender
+   that cancels before its Offer is out closes the connection without a message, never with a `06`: a receiver refuses any
+   first message but an Offer (R9).
 
 ### 4.3 The offer
 
@@ -300,7 +310,8 @@ Unknown members are ignored at every level. Exactly 1000 files and exactly 100 G
 - **Receiver, while the person decides** (at most 60 s, then no): one read stays open. A Cancelled ends the question as
   "Sender cancelled"; any other message (also a `06` longer than 1 byte) is an error; a closed connection ends the
   question.
-- **Receiver, before a yes goes out:** free space on the drive of the target folder must be more than the total plus
+- **Receiver, before a yes goes out** (not for a text that is kept in memory and goes to the clipboard, `transfer.md`
+  R.5): free space on the drive of the target folder must be more than the total plus
   52,428,800 bytes (50 MiB), and the folder must not be a link (3.3) and must be writable. Otherwise the Answer is no.
   Space that cannot be read counts as enough.
 - **Receiver, after a yes:** each next message up to `04` must arrive completely within 30 s, the first counted from the
@@ -408,7 +419,9 @@ Old Holm uses the same folders, so new Holm keeps exactly this layout.
 
 ### 5.3 Writing and reading
 
-- New Holm writes the list as above and rewrites `settings.json` after each change (queued, asked, noted, removed).
+- New Holm writes the list as above and rewrites `settings.json` after each change (queued, asked, noted, removed). An
+  `Id` given to an entry on reading (missing or `null`, 5.1) is such a change: it is saved at once, so that the mark below
+  still finds the entry after a restart.
 - A send whose friend is no longer a friend, or whose `QueuedUtc` is 7 days old, is removed. A send none of whose paths
   exists any more is removed when it is due.
 - **"Declined" is not stored here.** Old Holm reads every entry as waiting; the mark that a friend said no to an entry
@@ -446,7 +459,7 @@ Reading (the object stands in `SendQueue`; *damaged* = `settings.json` fails to 
 
 | Point | Test that settles it |
 | --- | --- |
-| All vectors are *computed*, none *recorded* | CI job *reference data*: 2.10.1 sends N1 and M1, parses N2-N23 and R1-R16, reads W1-W10, and makes the safe names of F1-F21, T1-T3, U1-U2 on Windows and Linux; compare with this file. Expected differences: F20 (new Holm replaces more), L1-L3 (new Holm only) |
+| All vectors are *computed*, none *recorded* | CI job *reference data*: 2.10.1 sends N1 and M1, parses N2-N23 and R1-R16, reads W1-W10, and makes the safe names of F1-F22, T1-T4, U1-U2 on Windows and Linux; compare with this file. Expected differences: F20 (new Holm replaces more), F22 (new Holm only reserves the superscript forms), T4 (2.10.1 saves `file.txt`), L1-L3 (new Holm only) |
 | 2.10.1 takes category Cf from its runtime; new Holm carries the list of `formats-basics.md` 7.2 | The same job runs every BMP code point through the safe name and compares |
 | Reserved names: whether 2.10.1's comparison matches U+0131 is not measured. New Holm matches it, so it is never less strict | Same job: `CONıN$` and `cOn` |
 | A cut at 40, 64 or 150 units that would split a surrogate pair: new Holm cuts earlier, because its text cannot hold a lone half | Same job with an emoji at unit 40, 64 and 150 records what 2.10.1 does |

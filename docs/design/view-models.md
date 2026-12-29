@@ -67,12 +67,15 @@ that area as one struct with an `Option` for each view that can be absent. Rules
 2. **Plain data.** A view holds no function, reference into the core, clock, file or socket. It can be written by hand; the
    self-test does that (architecture 5.3, OVL-046).
 3. **Texts are finished.** Every text is either a catalogue text already filled in, in the user's language, or `CleanText`
-   (architecture 8.5). Numbers, times, sizes and counts are formatted by the core ("99+" above 99, no badge at 0, HUB-004).
+   (architecture 8.5). Numbers, times, sizes and counts that are read as text are formatted by the core ("99+" above 99, no
+   badge at 0, HUB-004); numbers that only steer drawing (`percent` of a ring, `shape`, `level`, `shade`) stay numbers.
 4. **Pictures are handles.** A cover, avatar, GIF frame or stream picture is a `PixelsId`: a type of `holm-view` that wraps a
    counted reference (`Arc`) to the decoded `Pixels` of `holm-base`. There is no store and no lookup: the UI reads the pixels
    through the handle. Two handles are equal when they point to the same buffer, so comparing views costs no pixel work. The
    buffer is freed with its last holder; the UI drops what it made from a picture once no current view holds the handle.
-   The pixels were decoded by a job; the UI never decodes.
+   The pixels were decoded by a job; the UI never decodes. A stream picture reaches `StreamView` this way. The video pictures
+   of a call are the one exception: they pass neither the core nor a view; the UI reads them from their queues and draws the
+   newest (`events-and-effects.md` B.4, `streams-and-calls.md`).
 5. **Everything in a list has an id.** A row, message, friend, file, tile, chip or menu entry carries a stable id from its
    area (a friend key, a message id, a setting name, a transfer id). A position in a list is never an id; this holds too for the suggestions of the weather place field, so `PlaceChosen`
    names the suggestion's id. `SettingName` and `PageKey` (`hub.md`) are types of `holm-view`.
@@ -113,8 +116,8 @@ Also listed here so that the UI finds them in one place:
 - `Overlay`: each screen entry of the right-click menu carries the screen's id and `ticked`; choosing it names that id, so
   a screen plugged in while the menu is open changes nothing about the choice.
 - `Update`: `UpdateView { version_label, status_line, check_button { text, enabled }, update_button: Option<{ text, enabled,
-  tooltip }>, reason: Option<{ text, link }>, row: Option<{ text, clickable, percent }>, auto_check: bool }`; `percent` drives
-  the ring, `reason` has its text and link together or neither.
+  tooltip }>, reason: Option<{ text, link }>, row: Option<{ text, second, clickable, percent }>, auto_check: bool }`; `second` is the
+  row's second line, always present (`update.md` B.2), `percent` drives the ring, `reason` has its text and link together or neither.
 - `Overlay`: `NotchView.slot` carries `number: u32`, raised by one each time a pop-out takes the slot, also when the
   content is the same; `motion.md` M4.5 reads it for the pulse.
 - `Media`: `ViewUpdate::Media(MediaView)`, members as in `media.md`, *View update*.
@@ -150,18 +153,28 @@ intents are in the `Tools` variant, the other three in the `Overlay` variant.
    under the button press; if at the release another item or nothing is under the pointer, nothing is sent.
 3. **Text is raw.** Typed text goes in as typed; the UI does not shorten it. The core cleans it once, by the rule and length
    limit of the owning document (architecture 8.5), at the step that document names (chat cleans in `chat.md` O1; the friend
-   code field changes nothing). A password is never cleaned, trimmed or cut: it arrives byte for byte as typed.
+   code field changes nothing). The cleaning functions are the one place of validation that architecture 8.5 puts in
+   `core::intent`; an area calls them at its step. A password is never cleaned, trimmed or cut: it arrives byte for byte as typed.
 4. **Permission carries proof.** An effect that starts a program, opens a system page or asks for a permission needs a
    `UserAct` (architecture 4.5, ACC-025). It is not a field of an intent, so the UI cannot make one: `core::intent` makes it,
    and only that code can. The core hands the area's handler the intent together with an `Option<UserAct>`; the area may
    use it in the same call or put it into a fact (`hub.md`: `SettingsChanged` with origin `User`). It is never stored.
-   `core::intent` decides with one `match` over all variants without a catch-all. A variant gets a `UserAct` exactly when
-   every way the UI sends it is a button release, a menu entry or an Enter or Space key press (*Apply* by Enter counts);
+   `core::intent` matches the area variants of `Intent` without a catch-all; each area's own file says, with a `match` over
+   its intents, also without a catch-all, which of them are clicks (architecture 2.6), and only `core::intent` turns that
+   answer into the proof. A variant gets a `UserAct` exactly when
+   every way the UI sends it is a button release, a menu entry or an Enter or Space key press (*Apply* by Enter counts).
+   A screen reader's `Click` counts as the button release it stands for, and its slider actions as the release of the
+   slider (`widgets-and-text.md` 6.6);
    nothing else decides, also not whether the area needs one. So intents sent on pointer movement, focus, layout, typing or
    a page showing (for example `Chat::Front`, `Chat::Draft`, `Chat::LoadGif`, the pointer-move and measure intents of the
-   notch, `Floor`, `VerityPointer(Moved)`) get none. One other source exists: `StartHandy` at start may be made from this
-   computer's own stored consent (the `Dictation` switch with `Answers.handy` not *no*, `tools-outside.md` D2). A sync or a
-   timer never makes one. `AskPosition` needs no `UserAct`.
+   notch, `Floor`, `VerityPointer(Moved)`) get none. One other source exists: a second function of `core::intent` makes the
+   proof for `StartHandy` from this computer's own stored consent (the `Dictation` switch with `Answers.handy` not *no*),
+   at start and after a click here, because `HandyFound` arrives later and a `UserAct` is never stored; area `Outside`
+   calls it at `tools-outside.md` D2 and nowhere else. A sync stores *no* first, so it never gives that consent; a sync or
+   a timer never makes a `UserAct`. One program is started with no `UserAct` at all: `Ai::Effect::RunAgy`, also from a
+   timer, on this computer's own stored consent (`Answers["ai-usage"]` with `Yes`, `ai-usage.md` step 12; question 16 of
+   `open-decisions.md`). (Two change requests rewrote this sentence; both are kept, since each names a different start.)
+   `AskPosition` needs no `UserAct`.
 5. **One step per intent.** *Apply* is one intent with all drafts (D3), so the core applies them together.
 
 The intents of the Holm window are those of `hub.md`; the core there owns the page, the history and the window state.
@@ -170,7 +183,7 @@ window gained the focus. The
 drafts of this document use `Hub::Apply(Vec<(SettingName, bool)>, Option<ProfileDraft>)`, `Hub::Close` (or `Hub::Back` with
 nothing to go back to) and `Hub::Restart`. `ProfileDraft { picture: Option<PictureChange>, name: Option<String>, status:
 Option<String>, colour: Option<Option<u8>> }`, with `PictureChange` either `Use(candidate number)` or `Remove`; an absent
-field is unchanged, and `colour: Some(None)` clears the chosen colour (FRD-016). All other intents belong to their areas.
+field is unchanged, and `colour: Some(None)` clears the chosen colour (FRD-016). `Apply` with no profile draft sends `None`. All other intents belong to their areas.
 The notch's pointer intents and their order are `overlay-window.md`'s and `notch-cards.md`'s. Among them
 `Notch::Pressed { x, y, desktop_x }` (`x`, `y` in the shape's own px before the scales), `Notch::DragMoved { desktop_x }`
 (`desktop_x` filled by the program from `OverlayWindow::pointer_x()`) and `Shortcut::KeyRecorded { ctrl, alt, shift, win,
@@ -198,18 +211,22 @@ Intents of area `Look` (`winter-and-verity.md`):
 ### B. What is built
 
 1. What an area builds follows from what it knows itself; no area has to ask what is visible:
-   - a page's content, for which the area hears the page's facts: only between `PageShown` and `PageLeft`;
+   - a page's content, for which the area hears the page's facts: only between `PageShown` and `PageLeft`. The open notch
+     has no `PageLeft`: there a page is left by a `PageShown` that names another page (`Home` when the notch closes,
+     `notch-cards.md`);
    - `HubView`, and a stream, call or picker view: by the area that owns the window, only while it exists;
    - everything else (parts of the closed or open notch such as timer, today, shelf, pill, rings and update row, views that
      carry a question of the area (`hub.md` S4.2, such as the account's "Which friend code?"), the data lines, a card on
      a page whose facts the area does not hear): at every dirty batch, whatever is on screen. The UI draws it where there
-     is a place for it, and ignores it otherwise.
+     is a place for it, and ignores it otherwise. A view that carries a question is built whole this way, also where the
+     rest of it is page content (`AccountView`, the friends view); it does not end as `None` when the page is left.
 
    *Exists* means created and not yet destroyed: a minimised Holm window, or one hidden for a picker, keeps its views and
    its drafts (`hub.md` S2.4).
 2. A fact that a page shows (`PageShown`, `AiPageShown`) makes every area that hears it and has content there dirty at
    once, so it shows current values; no table of pages and areas exists beside the areas' own documents. When the page is
-   left, the area stops its timers and requests (HUB-004) and its view goes out once as `None`. `ViewShown`, `ViewHidden`,
+   left, the area stops its timers and requests (HUB-004) and its page content goes out once as `None` (step B1 names the
+   views that stay). `ViewShown`, `ViewHidden`,
    `Unfold` and the like are no facts of `notch-cards.md`: `motion.md` reads view changes from `NotchView`, and areas such
    as `Outside` use `PageShown`, `PageLeft` and `Closed(how)`.
 3. Closing the Holm window ends all its views, which frees their pictures (GIFs: `chat.md`).
@@ -230,7 +247,10 @@ Intents of area `Look` (`winter-and-verity.md`):
 **D1. Laying drafts over a view.** The UI shows a draft where one exists, the real value of the view everywhere else. When
 a view brings a new real value (account sync ACC-024, the notch's menu, the Start page, another window), the UI takes it,
 and the draft for that row stays. A draft equal to the new real value is no change and is dropped (so *Apply* is not
-active for it, HUB-006).
+active for it, HUB-006). For the profile's name and status, "equal" means equal after the cleaning and cutting that the core
+applies (`friends.md` F1), done by the same function, which lives in `holm-base`: "Anna " against "Anna" leaves *Apply*
+inactive and asks nothing on closing. While the user types, the field keeps the typed text either way; a draft dropped
+because a *view* brought the same value counts the field as not typed in again.
 
 **D2. Text fields.** Where a typed text lives depends on who needs it.
 
@@ -239,13 +259,13 @@ each change as the area's intent, and the view carries the text with a number `t
 when it changes the text itself (cut at a limit, emptied after adding). The UI replaces what the field holds only when the
 number rises, so a view that is a keystroke behind never undoes typing.
 
-The weather place field (`tools-outside.md` W2) is a live field too. A field the UI has just built is filled from the
-view's `text`, whatever its number.
+The weather place field (`tools-outside.md` W2) is a live field too. Every live field that the UI has just built is filled
+from the view's `text`, whatever its number.
 
 *Value fields* show a saved value that the user may edit (profile name and status, the accent hex field). While the user
 has not typed in such a field since it was built or last committed, it shows the view's value and follows it (a sync, a
-colour picked from the screen). Once typed in, the text stays whatever views arrive: for name and status it is the draft of
-D3; the hex field's text is held until Enter or focus loss, when the UI sends it, puts the view's current value back at once
+colour picked from the screen). Once typed in, the text stays whatever views arrive (except as D1 says): for name and status
+it is the draft of D3, and after *Apply* the field shows the sent text until the next view, which it follows; the hex field's text is held until Enter or focus loss, when the UI sends it, puts the view's current value back at once
 and then follows the view again (`look.md` S6).
 
 *Fields sent once* (everything else): the UI holds the text. No intent is sent per key, except where the owning document
@@ -253,37 +273,41 @@ lists one (`Chat::Draft` for the message count, `Notch::Typed` for the keyboard,
 update never changes such a text (ACC-024: "the typed text stays"); it is emptied only as step 4 and step 6 say. Message
 drafts live for the run (step 1) and passwords as step 6 says. Every other such text (friend code, group name, two-factor
 title and secret, web search, the searches, the GIF key) lives as long as the page, form or picker it is on, and is gone
-when that is left (HUB-004). A field whose text the view echoes (`search` of `chat.md`) is filled from the view when built,
+when that is left (HUB-004). Profile is not left in this sense: it and the switch pages keep their state while the Holm
+window is open (HUB-004, `hub.md` S3.3), so the sign-in form keeps its text on going to another page. A field whose text the view echoes (`search` of `chat.md`) is filled from the view when built,
 so a filtered list never sits under an empty field.
 
 1. **Message boxes.** Opening a conversation shows that conversation's draft, under its friend key or group id; another
    conversation's text never shows in its box (CHT-024). Pasted line breaks stay (`chat.md` P2). Chat counts the parts of
    one text only, the one last sent in `Chat::Draft`. So whenever the box comes to show another text without typing (a
    conversation opened, the page built, an edit draft opened or dropped, the box cleared on send), the UI sends
-   `Chat::Draft` once with what the box then holds, also when that is empty.
+   `Chat::Draft` once with what the box then holds, also when that is empty. While an edit draft is open `Draft` carries the
+   edit text; chat then answers only with "Too long" (`chat.md` O6), never with a count of messages or `Full`.
 2. **Edit.** *Edit* and Esc send `chat.md`'s `BeginEdit` and `CancelEdit`; the core holds which message is edited. When the
    chat view's `editing` names a message, the conversation's draft is set aside and an edit draft opens with the message's
    text as it is (CHT-010). The UI compares conversation and message id: *Edit* on another message drops the first edit
-   draft and opens the new one, the conversation's draft stays aside. When `editing` ends (saved, cancelled, the message
+   draft and opens the new one, the conversation's draft stays aside. Each chat view that arrives drops every edit draft it
+   does not name in `editing`, so an edit that ended while no chat view was built leaves no old text. When `editing` ends (saved, cancelled, the message
    gone, or another conversation opened, `chat.md` P2), the edit draft is dropped and the conversation's draft, empty or
    not, is kept under its key. A refused edit leaves `editing` as it is, so its text stays.
 3. **Send.** `Chat::Send { chat, text }` names the key the draft is stored under, never "the open chat". The UI sends it only
    while the box is `On` (`chat.md` O1) and the text is not only blanks. Chat splits long text and refuses none of it, so
    a draft sent from the message box is cleared at once. A failed delivery is shown by the message's own state; the text is
-   in the message. A GIF click and "Say hi" also send `Chat::Send`, with a text of their own: they leave the draft as it is.
+   in the message. A view can be a moment behind the core; chat therefore drops no `Send` of a loaded book, also when the
+   box has meanwhile become `Off` or `Full` (`chat.md` O1). A GIF click and "Say hi" also send `Chat::Send`, with a text of their own: they leave the draft as it is.
    A text that cleaning empties holds only invisible or control characters, so clearing it loses nothing.
 4. **Other fields that can be refused** (friend code, group name, two-factor title and secret, web search, lock password
    forms). The text stays when the intent is sent. The area's view says when it was accepted (the form closes, or the
    view's counter `taken` rises above the value the view had when the UI sent the intent), and only then the UI clears it. For an edit the UI does not drop the draft on sending
    `Chat::Edit`; it drops it when the chat view's `editing` ends (a refused edit keeps its text, CHT-010).
-5. **A conversation that is gone.** The chat view lists the ids of all conversations that exist (`known`), whatever the
-   search field shows. When a chat view arrives from a loaded book, the UI drops drafts whose id is not in `known`. A closed
+5. **A conversation that is gone.** The chat view lists in `known` the id of every row the list has with an empty search
+   field: each friend, group and kept conversation, with or without messages. When a chat view arrives with `loaded` true, the UI drops drafts whose id is not in `known`. A closed
    page, a filtered list or chats not yet loaded drop nothing.
 6. **Sign-in form and password fields.** They live as long as the Holm window at most, not the run. A password stays in
    its field after a try that is refused, as in 2.10.1 (on the lock screen it is then selected whole). It is wiped when
    the try succeeds (the account view shows signed in, the lock screen opens, the lock page's `taken` rises) and when the
    page or window goes. The field of the delete-account question (`account-sync.md` D1) lives only as long as the question
-   and is wiped when either button closes it. The intent carries its own wiped copy. Password fields have a `FieldId`, so
+   and is wiped when the question closes, by either button or Esc. The intent carries its own wiped copy. Password fields have a `FieldId`, so
    paste works, and no `DraftKey`.
 
 **D3. Setting drafts and the profile draft** (the draft pages of HUB-006, and Profile, FRD-016).
@@ -291,10 +315,11 @@ so a filtered list never sits under an empty field.
 1. Flipping a switch on a draft page stages its value; nothing is sent. A value equal to the real one removes the draft. The
    name, status and colour of the profile are staged in the same way, on each change; they are not text drafts of D2. While a
    profile draft exists, the preview is made by the UI: name and colour from the draft where it has one, else from the view;
-   the picture is the candidate for `Use`, none for `Remove`, else the view's. Initials and name colour come from one pure
+   the picture is the candidate for `Use`, none for `Remove`, else the view's. A name that cleaning leaves empty previews as
+   the computer's account name (`account_name` of the profile view), as the applied profile does. Initials and name colour come from one pure
    function `default_face(name, chosen colour)` in `holm-base` (the rule of `friends.md` F5), which `Friends` uses too.
 2. *Choose picture* sends the path to `friends.md`, whose job decodes and shrinks it. The core keeps the result as the
-   candidate until the Holm window closes, and the profile view carries `candidate: Option<{ number, picture: PixelsId }>`.
+   candidate until area `Friends` hears `HubWindow(Closed)`; candidate numbers start at 1. The profile view carries `candidate: Option<{ number, picture: PixelsId }>`.
    When the number is greater than `last_candidate`, the UI stages `Use(number)`, previews that picture and remembers the
    number. So leaving Profile and returning, or an *Apply*, stages nothing again; the memory ends with the Holm window, as
    the candidate does. *Apply* names the number; the core holds
@@ -322,11 +347,11 @@ so a filtered list never sits under an empty field.
 
 **State table of one conversation's draft** (D2)
 
-| State \ Event | Typing | Send | Other conversation opened | `editing` starts | `editing` ends | Conversation gone | Other view update | Program ends |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Empty | Typed | nothing to send | kept | Set aside (empty) | n/a: no edit | dropped | stays | lost |
-| Typed | Typed | sent; Empty | kept | Set aside | n/a: no edit | dropped | stays | lost |
-| Set aside (edit under way) | edit draft changes | edit sent; stays until `editing` ends | `editing` ends: back to Typed or Empty | new message: new edit draft; stays Set aside | back to Typed or Empty | dropped with the edit | stays | lost |
+| State \ Event | Typing | Send | Other conversation opened | `editing` starts | `editing` ends | Conversation gone | Other view update | Program ends | Text deleted to empty | Page left or window closed | Enter, box `Off` or text blank |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |---|---|---|
+| Empty | Typed | nothing to send | kept | Set aside (empty) | n/a: no edit | dropped | stays | lost | Empty | kept (Empty) | nothing sent |
+| Typed | Typed | sent; Empty | kept | Set aside | n/a: no edit | dropped | stays | lost | Empty | kept | nothing sent; kept |
+| Set aside (edit under way) | edit draft changes | edit sent; stays until `editing` ends | `editing` ends: back to Typed or Empty | new message: new edit draft; stays Set aside | back to Typed or Empty | dropped with the edit | stays | lost | empty edit draft; stays Set aside | kept; the next chat view follows `editing` (D2.2) | nothing sent; stays |
 
 **State table of the Holm window**
 
@@ -405,6 +430,9 @@ All tests run without a window: views are compared as values, intents are fed as
 | Wrong lock password, then the right one | the text stays after the first, is wiped after the second (D2.6) |
 | `Paste` into a password field | `Pasted` with its `FieldId` arrives once (*One-shot values*) |
 | General shown, the account raises its question | the question shows (B1) |
+| Draft name "Anna " while the name is "Anna" | *Apply* inactive, closing asks nothing, the field keeps the text (D1) |
+| Sign-in form typed, other page, back to Profile | the text is there; closed and reopened window: empty (D2) |
+| Edit ended while the chat page was closed, page opened | no edit draft; the conversation's draft (D2.2) |
 | Draft, *Restart now* | the question appears before anything closes (D3.5) |
 | Self-test with hand-written views | the pictures of architecture 5.3 come from views alone (view rule 2) |
 

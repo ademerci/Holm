@@ -22,6 +22,11 @@ Binding sources: `docs/architecture.md` chapters 3, 6 and 9, `docs/design/events
    the same message. The clipboard keeps the names of `tools.md` (`WriteClipboard`, `ClipboardWritten`), not a second
    `Clipboard::Put` path, because one set of names is the fewest parts and the Linux backend uses the same.
 
+4. **A camera program that cannot be read.** WIN-034 calls it "Camera"; the decision of NTF-015 says "An app is using the
+   camera", and `notifications.md` does that for an empty name. This document follows NTF-015 and sends an empty name.
+5. **When microphone and camera are watched.** WIN-033 says the watching always runs. This document watches while `Privacy`
+   is wanted, which is while any of the three settings that use it is on (C.17); with all three off nothing could show it.
+
 ## Purpose
 
 This document says how the Windows backend gives Holm everything it needs from Windows: the overlay, the keyboard and mouse
@@ -124,17 +129,21 @@ queue and posts one message to the owning thread (window *H* for the system even
 `Session` (call devices).
 
 **Starting, death and cancel** (`events-and-effects.md` part E). The backend starts every thread named above with
-`Threads::spawn(WorkerId, stack size, body)`, a value the program hands to `start`, and with no other call; so the program sees
-a panic or an end, sends `WorkerDied` with the operation numbers from its own map, and later calls `restart(WorkerId)`, which
-empties that thread's queue if it was not emptied yet and spawns a new body. Every trait method that starts an operation
+`Threads::spawn(WorkerId, stack size, body)`, a value the program hands to `start`, and with no other call (one exception:
+the path helpers of C.23); so the program sees
+a panic or an end, sends `WorkerDied` with the operation numbers from its own map, calls `clear(WorkerId)` when it handles
+the death, which empties that thread's queue (not for `Job` and `Session`), and later `restart(WorkerId)`, which spawns a new
+body and empties nothing. A job thread calls `Threads::took(OpId)` when it takes a job from the queue, so the program knows
+which operation it holds (`events-and-effects.md` part E). Every trait method that starts an operation
 returns `Result<Option<WorkerId>, Unsupported>`: the thread that took it, or none for work done at once on the main thread.
 `cancel(op)` takes a queued job out of the queue and sets a flag on a running one, which is looked at between steps (cover
 chunks, database copy, path checks, eject tries). A single Windows call already under way finishes and its answer is sent; the
-core drops it. An open file dialog stays open.
+core drops it. An open file dialog stays open. This pool of at most 4 is the backend's own, beside the program's job pool.
 
 **The thread queues and what was asked for** are kept in the backend value, outside every thread: the wanted topics, the two bit sets above, the
 shortcut text, the Downloads watch and the armed click watch. A restarted thread (*When something goes wrong*) registers again from these, so
-neither the core nor the program has to repeat anything.
+neither the core nor the program has to repeat anything. What a document sends again after `WorkerBack` is harmless: a
+`Want(true)` for a topic that is on changes nothing, and `RegisterHotKey` always unregisters first.
 
 **Per run** (lost at the end): the screens list last sent; the front-window answer last sent; the last volume, mute and default
 device id; the audio session table; the last battery values; the last Bluetooth list; the clipboard sequence number; the
@@ -158,7 +167,7 @@ The copy of the notification database is a temporary file that never outlives on
 | `Battery` | the system power status reports a battery | `Missing("no battery")` |
 | `BluetoothBatteries`, `BluetoothRadio` | a Bluetooth radio was found once in this run | `Missing("no radio")` |
 | `CaptureExclusion` | `SetWindowDisplayAffinity` with "exclude from capture" accepted on a test call at the first share | `Limited("black")` |
-| `TextRecognition` | the OCR engine has at least one recogniser language | `Missing("no OCR language")`; the settings switch stays (WIN-029) |
+| `TextRecognition` | the OCR engine has at least one recogniser language; checked on a job at each start of the topic `Screenshots`, so before the first card with *Copy text* | `Missing("no OCR language")`; the settings switch stays (WIN-029) |
 | `NotificationTexts` | the user notification listener exists | `Missing("no listener")`, text of WIN-037; access refused is `Limited("no access")` |
 | `BadgeCounts` | the database file exists and the query of C.18 runs | `Limited("no numbers")` |
 | `CameraMonitor` | the sensor activity monitor starts | `Limited("registry only")` |
@@ -171,13 +180,15 @@ The copy of the notification database is a temporary file that never outlives on
 The two rows above and the table are every capability name there is. `capabilities()` answers all of them at once, without a
 Windows call: a capability that was not checked yet counts as `Available`, so its switch shows. Right after `start` one
 `Capability` event per name carries that answer, because a name never reported counts as `Missing` (`overlay-window.md`). Its check runs when its topic is first wanted or its call first made (WIN-001: no Windows work for an unused
-capability), and a different result is sent as `CapabilityChanged`.
+capability), and a different result is sent as `CapabilityChanged`. The one check that runs before its call is
+`TextRecognition` (its row above), because *Copy text* must not be offered without a language (WIN-029).
 
 ## Inputs and outputs
 
 All messages follow `events-and-effects.md`: effects come with target `Platform` and are routed by the program to the thread in
 the table below; events go into the area of the document that owns the feature. The types live in `holm-platform`: each effect
-is one method of its trait, named like the effect, with the same arguments and the `OpId` first; each event is a variant of
+is one method of its trait (the trait of each effect and call is the one in the table of `platform-linux.md`, *Inputs and
+outputs*), named like the effect, with the same arguments and the `OpId` first; each event is a variant of
 `PlatformEvent`, which the program turns into the event of the owning area. Names marked *proposal* are fixed by nobody yet.
 
 **Wanted topics** (architecture 6.1, `WantedEvents`), sent as `Want(topic, bool)`: `Front`, `CapsLock`, `MediaKeys`, `Volume`,
@@ -193,7 +204,7 @@ keys are switched by `TakeKeys`. The Downloads folder has its own effect,
 | Effect | Runs on | Feature |
 | --- | --- | --- |
 | `Want(topic, bool)` | the thread that owns the topic | WIN-001 |
-| `Create(OpId, WindowId, WindowKind)`, `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `Raise`, `ExcludeFromCapture`, `Destroy(WindowId)` (all `overlay-window.md`; its `Activate`, `SetMinimized`, `SetMaximized`, `BeginDrag`, `SetMinSize` and `SetFullscreen` are carried out by the program through `winit`, the backend has no call for them); `SetCorners(WindowId, radius)`, `SetBackdrop(WindowId, Acrylic or Blur or None)` (`look.md`, sent by `hub.md`) | main | WIN-003, WIN-004, WIN-006, WIN-009, WIN-028 |
+| `Create(OpId, WindowId, WindowKind)` (C.2: the program makes the window and calls `attach`), `Show`, `Hide`, `ReassertKinds`, `Place`, `SetHitRect`, `TakeKeyboard`, `GiveKeyboard`, `Raise`, `ExcludeFromCapture`, `Destroy(WindowId)` (all `overlay-window.md`; its `Activate`, `SetMinimized`, `SetMaximized`, `BeginDrag`, `SetMinSize` and `SetFullscreen` are carried out by the program through `winit`, the backend has no call for them); `SetCorners(WindowId, radius)`, `SetBackdrop(WindowId, Acrylic or Blur or None)` (`look.md`, sent by `hub.md`) | main | WIN-003, WIN-004, WIN-006, WIN-009, WIN-028 |
 | `CheckFront` | main | WIN-005, WIN-011 |
 | `HighResTimer(bool)` (`events-and-effects.md`) | accepted, does nothing (rule R9) | WIN-007 |
 | `WatchClicks(bool)`, `GrabEscape(bool)`, `TakeKeys(set)` | main writes `HookTable`; hook thread started or ended | WIN-012, WIN-014, WIN-015 |
@@ -209,14 +220,15 @@ keys are switched by `TakeKeys`. The Downloads folder has its own effect,
 | `ReadText(OpId, file)` | job | WIN-029 |
 | `ReadLink(OpId)` (`notifications.md`) | job | WIN-031 |
 | `Eject(OpId, drive)` | job | WIN-032 |
-| `AskNotificationAccess(OpId)`, `ReadNotifications(OpId)`, `AppLogo(OpId, app)` | job | WIN-037, WIN-038, WIN-039 |
+| `AskNotificationAccess(OpId)`, `RefreshNotifications(OpId)`, `AppLogo(OpId, app)` | job | WIN-037, WIN-038, WIN-039 |
 | `Job(FindHandy)`, `StartHandy(path)`, `MoveHandyBar` | job; bar: system events | WIN-041, WIN-042 |
 | `AskPosition(OpId)` | job | WIN-043 |
 | `Play(Alarm)`, `Play(Chime)`, `StopSound` (target `Sound`; `Sound::Alarm`, `Sound::Chime` are the same) | main; the call returns at once | WIN-044 |
-| `OpenCallDevices(OpId, devices)`, `CloseCallDevices(devices)` (`streams-and-calls.md`; `devices` is any of microphone, speakers, camera) | main; starts or ends the call threads | WIN-045, WIN-046 |
+| `OpenCallDevices(OpId, devices, queues)`, `CloseCallDevices(devices)` (`streams-and-calls.md`; `devices` is any of microphone, speakers, camera) | main; starts or ends the call threads | WIN-045, WIN-046 |
 | `Open(OpId, target)`, `ShowInFolder(OpId, path)`, `Activate(OpId, app_id)`, `CheckPaths(OpId, paths)` | job | WIN-047, TLA-029 |
+| `OpenTarget(OpId, AiTarget)` (`ai-usage.md`) | job | AI-015 |
 | `StartDrag(paths)` | main | TLA-031 |
-| `PickFiles(OpId)` (`transfer.md`), `PickDesignFile(OpId)` (`look.md`), `PickCodeFile(OpId)` (`tools-outside.md`) | a thread of its own per dialog (C.30) | BEA-003, `look.md`, `tools-outside.md` |
+| `PickFiles(OpId)` (`transfer.md`), `PickDesignFile(OpId)` (`look.md`), `PickCodeFile(OpId)` (`tools-outside.md`), `PickProgram(OpId)` (`ai-usage.md`) | a thread of its own per dialog (C.30) | BEA-003, `look.md`, `tools-outside.md` |
 | `WatchFolder(Downloads, bool)` | system events | NTF-013 |
 | `ReadFileFacts(OpId, paths)`, `ReadSystemDisk(OpId)`, `OpenStorage(OpId)` | job | NTF-013, NTF-022 |
 | `OpenSettings(Bluetooth or Sound)` (`media.md`) | job | WIN-017, WIN-023 |
@@ -237,7 +249,7 @@ AI pass for Cursor's database and its sealed value, calls it directly, with no r
 | `Suspending` (*proposal*), `Resumed { slept: bool }`, `ClockChanged` (`System`) | going to sleep; wake, screen unlocked; `WM_TIMECHANGE` | WIN-021 |
 | `SessionEnding` (to the program, which sends `System(Ending { reason: SessionEnd })`) | `WM_ENDSESSION` with a true `wParam` on *H* (C.9) | OVL-052 |
 | `ReducedMotion(bool)` (`Overlay`) | at the first `Want(Front)` and when the system setting changes | OVL-019 |
-| `WindowCreated`, `WindowLost`, `WindowState`, `ScreensChanged`, `FrontWindow { fullscreen, covers_notch, program, maximized, on_notch_display }`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `PointerPressed`, `EscapePressed`, `HotKeyPressed`, `HotKeyResult`, `CaptureResult`, `WindowBounds(WindowId, Option<Rect>)` (`Overlay`); `HotKeyLost` is never sent on Windows | as `overlay-window.md` says | WIN-003 to WIN-013, WIN-028 |
+| `WindowCreated` (sent by the program, C.2), `WindowLost`, `WindowState`, `ScreensChanged`, `FrontWindow { fullscreen, covers_notch, program, maximized, on_notch_display }`, `HitAreaSet`, `KeyboardGranted`, `KeyboardGone`, `PointerPressed`, `EscapePressed`, `HotKeyPressed`, `HotKeyResult`, `CaptureResult`, `WindowBounds(WindowId, Option<Rect>)` (`Overlay`); `HotKeyLost` is never sent on Windows | as `overlay-window.md` says | WIN-003 to WIN-013, WIN-028 |
 | `CapsLock(bool)` (`Notify`) | 60 ms after a Caps Lock press | WIN-014 |
 | `MediaKey(key, repeat)` (`Media`) | a taken key was pressed | WIN-015 |
 | `Volume { level: Option<f32>, muted, cause: Read or Outside }`, `OutputsChanged(Vec<Output>)`, `OutputChosen(OpId, ok)`, `AppVolumes(Option<Vec<AppRow>>)`, `Loudness(f32)` (bounded queue), `LoudnessLost` (`Media`) | by Core Audio and loopback | WIN-016 to WIN-019 |
@@ -249,11 +261,11 @@ AI pass for Cursor's database and its sealed value, calls it directly, with no r
 | `FreeSpace(OpId, Option<u64>)` (asking area) | bytes free on the drive that holds the folder; `None` if unreadable | BEA-014 |
 | `ScreenGrabbed(OpId, Ok(picture, rect, scale, x11_only) or Err)`; `x11_only` is always false here | | WIN-026 |
 | `TextRead(OpId, Vec<String>)`, `TextFailed(OpId, NoLanguage or Unreadable)` | | WIN-029 |
-| `Online(bool)`, `Adapters(Vec<Adapter>)`, `Link(OpId, Option<LinkInfo>)` | as C.15 | WIN-030, WIN-031 |
+| `Online(Online, Offline or Unknown)`, `Adapters(Vec<Adapter>)`, `Link(OpId, Option<LinkInfo>)` | as C.15 | WIN-030, WIN-031 |
 | `NetworkChanged` (`Beam`, `transfer.md`) | the adapter list changed, with or without the topic `Connectivity` | WIN-030 |
-| `DriveArrived(Drive { id, label, free, total, at_start })`, `DriveGone(id)`, `Ejected(OpId, Ok or Err(reason))` | | WIN-032 |
-| `Recording(Vec<{ name, key, since: Wall }>)` (microphone), `Camera(Vec<{ name, key, since: Wall }>)`, `MicMuted(Option<bool>)`, `MicMuteDone { op, result }` | | WIN-033 to WIN-036 |
-| `Notifications(OpId, Result<Vec<SystemToast>, AccessRefused or NoListener>)`, `NotificationsChanged`, `NotificationAccess(OpId, granted)`, `Badges(Vec<(app_id, Option<u32>, at)>)`, `Logo(OpId, picture or none)`. `SystemToast { id: u32, app_id, app_name, lines, ticks: i64 }`, `ticks` the creation time in .NET UTC ticks | | WIN-037 to WIN-039 |
+| `DriveArrived(Drive { id, label, free, total, at_start })`, `DriveGone(id)`, `Ejected(OpId, Ok or Err(reason))`; `reason` is a `&'static str`, one of the texts of C.16 | | WIN-032 |
+| `Recording(Vec<{ name, key, since: Wall }>)` (microphone), `Camera(Vec<{ name, key, since: Wall }>)`, `MicMuted(Option<bool>)`, `MicMuteDone { op, result: Result<(), i32> }` (the HRESULT) | | WIN-033 to WIN-036 |
+| `Notifications(OpId, Result<Vec<SystemToast>, AccessRefused, NoListener or Failed>)`, `NotificationsChanged`, `NotificationAccess(OpId, granted)`, `Badges(Vec<(app_id, Option<u32>, at)>)`, `Logo(OpId, picture or none)`. `SystemToast { id: u32, app_id, app_name, lines, ticks: i64 }`, `ticks` the creation time in .NET UTC ticks | | WIN-037 to WIN-039 |
 | `HandyListening(bool)`, `HandyFound(Option<PathBuf>)`, `HandyOverlayOff` | | WIN-041, WIN-042 |
 | `PositionFound(OpId, lat, lon)`, `PositionFailed(OpId, Refused or TimedOut or Unavailable)` | | WIN-043 |
 | `CallDevice(OpId, device, Opened or Blocked or Missing or InUse or Failed)`, `CallDeviceSwitched(device)` (`Calls`) | | WIN-045, WIN-046 |
@@ -261,7 +273,7 @@ AI pass for Cursor's database and its sealed value, calls it directly, with no r
 | `FolderListing(Vec<path>)`, `FileAppeared(path)`, `FileRenamed(from, to)`, `FileDeleted(path)`, `ShotFolderChanged { path, named_only: false }`, `ShotFile(path)` | while the folder is watched | WIN-048 |
 | `FileFacts(OpId, Vec<Option<{ size, modified, head: Option<first 256 bytes>, link: bool, folder: bool }>>)`, `SystemDisk(OpId, Option<{ free, total }>)` | answers to `ReadFileFacts`, `ReadSystemDisk` | NTF-013, NTF-022 |
 | `DragEntered { paths, from_holm }`, `DropOffered { paths, point, from_holm }`, `DragOver { point }`, `DragLeft`, `DropDone { taken, accepted }`; `point` is in device pixels from the notch window's top left | | TLA-028, TLA-031 |
-| `Picked(OpId, paths)` (the intent `Picked`, `transfer.md`), `FilePicked { op, path: Option<PathBuf> }` | a file dialog closed | C.30 |
+| `Picked(OpId, paths)` (the intent `Picked`, `transfer.md`), `FilePicked { op, path: Option<PathBuf> }`, `ProgramPicked(OpId, Option<PathBuf>)` (`ai-usage.md`) | a file dialog closed | C.30 |
 | `Data::Woken` (`first-start.md`) | a second start set the wake event | WIN-002 |
 | `Log` (`Diag`, area `win`, what, number) | each failure, once per run and kind; the number is the Windows error or HRESULT | all |
 
@@ -282,14 +294,19 @@ notification logos as decoded pixels (C.18).
 2. **Minimum system.** Windows 10 version 2004 (build 19041) or later, x64. The release build targets `x86_64-pc-windows-msvc`
    with the static C runtime (`crates.md`). No check refuses an older build at run time; WIN-052 is met by the manifest and the
    release notes.
-3. **`start(events, wanted, threads)`** (architecture 6.1; `threads` is the `Threads` value of *State*) also takes the
-   wake-up counter (`events-and-effects.md`, `holm-base`). It starts the system
+3. **`start(events: EventSender, wanted: WantedEvents, threads: Arc<dyn Threads>, wakes)`** (architecture 6.1; `wakes`
+   is the wake-up counter of `events-and-effects.md`, a type of `holm-base`). It starts the system
    events thread and returns the backend value. It creates window *H* on that thread (class `HolmSystemEvents`, *proposal*,
    hidden, top-level, never shown) and registers what `wanted` holds, plus what stays on for the whole run and costs no
    wake-up: suspend, resume, unlock, clock change and session end (C.9) and the network change watch (C.15; `dialler.md` and
-   `transfer.md` need it with no switch on). It returns at once; registrations report later as events.
+   `transfer.md` need it with no switch on). It returns at once; registrations report later as events. The backend has no stop call, and `Ending` is not
+   sent to it: what is to be switched off before the end comes as ordinary effects, and the end of the process releases the
+   rest.
 4. **Capabilities (WIN-001).** As under the table in *State*. A call on a `Missing` capability returns `Err(Unsupported)` at
-   once and never panics (architecture 6.4, contract test).
+   once and never panics (architecture 6.4, contract test). Not so where the missing thing can appear during the run:
+   `FindHandy`, `StartHandy` and `Want(Dictation)` (Handy installed later), `ReadText` (a language added later),
+   `ReadOutputs`, `ReadPower` and `ReadBluetooth` are always carried out, and a changed finding is sent as
+   `CapabilityChanged`.
 
 ### B. Thread loops
 
@@ -326,7 +343,8 @@ notification logos as decoded pixels (C.18).
    takes the lock; `listen(sink: Box<dyn Fn() + Send>) -> Result` creates the event and waits on it with
    `RegisterWaitForSingleObject` (the system's thread pool, so no thread of Holm; `sink` is called once per wake, a panic in it
    is caught); `unlisten()` is `UnregisterWaitEx(.., INVALID_HANDLE_VALUE)`, which waits for a running `sink`, then closes the
-   event. A restart with `--restart` retries the lock every 200 ms, up to 50 times. Any failure
+   event. `unlisten` is called before `Ending`, so a second start can no longer open the event (`first-start.md` P1, step 7).
+   A restart with `--restart` retries the lock every 200 ms, up to 50 times. Any failure
    other than error 32 is `Unsure` (`first-start.md` P1, step 5: its message, nothing saved, its retry). The wake signal reaches
    the core as `Data::Woken`. Store check (UPD-019, `update.md` C.11):
    `CreateToolhelp32Snapshot` of processes, each process named `Holm.exe` in the same session (`ProcessIdToSessionId`) is opened
@@ -336,7 +354,9 @@ notification logos as decoded pixels (C.18).
    `free_space` is `GetDiskFreeSpaceExW` on the drive that holds the folder, and answers the effect `FreeSpace` (BEA-014).
 2. **Overlay window (WIN-003, WIN-004, WIN-006, WIN-009).** `overlay-window.md` owns when; the calls:
    - `Create`: the program `holm` makes the window with `winit` (which delivers pointer, key and text input to the UI, with
-     its own drag and drop switched off, undecorated and transparent) and hands the raw handle to the backend with `WindowKind` (`attach(WindowId, kind, handle)`). The backend sets the styles
+     its own drag and drop switched off, undecorated and transparent) and hands the raw handle to the backend with
+     `attach(WindowId, WindowKind, handle, owner: Option<handle>) -> Result<(), &'static str>`, on the main thread; from that
+     result the program sends `WindowCreated(op, window, ..)`. The backend sets the styles
      and subclasses the window (`SetWindowSubclass`) for the messages below; all other messages go on to `winit`.
      Styles of the notch: `WS_POPUP`, extended `WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST`. On every `Show` and
      `ReassertKinds`: the extended styles again and `SetWindowPos(HWND_TOPMOST, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE)`.
@@ -363,11 +383,13 @@ notification logos as decoded pixels (C.18).
      (`overlay-window.md`). The rectangle already holds the room for the spring's overshoot (the box of `overlay-window.md`); the
      backend adds nothing. If `SetWindowRgn` returns 0, the old region stays and `HitAreaSet(op, false)` is sent.
    - Window kind `Picker` (`tools.md` F3): borderless, above all other windows, not in the task bar, may take the keyboard;
-     place and hit area are the whole display rectangle. The UI sets a crosshair pointer.
+     place and hit area are the whole display rectangle. The UI sets a crosshair pointer. Styles `WS_POPUP`, extended
+     `WS_EX_TOOLWINDOW | WS_EX_TOPMOST`; no `SetWindowRgn`, and drawn as `winit` windows are, not by the notch's presenter.
    - The other kinds: `Normal` (Holm window, shortcut dialog), `Viewer` and `Call` keep the styles `winit`
-     gave them and are shown and focused as `winit` does; `Badge` (the LIVE badge of `streams-and-calls.md`) has the styles,
+     gave them; `Show` is `ShowWindow(SW_SHOW)` and `SetForegroundWindow`, `Hide` is `ShowWindow(SW_HIDE)`; `Badge` (the LIVE badge of `streams-and-calls.md`) has the styles,
      presenter and `WM_MOUSEACTIVATE` answer of the notch. Its place and hit area come from the owner.
-   - Explorer restart: the message registered as `TaskbarCreated` gives `ReassertKinds` through the core.
+   - Explorer restart: on the message registered as `TaskbarCreated` the backend sets the kinds of its shown Holm windows
+     again by itself (as for `ReassertKinds`); no event goes to the core.
    - Keyboard: `TakeKeyboard` removes `WS_EX_NOACTIVATE`, calls `SetForegroundWindow`, and answers `KeyboardGranted(op, ok)`
      with the result. Windows grants it only during a user action; a refusal is `ok = false` and nothing is retried.
      `GiveKeyboard` and `WM_KILLFOCUS` put the style back; `WM_KILLFOCUS` also sends `KeyboardGone`.
@@ -382,7 +404,8 @@ notification logos as decoded pixels (C.18).
    - Screens: `EnumDisplayMonitors` and `GetMonitorInfoW` (`id` = the device name `szDevice`; name = the friendly name of the monitor, as 2.10.1 stored it:
      `GetDisplayConfigBufferSizes`, `QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS)`, for the path whose source GDI name equals
      `szDevice` take `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorFriendlyDeviceName`; if the query fails, the device name
-     (`\\.\DISPLAY1`); an empty friendly name stays empty and the core then uses `X,Y`; rectangle =
+     (`\\.\DISPLAY1`); an empty friendly name stays an empty text, which is "no name" and the core then uses `X,Y`; `ScreenId`
+     is a `holm-base` type that holds the `szDevice` text; rectangle =
      the full monitor, not the work area; `work` = `MONITORINFO.rcWork`; primary flag), `GetDpiForMonitor(MDT_EFFECTIVE_DPI)` / 96 as scaling and
      `refresh_mhz` from `EnumDisplaySettingsW` (`dmDisplayFrequency`; 0 or 1 = none). Sent as
      `ScreensChanged` at the first `Want(Front)`, after `WM_DISPLAYCHANGE`, after `WM_SETTINGCHANGE` with `SPI_SETWORKAREA` or a DPI
@@ -431,8 +454,10 @@ notification logos as decoded pixels (C.18).
      release are swallowed by the same mark.
    - When no cause of B.3 is left, the keyboard hook is removed and the thread ends (acceptance of WIN-014: `CapsLock` and
      `NotchOnlyPopups` off means no keyboard hook).
-5. **Global shortcut (WIN-013).** `RegisterHotKey(H, 1, modifiers | MOD_NOREPEAT, key)` on the system events thread; the combo
-   text and its rules are `overlay-window.md` (`HotKeyCombo`). Error 1409 (`ERROR_HOTKEY_ALREADY_REGISTERED`) is `Taken`; any
+5. **Global shortcut (WIN-013).** `RegisterHotKey(H, 1, modifiers | MOD_NOREPEAT, key)` on the system events thread. The combo is
+   a `HotKeyCombo`, a type of `holm-base` (Ctrl, Alt, Shift, Win and one key: A to Z, 0 to 9, F1 to F12, Space); how its
+   text is read and recorded is `overlay-window.md`. Letters and digits are their own virtual-key codes, then `VK_F1` to
+   `VK_F12` and `VK_SPACE`. Error 1409 (`ERROR_HOTKEY_ALREADY_REGISTERED`) is `Taken`; any
    other error is `Taken` too, with `Log`. `WM_HOTKEY` sends `HotKeyPressed`. `UnregisterHotKey` before every new registration
    and while the shortcut dialog records.
 6. **Volume, outputs, per-app volume, microphone mute (WIN-016, WIN-017, WIN-019, WIN-036).** On the system events thread:
@@ -470,19 +495,24 @@ notification logos as decoded pixels (C.18).
      `OnDefaultDeviceChanged` names another one.
 7. **Loudness (WIN-018).** While `Loudness` is wanted, the loopback thread opens `IAudioClient` of the default render device for
    *multimedia* (the device of the volume, decision MED-008) in shared mode with `AUDCLNT_STREAMFLAGS_LOOPBACK`, reads every
-   10 ms, and accepts 32-bit float and 16-bit integer only. The RMS over all channels of each 10 ms block (`media.md` E2) is sent as `Loudness` on a
+   10 ms, and accepts 32-bit float and 16-bit integer only. One `Loudness` value goes out for every 10 ms of time while the
+   client is open; loopback delivers no packet while nothing plays, and such a stretch is sent as 0. The RMS over all channels of each 10 ms block (`media.md` E2) is sent as `Loudness` on a
    bounded queue of 4, oldest dropped. Default device change: the thread reopens within 1.5 s. On an error: `LoudnessLost`, then retry after 0.5 s,
    1 s, 1.5 s and so on, at most every 5 s. Topic off: the client is stopped and released, the thread ends.
 8. **Player (WIN-020).** The media thread asks `GlobalSystemMediaTransportControlsSessionManager::RequestAsync`, registers for
    `CurrentSessionChanged` and `SessionsChanged`, and per session for media properties, timeline and playback info. It reads all
    players 120 ms after the last event, at the latest 1 s after the first one, never two readings at once, and sends `Players`
-   (the snapshot of `media.md`, its app name rules in M1) or `PlayersFailed`. Which player shows is decided by the core
+   (the snapshot of `media.md`, its app name rules in M1) or `PlayersFailed`. `id` is the session's app id
+   (`SourceAppUserModelId`); a second and further session of the same app id gets `#2`, `#3` in the order of the listing
+   (*proposal*), and a command goes to the session that had that `id` in the last reading. Which player shows is decided by the core
    (`media.md` M2). Position and seek are relative to the reported start. `ReadCover`: the thumbnail stream on a job, at most
    8 MiB and 10 s, else `Cover(op, None)`. The snapshot names the picture by `Revision(n)`; `n` rises each time the system
    reports new media properties. A command the player refuses gives `MediaCommandDone(op, false)` and nothing else.
-   `RaisePlayer`: the app behind the session's app id is brought to the front, by package activation (`ActivateApplication`,
-   the id checked as in C.23) or by `SetForegroundWindow` on its visible window; `can_raise` is true only where one of the two
-   is found (*proposal*, to be tried on a real system). The answer is `PlayerRaised(op, ok)`. If the manager cannot be reached, the media thread
+   `RaisePlayer`: an app id with `!` that passes the check of C.23 is a package and is started with `ActivateApplication`.
+   Any other is matched to a window: the first visible top-level window without owner and without `WS_EX_TOOLWINDOW` whose
+   program name (C.3) equals the app id without `.exe`, ignoring case; it is restored if minimised and gets
+   `SetForegroundWindow`. `can_raise` is true if the app id is a package or such a window is there at the reading
+   (*proposal*, to be tried on a real system). The answer is `PlayerRaised(op, ok)`. If the manager cannot be reached, the media thread
    tries again after 2 s, 4 s, 8 s, then every 60 s while `Media` is wanted (decision WIN-020, *proposal* for the pace).
 9. **Battery, sleep and the end of the session (WIN-021).** On *H*, while `Power` is wanted:
     `RegisterPowerSettingNotification` for `GUID_BATTERY_PERCENTAGE_REMAINING` and `GUID_ACDC_POWER_SOURCE`. From `start`, for the
@@ -499,6 +529,8 @@ notification logos as decoded pixels (C.18).
     patience of 5 s). The program calls it where it would carry out `Exit` (`events-and-effects.md` F.3); the core and the disk
     thread run on meanwhile.
 10. **Bluetooth (WIN-022, WIN-023).** Every `ReadBluetooth` is answered; a reading that fails answers `BluetoothList(op, None)`.
+    A reading fails only if none of the three enumerators can be opened; one enumerator or property that cannot be read
+    leaves out just that, and a failed walk of the sound filters gives `can_connect = false`.
     `ReadBluetooth` runs on a job, never twice at once (a second request while one runs gets
     the same answer).
     - Listing: for each of the enumerators `BTHENUM`, `BTHLE`, `BTHLEDEVICE`, `SetupDiGetClassDevsW(DIGCF_PRESENT |
@@ -511,7 +543,9 @@ notification logos as decoded pixels (C.18).
       out (the PC itself).
     - A device is **paired** if it has a device node (instance id `BTHENUM\DEV_…` or `BTHLE\DEV_…`); name, class, container and
       "connected" come from that node, battery from any entry of the address. The list holds every paired device and any other one
-      with a battery level, merged by address, sorted by name. Cutting the four name endings, the empty name "Bluetooth device"
+      with a battery level, merged by address, sorted by name. Of several battery values of one address the last one in the
+      order of the listing wins. A device whose node has no name takes the first friendly name of its other entries, and
+      only that name has its ending cut. Cutting the four name endings, the empty name "Bluetooth device"
       and the icon rule with its word lists are the pure half and copy WIN-022 exactly. The class of device is read so:
       major = bits 8 to 12; major 4 is headphones; major 2 is phone; major 5 (input) with bits 6-7 = 2 is mouse, 1 or 3
       keyboard, 0 with bits 2-5 = 1 or 2 controller. Everything else goes by the name.
@@ -546,7 +580,8 @@ notification logos as decoded pixels (C.18).
     - `ReadClipboard(TextOrPicture)`: `Nothing` if the content then on the clipboard carries a mark:
       `ExcludeClipboardContentFromMonitorProcessing`, `x-kde-passwordManagerHint`, `Clipboard Viewer Ignore`, or
       `CanIncludeInClipboardHistory` equal to 0, short or unreadable. Else `CF_UNICODETEXT`, else `CF_DIBV5` or `CF_DIB`; else
-      `Nothing`.
+      `Nothing`. A bitmap format gets a BMP file header in front and is decoded with `BitmapDecoder`, so every depth and
+      compression it knows works; if alpha is 0 in every pixel it is set to 255; a picture that does not decode is `Nothing`.
     - `ReadClipboard(Picture)` (`tools-outside.md`): as above with the same marks, but only `CF_DIBV5` or `CF_DIB`; text on
       the clipboard is ignored.
     - `ReadClipboard(PasteText)`, a paste the user asked for (`widgets-and-text.md`, step 8.6): `CF_UNICODETEXT` only, also
@@ -565,8 +600,10 @@ notification logos as decoded pixels (C.18).
     `CreateCompatibleDC`, a DIB section, `BitBlt` with `SRCCOPY | CAPTUREBLT`; if that fails, once more without `CAPTUREBLT`.
     Every handle is released in reverse order on every path, also on error (T26). `grab_frame`, called by the capturer on its own thread: the same
     with `StretchBlt` in `HALFTONE` mode, longest side 1280, and the pointer drawn with `GetCursorInfo` and `DrawIconEx`, at
-    least 12 px when scaled. The screen device context is taken for each frame on that thread. No picture (lock screen,
-    secure desktop): the answer is `None`; the stream goes on (CAL-005). Exclusion: `SetWindowDisplayAffinity(hwnd,
+    least 12 px when scaled. The signature is `grab_frame(screen id) -> Result<Picture, GrabError>`; `Picture` also carries the
+    box of the screen in desktop device px at that moment; `GrabError` is `Unavailable` (the system refuses the picture: lock
+    screen, secure desktop, a failed read) or `NoScreen` (no screen with that id). The screen device context is taken for each frame on that thread. No picture (`Unavailable`):
+    the stream goes on (CAL-005). Exclusion: `SetWindowDisplayAffinity(hwnd,
     WDA_EXCLUDEFROMCAPTURE = 0x11)` per Holm window, `WDA_NONE` when the share ends; refused for one window: `CaptureResult`
     `Refused` and the black-rectangle rule of `overlay-window.md`.
 14. **Text in a picture (WIN-029).** On a job: `OcrEngine::TryCreateFromUserProfileLanguages`; if that gives no engine but
@@ -574,14 +611,16 @@ notification logos as decoded pixels (C.18).
     capability `Missing`. The picture is decoded with `BitmapDecoder` honouring its orientation and scaled so that neither side exceeds
     `OcrEngine::MaxImageDimension`. An empty result is `TextRead` with no lines, not an error. No network is used.
 15. **Network (WIN-030, WIN-031).** `INetworkListManager` with an `INetworkListManagerEvents` connection point on the system
-    events thread. `Online(true)` if the connectivity has 0x40 or 0x400, else `Online(false)`; if Windows cannot say (an
-    error), nothing is sent and nothing announced (WIN-030). `Online` is sent once at every start of the topic, when it can be
+    events thread. `Online(Online)` if the connectivity has 0x40 or 0x400, else `Online(Offline)`; if Windows cannot say (an
+    error), `Online(Unknown)` is sent, which the core ignores, so nothing is announced (WIN-030). `Online` is sent once at every start of the topic, when it can be
     said, and then on each change.
     `NotifyIpInterfaceChange` is registered too; on either notice, settled 1 s, `Adapters` is sent if it changed, and once at
     every start of the topic: every adapter that is up (`GetAdaptersAddresses`) as `Adapter { name, description, windows_vpn, tunnel,
     addresses, default_route }`. `windows_vpn` is interface type PPP (a connection of Windows' VPN settings), `name` then its
     name; `tunnel` is interface type tunnel; `default_route` marks the holder of the default route with the lowest metric
-    (`GetIpForwardTable2`). The `NotifyIpInterfaceChange` watch is registered at `start` and stays for the whole run;
+    (`GetIpForwardTable2`, IPv4 and IPv6 routes; an adapter holds the mark if it has either). Loopback adapters are left
+     out; `name` is the friendly name and `description` the adapter description; `addresses` are all unicast IPv4 and IPv6
+     addresses; in `LinkInfo` "temporary" is `SuffixOrigin == IpSuffixOriginRandom` and `adapter` is the description. The `NotifyIpInterfaceChange` watch is registered at `start` and stays for the whole run;
     `NetworkChanged` is sent whenever the adapter list changes, with or without the topic `Connectivity`. The program also tells the dialler `network_changed()`. `adapters()`, a plain function callable
     from a network thread, returns the same `Vec<Adapter>` as the event; each of its addresses carries its prefix length. `ReadLink` answers within 3 s with
     `Link(op, Option<LinkInfo>)`, holding what is known by then, `None` without a network. `LinkInfo { wifi, name: Known or
@@ -593,7 +632,8 @@ notification logos as decoded pixels (C.18).
 16. **USB sticks (WIN-032).** `WM_DEVICECHANGE` on *H* (the reason it is a real top-level window): `DBT_DEVICEARRIVAL` and
     `DBT_DEVICEREMOVECOMPLETE` of type volume. A drive counts if `GetDriveTypeW` is `DRIVE_REMOVABLE` and
     `GetVolumeInformationW` succeeds; label empty: "USB drive"; size and free space from `GetDiskFreeSpaceExW`. Drives already
-    there at the first want are listed without A and B, with `at_start` set. `ReadSystemDisk` reads free and total of
+    there at the first want are listed without A and B, with `at_start` set. `Drive.id` is the drive's root (`E:\`); `label`
+    carries no drive letter (the core adds "(E:)"). `ReadSystemDisk` reads free and total of
     `%SystemDrive%` on a job; `OpenStorage` opens `ms-settings:storagesense` (C.23). `Eject` on a job, answered by `Ejected`,
     the five answers of WIN-032:
     - not `DRIVE_REMOVABLE` (checked again now): "Not a removable drive", and nothing more;
@@ -608,7 +648,7 @@ notification logos as decoded pixels (C.18).
       its `_`; `name` is the shown name; `since` is a wall
       time. Holm's own sessions and records are left out. A microphone program whose file cannot be read is not listed
       (WIN-033). A camera program that cannot be read is listed with an empty `name` and an empty `key`
-      (WIN-034); `notifications.md` then says "An app is using the camera" (NTF-015).
+      (conflict 4); `notifications.md` then says "An app is using the camera" (NTF-015).
     - Microphone: every active capture endpoint's `IAudioSessionManager2`, session notifications and session states; a session
       that is active counts, muted or not; the program from the session's process id. A change is sent
       after 150 ms without further change. "Since" is when this backend first saw the session.
@@ -637,9 +677,11 @@ notification logos as decoded pixels (C.18).
       which the core sends only as `notifications.md` N7.3 says (never for a synced change); it is answered by
       `NotificationAccess(op, granted)`. No listener type: capability `NotificationTexts` is `Missing`; refused:
       `Limited("no access")`.
-    - `ReadNotifications` runs on a job, never two at once: check the access status **every time** (decision WIN-037), then
-      `GetNotificationsAsync(Toast)`, and answer `Notifications(op, ..)` with the whole list, or `AccessRefused` or
-      `NoListener`. What is new, changed or gone is judged by `notifications.md`.
+    - `RefreshNotifications` runs on a job, never two at once: check the access status **every time** (decision WIN-037), then
+      `GetNotificationsAsync(Toast)`, and answer `Notifications(op, ..)` with the whole list, or `AccessRefused` (the status
+      is not "allowed"), `NoListener` (no listener type) or `Failed` (any other error, with `Log`: the core keeps what it
+      has, the read is over, the next cause reads again). Every read is answered. What is new, changed or gone is judged by
+      `notifications.md`.
       Each `SystemToast`: `id` = `UserNotification.Id`; `app_id` = `AppInfo.AppUserModelId` (empty if none; `AppInfo.Id` is
       often empty), the same text as the database's `PrimaryId`; `app_name` = `AppInfo.DisplayInfo.DisplayName`; `lines` =
       the text elements of the `ToastGeneric` binding, in order; `ticks` from `CreationTime`. A notification that cannot be
@@ -709,10 +751,11 @@ notification logos as decoded pixels (C.18).
     ends the threads of the named devices and releases them (the camera is switched off and on this way). Each device is
     answered on its own by `CallDevice`. The queues are types of `holm-base`, made by `holm` and handed to the backend with
     the call (`streams-and-calls.md`, *What the links and threads do by themselves*):
+    - the queues of a call also carry the camera function (below);
     - microphone: the thread pushes blocks of 160 samples, 16 kHz mono 16-bit (10 ms), to a bounded queue;
     - speakers: the thread takes pieces of the same format from a second queue and applies the 240 ms and 60 ms rules of
       S.3 there;
-    - camera: the thread calls a function handed in by `holm` with the newest frame, top-down BGRA with width and height,
+    - camera: the thread calls the function that `holm` put into the queues with the newest frame, top-down BGRA with width and height,
       at most every 66 ms; that function scales, encodes and passes on the picture.
     - Sound: default capture and render devices for role *communications*, `IAudioClient2::SetClientProperties` with category
       `AudioCategory_Communications`, shared mode, 16 kHz mono 16-bit through the audio engine's conversion
@@ -723,23 +766,27 @@ notification logos as decoded pixels (C.18).
       vanished device: retry 0.3 s, doubling to 3 s (microphone), at most once a second (speaker). Errors: 0x80070005
       `Blocked`, 0x80070490 `Missing`, 0x8889000A `InUse`, else `Failed`.
     - Camera: WinRT `MediaCapture` with `SharingMode::SharedReadOnly` when exclusive fails; front panel first; the format rule
-      of WIN-046 within 640 × 480 (`streams-and-calls.md`, step C 5); a frame reader asks for `Bgra8` and keeps only the newest frame. 0xC00D3704 and 0xC00DABE4 are `InUse`; access denied is `Blocked`.
+      of WIN-046 within 640 × 480 (`streams-and-calls.md`, step S.5); a frame reader asks for `Bgra8` and keeps only the newest frame. 0xC00D3704 and 0xC00DABE4 are `InUse`; access denied is `Blocked`.
       `CloseCallDevices` disposes everything.
 23. **Open, show, known folders (WIN-047, WIN-048).** The target check is the pure function of SET-024 (`storage.md` S11) and
-    runs first. `Open` (web pages, files, `ms-settings:` pages): `ShellExecuteExW` with verb `open`. `ShowInFolder`:
+    runs first: for a link, and for a local path the rules 1, 2, 4 and 5 (the backend reads the link state and the first
+    256 bytes). Rule 3 (no ending) is for the asking area, which knows where the file came from and sends `ShowInFolder`
+    instead. A refused target is `OpenFailed(op)`. `OpenTarget` (`ai-usage.md` step 17): after its path checks,
+    `ShellExecuteExW` with verb `open`; answers `Opened(op, bool)`. `Open` (web pages, files, `ms-settings:` pages): `ShellExecuteExW` with verb `open`. `ShowInFolder`:
     `%WINDIR%\explorer.exe` (path from `GetWindowsDirectoryW`, never searched) with `/select,"<path>"`; a whole drive opens the
     drive. `Activate`: `IApplicationActivationManager::ActivateApplication` with the checked app id. Success is `Opened(op)`,
     refusal or failure `OpenFailed(op)`. `CheckPaths`: per path `Present`;
     `Unreachable` if the root of the path (the drive `X:\` or `\\server\share`) cannot be opened (no such drive letter, device
     not ready, network name or path not found) or does not answer within 3 s (*proposal*; each path is asked on a helper thread
-    that is left behind when the time is up); `Missing` only if the root is there and the file or folder is not. `known_folder`: `SHGetKnownFolderPath` for Downloads (fallback `%USERPROFILE%\Downloads`) and Screenshots (none:
+    that is left behind when the time is up; this helper is a plain `std::thread`, because it owns nothing and may never
+    end, and its panic counts as `Unreachable`); `Missing` only if the root is there and the file or folder is not. `known_folder`: `SHGetKnownFolderPath` for Downloads (fallback `%USERPROFILE%\Downloads`) and Screenshots (none:
     `None`); system drive from `%SystemDrive%`; the storage page is `ms-settings:storagesense`.
 24. **Small database reader (WIN-051).** `winsqlite3.dll` loaded at run time (architecture 6.3). `foreign_rows` opens another
     program's live file with `sqlite3_open_v2` read only (URI `file:…?mode=ro`); only Holm's own copy of C.18 is opened for
     writing (never `SQLITE_OPEN_CREATE`); links refused before opening; `sqlite3_busy_timeout(500)`; the key is bound as a parameter,
     never put into the text; one value at most 64 KiB, larger is refused. The signature is
     `foreign_rows(file, query, key: Option<&str>) -> Result<Vec<Vec<Cell>>, ForeignError>`, `Cell` being null, integer, text or
-    bytes; it is read only. The badge query of C.18 is inside the backend and does not go through it.
+    bytes; it is read only. `ForeignError` is `Unavailable` (no `winsqlite3.dll`, no file, or a link), `Open`, `Query` or `TooLarge`. The badge query of C.18 is inside the backend and does not go through it.
 
 25. **Exact timing (WIN-007): not built** (rule R9). The effect `HighResTimer` is accepted and does nothing; Windows'
     timer resolution is never raised. A measurement of the new program decides whether that changes.
@@ -758,12 +805,16 @@ notification logos as decoded pixels (C.18).
       appears, as for Downloads; then `ShotFolderChanged` is sent and `ShotFile` for each PNG already in it (TLB-008, chosen
       over the restart edge case of WIN-048).
 27. **Drag and drop (TLA-028 to TLA-031).** On the main thread. After `Create` of the notch, `RegisterDragDrop` with the
-    backend's `IDropTarget`; `Destroy` revokes it. `DragEnter` sends `DragEntered { paths, from_holm }`, once per drag and before
+    backend's `IDropTarget`; `Destroy` revokes it.
+    `DoDragDrop` runs its own message loop, so it must not be called from inside a `winit` callback, which would hold back
+    all later events: `StartDrag` posts a message to the notch and the subclass procedure calls `DoDragDrop`, so timers and
+    drawing go on during the drag (*proposal*, T49). `DragEnter` sends `DragEntered { paths, from_holm }`, once per drag and before
     the first `DragOver` (`paths` empty for a drag without files); `DragEnter` and `DragOver` send `DragOver { point }`, `DragLeave` sends
     `DragLeft`. The effect returned at once is decided here without asking the core:
     `DROPEFFECT_COPY` if the data holds `CF_HDROP` and Holm's own drag is not running, else `DROPEFFECT_NONE` (never move or
     link, so a source never deletes its file). `Drop` sends `DropOffered` with the paths of `CF_HDROP` (none for text or pictures from a browser) and
-    `from_holm` false: Holm's own drag is refused above, only its `DragEntered` says `from_holm`. `StartDrag`: `DoDragDrop` with a `CF_HDROP` data object, effects copy, move and
+    `from_holm` false: Holm's own drag is refused above, only its `DragEntered` says `from_holm`. `StartDrag`: `DoDragDrop` with a `CF_HDROP` data object (its
+    `IDropSource::QueryContinueDrag` cancels on Escape: `DropDone { accepted: false }`, TLA-031), effects copy, move and
     link (*proposal*); it returns when the user lets go: `DropDone { taken, accepted }`, `accepted` if a target took it (then
     `taken` is all paths), else `taken` is the paths that no longer exist.
 28. **Proxy, locale and clock** (architecture 6.1; plain functions). `Proxy` is a blocking function
@@ -785,22 +836,27 @@ notification logos as decoded pixels (C.18).
 
 30. **File dialogs.** `IFileOpenDialog` on a thread of its own in the single-threaded apartment (*proposal*), so no other
     thread waits for it. `PickFiles`: existing files, several. `PickDesignFile`: one existing file, filter `*.json`.
-    `PickCodeFile`: one existing file, filter `*.json *.txt *.uri *.2fas`. Cancel or failure answers no path. The dialog's owner
+    `PickCodeFile`: one existing file, filter `*.json *.txt *.uri *.2fas`. `PickProgram`: one existing file, filters `*.exe;*.lnk;*.url;*.appref-ms` and any
+    file; answers `ProgramPicked(OpId, Option<PathBuf>)`. Cancel or failure answers no path. The dialog's owner
     is the Holm window (`WindowId::Hub`) if it is open, so it is modal to it as usual; else it has none.
 
 ### D. State table of a wanted topic
 
 Every topic of `WantedEvents` (and each hook) has these states. Events: W+ (`Want(true)`), W− (`Want(false)`), OK (the
-registration succeeded), ERR (it failed), CH (the system reports a change), T (the backend's retry time came), END (`Ending`).
+registration succeeded), ERR (it failed), CH (the system reports a change), T (the backend's retry time came). There is no
+event for the end of the program (A.3).
 
-| State | W+ | W− | OK | ERR | CH | T | END |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `Off` | register; `Starting` | stays | not possible: ignored | not possible: ignored | ignored (nothing registered) | ignored | stays |
-| `Starting` | stays | unregister when OK arrives; `Stopping` | send current value; `On` | `Log`, capability `Missing` or `Limited`; `Retrying` if timed, else `Failed` | queued; sent after OK | ignored | unregister; `Off` |
-| `On` | stays | unregister; `Off` | ignored | `Log`; `Retrying` if timed, else `Failed` | send if changed | ignored | unregister; `Off` |
-| `Retrying` | stays | cancel timer; `Off` | not possible: ignored | ignored | ignored | register; `Starting` | cancel timer; `Off` |
-| `Failed` | hooks: register; `Starting`. Others: stays | hooks: `Off`. Others: stays | not possible: ignored | ignored | ignored | ignored | `Off` |
-| `Stopping` | `Starting` again after removal | stays | unregister; `Off` | `Off` | ignored | ignored | `Off` |
+| State | W+ | W− | OK | ERR | CH | T |
+| --- | --- | --- | --- | --- | --- | --- |
+| `Off` | register; `Starting` | stays | not possible: ignored | not possible: ignored | ignored (nothing registered) | ignored |
+| `Starting` | stays | unregister when OK arrives; `Stopping` | send current value; `On` | `Log`; `Retrying` if timed, else `Failed` | queued; sent after OK | ignored |
+| `On` | stays | unregister; `Off` | ignored | `Log`; `Retrying` if timed, else `Failed` | send if changed | ignored |
+| `Retrying` | stays | cancel timer; `Off` | not possible: ignored | ignored | ignored | register; `Starting` |
+| `Failed` | hooks: register; `Starting`. Others: stays | hooks: `Off`. Others: stays | not possible: ignored | ignored | ignored | ignored |
+| `Stopping` | `Starting` again after removal | stays | unregister; `Off` | `Off` | ignored | ignored |
+
+A failed registration changes no capability by itself, so no switch disappears because of it. Capabilities change only as
+the table in *State* and the steps say (a refused mouse hook: `ClickWatch`; a refused keyboard hook: none).
 
 "Send current value", per topic: `Front`: `ScreensChanged`, `ReducedMotion`, `FrontWindow`. `Volume`: `Volume` (cause
 `Read`) and `OutputsChanged`. `AppVolume`: `AppVolumes`. `Media`: `Players` or `PlayersFailed`. `Power`: `Power`. `Bluetooth`:
@@ -901,7 +957,7 @@ written as a literal in the test; database fixtures are built by the test from S
 
 | Test | Proves | Kind |
 | --- | --- | --- |
-| T1 | WIN-001: with `EmptyPlatform` and with every capability forced `Missing`, every call returns `Unsupported` and nothing panics; on Windows `MediaKeys`, `AppVolume`, `Location`, `Calls` are `Available` | pure + real |
+| T1 | WIN-001: with `EmptyPlatform` and the scripted backend with every capability forced `Missing`, every call returns `Unsupported` (the Windows exceptions are those of A.4) and nothing panics; on Windows `MediaKeys`, `AppVolume`, `Location`, `Calls` are `Available` | pure + real |
 | T2 | WIN-002: two copies, new against 2.10.1 both ways, one runs and the first is woken; the tag vector of `formats-files.md` | real |
 | T3 | WIN-003: a test editor keeps the focus after a click on the notch; the notch is not in the Alt+Tab list or taskbar after hide and show | real |
 | T4 | WIN-004: a click 50 px beside the closed notch reaches the window below; region recomputed at 150 % | real |

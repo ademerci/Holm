@@ -31,6 +31,10 @@ General rule of the owner (2026-12-22): the new Holm is rebuilt from scratch but
 
 **Defaults that visibly differ from 2.10.1** and are not repairs, so that you can object: consent before reading AI sign-ins (question 16), Handy's page instead of its installer (21), 12 instead of 16 people in new groups (12), only "Holm" as the name nearby until one is set (BEA-008), friends see how many watch a stream but not who (CAL-010), a switch for loading GIFs (CHT-022), a call that changes over at once to the microphone or speaker you choose in Windows (WIN-045), and a stricter wait after wrong passwords (HUB-010).
 
+## Decided at STOP 1 (2026-12-29)
+
+The about 200 requests of the design and goldfish rounds, including the new visible texts, the proxy reach, the streak calendar, the settings question and the questions of CAL, SET, OVL and DSN raised there, are decided in `docs/decisions-stop1.md`, each with a one-line reason; wording fixes are written into the chapters. Decided, not waiting: nothing in this file waits for an answer. The five points that need the owner are listed at the end of that file.
+
 ## Tier 1: decisions that change scope, architecture or risk
 
 ### A. What belongs to the project

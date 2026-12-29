@@ -85,6 +85,10 @@ All state below is owned by the core, area `Hub`, unless the row says otherwise.
 | `WorkArea`, `Scaling` of the notch's screen: copy of the last fact `NotchScreen` | core | no | lost |
 | `NotchReady` seen; notch open (`NotchOpened` without a `Closed(how)` yet) | core | no | lost |
 | `ApplyError`: cause of a refused sign-in entry | core | no | lost |
+| `PickerHides`: the window is hidden for a picker or scan (S6.9); `ShownAt`: the rectangle of the last `Place`, then of the last `WindowBounds(Hub, Some)` | core | no | lost when the window closes |
+| `RestartWaits`: a restart waits for `AutostartDone` (S6.7); `RestartLine`: the restart failed | core | no | lost |
+| `ReplaceName`: the name of an unanswered `AskReplace` (S4.6) | core | no | lost |
+| `Unsaved`: the achievement facts counted since the last `Written(Trophies)`, shaped like `Waiting` (S8.1) | core | no | lost |
 | `SignIn`: whether the system's entry names this program, and a change still to send | core | the system's entry | the entry stays |
 | `NeedsClick`: switches that came from the account and wait for a click here (S6.3) | their owners; the hub keeps the last facts | owner's | owner's |
 | The settings values: the one typed copy of the `Settings` part (`storage.md`) | core; the hub reads it when it builds a view and changes a member only by `Setting::Set` (S5.5) | `settings.json` | kept |
@@ -143,7 +147,8 @@ picture with its number, which the UI stages as `Use(number)`.
 | --- | --- | --- |
 | `System::Started`, `Timer(TimerKey::Hub(…))`, `Resumed`, `ClockChanged`, `Ending`, `WorkerDied` | `events-and-effects.md` | as there |
 | `System::Capability(MediaKeys or Location, ..)` | platform backend | S5.7 |
-| fact `SettingWritten(name)` *proposal* | `Setting::Set`, whoever called it | a real value changed: the view is built again (S5.8) |
+| `WindowBounds(Hub, Option<Rect>)` | `OverlayWindow` (`overlay-window.md`; the hub hears it too) | a `Some` replaces `ShownAt`, a `None` changes nothing (S6.9) |
+| fact `SettingWritten(name, origin)` *proposal* | `Setting::Set`, whoever called it | a real value changed: the view is built again (S5.8) |
 | fact `RunningLook { wash, backdrop, window_corners, .. }` (the last two *proposal*) | `look.md`, once at `Started` | S2.1, S6.5 |
 | fact `OpenWindow(Hub(PageKey, Option<ChatTarget>))` | notch tool, menu, a card's *Show* / *Reply*, Active now's *Message*, the authenticator's "+", a second start, account's offer and question; `chat.md` sends it for *Reply* and the picture of a message card, `tools-outside.md` sends `OpenWindow(Hub(Totp, none))` for the notch's "+" and row | S2.1. The hub ignores the chat target; `chat.md` hears the same fact and keeps it |
 | `DiskEvent::Loaded`, `LoadFailed`, `Written`, `SaveFailed` (`Settings`, `Holm3`, `Trophies`), `PermitChanged` | `storage.md`, `first-start.md` | real values, results of saves |
@@ -173,9 +178,9 @@ picture with its number, which the UI stages as `Use(number)`.
 | `Platform::Autostart(OpId, on)`, `AutostartRead`, `TrimMemory` | platform | SET-008, S2.6; `TrimMemory` is accepted and does nothing on Windows (`platform-windows.md`, rule R9) |
 | `Job::LockMatches(OpId, stored, password)`, `Job::LockHash(OpId, password)` | job | `crypto.md` F19 |
 | `Disk::Save(Settings / Holm3 / Trophies, …)` | disk | `storage.md` |
-| fact `HubWindow(Closed, Locked or Open; minimized)` | winter, chat, overlay-window, notifications | the window's state after every change |
+| fact `HubWindow(Closed, Locked or Open; minimized)` | winter, chat, overlay-window, notifications, account-sync, friends | the window's state after every change |
 | facts `PageShown(PageKey)`, `PageLeft(PageKey)` | the page's owner | start and stop the page (S3.3). Not the notch's `PageShown(Page)` of `notch-cards.md` |
-| facts `TrophiesChanged { counters, unlocked, streak_day }` *proposal*, `KeptChanged(Trophies)` | account-sync | the first on `Loaded` and after every change of the trophies, the second only for a change made on this computer not for the `friends` counter alone and not on `TrophiesSynced` (S8.4) |
+| facts `TrophiesChanged { counters, unlocked, streak_day }` *proposal*, `KeptChanged(Trophies)` | account-sync | the first on `Loaded` and after every change of the trophies, the second only for a change made on this computer not for the `friends` counter alone and not on `TrophiesSynced` (S8.4). `counters` and `unlocked` are ordered lists of (name, value) in the order of `achievements.json` (`formats-account.md` 5, order rule) |
 | fact `SettingsChanged(names, origin: User)` | every owner of a changed switch; `winter-and-verity.md` hears `ShowVerity`, `VerityInClosedNotch`, `WinterFeatures`, `WinterSidebarHat` | what was applied; `User` carries the proof of architecture 4.5. `names` are `settings.json` member names (plus `GifAutoLoad`). After a sync the hub sends it with origin `Synced` (S5.8) |
 | facts `ProfileApplied(ProfileDraft)`, `RestartRequested`, `CloseNotch`, `StoreAnswer(bool)` | friends; `look.md`; notch-cards; `Data` | S5.5, S6.7 (`look.md` ends the run), S2.1, S6.9 |
 | facts `AchievementUnlocked(id)`, `AchievementCount(n)`, `ReplaceAnswered(bool)` *proposal* | winter (Verity cheers); friends; `look.md` | S8, S4.6 |
@@ -189,10 +194,12 @@ picture with its number, which the UI stages as `Use(number)`.
   `can_go_back`, the back button's hint;
 - switch pages: for all seven draft pages every row as {row id, title, help, icon, real value, default, needs click, disabled
   reason}, rows hidden by the system left out, a `Jelly` row that does not show marked `hidden`, so that *Reset* can stage pages that are not shown; the five check boxes of the Start page;
-  `ApplyError`;
+  `ApplyError`; the `KeysHeld` line (S5.7); on Beam the line about the missing name (S6.5) while the setting `ProfileName` is
+  empty; the restart line (S6.7) while `RestartLine` is set;
 - lock: the screen's and the form's message line, `busy` (job running), "Status" on or off, the damaged line, and
   `taken: u32`, raised when a form of the lock page succeeded (the UI then empties its password fields);
-- Start page: sections in order with hidden and mirrored, tool chips in order with hidden and switched off, `can_reset`;
+- Start page: sections in order with hidden and mirrored, tool chips in order with hidden, switched off and, for clipboard
+  history and AI usage while off, their hint (S6.6), `can_reset`;
 - Language: the list with the ticked tag;
 - Achievements: "{0} of {1} unlocked", the line below, the tiles in order (title, description, colour, icon, date or
   "{value}/{goal}" and share);
@@ -220,7 +227,10 @@ lock and its running wait are never skipped and the size is never guessed. Then:
 3. `Closed`: `History` is empty. Send `Create`, `Place` (S2.2), `Show` with fact `WindowShowing(Hub, Rect)`, `Activate`. From the
    last `RunningLook`: `SetBackdrop(backdrop)`, and `SetCorners(radius)` when `window_corners` is set (`look.md` S4.3). `Window`
    leaves `Closed` in this same call; `WindowCreated` needs no state of its own, a failure sets `Closed` again. If the lock is on (S7.1) the window is `Locked`
-   with the wanted page kept in `Page`; otherwise `Open` on the page.
+   with the wanted page kept in `Page`; otherwise `Open` on the page. `SetMinSize` (S2.2) goes in the same batch. The effects
+   of a batch are carried out in list order on the main thread and `Create` is answered there (`overlay-window.md`), so those
+   after it act on the new window; after a failed `Create` they do nothing. The program gives the window `WindowId::Hub` the
+   title "Holm" and Holm's icon.
 4. Not `Closed`: `SetMinimized(false)` if minimized, then `Activate`. If `Open`, go to the page (S3.4). For Chat with a target,
    `chat.md` selects that friend or group even if Chat already shows (`chat.md` P6): it has kept the target from the same
    `OpenWindow` and opens it at `PageShown(Chat)`, or at once while the page shows, so the hub sends no second `PageShown`. If `Locked`, the page replaces the wanted page; the lock does not ask
@@ -231,6 +241,9 @@ lock and its running wait are never skipped and the size is never guessed. Then:
 **S2.2 Frame and size (HUB-002).** Title "Holm", own frame, Holm's icon in the taskbar on both systems. The work area of the screen
 that holds the notch is `W × H` in logical pixels: `NotchScreen.work` divided by `scaling`; a system that reports no work area
 gives the whole screen (`overlay-window.md`). It is read when the window is created; a later screen change does not move the window.
+All sizes here are logical pixels of the native window, the 16 px shadow margin of `look.md` included. For `Place`: `width` and
+`height` are multiplied by `scaling` and rounded to the nearest device pixel; `x` = `work.x` + half of (`work.width` −
+`width`), rounded down, `y` likewise.
 
 - Width = min(980, W); height = min(740, H − 24). Minimum size = min(720, W) × min(520, H − 24): on a small screen the
   screen wins (HUB-002 (2)); `SetMinSize` is sent after `Create`. Centred in the
@@ -249,7 +262,7 @@ for snow). Restoring does not ask for the lock.
 
 **S2.5 Capture (HUB-009).** `overlay-window.md` step 12 owns it for every Holm window: exclusion while a share runs, and black
 in the shared picture where the system cannot exclude. The hub adds one rule: during a share the exclusion and the black rectangle
-are in force before the hub's first pixel (the rectangle is that of its `Place`).
+are in force before the hub's first pixel (the rectangle is that of its `Place`, or, when shown again, `ShownAt`).
 
 **S2.6 Closing (HUB-008, HUB-029).** The UI first does the draft check of S5.3. `Close`, and `Back` with an empty `History`, then:
 
@@ -257,20 +270,23 @@ are in force before the hub's first pixel (the rectangle is that of its `Place`)
    next opening); `PendingCards` stay. `PageLeft` for the shown page if the window was `Open`; `HubWindow(Closed)`.
 2. `Destroy(Hub)`; decoded GIFs and the hub's pictures and glyph cache are dropped; winter and motion stop for the hub.
 3. `TrimTimer` is armed for 5 s. When it fires: if the hub was opened again meanwhile, nothing. If the notch is open
-   (`NotchOpened` seen, no `Closed(how)` yet), the trim waits for `Closed`. Otherwise `Platform::TrimMemory`. While the hub is open the regular trim of
-   a resting notch does not run.
+   (`NotchOpened` seen, no `Closed(how)` yet), the trim waits for `Closed`. Otherwise `Platform::TrimMemory`, which does nothing
+   on both systems, and no document arms a trim of a resting notch; if one is ever added, it does not run while the hub is
+   open.
 4. The call window, the stream viewer, the "Holm LIVE" badge and file pickers that belong to another area stay open (S9).
 
 Closing the hub never ends Holm. `WindowLost` and a failed `WindowCreated` do steps 1 and 3 and drop what step 2 drops, without
-`Destroy`.
+`Destroy`. `Ending` runs none of these steps: `Window` becomes `Closed` without a fact, an effect or a timer, the program
+drops the window, and every page owner ends its own work on `Ending`.
 
 **S2.7 The first account offer (HUB-021).** `account-sync.md` U2 owns this; the hub arms no timer and only handles the
 `OpenWindow`. At every start, if `AccountOffered` is false, the settings are loaded, the build has an
-account service and the user is not signed in, a 4 s timer of area `Account` opens the hub on `profile`; it is armed at `Started` when the permit is
-`Open` or the start is new, otherwise after `PermitChanged(Open)`. `Account` sends
+account service and the user is not signed in, a 4 s timer of area `Account` opens the hub on `profile`; it is armed the first time all of this
+holds, looked at when the sign-in state is first known, when the settings load and on `PermitChanged(Open)`, with the permit
+`Open` or the start new (`account-sync.md` U2). `Account` sends
 `OpenWindow(Hub(profile))` and its view draws the offer. The saved `AccountOffered` waits for the write permit like every change;
 whoever has had the offer has it true. If the hub is already open it goes to Profile. *Not now* and the
-cross send `Close`. The offer never repeats.
+cross send `Close`, with the draft check of S5.3 like every close. The offer never repeats.
 
 **S2.8 Window states.** Op = `OpenWindow`, Cl = `Close`, Ok / No = `LockChecked` true / false, Mi = `WindowState` (minimized, maximized or restored),
 Lost = `WindowCreated` failed or `WindowLost`, Tr = `TrimTimer`, En = `Ending`.
@@ -278,8 +294,8 @@ Lost = `WindowCreated` failed or `WindowLost`, Tr = `TrimTimer`, En = `Ending`.
 | State \ Event | Op | Cl | Ok | No | Mi | Lost | Tr | En |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Closed` | lock on → `Locked`, else → `Open` | nothing | orphaned job: reset the wait, nothing opens | orphaned job: wrong try (S7.3) | nothing | ignored | trim (S2.6) | nothing |
-| `Locked` | activate, replace wanted page | → `Closed` (`Back` is ignored) | → `Open` on wanted page | message, wait (S7.3) | stays `Locked` | → `Closed` | ignored | → `Closed` |
-| `Open` | activate, go to page | → `Closed` | form job (S7.5) | form job (S7.5) | stays `Open` | → `Closed` | ignored | → `Closed`; drafts are lost |
+| `Locked` | activate, replace wanted page | → `Closed` (`Back` is ignored) | → `Open` on wanted page; orphaned job: reset the wait, stays `Locked` | message, wait (S7.3); orphaned job: wrong try, no message | stays `Locked` | → `Closed` | ignored | → `Closed` |
+| `Open` | activate, go to page | → `Closed` | form job (S7.5) | form job (S7.5) | stays `Open` | → `Closed` | ignored | → `Closed` (S2.6); drafts are lost |
 
 The remaining events. `Back` with a `History` goes back only in `Open` (S3.4). `Resumed` and `ClockChanged` change no window
 state (S7.3, S8.3). `WorkerDied` changes no window state; a lost lock job follows S7.5, a lost `Autostart` S5.6. `HideHub` in
@@ -292,14 +308,15 @@ and page keys of the chapter's navigation tree, in its order. No entry is ever h
 card, Authenticator, Start page and Design are drawn by their owners' view models inside the hub's page area; the Holm account has
 no entry of its own.
 
-**S3.2 Brand row (HUB-003).** "Holm", under it `<x.y.z> • <island>` from the build; without an island only `<x.y.z>`. The island
+**S3.2 Brand row (HUB-003).** "Holm", under it `<x.y.z> • <island>` from the build (the program passes both into the core when
+it makes it); without an island only `<x.y.z>`. The island
 is not a setting.
 
 **S3.3 Page life (HUB-004).** The open page is marked; entries light up under the pointer; the sidebar scrolls when too high. The
 header shows the page's title and subtitle (the instrument layout hides subtitles and row icons, `look.md`). `PageShown` is sent
 (in the fact list these two are `HubPageShown` and `HubPageLeft`, because `notch-cards.md` has a `PageShown` of its own)
-when a page starts to show: the window opens unlocked, the lock is passed, or the user or a request goes to another page (and
-S2.1 step 4). `PageLeft` is sent when it stops showing: another page or close. Neither is sent while `Locked`, nor for minimize,
+when a page starts to show: the window opens unlocked, the lock is passed, or the user or a request (S2.1 step 4) goes to
+another page. `PageLeft` is sent when it stops showing: another page or close. Neither is sent while `Locked`, nor for minimize,
 restore or `HideHub`. When a page is left
 its owner cancels its timers, requests and workers in the same batch, so Active now asks nobody more and the speed test stops.
 The switch pages and Profile keep their view state while the window is open; every other page is built again each time it is
@@ -333,8 +350,10 @@ profile name or, without one, the computer's account name, the status or "Set a 
    nothing is reset. An area's question stays unanswered, and its owner says what that means.
 5. Two questions of the same kind and subject are kept once.
 6. On fact `AskReplace { name }` the queue gets "Replace the design “{name}”?" with *Replace* / *Cancel* (*proposal*,
-   `look.md` S8). Unlike other area questions, Esc, *Cancel* and the end of the program answer no. The answer goes back to
-   `look.md` as fact `ReplaceAnswered(bool)`.
+   `look.md` S8). The core keeps `ReplaceName` and carries it in the view until `AnswerReplace`, also through `Locked` and
+   `Closed`; a second `AskReplace` replaces the name. Unlike other area questions, Esc and *Cancel* answer no, and so does the
+   end of the program (on `Ending` the hub raises the answer itself). The answer goes back to `look.md` as fact
+   `ReplaceAnswered(bool)`.
 
 ### S5. Drafts and Apply (HUB-006, SET-009 to SET-011)
 
@@ -358,7 +377,8 @@ changes" / "Your changes have not been applied. Apply them before closing, or di
 **S5.4 Reset (SET-010).** *Reset to defaults* queues "Reset settings?" / "Restore the switches to their defaults? Click Apply
 afterwards to save them." with *Cancel* and *Reset to defaults*. The second stages, for every switch row of the seven draft pages
 (from the view), its default, also the sign-in row as off and `Jelly` as off (its row is in the view with a `hidden` mark
-while it does not show; a row the system cannot do is not in the view and keeps its value, SET-011); a default equal to the real value removes a draft
+while it does not show; a disabled row is staged too; a row the system cannot do is not in the view and keeps its value,
+SET-011); a default equal to the real value removes a draft
 instead. So after a reset with everything at its default *Apply* stays inactive and closing asks nothing. Nothing is written until
 *Apply*. Reset never reaches: the profile, the Start page and its five check boxes, bounce strength, sizes, position, design,
 language, lock, shortcut, and everything chosen only in the notch's menus.
@@ -368,8 +388,8 @@ check box of the Start page sends only its row and leaves the other drafts). The
 
 1. Takes the items in the order of the switch table. A row the system cannot do (S5.7) is skipped.
 2. Writes each value to where the row is stored (*State*). The sign-in row is asynchronous (S5.6).
-3. A `settings.json` member is changed by `Setting::Set(name, value)`: it writes the core's one copy of the settings, raises
-   `SettingWritten(name)` and, unless the origin is `Synced` and only for one of the 76 synced names (`account-sync.md`), `KeptChanged(Setting(name))`, and saves the part's complete value with due 0 (`storage.md` S4), so
+3. A `settings.json` member is changed by `Setting::Set(name, value, origin)`, here with origin `User`: it writes the core's one copy of the settings, raises
+   `SettingWritten(name, origin)` and, unless the origin is `Synced` and only for one of the 76 synced names (`account-sync.md`), `KeptChanged(Setting(name))`, and saves the part's complete value with due 0 (`storage.md` S4; not for origin `Synced`: `account-sync.md` J1 carries the file), so
    a change still waiting for the disk is never lost. All changes of one call give one save. `GifAutoLoad` saves `Holm3`.
 4. Sends one fact `SettingsChanged(names, User)`, where `names` are the members of every row applied, also one whose stored
    value did not change (`Animations` shown off by the system and flipped on: `motion.md` then sets `MotionChosen`), and for a profile draft `ProfileApplied` (`friends.md` saves it, sends it to
@@ -377,15 +397,19 @@ check box of the Start page sends only its row and leaves the other drafts). The
 
 The real value of the `Animations` row is the fact `AnimationsInForce` (`motion.md` M8.4); applying a change of it sets
 `MotionChosen`. Effects take place at once, without a restart, except where S6 says. Only the sign-in entry can refuse a switch. A `SaveFailed`
-keeps the values in memory and is shown by `storage.md`'s message; the drafts are not brought back. The footer's *Apply* also empties `ApplyError` first.
+keeps the values in memory and is shown by `storage.md`'s message; the drafts are not brought back. An `Apply` that holds a
+profile draft or a row of a draft page empties `ApplyError` first; one of an at-once check box (S6.6, S6.8) leaves it.
+*Beam in the tool bar* only shows or hides the tool and never switches Beam on or off.
 
 **S5.6 Start at sign-in (SET-008).** The row's real value comes from `AutostartRead`, sent when a window opens and on `Focused` (SET-009): on only if the system's
 entry names this very program. It is not in `settings.json` and never synced. Applying sends `Platform::Autostart(op, on)`; while
 the write permit is not `Open` the change waits and is sent on `PermitChanged(Open)` (`first-start.md` P2, step 3). A test run
 without a permit for good (self-test) neither reads nor writes the entry and shows the row off. `AutostartDone(op, Err(cause))`
-sets the row back to the entry's state and sets `ApplyError`: "Holm could not change the start at sign-in: {0}." with the
-system's name of the cause (*proposal*), above the footer. The line stays until the user leaves a draft page or applies again;
-after *Apply and close* it shows on the next opening. `AutostartDone(op, Ok(state))` with another state than asked (Windows' own switch is off) sets
+sets the row back to the last `AutostartState`, sends `AutostartRead` and sets `ApplyError`: "Holm could not change the start
+at sign-in: {0}." with the system's name of the cause (*proposal*), above the footer. A lost worker (`WorkerDied` naming the
+operation) has no cause and does the same with "Holm could not change the start at sign-in." (*proposal*). The line shows
+above the footer of every page that has one; it goes when such a page that showed it is left, or at the next footer *Apply*.
+After *Apply and close* it shows on the first such page of a later opening. `AutostartDone(op, Ok(state))` with another state than asked (Windows' own switch is off) sets
 the row to `state` and sets `ApplyError`: asked on, read off, "Holm could not change the start at sign-in: it is switched off
 in the system's settings."; asked off, read on, "Holm could not change the start at sign-in: the entry is still there." (both
 *proposal*). Until `AutostartState` has answered the row shows off; while a change waits for the permit it shows the
@@ -393,8 +417,9 @@ asked value. With on applied there is one entry that names this program, so Holm
 start ends, S2.3); with off applied the entry is removed. `platform-windows.md` and `platform-linux.md` own the entry itself.
 
 **S5.7 What shows where (SET-011).** A row is hidden only when the system cannot do it: "Volume and media only in the notch"
-while `Capability(MediaKeys)` is `Missing` (Linux without an X display); "Set up weather using approximate location" while
-`Capability(Location)` is `Missing`. `Limited` shows the row. A
+while `Capability(MediaKeys)` is `Missing` (Linux without an X display); "Set up weather using approximate location" on
+Windows while `Capability(Location)` is `Missing`. On Linux that row always shows, also without GeoClue (SET-011, TLB-004).
+`Limited` shows the row. A
 hidden row keeps its stored value and still syncs. Rows that need another switch or a program stay visible and say so in their
 help text. The help of "Copy text from screenshots" reads "Uses Windows OCR." on Windows and "Requires Tesseract." on Linux. No
 help text of a row shown on Linux names Windows, in any of the six languages. `Jelly`'s row shows while `JellyShown` or the
@@ -412,8 +437,8 @@ synced switch never starts a program or opens a system page by itself (S6.3, S6.
 ### S6. The pages
 
 **S6.1 General (HUB-011).** 14 rows as the chapter's table, one hidden until it shows (S5.7) (`Jelly`; the hidden word and `JellyShown` are
-`motion.md` M7.5; the core applies it to `TypedKey`). Help of `AiRings`: "Only hides the rings. Reading goes on while AI usage is on"
-(*proposal*, `ai-usage.md`). The two help texts with `{0}` always name the current `HotKeyCombo`; a change redraws them at once. "Reset
+`motion.md` M7.5; the core applies it to `TypedKey`). Help of `AiRings`: "Requires AI usage on the Start page. Only hides the
+rings; reading goes on while AI usage is on." (*proposal*, `ai-usage.md`). The two help texts with `{0}` always name the current `HotKeyCombo`; a change redraws them at once. "Reset
 Position" and "Change…" act at once through `overlay-window.md`. "Hide the notch" keeps the shortcut working even when the shortcut
 switch is off; if the shortcut is taken, the notch stays visible and says so (`notch-cards.md`, OVL-040).
 
@@ -439,13 +464,15 @@ sync: no start and no offer until the user clicks "Allow here" (as S6.3). Calls 
 to the clipboard* (`BeamText`, default on, synced, icon as the page, `E724`, help "Off, received text is saved as a file in
 Downloads." (*proposal*); BEA-018, answer "both places"). Friends 5 (with "Load GIFs by
 themselves", not synced), Weather 2. The Start page and "Beam in the tool bar" change the same value. Beam off stops sharing,
-friends, chat and calls together (`transfer.md`); the friends pages stay and ask to turn Beam on. While no profile name is set,
-the Beam page shows "Set a name in your profile so others can recognise this computer." (BEA-008, *proposal*). The location row's
+friends, chat and calls together (`transfer.md`); the friends pages stay and ask to turn Beam on. While the setting
+`ProfileName` is empty, the Beam page shows "Set a name in your profile so others can recognise this computer." (BEA-008, *proposal*). The location row's
 help text is the one `tools-outside.md` gives (TLB-006). While `RunningLook.wash` is false the switch *Sky colours* is shown
 disabled with the reason "Sky colours need a design with cover colours." (`look.md` S11).
 
 **S6.6 Start page (OVL-034, HUB-018).** At-once page. A preview 236 px wide, drawn with the open notch's layout, (09:41, 18 degrees, 85 %, no music) and the lists of sections
-and tool chips with drag (from 4 px), arrows, eye and mirror, with the texts of OVL-034. Every change to sections or chips is one `StartLayout(change)` (*Reset to default* is one too):
+and tool chips with drag (from 4 px), arrows, eye and mirror, with the texts of OVL-034. A clicked chip is chosen (UI page
+state): below is the check box "Show {0} in tool bar"; for clipboard history and AI usage while their feature is off it is
+disabled and their hint of OVL-034 stands under it while that chip is chosen. Every change to sections or chips is one `StartLayout(change)` (*Reset to default* is one too):
 
 1. `place` in `MoveSection` and `MoveTool` is the index in the list after the moved item is taken out, cut to the list. Read the
    current layout from the real settings (so a sync in between is not overwritten), apply the change, normalise (also
@@ -453,9 +480,12 @@ and tool chips with drag (from 4 px), arrows, eye and mirror, with the texts of 
    names dropped, duplicates ignored, missing ones inserted after their usual predecessor (usual sections `tools, main, today, live, shelf, status`; usual tools
    as `notch-cards.md` step 11.1); only tools, today and status can be
    hidden, only main, today and status mirrored; the usual order is stored as empty lists.
-2. Save at once. Showing a tool whose feature is off also sets its switch on, saves it and sends
-   `SettingsChanged(name, User)`: `Notes` (tool `notes`), `Reminders` (`reminders`), `Calculator` (`calculator`), `ColorPicker`
-   (`color`), these four without a hub row, `Totp` (`totp`) and `Beam` (`beam`). Clipboard history and AI usage show their hint instead; the other tools have no switch.
+2. Save at once by `Setting::Set` of every list that changed (`HomeSections`, `HomeHidden`, `HomeSwapped`, `HomeTools`,
+   `HomeHiddenTools`). Showing a tool whose feature is off also sets its switch on: `Notes` (tool `notes`), `Reminders`
+   (`reminders`), `Calculator` (`calculator`), `WebSearch` (`search`), `AppVolume` (`mixer`), `ColorPicker` (`color`), these six
+   without a hub row, `Totp` (`totp`) and `AirDrop` (`beam`). Then one `SettingsChanged(names, User)` with every list and switch
+   set, so the notch applies it at once (OVL-034). Clipboard history and AI usage show their hint instead; `chats` and
+   `settings` have no switch.
 3. Pointing at a section's row frames that section in the preview in the accent colour until the pointer leaves. Hidden sections:
    45 % and " (hidden)"; hidden or switched-off chips 40 %; a row being dragged 70 %.
 4. "Reset to default" sets the usual layout; it is enabled only when the layout differs. It does not touch the five check boxes.
@@ -471,13 +501,14 @@ click on another entry sends `SetLanguage`; the hub does `Setting::Set(Language,
 User)` at once; the page shows "Restart Holm to apply your changes." with
 *Restart now*. The banner is page state of the UI: leaving and coming back hides it. Only a language choice sets it. *Restart now*: with drafts, the close
 question first (*Keep editing* stops the restart; the other two answers go on to restart, after their `Apply` if any). Then
-`Restart`; the hub sends `RestartRequested` (while an `Autostart` operation is live, it first waits for `AutostartDone`, so
-a restart right after *Apply* does not cut the change off; a change that still waits for the write permit is not waited for,
+`Restart`; the hub sends `RestartRequested` (while an `Autostart` operation is live, it sets `RestartWaits` and sends it after
+`AutostartDone`, or after the `WorkerDied` that names the operation, so a restart right after *Apply* does not cut the change
+off; a change that still waits for the write permit is not waited for,
 it is dropped with the run and the row shows the system's entry next time), and `look.md` S7 asks for the end of the run (`RequestEnd`) and describes the
 restart with `--restart`. The Design page's banner is `look.md`'s (its S6, step 6): it is computed and stays while the saved and the running
 design or accent differ (DSN-002). Its button sends the same `Hub::Restart`. If the new process cannot be started,
-`look.md` raises `RestartFailed`; the hub shows "Holm couldn't restart. Quit it and start it again." (*proposal*) on the
-open page and Holm runs on.
+`look.md` raises `RestartFailed`; the hub sets `RestartLine` and shows "Holm couldn't restart. Quit it and start it again."
+(*proposal*) on the open page until that page is left or the window closes, and Holm runs on.
 
 **S6.8 Updates (HUB-020).** The page shows "Holm {version}", the check box `CheckForUpdatesAutomatically` (at once), the status line,
 the buttons and the reason with the link to the release page, all as view state from `update.md`, which owns the texts, the intents
@@ -485,11 +516,11 @@ and the work. The hub only places them. The check box sends `Apply([(CheckForUpd
 the hub saves it and raises `SettingsChanged`. `update.md` has no intent for it.
 
 **S6.9 Pages owned elsewhere.** Winter: a draft page whose rows and effects are `winter-and-verity.md`'s, with a second line under
-the subtitle, "Winter effects show in December." (*proposal*). Wi-Fi, Color picker,
+the subtitle, "Winter effects show in December." (*proposal*, all year). Wi-Fi, Color picker,
 Authenticator, Chat, Add a friend, Profile and its account card, Active now, Design: their owners' views; the hub starts and stops
 them by S3.3. The Color picker and the QR scan hide the hub while they run and show it again afterwards (`tools.md`,
-`tools-outside.md`): `HideHub(true)` sends `Hide(Hub)`, `HideHub(false)` sends `Show` again with `WindowShowing`; neither does
-anything while the window is `Closed`.
+`tools-outside.md`): `HideHub(true)` sets `PickerHides` and sends `Hide(Hub)`; `HideHub(false)` ends it and sends `Show`
+with `WindowShowing(Hub, ShownAt)`, where the window was, then `Activate(Hub)`, so the hub is in front (HUB-023); neither does anything while the window is `Closed`.
 
 **Data lines.** `first-start.md` and `storage.md` S6 put lines "on the page of that part". They stand above the page's content,
 with the texts and buttons of those documents: settings, data folder, failing saves, `first.*` messages, the full path of the
@@ -525,7 +556,9 @@ locked, chat messages do not count as read (`chat.md` hears `HubWindow`).
 `wait(5) = 5 s` and each further try doubles it: 5, 10, 20, 40, 80, 160, then 300 s for every try after that. `LockWait` is saved
 to `holm3.json` at once (`due 0`). The right password resets it to {0, 0}. Closing the hub does not end the wait. At the load of
 `holm3.json` and on `ClockChanged`, `Until` more than 300 s ahead of `now` (a clock set back, or an old Holm wrote last) is cut
-to now + 300 s.
+to now + 300 s. While `holm3.json` is `Failed` the stored wait is unknown: `LockWait` starts at {0, 0} and counts in memory,
+so the user is not locked out by a file that cannot be read; when the part loads later, the higher `Tries` and the later
+`Until` of the two win and are saved.
 
 **S7.4 The page "Settings lock".** At-once page. "Status: Off" or "Status: Locked with password" heads it. It starts with
 "Require a password each time Holm Settings is opened on this computer (off by default). This locks the Settings window only; it
@@ -558,8 +591,8 @@ fails or its worker dies, Wt = the wait ends (no event: only `now` is compared),
 | State \ Event | Un | Ck+ | Ck- | Hs | Die | Wt | Cl | Rs |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `Idle` | enable: `Hashing`; else `Checking` | stale, ignored | stale, ignored | stale, ignored | stale, ignored | nothing | nothing | read `LockWait` |
-| `Checking` | ignored | reset; unlock: open; disable: save; change: `Hashing` | `Tries`+1; ≥ 5 → `Waiting`, else `Idle` | stale, ignored | `Idle`, nothing counted | nothing | job marked orphaned | lost with the program |
-| `Hashing` | ignored | stale, ignored | stale, ignored | save, `Idle`; error: line, `Idle` | `Idle`, nothing saved | nothing | job marked orphaned | lost with the program |
+| `Checking` | ignored | reset; unless orphaned, unlock: open; disable: save; change: `Hashing` | `Tries`+1; ≥ 5 → `Waiting`, else `Idle` | stale, ignored | `Idle`, nothing counted | nothing | job marked orphaned | lost with the program |
+| `Hashing` | ignored | stale, ignored | stale, ignored | save (orphaned: nothing), `Idle`; error: line, `Idle` | `Idle`, nothing saved | nothing | job marked orphaned | lost with the program |
 | `Waiting` | wait text, no job (*Enable*: `Hashing`) | stale, ignored | stale, ignored | stale, ignored | stale, ignored | → `Idle` (`Tries` kept) | wait kept | wait kept, cut to 300 s |
 
 An orphaned job (its window closed): a wrong answer still counts, a right one resets the wait; nothing else happens: no window
@@ -576,7 +609,12 @@ set counter the last quiet value and the last loud value that came after it; and
 this order: (1) check all stored counters and unlock quietly; (2) apply `Waiting` as if the facts came now, for a set counter the quiet
 value first (unlocks quietly) and then the loud one. A `Failed` file is
 never written (`storage.md` S6); the page shows `storage.md`'s line. A missing write permit drops nothing: changes wait in memory
-and are saved when the permit opens. After a `Started` of the self-test every achievement fact is ignored.
+and are saved when the permit opens. The self-test runs no core (`ci.md` S2), so it records no achievement.
+
+A second `Loaded` (`storage.md` S3, step 14) while `Trophies` already holds values: every fact counted since the last
+`Written(Trophies)` is also in `Unsaved`. The hub takes the file's content, keeps from memory the earlier unlock times and the
+later `StreakDay`, applies `Unsaved` as in step (2) but quietly, runs S8.4 quietly and saves. `Written(Trophies)` empties
+`Unsaved`. While the file is `Failed` and never was loaded, the page shows every tile at 0 and `storage.md`'s line.
 
 **S8.2 Counting.** The counter rules are the chapter's table "How the counters move". "Add" adds, "set" replaces.
 
@@ -613,16 +651,19 @@ with `quiet`, and everything from `TrophiesSynced`. All others are loud, also a 
 **S8.5 The card.** A loud unlock with `AchievementPopups` on joins `PendingCards`, and the hub sends `notch-cards.md` one card
 holding all of them; before `NotchReady` it only collects them and sends the card when `NotchReady` comes. A newer request
 replaces the achievements card that is held or showing. The request is `Card(Request { kind: Achievement, id: 0, look, buttons,
-auto_hide: 8 s, waits: false, running: false, line })`: `look` is the first achievement's icon and colour, "Achievement unlocked"
+auto_hide: 8 s, waits: false, running: false, line })`: `look` is the first achievement's symbol in its colour (the member
+`icon_colour` of `CardLook`, *proposal*), "Achievement unlocked"
 / "{title} · {description}" for one, "{0} achievements unlocked" / the first one's for several; button 0 *Show*, button 1 *OK*;
 `line` is the heading and only the first title, 5 s. `notch-cards.md` holds the card while the notch is open and applies its
 silence table (none over a fullscreen app or with the notch hidden). `PendingCards` is emptied by every end of the card:
 `CardAnswered`, `CardTimedOut`, `CardRefused`, `CardDismissed`. While another card has the slot `notch-cards.md` shows the line
-and ends the request with `CardTimedOut`. `CardAnswered` with button 0 opens the Achievements page.
+and ends the request with `CardTimedOut`. `CardAnswered` with button 0 runs S2.1 as
+`OpenWindow(Hub(achievements))` does.
 
 **S8.6 The page.** The area sends the fact `AchievementCount(n)` when the count changes and when `Trophies` becomes `Loaded`. "{0} of {1} unlocked" with a bar; below it "You have them all." at 22 of 22, else "Your friends see how many you
 have." while `ShareActivity` is on, else nothing. Tiles 203 wide, wrapping: unlocked first, newest first, "Unlocked " and the date
-as day, short month, year; then the rest by value divided by goal, highest first, ties in table order, with a bar and
+as day, short month, year (the same second: table order); then the rest by value divided by goal, highest first, ties in
+table order, with a bar and
 "{value}/{goal}". Colours and icons from the chapter. An open page redraws on every unlock. Friends get only the number, through
 `friends.md`, and none while sharing is off.
 
@@ -693,7 +734,7 @@ A crash before *Apply* loses the drafts and nothing else: drafts are never on di
 | Frame | own frame; Prism's clipped outline only here | own frame; without a compositor no transparent or blurred part |
 | "Volume and media only in the notch" | shown | shown only with an X display |
 | "Copy text from screenshots" help | "Uses Windows OCR." | "Requires Tesseract."; shown even without Tesseract |
-| Weather location row | shown when `Location` has a service | the same |
+| Weather location row | shown while `Location` is not `Missing` | always shown |
 | Update button | "Update to {0} and restart" | "Get {0}", opens the release page |
 | Screen reader | Narrator | Orca (`widgets-and-text.md`) |
 
@@ -716,9 +757,9 @@ Core tests run with a fake clock, fake disk and fake platform; "real" marks test
 | H9 | UI store and core: Reset confirmed on Weather, Apply: General's changed rows at defaults; profile, start page, shortcut unchanged; all at defaults: Apply inactive (HUB-006, SET-010) |
 | H10 | UI store: draft on General, synced value in the view: draft kept, Apply active (HUB-006) |
 | H11 | No draft, Authenticator shown via Start page: closing asks nothing, the row shows on (HUB-006) |
-| H12 | Three switches applied, the sign-in entry refused: two saved, the row back, the line gives the cause; after *Apply and close* it shows at the next opening (SET-009, HUB-006) |
+| H12 | Three switches applied, the sign-in entry refused: two saved, the row back, the line gives the cause; after *Apply and close* it shows on the next page with a footer (SET-009, HUB-006) |
 | H13 | UI store: Esc on a question: nothing done; "Unapplied changes" open, "Which friend code?" appears in a view: both shown in turn; the same twice: once (HUB-007) |
-| H14 | Chat with GIFs, close: GIF cache empty, notch alive; ten open/close cycles: no `Hub` timer left in the scheduler (HUB-008) |
+| H14 | Chat with GIFs, close: GIF cache empty, notch alive; ten open/close cycles: 5 s after the last one no `Hub` timer is left in the scheduler (HUB-008) |
 | H15 | Real, both systems: stream running, hub opened and moved: no hub pixel in the stream (HUB-009) |
 | H16 | Lock on, hub closed, "Reply": lock screen; right password: that chat (HUB-010) |
 | H17 | 5 wrong tries, restart (new core with the saved `holm3.json`): wait still applies; close and open again: still applies (HUB-010, SET-012) |
@@ -728,11 +769,11 @@ Core tests run with a fake clock, fake disk and fake platform; "real" marks test
 | H21 | Second signed-in computer: lock not present after sync (SET-012) |
 | H22 | "Hide the notch" applied: shortcut shows the notch open; shortcut changed to Ctrl+Alt+N: both help texts name it; refused sign-in entry: row off and line with cause (HUB-011, SET-008) |
 | H23 | Shortcut dialog: Ctrl+Alt+N free → `HotKeyCombo` "Ctrl+Alt+N" and it opens the notch; taken → old works, notch says so; K alone → hint, dialog open (HUB-013) |
-| H24 | Linux without `DISPLAY`: media row absent; with it: present; location row on Linux present; no help text names Windows on Linux in six languages (HUB-015, SET-011) |
+| H24 | Linux without `DISPLAY`: media row absent; with it: present; location row on Linux present, also with `Location` `Missing`; no help text names Windows on Linux in six languages (HUB-015, SET-011) |
 | H25 | Access refused, "All notifications" applied: system page opened once; granted: nothing; from sync: nothing opens until "Allow here" (HUB-015) |
 | H26 | 5 clipboard entries, history applied off: empty; Dictation from sync: Handy neither started nor offered until "Allow here" (HUB-016) |
 | H27 | Beam off: Add a friend asks to turn Beam on; Linux Weather page has two rows (HUB-017) |
-| H28 | Start page: AI usage unticked: saved without Apply, rings gone; `HomeTools` = `["settings","phone"]`: "phone" dropped, all tools present; usual layout: five empty lists; pointer on the shelf row: shelf framed (HUB-018, OVL-034) |
+| H28 | Start page: AI usage unticked: saved without Apply, rings gone; `HomeTools` = `["settings","phone"]`: "phone" dropped, all tools present; usual layout: five empty lists; pointer on the shelf row: shelf framed; a section hidden: one `SettingsChanged` naming `HomeHidden`; showing the Beam tool with Beam off names `AirDrop` (HUB-018, OVL-034) |
 | H29 | Deutsch, *Restart now*: one Holm comes back in German; with a draft: question first, *Keep editing* stops it (HUB-019) |
 | H30 | Updates page with `update.md`'s fakes: "You're up to date · {version}"; a copy that cannot replace itself: button disabled, reason visible, release link (HUB-020) |
 | H31 | Fresh data folder: hub on Profile 4 s after `Started`; restart: not again (HUB-021; with `account-sync.md`) |
@@ -747,9 +788,10 @@ Core tests run with a fake clock, fake disk and fake platform; "real" marks test
 | H40 | Quiet `FriendsCount` of 5 before `Loaded`: unlocked, no card. Card shown, then dismissed or timed out: the next unlock's card names only the new one (HUB-025) |
 | H41 | `SettingsSynced` with a switch: one `SettingsChanged(.., Synced)`; `AutostartDone(Ok(false))` after "on": row off with a line (HUB-011) |
 | H42 | Stored `Animations` on, in force off, row flipped on and applied: `SettingsChanged` names `Animations`; a Start page check box applied with a draft on General: the draft stays (HUB-006, HUB-018) |
-| H43 | Damaged hash: any try is wrong and counted, the damaged line shows; `OpenWindow` before `holm3.json` is loaded waits, then the running wait applies (CRY-030, HUB-010) |
+| H43 | Damaged hash: any try is wrong and counted, the damaged line shows; `OpenWindow` before `holm3.json` is loaded waits, then the running wait applies; with `holm3.json` `Failed` five wrong tries still start a wait (CRY-030, HUB-010) |
 | H44 | Two settings applied while an earlier save is pending: the saved value holds all of them; `WindowLost` sends `PageLeft` (SET-009, HUB-008) |
 | H45 | A counter changes without an unlock: saved, `TrophiesChanged` sent; `OwnCard` with a badge shows it on the own card (HUB-024, HUB-004) |
+| H46 | Hub moved, `HideHub` on and off during a share: `Show` with the moved rectangle; a second `Loaded` of the trophies with an unsaved count: file plus that count (HUB-009, HUB-024) |
 
 ## Not in this document
 

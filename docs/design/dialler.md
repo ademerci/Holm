@@ -6,16 +6,13 @@ Conflicts for the planner:
    card can never make Holm contact another address, and the relay is a fixed host. Both hold here: a card is accepted as
    the relay only when its host is `relay.holmnotch.ch` on port 443; any other host goes through the rule for own inbox
    servers (step 3).
-2. SRV-032 says a redirect is followed only for GitHub downloads; CHT-023 and `formats-neighbours.md` 2.1 also follow up
-   to 3 redirects for GIF pictures, as 2.10.1 does; `formats-update.md` 2.3 follows them for the update check too. This
-   document follows them; SRV-032 needs the same exception.
+2. Architecture 8.3 writes the entry as `dial(host, kind)`. Here the caller names the service and the table fixes the
+   kind, so that no caller can pick a weaker rule.
 3. Architecture 13 point 5 drops web covers through a proxy on Linux. The same reasoning applies to Focumon pictures,
    a user's own inbox server (`FriendsServer`) and ntfy.sh. This document treats them all alike (kind *named*, step 4);
    the planner confirms that this is the intended reach of point 5. Until then it is built as written here, because the
    address rule of CRY-026 cannot be kept through a proxy.
-4. Architecture 8.3 writes the entry as `dial(host, kind)`. Here the caller names the service and the table fixes the
-   kind, so that no caller can pick a weaker rule.
-5. Architecture 8.2 point 4 says a development build does not contain the live address. `ci.md` (step B1) asks for a
+4. Architecture 8.2 point 4 says a development build does not contain the live address. `ci.md` (step B1) asks for a
    refusal instead; this document does the refusal (step 1), because the table is one constant in every build.
 
 ## Purpose
@@ -70,14 +67,18 @@ check by hand and the download work with it off. Handy has no row: Holm opens it
 others or by a feature rule (SET-025, AI-005, CHT-023, `formats-channel.md` 5.1), on the first request and on every
 redirect. Through a proxy they are allowed, because the name itself is fixed.
 
+The `OwnInbox` row is empty (`NotListed`) when `FriendsServer` is unset, fails the server check of
+`formats-identity.md` 6.4 or counts as not set by `formats-relay.md` 7.1; its host is read as step 3 reads a card's.
+A `Nearby` or `Antigravity` target is an IP address, never a name (else `NotLocal`).
+
 Host and port of `OwnTransit` are read from `Relay` by `formats-channel.md` 5.1 step 1; a value that reads as none leaves
 the row empty.
 
 The rows `Transit`, `OwnTransit` and `Nearby` set TCP keep-alive with 60 s on the connection.
 
 **Per program run** (lost at the end): the settings below and the proxy answers, kept 5 minutes per host and port. The
-dialler keeps no connection pool; reuse of an open connection belongs to the caller (the relay socket, the account
-client).
+dialler keeps no connection pool; reuse of an open connection belongs to the caller (the relay socket, and for the
+account client the `request` function below).
 
 **On disk:** nothing. `storage.md` owns the settings.
 
@@ -87,7 +88,8 @@ The dialler is a value in `holm-net`, shared by the threads that open connection
 nearby). It is not part of the core and it blocks. Its one entry is
 `dial(service, target, deadline, cancel) -> Result<Connection, DialError>`, where `target` is `Host { host, port }` or, for an inbox,
 the server text of a card, `Inbox(text)`, `deadline` is an
-optional moment (a caller with a shorter total limit, such as LRCLIB's 8 s, gives it; reaching it is `Timeout`), and
+optional moment (a caller with a shorter total limit, such as LRCLIB's 8 s, gives it; reaching it is `Timeout`; it can
+only shorten the limits of *Limits*, never extend them), and
 `cancel` is a flag another thread can set. The caller of an inbox passes any of `Relay`, `OwnInbox` or `Ntfy`; step 3 picks
 the row. A port that is not the port of the row is `NotListed`, so an `http` address (port 80) is refused.
 
@@ -100,22 +102,38 @@ A `DialError` is one of the codes of *When something goes wrong*. `Connect` and 
 of `storage.md` S10.
 
 The program builds the dialler with these parts, so `holm-net` needs no edge to `holm-platform`. `ProxyAnswer` and the
-adapter entry are types of `holm-net`; the program converts what the backend returns:
+adapter entry are types of `holm-net`; the program converts what the backend returns. The backend's `ProxyAnswer` has
+the same shape: `Direct`, or `Proxies` holding a list of `{ host, port, user: Option, password: Option }`:
 
 | Part | Type | Meaning |
 | --- | --- | --- |
 | `proxy` | `Fn(url) -> ProxyAnswer` | blocking; calls the backend trait `Proxy` (architecture 6.1) |
 | `interfaces` | `Fn() -> Vec<(address, mask)>` | the adapters of this computer (`crates.md`) |
 | `wire` | name lookup and TCP connect | the system's; tests give a recording fake |
+| `test roots` | extra trusted certificates | empty in the program; only a test in the source code can add one (no variable, file or setting reaches it) |
 | `build` | `release` or `dev` | `ci.md` step B1 |
 | `dev addresses` | at most one for each of `Relay`, `Ntfy`, `Account`, `Transit`, `Anthropic`, `Copilot`, `Cursor` | `http://host:port` or `https://host:port`, for `Transit` `host:port`; from `HOLM_DEV_RELAY`, `HOLM_DEV_NTFY`, `HOLM_DEV_ACCOUNT`, `HOLM_DEV_TRANSIT` (`storage.md` S2) or from a test; `dev` only. The one `Account` address stands for all three account hosts. The addresses for `Anthropic`, `Copilot` and `Cursor` come only from a test (no environment variable); the one `Cursor` address stands for both Cursor hosts. A target of one of these three services with a dev address connects to it, by the same rules as for `Relay` in step 1 of the connect steps |
 
 | In | From | Meaning |
 | --- | --- | --- |
 | `dial` call | threads above | open one connection |
-| `request` call | jobs of the program (account, update, AI usage) | `holm-net` offers one function: one HTTP request through `dial` (service, method, address, headers, body, limits, `cancel`). It is HTTPS, or plain where the row is plain (`Antigravity`) or a dev address starts with `http://`. The service is given by the caller, because a host such as `api.github.com` is in two rows. The time limit in `limits` is the `deadline` of its `dial` and of the whole answer. It is answered with status, headers and body, in memory or into a writer of the caller (`crates.md` E1 rule 6) |
+| `request` call | jobs of the program (account, update, AI usage) | one HTTP request through `dial`; see *`request`* below |
 | effect `Net(NetSettings)` | core, at the start and when one of its members changes | `FriendsServer`, `Relay`, `AllowLegacyNtfy`, and the switches `AirDrop`, `AiUsage`, `Weather`, `Lyrics`, `MediaControls`, `Focumon`. The program converts it into the type of `holm-net` and applies it when it takes the effect from the list, before it hands on any later effect. Until the first one, every row with a switch gives `SwitchedOff` |
 | `network_changed()` | program, when a backend sends `NetworkChanged`, `Adapters`, `Online` or `Resumed` | drop the proxy answers |
+
+**`request`.** `request(service, method, url, headers, body, limits, cancel) -> Result<Response, RequestError>` is the
+one HTTP function of `holm-net` (`crates.md` E1 rule 6). `url` is a full URL; its host and port are the target of the
+`dial`, and the service is given by the caller, because a host such as `api.github.com` is in two rows. It is HTTPS, or
+plain where the row is plain (`Antigravity`) or a dev address starts with `http://`. `limits` is `{ deadline, max answer
+size }`; the values are the contract's of that service. `deadline` covers the `dial` and the whole answer. `Response`
+is status, headers and body, in memory or written into a writer of the caller; a 3xx and any other status is a
+`Response`, not an error. `RequestError` is `Dial(DialError)` (also `Cancelled` and `Timeout` after the connection is
+open), `TooLarge` (the answer passes the size limit), `Broken(io::ErrorKind)` (the connection or the HTTP answer breaks
+off or cannot be read) or `Writer(io::Error)` (the caller's writer failed). While `request` runs, it looks at `cancel` and
+the deadline at least every 100 ms and shuts the socket through the `closer`, so a stalled read ends too. Only
+`Account` (no switch) keeps an idle connection for its next request, dropped by `network_changed()`; every other
+request makes its own `dial` and closes the connection afterwards, so a switched-off service is never reached over an old
+connection.
 
 | Out | To | Meaning |
 | --- | --- | --- |
@@ -125,7 +143,7 @@ adapter entry are types of `holm-net`; the program converts what the backend ret
 The dialler sends no event: the caller puts the failure into its own answer and shows the text its feature already has
 (UPD-001, CHT "Not sent", ACC errors). A `DialError` has no `HM-` code of its own: the caller takes the code of
 `storage.md` S10 for what it was doing (the relay and the transit relay `HM-R01`, an inbox or another server `HM-I01`). HTTP uses `ureq` with a connector of our own that calls `dial`, with `ureq`'s own
-proxy and redirect following switched off; each `ureq` agent belongs to one service. The WebSocket runs the `tungstenite` handshake on the `Connection`. Nothing
+proxy and redirect following switched off; each `ureq` agent belongs to one service. `ureq`'s automatic `User-Agent`, `Accept` and `Accept-Encoding` headers are switched off; a request carries only the headers its caller gives, plus `Host` and `Content-Length` (`formats-neighbours.md` 2.1). The WebSocket runs the `tungstenite` handshake on the `Connection`. Nothing
 else in Holm opens a TCP connection. "Not through the guarded client" for Antigravity (`formats-neighbours.md` 2.1) means
 no proxy, no cookies and no TLS: its HTTP exchange still runs on a `Connection` from `dial`.
 
@@ -133,18 +151,21 @@ no proxy, no cookies and no TLS: its HTTP exchange still runs on a `Connection` 
 
 1. **Look up the row.** An `Inbox` target goes through step 3 first, which names the row, host and port. Then, in a
    `dev` build, a target whose service has a dev address and that names the live host and port or the dev address itself
-   goes to the dev address (below) without the row check. For every other target a host or port
+   goes to the dev address (below) without the host and port check; a switched-off row still refuses it with
+   `SwitchedOff`. For every other target a host or port
    that does not match the row of the named service is refused with `NotListed`, then a switched-off row with
    `SwitchedOff`. Hosts are compared in lower case with one trailing dot removed.
    In a `dev` build the hosts `relay.holmnotch.ch`, `ntfy.sh`, the three account hosts and `transit.magic-wormhole.io` are
    then refused with `LiveInDevBuild`, whichever service names them (`OwnTransit` too), before any lookup or proxy
-   question. The dev address of `Relay`, `Ntfy`, `Account`,
+   question. These are Holm's live services; the other hosts of the table (GitHub, GIPHY, Anthropic, weather and the
+   like) are not, and a `dev` build reaches them. The dev address of `Relay`, `Ntfy`, `Account`,
    `Transit`, `Anthropic`, `Copilot` or `Cursor` is not refused. It must be this
    computer or its network (step 6 rules), is dialled like *local*, and is plain or TLS as its scheme says; TLS checks the
    certificate for the dev host. A `release` build has no such path.
 2. **Ask for the proxy** (not for *local*, `Transit`, `OwnTransit`), for `https://host:port/`. The answer is `Direct` or
    an ordered list of HTTP proxies `{ host, port, optional user and password }`, reached without TLS and used with
-   `CONNECT`. Entries of another kind (SOCKS, `https://`) are left out. An empty list after that is `ProxyRefused`;
+   `CONNECT`. Entries of another kind (SOCKS, `https://`) are left out. A `DIRECT` entry of a script's answer means `Direct` when it
+   is the first one and is left out after a proxy. An empty list after that is `ProxyRefused`;
    Holm never goes direct around a proxy it was told of for `https` addresses. A question not answered within 5 s (the dialler counts, not the
    backend) has told of none: this call goes `Direct` and the answer is not kept. The backends answer like this:
    - **Windows:** the user's WinHTTP proxy settings: automatic detection and configuration script for the address; if
@@ -165,7 +186,8 @@ no proxy, no cookies and no TLS: its HTTP exchange still runs on a `Connection` 
       `Relay` dev address is handed in as `dev_relay`;
    3. compare host and port, not text, in this order: `relay.holmnotch.ch` gives the row `Relay` (so `:443` written out
       is the relay too); `ntfy.sh` gives `Ntfy` if `AllowLegacyNtfy` is on and is else `Untrusted`, whatever
-      `FriendsServer` says; the host of `FriendsServer`, read the same way, gives `OwnInbox`. The switch alone decides
+      `FriendsServer` says; the host and port of `FriendsServer`, read the same way, give `OwnInbox` (none when the row is
+      empty, see *State*). The switch alone decides
       about ntfy.sh (CRY-026), also when `FriendsServer` names it, and also before the first relay connection. In a `dev` build the host and port of the `Relay` dev address
       give `Relay` too, with `http` allowed when that address says `http` (the `dev_relay` case of rule 2 in 6.4), so a card of the local
       test relay works.
@@ -179,13 +201,15 @@ no proxy, no cookies and no TLS: its HTTP exchange still runs on a `Connection` 
    refuse with `ProxyNoCheck` (architecture 13 point 5). Else resolve once; no address is `NoAddress`; every address must
    be public (*Limits*), else `PrivateAddress`; then connect only to these addresses.
 5. **Fixed hosts.** With a proxy: open TCP to the first proxy of the list (any address, also private or this computer),
-   send `CONNECT host:port` (with Basic authentication if the answer has a user; a missing password is empty), require a 2xx answer. The proxies share the time left as the addresses do below. A proxy that
+   send `CONNECT host:port` (with Basic authentication if the answer has a user; a missing password is empty), require a 2xx answer. The request carries the headers `Host: host:port` and, with a user,
+   `Proxy-Authorization`, no other; a reply head over 16 KiB counts as answering otherwise. The proxies share the time left as the addresses do below. A proxy that
    cannot be reached or answers otherwise leads to the next one; after the last, `ProxyRefused` if any of them answered,
    else `Connect` (or `Timeout`); a 407 ends
    at once with `ProxySignIn`. Without a proxy: resolve once and connect to any address the system gives; *public only*
    rows check all addresses first, as in step 4. `Transit` always takes the direct way (BEA-028); it is
    *public only*, the same as `OwnTransit`.
    **Connecting** tries the addresses one after another in the system's order, each with an equal share of the time left.
+   The first TCP connection made is used: a failure of TLS on it ends the `dial`, without trying another address.
    For `Transit` and `OwnTransit`: IPv4 before IPv6, 5 s for each address and no limit for the whole dial; a lookup that
    hangs ends when the caller's wait sets `cancel` (`transfer.md` M3).
 6. **Local.** Connect only to `127.0.0.1`, `::1`, `169.254/16`, `fe80::/10`, or an address inside the subnet of one of
@@ -209,7 +233,7 @@ the next call; open connections are closed by their owners.
 | any | `Cancelled` | the caller set `cancel` | the caller's own cancel or retry | nothing | as the caller decides |
 | 1 | `SwitchedOff` | feature switched off | nothing | nothing | when the switch is on |
 | 1 | `LiveInDevBuild` | a `dev` build asks for a live service | as offline; a test fails | nothing | never |
-| 3 | `Untrusted` | inbox server not trusted | chat: "Not sent" with that reason (CHT) | the message, unsent | never; the reason does not change by itself |
+| 3 | `Untrusted` | inbox server not trusted | chat: "Not sent" with that reason (CHT); the chat checks the card first (`friends.md` S2), so a relay job that gets it from `dial` has a fault (`relay.md`) | the message, unsent | never; the reason does not change by itself |
 | 4 | `ProxyNoCheck` | named host through a proxy | the feature's empty state (no cover, no picture), or as offline | | by the caller's pace |
 | 4, 5 | `NoAddress` | name gives no address | as offline; transit relay: a failed try (`formats-channel.md` 5.1) | | by the caller's pace |
 | 4, 5 | `PrivateAddress` | a non-public address or name | as offline; transit relay, default or own: "this relay address is not allowed" (`transfer.md`) | | by the caller's pace; for `Transit` and `OwnTransit` never |
@@ -252,9 +276,9 @@ service except the transit relay works.
 
 | Test | Proves |
 | --- | --- |
-| T1 | A test holds its own copy of the table's hosts and compares it with the constant; a second one searches the sources and fails on a TCP connect outside the dialler; a host outside the table gives `NotListed` (SRV-032, third line) |
+| T1 | A test holds its own copy of the table's hosts and compares it with the constant; a second one searches the sources of all crates, without test code, and fails on a TCP connect (`TcpStream::connect` and `connect_timeout`, a `socket2` connect, the connect helpers of `ureq` and `tungstenite`) outside the dialler's module (listeners, UDP and Unix sockets do not count); a host outside the table gives `NotListed` (SRV-032, third line) |
 | T2 | A test in the program crate runs the core with a simulated clock for one day of a fresh install, on a test data folder, and hands every effect with the target `Net` or `Job` to the code that carries it out in the program, all with one dialler: build `release`, proxy `Direct`, a recording `wire` that answers each lookup with a fixed public address without asking the system and refuses every connect. Only GitHub, Open-Meteo once a place is set, and on Linux a cover server are asked (SRV-032, first line) |
-| T3 | Each switch off: `dial` for its rows gives `SwitchedOff`; with `CheckForUpdatesAutomatically` off the core starts no check by itself; the run of T2 with every switch off records only GitHub (SRV-032, second line) |
+| T3 | Each switch off: `dial` for its rows gives `SwitchedOff`; with `CheckForUpdatesAutomatically` off the core starts no check by itself; the run of T2 with every switch of `NetSettings` off (`CheckForUpdatesAutomatically` stays on) records only GitHub (SRV-032, second line) |
 | T4 | Card with `https://evil.example`: `Untrusted`, no lookup, no connect (CRY-026, first line); the relay written with `:443` is accepted |
 | T5 | Own inbox server whose name resolves to `192.168.1.5`, `127.0.0.1`, `169.254.169.254`: `PrivateAddress`, no connect (CRY-026, second line); the same for a GIF picture host |
 | T6 | Defaults, fresh install, build `release`, recording `wire`: no request to ntfy.sh (CRY-026, third line) |
@@ -267,6 +291,10 @@ service except the transit relay works.
 | T13 | Fake `wire` whose lookup or connect never returns: `cancel` and each time limit end `dial`; the default transit relay resolving to a private address gives `PrivateAddress` |
 
 T7 to T9 run on Windows and Linux runners; all others are pure tests. No test contacts a live service.
+
+There is no dev address for `OwnInbox`. A test that needs a *named* service against a local server (`relay.md` T16,
+`media.md` T27) uses a `wire` that answers the lookup with a public address and connects to the local server, with a test
+root for TLS.
 
 ## Not in this document
 

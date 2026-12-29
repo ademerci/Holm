@@ -108,7 +108,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
 - **Acceptance:**
   - Given one kept note, when Holm connects, then it handles the kept note and then a note left afterwards, each once.
   - Given a line that has been quiet for 75 seconds, then it is still the same connection.
-  - Given a connection that has held for 14 days, then Holm replaces it with a new one without losing a note.
+  - Given a connection that has held for 14 days, then Holm replaces it with a new one without losing a kept note.
 - **Status:** `keep, fix` (a very long connection is renewed)
 - **Source:** `analysis/servers.md SRV-006, SRV-007`; `relay/test/relay.test.mjs:134,150,163,282`; `RelayWorkerTests.Notes_invites_presence_and_catching_up_work_on_the_Worker`
 
@@ -146,7 +146,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
   - The relay can be unable to answer for the rest of a day (until 00:00 UTC). The app is not to blame then and waits as it does when a connection is lost.
 
 - **Platform:** both.
-- **Acceptance:** Given 20 notes went to one inbox within a minute, when the 21st is due, then the app holds it back by itself and sends it later. Given the relay still refuses one, then the app waits as in SRV-027 and the note is not lost.
+- **Acceptance:** Given 20 notes went to one inbox within a minute, when the 21st is due, then the app holds it back by itself and sends it later. Given the relay still refuses one, then the app waits as in SRV-027 and the note is not lost (a file, stream or call offer refused by the relay ends with its error instead, BEA-023).
 - **Status:** `keep` (what the client does is SRV-027)
 - **Source:** `analysis/servers.md SRV-009` and *Limits and constants*; `relay/test/relay.test.mjs:175,196,238,409`
 
@@ -169,14 +169,14 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
     | too many notes from this address to one inbox (429) | 35 |
     | data sent on the listening connection | 35 |
     | a header only browsers send | 35, at most 70 |
-    | reading a second unknown, empty inbox on the same day, without a token or with an old-style token | 30, for each inbox at most once a day |
+    | reading a second unknown, empty personal inbox on the same day, without a token or with an old-style token | 30, for each inbox at most once a day |
     | wrong client name (403) | 25 |
     | malformed note (400) | 20 |
     | wrong operator key | 20 |
     | note over 8,192 bytes | 15, at most 45 |
     | wrong method, no WebSocket request, other malformed request | 5, at most 30 |
     | any other limit of SRV-009 (429) | 5, at most 40 |
-    | reading an unknown, empty inbox without a token or with an old-style token | 3, once per inbox and day, at most 9; in some cases 30, for each inbox at most once a day |
+    | reading an unknown, empty personal inbox without a token or with an old-style token | 3, once per inbox and day, at most 9; in some cases 30, for each inbox at most once a day |
     | well-formed note that is too long | 2, at most 10 |
     | unknown address | 2, at most 60 |
     | address that scanners try, the decoy named in `robots.txt`, a fork's name in a header | cut off at once |
@@ -257,7 +257,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
 - **Source:** BEA-028; `analysis/servers.md` *Verification* (c) and *Port note*; `analysis/beam.md` BEA-006, BEA-023, BEA-024 and *Network endpoints*; P2C C013, C191
 
 ### SRV-031 Old kinds of inbox
-- **Behaviour:** Two old variants still exist. **Old-style inboxes** on the relay: people whose friend identity was made before 2.4.1 may still have an inbox whose name does not follow from its token. The new app keeps reading it with the old kind of token, so their friends still reach them. **ntfy.sh:** the public server used before Holm had its own relay (since 1.18). A friend's Holm can be reached only from version 2.4.0 on (FRD-011, FRD-032): 1.18 to 2.3 listens on the relay and on ntfy.sh, but shows no read token and is refused by the relay, so only ntfy.sh still works there; older ones know only ntfy.sh.
+- **Behaviour:** Two old variants still exist. **Old-style inboxes** on the relay: people whose friend identity was made before 2.4.2 may still have an inbox whose name does not follow from its token. The new app keeps reading it with the old kind of token, so their friends still reach them. **ntfy.sh:** the public server used before Holm had its own relay (since 1.18). A friend's Holm can be reached only from version 2.4.0 on (FRD-011, FRD-032): 1.18 to 2.3 listens on the relay and on ntfy.sh, but shows no read token and is refused by the relay, so only ntfy.sh still works there; older ones know only ntfy.sh.
 - **Edge cases:**
   - An old-style inbox with no notes and no stored token, for example after a month away, is refused with 401 until somebody leaves a note. The answer looks the same as for a wrong token.
   - Waiting 24 hours after each refusal (SRV-027) is safe, but the first new note could then arrive up to a day late; old Holm got it within 2 minutes.
@@ -326,7 +326,7 @@ Features: 34 (9 new; 2 of these, SRV-032 and SRV-033, from the delta or the seco
 
 ### SRV-032 Holm contacts only the servers on one list
 - **Behaviour:** The new app talks to the hosts in the *Network inventory* below and to no other. Each is tied to one feature: with the feature switched off, its host is not contacted.
-- **Edge cases:** Two entries are not fixed hosts. On Linux the music player names the server for the cover picture (any public HTTPS address). A user can name an own transfer server in the settings file. New in 2.10: Cursor's servers and GitHub's Copilot address, both with the sign-in of another program, and the approximate location on Linux, which comes from a system service (GeoClue). Traffic the operating system makes for Holm (location, notifications) is not in the list. A redirect is followed only for downloads from GitHub, at most five times, and only over HTTPS to GitHub's own hosts in the list; everywhere else it counts as an error, as in 2.10.1.
+- **Edge cases:** Two entries are not fixed hosts. On Linux the music player names the server for the cover picture (any public HTTPS address). A user can name an own transfer server in the settings file. New in 2.10: Cursor's servers and GitHub's Copilot address, both with the sign-in of another program, and the approximate location on Linux, which comes from a system service (GeoClue). Traffic the operating system makes for Holm (location, notifications) is not in the list. A redirect is followed only for the update check and downloads from GitHub (at most five times, only over HTTPS to GitHub's own hosts in the list) and for GIF pictures (at most three times, only to allowed picture servers, CHT-023); everywhere else it counts as an error, as in 2.10.1.
 - **Platform:** both; differences are in the table.
 - **Acceptance:**
   - Given a fresh install without friends, account or AI tools, when it runs for a day in an isolated network that records requests, then only GitHub (update check) and Open-Meteo (weather, once a place is known) are asked, plus the local-network search for nearby Holms. On Linux the cover server of a playing track may be added.
@@ -461,7 +461,7 @@ The app never contacts `holmnotch.ch` and `stats.holmnotch.ch`.
 | SRV-029 | The relay's README says it sees only sealed content, but it can see who writes to whom. Correct the text? | a) yes, now; b) leave it | a |
 | SRV-029 | Should a later version hide the sender from the relay? This needs a new note format that old Holm cannot read. | a) not in the first version, then among new Holms only; b) never; c) now | a |
 | SRV-030 | Files, streams and calls depend on a stranger's server on port 4001, which company networks often block. Keep it? (Decided in the Beam chapter.) | a) keep it for the first version, with a clear message when it is blocked, and look for a free way over port 443 later; b) build another way now, with the old one as fallback | a |
-| SRV-031 | Some users may still have an inbox from before 2.4.1. How long should Holm read it? | a) keep reading it; b) move these users to a new inbox, their friends must add them again | a. How many there are is unknown |
+| SRV-031 | Some users may still have an inbox from before 2.4.2. How long should Holm read it? | a) keep reading it; b) move these users to a new inbox, their friends must add them again | a. How many there are is unknown |
 | SRV-031 | An old inbox that stayed empty for long is no longer opened by the relay. What should Holm do? | a) first put a note to itself there, which makes the relay open it (needs a test before); b) one try a day, so the first message can be a day late; c) as before | a; if the test fails, b |
 | SRV-031 | Stop using ntfy.sh completely? Decided with FRD-011. | see FRD-011 | as there |
 | SRV-019 | If one part of the account data becomes too large: may Holm name that part instead of showing a general error? (Decided in the account chapter, ACC-018.) | a) yes; b) general text (old) | a |

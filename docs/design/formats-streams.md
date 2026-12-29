@@ -2,8 +2,8 @@
 
 This contract lays down the messages inside the encrypted channel of a screen stream and of a video call: pictures,
 sound, control messages, their order, the limits a receiver enforces, and the reconnect secrets. **State:** every rule
-below was read from 2.10.1 and every vector in section 9 is *computed* (made on 2026-12-27 by a throwaway Python
-program from the text of this contract, with test values). No vector is *recorded* from a running 2.10.1; the
+below was read from 2.10.1 and every vector in section 9 is *computed* from the text of this contract, with test
+values (hashes and byte strings made on 2026-12-27 by a throwaway Python program). No vector is *recorded* from a running 2.10.1; the
 *recorded* vectors of section 9.6 are **missing** and are made by the CI job named there. Until then this contract
 is not finished.
 
@@ -88,8 +88,11 @@ by the kind of connection it is on.
 ### 3.2 Order
 
 1. The viewer sends Watch or Not now as the first message. A new Holm writes Watch as exactly `57 52`.
-2. The streamer sends nothing until it has read the viewer's first message. A viewer that gets a message or a close
-   before it has sent Watch treats the invitation as withdrawn. The streamer reads one message, with no length limit
+2. The streamer sends nothing until it has read the viewer's first message. A viewer that, before it has sent
+   Watch, reads any message (whatever its content) or the end of the byte stream (the connection was closed, wherever
+   the end falls) treats the invitation as withdrawn: the link has ended cleanly and there is no reconnect. A read
+   error (also a reset connection) or a message that fails decryption there is a lost connection instead and withdraws
+   nothing. The streamer reads one message, with no length limit
    beyond the channel's, inside its wait for the answer (`streams-and-calls.md` M.2; section 5 on a reconnect).
    It is *watching* when byte 0 is `57`; *with receipts* when, in addition, the message has a byte 1 equal to `52`. Any other first message (also an empty one, or Not now) means "not now": the
    streamer closes the channel. On a reconnect the same holds, and the viewer is removed for good: no further attempt.
@@ -99,7 +102,9 @@ by the kind of connection it is on.
    it only when a send fails).
 4. The viewer, after Paced, answers every Frame with one Ack once the frame is handed to the window (also when the
    window then skips drawing it). Before Paced it sends no Ack.
-5. The streamer stops with End to every viewer. A viewer that closes its window sends End (given 350 ms) and closes.
+5. The streamer stops with End to every viewer. A viewer that closes its window finishes the message it is writing,
+   sends End and closes; that message and End together are given at most 350 ms. A viewer's Watch or Ack that takes
+   more than 15 s to send means the connection is lost.
    The streamer first finishes the message it is writing, and that message and End together are given at most 2 s per
    viewer. An End is a *clean end*: neither side reconnects.
 6. After a reconnect (section 5) the order starts again at step 1 on the new channel.
@@ -182,7 +187,9 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
 2. The callee's Holm treats the first message it receives while ringing, of any kind, and a closed connection as
    "the caller hung up" (missed call). So the caller must not send Alive here. Once the user has clicked Accept, what
    arrives is no longer read this way, even if Accept has not gone out yet: it is the first message of the call (4.3),
-   so an End there means "hung up"; it is checked by 4.6 like any first message and counts in the first window. A
+   so an End there means "hung up". Accept is still written, also when that message is an End. The message is then
+   checked by 4.6 as the first of the call and counts in the first window, which like the 12 s of silence starts when
+   Accept has been written, however long ago the message was read. A
    connection that fails between the click and the moment Accept has been written means the caller could not be reached,
    and there is no reconnect. Once Accept is written, a failure is *lost* (4.6).
 3. The callee answers with exactly one message: Accept `41 01`, or Decline `4E` with a reason. A callee that cannot
@@ -215,7 +222,8 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
    Accept has gone before). The other side's 12 s of silence (4.6) allow for this.
    On each connection the new Holm also sends no Sound and no Video before it has read the first message of the running
    call from the other side on it. Accept is not that message: on the first connection the caller waits for the first
-   message after Accept (normally the callee's State, up to 10 s later). State and Alive are not held back.
+   message after Accept (normally the callee's State, up to 10 s later). Any message counts as that one, of any kind,
+   also an empty or unknown one. State and Alive are not held back.
 5. For each Video received, a Receipt is due. Several due Receipts that have not gone out yet become one.
 6. Hanging up sends End, also while the devices are still opening (End is the one message step 4 does not hold back).
    The new Holm finishes the message being sent first (CAL-024) and gives that message and End together at most 2 s. End
@@ -225,7 +233,8 @@ Every drop except the one on End (step 4) is followed by the reconnect attempts 
 ### 4.4 Sending order and pacing (writing)
 
 When a side can send, it picks the next message in this order: State, then Receipt, then the oldest Sound, then
-Video. Accept has gone before this order starts, End is 4.3 step 6, and Alive is sent only when nothing waits. Rules:
+Video. Accept has gone before this order starts, End is 4.3 step 6, and Alive is sent only when nothing waits that may be
+sent now: Sound and Video held by 4.3 step 4 do not count. Rules:
 
 - Sound waits in a queue of at most 6 messages (240 ms); a 7th pushes out the oldest. Captured sound that is cut into
   pieces but not yet being sent counts as waiting, whichever part of the program holds it.
@@ -243,16 +252,17 @@ Video. Accept has gone before this order starts, End is 4.3 step 6, and Alive is
 
 - Signed 16-bit samples, little-endian, one channel, 16 000 samples a second, not compressed.
 - The new Holm writes pieces of exactly 640 samples (40 ms), so a Sound message is 1 281 bytes.
-- While muted no new sound is captured for sending, not even silence; a piece not yet full is thrown away. Pieces
-  already waiting (4.4) are still sent, after the State. In the same way a Video that already waits when the camera is
-  switched off is still sent.
+- While muted no sound is sent, not even silence: no new sound is captured for sending, and a piece not yet full and
+  the pieces waiting (4.4) are thrown away. A piece already being sent is finished.
+- A Video that already waits when the camera is switched off is still sent, after the State.
 - Valid on reading: length 3 or more, length minus 1 even, at most 8 000 samples (16 001 bytes). Any other Sound
   message is ignored, but counts toward the limits.
 - Playing: with `waiting` all received sound not yet played when the piece arrives (in Holm's own queues and in the
   device buffer together), a piece is dropped whole, never cut,
   when `waiting` + its length is more than 240 ms (so a valid piece longer than 240 ms is never played). Otherwise, if
-  `waiting` is 0, 60 ms of silence are queued first, then the piece. The silence does not count in the 240 ms test: a
-  200 ms piece arriving at an empty speaker is played.
+  `waiting` is 0, 60 ms of silence are queued first, then the piece. The silence does not count in the 240 ms test of
+  the piece it is put before: a 200 ms piece arriving at an empty speaker is played. For every later piece, silence not
+  yet played counts in `waiting` like sound.
 
 ### 4.6 Reading during the call, in this order
 
@@ -359,7 +369,7 @@ no Holm: decoding them within the limits above and skipping them are both correc
 Every connection, also a reconnected one, starts with all counters 0; its first window starts when the receiver starts
 reading there (streamer: once Paced is sent). A new window starts with a message that arrives 1 s or more after the start of the current window; then all counters of
 that receiver are 0. A stream viewer's first window starts when Watch has been written; a call side's when it starts to
-read (4.6 step 5). Counters count the message that is being checked, so "over 20" means the 21st in a window is
+read (4.6 step 5). The clock of a window is read when a message has been read completely. Counters count the message that is being checked, so "over 20" means the 21st in a window is
 refused.
 
 ### 7.2 Table
@@ -377,7 +387,7 @@ refused.
 | Streamer: viewers | 16 |
 | Call: total messages / bytes per window | 120 / 8 388 608 |
 | Call: video / sound / state / receipt / alive / other per window | 30 / 60 / 15 / 40 / 15 / 15 |
-| Call: control message length (State, Receipt, Alive, End) | 8 |
+| Call: control message length (State, Receipt, Alive, End; empty and unknown messages: none) | 8 |
 | Call: silence / send patience / alive every | 12 s / 8 s / 2 s |
 | Call: before the answer, ignored messages / answer length | 60 / 16 |
 | Call: ring | 45 s |
@@ -391,6 +401,8 @@ refused.
 - The new Holm sends nothing from the caller before the answer except End (CAL-030).
 - 2.9.1 writes the same messages as 2.10.1, but sends State and Receipt in the order they arise and one Receipt per
   Video, without joining them (4.3 step 5, 4.4). A receiver must accept both orders.
+- 2.10.1 still sends the Sound pieces that wait when the user mutes. The new Holm throws them away (4.5, CAL-019); a
+  receiver sees no difference in the format.
 
 ## 9. Vectors
 
@@ -415,6 +427,13 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 | H1 | Channel key | `972491f32ea5bb4c502459fc35d6e3b1dc610cd7ab63b31edfea9b222c359f89` |
 | H2 | Relay token | `9ca231bc767aadead0d15cf18dde1c1efec90a2aea43f0905f4a40a155758fad` |
 
+Attempt numbers (section 5), checked by link tests; no recording of 9.6 holds a stream reconnect:
+
+| Id | Case | Both sides next use |
+| --- | --- | --- |
+| N1 | Stream, first loss of the first connection | 1 |
+| N2 | Stream, attempt 1 fails, the viewer joins on 2, that connection is lost | 3 |
+
 ### 9.2 Messages
 
 | Id | Message | Bytes (hex) |
@@ -422,14 +441,14 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 | M1 | Watch | `5752` |
 | M2 | Watch, no receipts | `57` |
 | M3 | Receipt | `51` |
-| M4 | Video with JPEG `ff d8 … ff d9` | `56ffd8…ffd9` |
+| M4 | Video with payload `ff d8 ff d9` (the writer does not look inside) | `56ffd8ffd9` |
 | M5 | Not now | `4e` |
 | M6 | Paced / Ack / Alive / End | `50` / `41` / `4b` / `45` |
 | M7 | Accept | `4101` |
 | M8 | Decline busy / no answer / by user | `4e01` / `4e02` / `4e00` |
 | M9 | State, camera off, microphone on | `4d02` |
 | M10 | Sound, samples 0, 1, −2 | `5300000100feff` |
-| M11 | Frame with JPEG `ff d8 … ff d9` | `46ffd8…ffd9` |
+| M11 | Frame with payload `ff d8 ff d9` | `46ffd8ffd9` |
 
 ### 9.3 Answers read by the caller (4.2 step 4)
 
@@ -481,6 +500,8 @@ From stream n = 1, with HKDF-SHA256, no salt, info as in `formats-channel.md` (`
 | X31 | Call | 12 s without a message | lost |
 | X32 | Streamer | Ack or send outstanding for more than 15 s | viewer dropped |
 | X33 | Call | a send takes more than 8 s | lost |
+| X34 | Stream viewer | 20 × `4b` at 0 ms of the window, one more at 999 ms | refused |
+| X35 | Stream viewer | 20 × `4b` at 0 ms of the window, one more at 1 000 ms | accepted (new window) |
 
 ### 9.5 Sizes and quality
 
@@ -532,7 +553,8 @@ array, one object per plaintext message, in the order the proxy forwarded them:
 R5 is one JSON object with the members `K1` to `K6`, each the secret as lower-case hex.
 
 A test does not compare a whole recording byte for byte (pictures, sound and timing differ on every run). For each
-`conn` and each receiving side it gives the recorded messages, in order, to the new reader with `t` as its clock, and
+`conn` and each receiving side it gives the recorded messages, in order, to the new reader with `t` as its clock (the
+first window and the silence limit start at the `t` of the first message given to that reader), and
 checks that none is refused; that every message other than Frame, Video and Sound equals what the new writer makes for
 the same meaning (except the one-byte Watch of R2, which the new Holm never writes); that each Frame and Video payload is
 a JPEG and each Sound payload is valid by 4.5; and that the order rules of 3.2, 4.2 and 4.3 hold, without the new Holm's
@@ -544,4 +566,3 @@ own hold of 4.3 step 4. How many Alive, State and Receipt messages there are is 
 | --- | --- |
 | Whether 2.10.1 ever writes a Sound piece other than 640 samples (device callbacks are cut into 640-sample pieces; no other writer was found) | the recorded call of 9.6, whose sound goes through 2.10.1's piece cutter |
 | The JPEG form 2.10.1 writes (6.3) | read the headers of the recorded frames of 9.6 |
-| Exact second-window timing across the two clocks: windows use the receiver's monotonic clock only; no vector checks a message at exactly 1 s | a unit test against the recorded sequence |

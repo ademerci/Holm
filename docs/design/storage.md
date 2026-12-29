@@ -17,8 +17,7 @@ them, and lays down the files that only the new Holm writes.
    `open-decisions.md` settles SET-023 with answer (a), which is `HM-R03`. This document follows `open-decisions.md`.
 4. **A damaged chat file.** SET-016 keeps the file under a new name each time and saves new messages afterwards. The answer
    to SET-016 in `open-decisions.md` says "an empty list that never overwrites it". This document meets both: the set-aside
-   copy is made by itself, and only then is an empty history written (S6, rule 4). `crypto.md` D.3 and `chat.md` still say
-   *Start fresh...*; they have to follow.
+   copy is made by itself, and only then is an empty history written (S6, rule 4).
 
 ## Purpose
 
@@ -88,12 +87,12 @@ here; that document does not copy it.
 | Effect | Carries | Answer |
 | --- | --- | --- |
 | `Disk::Load(part)` | the part | `DiskEvent::Loaded(part, value)` or `DiskEvent::LoadFailed(part, reason)` (again after the 30 s try, S3, step 4) |
-| `Disk::Save(part, change, due)` | the complete new value, and the time it may wait (S4) | `DiskEvent::Written(part)` or `DiskEvent::SaveFailed(part, SaveError)` |
-| `Disk::SaveTogether(order)` | one or more saves in a fixed order (`architecture.md` 7.7), with leading set-aside copies (S5) and, for a sync, the journal item (S8); the identity orders of `crypto.md` A.3 and A.7 also publish `secret.key` when the job made one (before `settings.json`, after any set-aside copies; published as `formats-files.md` 4.3, fails if the name exists) and carry the new `Arc<Identity>`. In an identity order the `Identity` members and the friends values of `crypto.md` A.3 go into one write of `settings.json` with one answer; an identity order that fails before that write is dropped and is not retried by the disk thread | one answer per file, in that order; a later one is not written if an earlier one failed |
+| `Disk::Save(part, change, due)` | the complete new value, and `due`, a delay in milliseconds that it may wait (S4) | `DiskEvent::Written(part)` or `DiskEvent::SaveFailed(part, SaveError)` |
+| `Disk::SaveTogether(order)` | one or more saves in a fixed order (`architecture.md` 7.7), with leading set-aside copies (S5) and, for a sync, the journal item (S8); the identity orders of `crypto.md` A.3 and A.7 also publish `secret.key` when the job made one (before `settings.json`, after any set-aside copies; published as `formats-files.md` 4.3, fails if the name exists) and carry the new `Arc<Identity>`. In an identity order the `Identity` members and the friends values of `crypto.md` A.3 go into one write of `settings.json` with one answer, `Written(Identity)` once `settings.json` is written, or one `SaveFailed(Identity, SaveError)` for whichever earlier item failed (set-aside copy, `secret.key`, `settings.json`) (a `Save(Settings)` that was pending and goes into the same write is answered too, S4, step 1); an identity order that fails before that write is dropped and is not retried by the disk thread | one answer per file, in that order; a later one is not written if an earlier one failed (S4, step 7) |
 | `Disk::SetAside(part)` | user chose *Start fresh...*, or chats are damaged (S6, rule 4) | `DiskEvent::SetAside(part, name)` or `DiskEvent::SetAsideFailed(part, SaveError)` |
 | `Disk::Retry(part)` | user chose *Try again*; for `Identity` also the core's own retries (`crypto.md` A.5). The disk thread's retry times of S3, step 4 need no effect | as `Load` |
 | `Disk::Remove(Account)` | sign-out (ACC-006, `account-sync.md`): delete `account.json`, after every queued save of it | `DiskEvent::Removed(Account)` or `DiskEvent::SaveFailed(Account, SaveError)` with `sha256`, the SHA-256 of `account.json` as the disk thread last read or wrote it, so it is known also when the file is locked |
-| `Disk::ReadGif { op, link }` | the GIF cache (`chat.md`): opens the sealed or plain file; a file that does not open is deleted | `DiskEvent::GifRead { op, bytes or none }` |
+| `Disk::ReadGif { op, link }` | the GIF cache (`chat.md`): opens the sealed or plain file; a file that does not open is deleted, only while the permit is `Open` and there is a key (without identity nothing is opened or deleted; the answer is none) | `DiskEvent::GifRead { op, bytes or none }` |
 | `Disk::WriteGif { link, bytes }` | the GIF cache: seals, keeps the newest 150; without the key nothing is written | |
 | `Disk::NextPlainGif { op, after }` | the GIF cache: the next file of `gifs/` by name after `after` that does not start with `HMG1` + LF | `DiskEvent::PlainGif { op, found: Option<(name, bytes)> }` |
 | `Disk::SealGif { name, bytes }` | the GIF cache: seals the file in place under its name; only with the key and the write permit | |
@@ -101,22 +100,25 @@ here; that document does not copy it.
 | `Disk::EmptyTemp(purpose)` | delete the files directly in the private temporary folder of this purpose (S8), links not followed; carried out also at `Ending`, before `Disk::Flush` answers | none |
 | `Disk::WriteDesign(OpId, file name, text, replace)` | an imported design, written by S5 into `designs/`; needs the write permit | `DiskEvent::DesignWritten(op, Ok / Err(Exists, NoPermit, Failed(SaveError)))`; `Exists` only with `replace` false; `NoPermit` at once |
 | `Disk::ReadDesignFile(OpId, path)` | one picked file, `formats-neighbours.md` 4.4 steps 1 and 2 | `DiskEvent::ImportRead(op, text or Link, Missing, TooBig, Io)` |
-| `Disk::Flush` | Holm ends; added by the core after all effects of `Ending`, before `Exit` (not for `LockLost`) | `DiskEvent::Flushed` when the queue is empty |
+| `Disk::Flush` | Holm ends; added by the core after all effects of `Ending`, before `Exit` (not for `LockLost`) | every pending or failed save is tried once at once; one that may not be written (no permit, S2) or fails again is dropped; then `DiskEvent::Flushed` |
 | `Disk::Backup(OpId)` | the take-over backup (`first-start.md` P2) | `DiskEvent::BackupDone(OpId, name)` or `DiskEvent::BackupFailed(OpId, BackupCause)` |
 | `Disk::OpenPermit` | opens the write permit; ignored on a take-over whose last backup did not succeed | `DiskEvent::PermitChanged(Open)` |
 | `Disk::FirstTidy(OpId, send_queue)` | the send queue (`first-start.md` P2) | `DiskEvent::TidyDone(OpId, moved)` |
-| `Disk::TakeStoreData(OpId)` | the Store take-over (`first-start.md` P2) | `DiskEvent::StoreTaken(OpId)` or `DiskEvent::StoreTakeFailed(OpId, SaveError)` |
+| `Disk::TakeStoreData(OpId)` | the Store take-over (`first-start.md` P2) | `DiskEvent::StoreTaken(OpId)` or `DiskEvent::StoreTakeFailed(OpId, StoreFailure)` (`Undone`, `Unfinished`, `SourceGone`; `first-start.md` P2, step 2) |
 | `Disk::Rejoin` | after a late claim or a new disk thread (`first-start.md` P1, P2) | every part read again, then `DiskEvent::KindDecided` and `DiskEvent::PermitChanged` |
-| `Disk::KeepLater { op, id, files }` | move files into `Later/<id>/` (rename, or copy then delete across file systems), owner rights only; needs the write permit and waits for it (`transfer.md`) | `DiskEvent::Kept { op, ok }` |
+| `Disk::KeepLater { op, id, files }` | move files into `Later/<id>/` (rename, or copy then delete across file systems), owner rights only; needs the write permit and waits for it (`transfer.md`) | `DiskEvent::Kept { op, paths }` (the new paths in the order of `files`; none: the move failed) |
 | `Disk::DropLater { id }` | delete `Later/<id>/` (32-hex id only, links not followed); needs the write permit | none |
 
-`Disk::Save(Account, ..)`, `Disk::SaveTogether(order)` and `Disk::Remove(Account)` carry an `OpId`, and every `Written`,
+`Disk::Save(Account, ..)`, `Disk::SaveTogether(order)`, `Disk::Remove(Account)` and the `Disk::Save(Holm3, ..)` that sets
+`AccountDeletion` (`account-sync.md` D2, D3) carry an `OpId`, and every `Written`,
 `SaveFailed` and `Removed` that answers them repeats it, so `account-sync.md` knows which save answered.
 
-`Setting::Set(name, value)` (used by several areas) is one function of the core, not a disk effect of its own: it writes the
-core's one typed copy of the settings, raises `SettingWritten(name)` and `KeptChanged(Setting(name))` (the latter only where
-`hub.md` S5.5 says: a synced name, origin not `Synced`), and adds `Disk::Save(Settings, complete value, due 0)`; several in
-one call give one save. Areas read settings from that copy and change them no other way.
+`Setting::Set(name, value, origin)` (used by several areas) is one function of the core, not a disk effect of its own: it
+writes the core's one typed copy of the settings, raises `SettingWritten(name, origin)` and `KeptChanged(Setting(name))` (the
+latter only where `hub.md` S5.5 says: a synced name, origin not `Synced`), and, unless the origin is `Synced`, adds
+`Disk::Save(Settings, complete value, due)`; with origin `Synced` the sync's `SaveTogether` carries the file
+(`account-sync.md` M6, J1). `due` is the waiting time of S4 for that name, not always 0, so that the inbox position keeps its
+1.5 s as in 2.10.1. Several changes in one call give one save. Areas read settings from that copy and change them no other way.
 
 The disk thread holds the `Arc<Identity>` it opened (`crypto.md` A.1) and switches to the one of a `SaveTogether` order once
 that order's `settings.json` is written. It then forgets the last known plain text of `chats.json` (S5, step 1), so the next
@@ -125,6 +127,9 @@ values `Absent`, `Opened` and `Unopenable(why)`; `LoadFailed(Identity, ..)` carr
 
 `DiskEvent::Loaded(Account, value, sha256)` also carries the SHA-256 of the bytes read. The core needs it, and the one of a
 failed `Disk::Remove(Account)`, for `SignOutLeft` (ACC-006); it reads no files.
+
+`DiskEvent::Loaded(Settings, ..)`, and `System::Started` for the first read, say whether there was no file (`missing`), for
+`account-sync.md` S2.
 
 The area `Data` also sends `Net(NetSettings)` (`dialler.md`): when it handles `Started` and when it hears `SettingsChanged`
 for one of its members. It is asked first for both (`events-and-effects.md`).
@@ -147,8 +152,8 @@ format and a seal that does not open), `Waiting` (chats only) and `NoKey`. **`Sa
 `DiskFull`, `NoRights`, `Busy`, `TooLarge`, `Other(operating system number)`.
 
 **Events the disk thread raises by itself:** `DiskEvent::FileChanged(part)` when a write finds the file changed by someone else
-(S5, step 5), `DiskEvent::PermitChanged(state)` (also for the first state of a `Same` start) and `DiskEvent::KindDecided`
-(`first-start.md`).
+(S5, step 5), `DiskEvent::PermitChanged(state)` (also for the first state of a `Same` start) and `DiskEvent::KindDecided(StartKind, store_data)`
+(`first-start.md`, events table).
 
 For `Codes`, `Loaded(Codes)` and `LoadFailed(Codes, reason)` name the set-aside copies of `totp.json` that exist. A
 `Disk::Save(Codes)` that first made a copy answers `SetAside(Codes, name)` before `Written`. A failed save of `Codes` is
@@ -196,7 +201,7 @@ are `&'static str` (S9).
    value without a read is a set-aside copy followed by defaults or the user's change (S6, rule 4).
    **The permit is needed for every other write, replace, move and delete in the data folder**: the old files, `secret.key`,
    `holm3.json`, `sync.journal` and its repeat at a start, design imports, `gifs/`, `Later/`, set-aside copies and *Start fresh...*.
-   Until it is `Open` these wait in memory, except a design import, which is not kept: it is answered `NoPermit` at once. It is not needed for the logs, the lock and the socket, creating the folders and the
+   Until it is `Open` these wait in memory (a `Disk::Save` stays pending and is not answered), except a design import, which is not kept: it is answered `NoPermit` at once. It is not needed for the logs, the lock and the socket, creating the folders and the
    rights of S1, the temporary folders of S8, the take-over backup, and the Store take-over (it runs only after the quiet time and the
    user's answer; in a folder with data files only after a checked backup), with its helper file `store-take.pending`
    (`first-start.md` P2).
@@ -213,7 +218,9 @@ are `&'static str` (S9).
 ### S3. Read the parts
 
 Order (`architecture.md` 3.7): `settings.json` first, the main thread waits for its first try (not for retries); then, one after another on the disk thread,
-chats, `holm3.json`, account, codes, trophies (a file that is busy does not hold up the next). Designs are not read at every start: they are read before `Started` when the saved `Design` starts
+chats, `holm3.json`, account, trophies (a file that is busy does not hold up the next). These are read without being asked.
+`Identity` is read when the core sends `Disk::Load(Identity)` (`crypto.md` A.1), codes only when it sends `Disk::Load(Codes)`
+(`tools-outside.md` A1), so codes that are never used are never read. Designs are not read at every start: they are read before `Started` when the saved `Design` starts
 with `custom-`, and otherwise at `Disk::Load(Designs)` when the Design page is first shown (`look.md`). `Loaded(Designs)`
 carries (file name, decoded text) pairs; the disk thread parses nothing. The `Settings` part is read before the core gets its
 first event; the result travels in `System::Started`, and no `DiskEvent::Loaded(Settings)` follows a good first read; a later read that works after a failed first try is
@@ -226,7 +233,7 @@ steps:
 3. Size over the limit of *Limits*: `Failed(TooLarge)`, before any byte is held in memory.
 4. A passing error (sharing violation, `EAGAIN`, `EINTR`, the system's error for a network folder that is gone, and every
    other read error not named here): `Failed(Busy)`; tried again
-   after 1, 5 and 30 s, then every 5 minutes, until it works (`architecture.md` 7.5). Missing rights: `Failed(NoRights)`, tried on
+   after pauses of 1, 5 and 30 s, then every 5 minutes, until it works (`architecture.md` 7.5). Missing rights: `Failed(NoRights)`, tried on
    the same schedule, because rights can come back. Neither is ever "nothing". Holm sets no time limit of its
    own on a read: it waits until the system answers. The first failure is reported with `LoadFailed` (for the first read of
    `settings.json`: in `Started`), which sets the part's state but raises no message for these two reasons. If the try after
@@ -236,7 +243,8 @@ steps:
 6. This step is for `settings.json`. In `account.json`, `totp.json` and `achievements.json` a wrong type anywhere is
    `Failed(Damaged)` (`formats-files.md` 7 to 9); for `chats.json` see `chat.md` B1.
    **One member of a wrong type** (for example `"Animations":"yes"` or `"Animations":null`): that member takes its default and
-   is marked "defaulted on read". A defaulted member is not a change by the user: the account sync never sends it as a change (ACC-009); only where the
+   is marked "defaulted on read". The names so marked go to the core with the value, as `defaulted` in `System::Started` and in
+   `Loaded(Settings, value, defaulted)`; the core takes a name out when the user changes that setting. A defaulted member is not a change by the user: the account sync never sends it as a change (ACC-009); only where the
    account has no value for the name, it fills the section with stamp 0 (`account-sync.md` M1.5). And
    every save keeps the member's old raw text instead of writing the default, until the user changes that value
    (`formats-files.md` 5.7, item 4; `architecture.md` 7.3, step 3), so the file keeps it for old Holm. Before the first save the original file gets a set-aside copy (S6, naming), unless a set-aside copy
@@ -250,7 +258,7 @@ steps:
 7. **Old names** (SET-005): `TeamsMessages` is *Messages*, `AirDrop` is *Beam*, and both stay the names in the file. `Scale`
    fills `CollapsedScale` and `ExpandedScale` where they are missing, wherever it stands, `null` counting as 1. The next save
    writes both sizes (S5, step 1) and leaves `Scale` out; it is never written (`formats-files.md` 5.5). `InstrumentLook` true selects the design `instrument` while `Design` is empty; its stored
-   value is kept. `Design` is written once at a take-over (DSN-003, `first-start.md` P2, step 9). The member `Verity` is an unknown member. A tool `phone` in `HomeTools` or `HomeHiddenTools` is dropped from the
+   value is kept. `Design` is written once, at the first start that is not `Same` (DSN-003, `first-start.md` P2, step 9). The member `Verity` is an unknown member. A tool `phone` in `HomeTools` or `HomeHiddenTools` is dropped from the
    value in memory; the next save that writes that list writes it without `phone`.
 8. **Values made safe on use** (SET-019), never by rewriting the file: `CollapsedScale` and `ExpandedScale` 0.7 to 1.5;
    `ExpandedWidth` 420 to 820, with 0, negative, infinite or not a number giving 520; `BounceLevel` 0 to 1.5 (for these two
@@ -258,7 +266,8 @@ steps:
    to 1, else centred; a `HotKeyCombo` that the rules of OVL-039 refuse gives `Ctrl+H`; an unknown `Design` gives Classic and keeps
    the choice (DSN-003); an unknown `Monitor` the main display; an unknown `SearchEngine` Google; an unknown `Language`, or a system
    language Holm does not have, English; a known one such as `de` is used (SET-027). The start page lists are made whole as SET-019 says (unknown names dropped,
-   doubles counted once, missing ones at their usual place); the usual order is saved as empty lists. The clamped value is used;
+   doubles counted once, missing ones inserted after their usual predecessor, usual orders in `hub.md` S6.6); the usual order is
+   saved as empty lists. The clamped value is used;
    the stored text stays until the user changes the setting.
 9. **Tidying the friends part** (SET-015) runs only when the part is `Loaded` and the permit is `Open`. The core does this tidying and saves the part (the disk thread's `FirstTidy` works on
    files only, `first-start.md` P2, step 9): a
@@ -281,34 +290,45 @@ steps:
 12. **Designs** (SET-026): as `formats-files.md` 10.1: every `.json` name in `designs/`, sorted ordinal ignoring case, at most
     128 names looked at, links and files over 64 KiB skipped and left untouched. The disk thread hands on every file it read;
     the core, which parses them, keeps at most 64 good designs. A design of 2.10.1
-    looks as before. A designs folder that is busy raises no message: the built-in design shows. The chosen design
+    looks as before. A designs folder that is busy raises no message: the built-in design shows (`designs/` and `gifs/` are not among the data
+    files that SET-033 names: settings, chats, codes, trophies, account). The chosen design
     missing: Classic shows, `Design` keeps its value, the Design page says so.
 13. **`holm3.json`**: as S8. Damaged, over its limit, or a `Format` higher than this version knows: begun anew in memory
     without a message (`architecture.md` 7.5); the old file is set aside under a new name before the first write of the new one.
     Every other failure (busy, no rights, link) is not begun anew: the part stays `Failed`, nothing that needs it is acted on or
-    sent, and the settings text of S6 shows with its path. Busy and no rights are retried as in step 4, a link at *Try again*
+    sent, and the text of S6, rule 6, for `holm3.json` shows with its path. Busy and no rights are retried as in step 4, a link at *Try again*
     and at the next start.
 14. **Read again.** A part is read again after it was `Failed`, after `FileChanged`, after the lock was taken late and after a
     Store take-over (`first-start.md` P1, step 5 and P2, step 2). The result is the file's content **with every change not yet
-    answered with `Written` applied again**: chats are merged by message id; codes added are appended and codes deleted are
+    answered with `Written` applied again**: chats are merged as `chat.md` B3, *Read again*, says (the file is the base; messages, conversations, unread counts, groups
+    and left groups that changed or were deleted since the last `Written` are applied again by id, so a deleted one does not
+    come back; after a first load that failed, the side list of `chat.md` B1 is replayed); codes added are appended and codes deleted are
     removed; counters are added and set values replaced (`hub.md` S8.1); for the account a sign-in or sign-out the user made
     meanwhile wins; `holm3.json` takes the core's value for each member the core changed. No change is dropped.
     The **collections in `settings.json`** are merged entry by entry, never replaced whole. For each one with an unwritten
     change the core keeps its value as last loaded or written (after a failed first load: empty). Entries that are in memory
     and not in that value are added to the file's list; entries in that value and no longer in memory are removed from it;
     entries whose content changed replace the file's entry of the same key; all other entries of the file stay, in the
-    file's order, new ones at the end. Keys: `Friends` by `Key`; `FriendInvites` by `Code`; `PendingFriendRequests` and
+    file's order, new ones at the end (in `RecentGifs`, which is newest first, new ones at the front, then cut to its limit of
+    `chat.md`). Keys: `Friends` by `Key`; `FriendInvites` by `Code`; `PendingFriendRequests` and
     `IncomingFriendRequests` by `RequestId`; `ReminderList` and `SendQueue` by `Id`; `FriendsSeen` by the id, with its time
     in `FriendsSeenTimes`; `ReadToasts`, `BlockedKeys`, `Shelf`, `MutedApps`, `QuietVips` and `RecentGifs` by the whole entry.
-15. **The settings question** (`architecture.md` 7.5). It covers each setting, not the collections of step 14 (the note and
-    the ordered lists such as `HomeSections` are settings), that the user changed in memory and whose value in the file, as
+15. **The settings question** (`architecture.md` 7.5). A **setting** here is every member of `settings.json` that new Holm
+    knows (F1), except: the collections of step 14; `FriendsKey` and `FriendsTopic`; and what Holm writes by itself or in a
+    pair: `VerityFedAt`, `WinterSleighSeen`, `DiskWarned`, `AccountOffered`, `AccountHidden`, `FriendsSince`,
+    `FriendsRelaySince`, `FriendsRelay`, `FriendsServer`, `FriendsSeen`, `FriendsSeenTimes`, `DeviceId`,
+    `SettingsLockEnabled` and `SettingsLockHash`. So the note and the ordered lists such as `HomeSections` are settings. The
+    question covers each setting that the user changed in memory and whose value in the file, as
     read by step 14, differs both from the one in memory and from the one last loaded or written (after a failed first load:
     from the default). So it asks only where the file and the user both changed the value. A setting that only the user
-    changed is written; one that only the file changed is taken from the file. All other members take the rule of step 14
-    without asking. The
+    changed is written; one that only the file changed is taken from the file. The collections take the rule of step 14 without
+    asking. Every other member that is not a setting is merged the same way but never asked: if only one side changed it,
+    that side wins; if both did, the value in memory wins (`FriendsSeenTimes` stays with `FriendsSeen`, step 14). Unknown
+    members are the file's. The
     Holm window shows, on the General page (`hub.md`, *Data lines*), one row per such setting: its name, the value in the file,
     the value in use, and the choice *Use the file* (preselected) or *Keep my change*, with one button *Apply*
-    (`Data::SettingsChoice { keep: list of member names }`; view `settings_conflict`: the list of rows). The name of a row is
+    (`Data::SettingsChoice { keep: list of member names }`; view `settings_conflict`: the list of rows). The borrowed `Loaded`
+    settings carry the list of held member names, so `account-sync.md` M1.8 can leave them out. The name of a row is
     the label of that setting's row in the hub, or the member name if it has none; the column headings are "In the file" and
     "In Holm" (*proposals*). One card with the id of the settings part and the button *Close* says, once: "Your settings file
     was changed while Holm had changes of its own. Choose on the General page." (*proposal*). Until *Apply*, the value in
@@ -328,8 +348,9 @@ steps:
    `FriendsRelaySince`, `FriendsSeen` and `FriendsSeenTimes` 1.5 s; every other member of `settings.json` at once; `chats.json`
    0.75 s; `achievements.json` 5 s; `holm3.json` 1 s; `account.json`, `totp.json` at once. Each time runs from the
    first change that is not yet written; later changes do not restart it. A save that waits is written early when
-   another save of the same file is due at once; every waiting save of every file is written early when Beam (sharing) is
-   switched off and at `Disk::Flush`. A file with several
+   another save of the same file is due at once; every waiting save of every file is written early when Beam (the `AirDrop`
+   member) is switched off (the disk thread sees this itself in a `Save(Settings)` that changes `AirDrop` from true to false;
+   there is no effect for it) and at `Disk::Flush`. A file with several
    pending changes is due at the earliest of their times. A change to `holm3.json` whose owner says "at once" (`LockWait`,
    `Partial`) is written at once, not after 1 s.
 3. The core sends a list as a complete copy taken at the moment of the change, so a list that changes during the write is
@@ -340,6 +361,14 @@ steps:
    message id in 2.10.1 is not carried over; FRD-019 keeps that id in memory and writes it with the next real change).
 6. A later `Disk::Save` of a file named in a queued `SaveTogether` is queued behind the whole order; it never replaces a value
    inside it.
+7. **A `SaveTogether` order that fails part way.** The files already written stay and have been answered `Written`. The failed
+   file is answered `SaveFailed`; the files after it get no answer yet. The disk thread keeps the failed file and all after it
+   as one order and retries it from the failed file on, in order, after 1, 5 and 30 s, then every 5 minutes; each file is
+   answered `Written` when it is written (a journal is removed only then, S8). A later save of any of these files waits behind
+   it. Four cases drop the rest of the order instead, with no answer for the files after the failed one: `Changed` (the core
+   merges and sends a whole new order, S5, step 5), `TooLarge` (the next change sends a new one), an identity order that
+   failed before `settings.json` (`crypto.md` A.3), and a set-aside copy at the start of an order (answered
+   `SetAsideFailed(part, SaveError)`, in an identity order `SaveFailed(Identity, SaveError)`; nothing of the order is written).
 
 ### S5. One atomic write
 
@@ -351,20 +380,26 @@ As `architecture.md` 7.4 and `formats-files.md` 3, in this order:
    before `Holm3`, with its value in memory. Changed members get text
    from the compact writer of `formats-basics.md` 3 with the encoder that file uses (default encoder for `settings.json`,
    `chats.json`, `totp.json`'s list, `achievements.json`, `holm3.json`, `sync.journal`; relaxed encoder for `account.json`).
-   Unknown members stay. A member that defaulted on read keeps its raw text while its value is still that default (S3,
-   step 6). `settings.json` gets `Holm3` as its last member (`formats-files.md` 5.6), except that on a start that is not
-   `Same` it goes into no save before the filtered `holm3.json` is written (`first-start.md` P3). If the new text equals the
+   Unknown members stay. A member that defaulted on read keeps its raw text until the user changes it (S3, step 6): the
+   first save the disk thread receives with another value than the default (also one that a newer save replaces while it
+   waits) drops the mark for good. `settings.json` gets `Holm3` as its last member (`formats-files.md` 5.6), except that on a start that is not
+   `Same` it goes into no save before the filtered `holm3.json` is written (`first-start.md` P2, step 9). An `Id` given to a `SendQueue`
+   entry on reading (missing or `null`, `formats-transfer.md` 5.1) is a changed value: the entry is written with it, and
+   `settings.json` is saved after that load without waiting for another change. If the new text equals the
    last known text byte for byte: stop, report `Written`. For the sealed files `chats.json` and `totp.json` the plain content
    before sealing is compared. A file whose bytes as they would stand on disk (after sealing and Base64) are over its limit of
    *Limits* is not written: `SaveError::TooLarge`. So no written file is refused at the next read.
 2. Refuse if the target or its folder is a link (`SaveError::Link`).
 3. Create `<name>.<12 hex>.tmp` (6 random bytes from `holm-crypto`, lower case) in the same folder, new, never opened if it exists, private from the
    first byte: 0600 on Linux, the folder's rights on Windows.
-4. Write all bytes, UTF-8 without byte order mark, then force them to the disk (`sync_all`). For a sealed `chats.json` the
+4. Write all bytes, UTF-8 without byte order mark, then force them to the disk (`sync_all`). At every save of a sealed `chats.json` the
    helper file is read again and opened with the new key before the rename.
-5. Look at the target: somebody else wrote it if the SHA-256 of its bytes differs from that of the bytes last read or
-   written. A file that was only touched (new change time, same bytes) does not count, and neither does a missing target: the
-   write goes on. If somebody else wrote it, delete the helper file, raise `DiskEvent::FileChanged`, read the file again (S3)
+5. Look at the target. This step is only for `settings.json`, `chats.json`, `account.json`, `totp.json`,
+   `achievements.json` and `holm3.json`; designs, GIFs, the journal and the other files are written without it. Somebody else
+   wrote the target if the SHA-256 of its bytes differs from that of the bytes **last seen**: those last read or written, or
+   those copied by a set-aside copy (which is how a damaged or too large file is replaced after *Start fresh...* or in
+   `holm3.json`). A target that was missing when last read and exists now was also written by somebody else. A file that was
+   only touched (new change time, same bytes) does not count, and neither does a missing target: the write goes on. If somebody else wrote it, delete the helper file, raise `DiskEvent::FileChanged`, read the file again (S3)
    and stop with `SaveError::Changed`; later writes of a `SaveTogether` order are not run. When the read has worked
    (`Loaded`), the core merges as in S3, steps 14 and 15, and saves again (a whole order again). While it has not, the read is
    retried as in S3, step 4, and no save of that file is sent.
@@ -393,42 +428,49 @@ One rule for every part:
    sent to friends because of the gap.
 2. The other parts go on working.
 3. The user is told once per part and cause (busy and no rights: from the second `LoadFailed`, S3, step 4), in the notch as a card (`CardKind::SaveFailed` of `notch-cards.md`, also for a
-   failed load: the id is the part's place in the list of *State*, `waits` true, buttons those of rule 4 and *Close*, which
+   failed load: the id is the part's place in the list of *State*, counted from 0, `waits` true, buttons those of rule 4 and *Close*, which
    sends `CardDone`; the card also goes when the cause is gone) and as a line on the Holm
-   window's page of that part that stays until the cause is gone (`architecture.md` 9.2). Retries do not repeat the card. For damaged chats the cause lasts until Holm ends, also after the
+   window's page of that part that stays until the cause is gone (`architecture.md` 9.2). Retries do not repeat the card. `Link` and `NoFolder` of the data folder or
+   `settings.json` give one card and one line for all parts (the id of `Settings`), not one per part. For damaged chats the cause lasts until Holm ends, also after the
    copy of rule 4, so the message cannot vanish unseen. `Link` and `NoFolder` of the data folder or `settings.json` have no
    *Try again*: `NoFolder` is retried by itself every 10 minutes and `Link` at the next start (`first-start.md` P1, step 5).
 4. *Try again* reads the file again at once. *Start fresh...* (needs a click every time) is offered for `Settings`,
    `Account` and `Trophies` when the reason is `Damaged`, `TooLarge` or `NoKey`, for `Chats` when it is `TooLarge`, and only
    while the permit is `Open`. A click first asks "Start fresh? Holm keeps a copy of the old file." with *Start fresh* and
-   *Cancel*. It is not
+   *Cancel*. From the card, the same card (same kind and id) is replaced by one with that question and those two buttons;
+   *Cancel* brings the first card back. From the line on a page, it is a question of the window (`hub.md` S4, step 2). It is not
    offered for `Link`, `NoFolder`, a passing cause or `Waiting`; `Identity` has its own question (rule 7). It first makes a
    set-aside copy; only if that copy is complete, forced to the disk and equal byte for byte are the defaults written over the
-   original at once (S5) and the part is `Loaded`. If the copy cannot be made, the part stays `Failed` and the user is told why.
+   original at once (S5) and the part is `Loaded`. If the copy cannot be made, the part stays `Failed`, and the card of the part (same id) and its line say "Holm couldn't keep a
+   copy of the old file, so it didn't start fresh." followed by the reason words of the row "A save keeps failing".
    While `Settings` is `Failed`, no part is saved (`first-start.md` P2). The one exception is the `account.json` save with an
    empty sync memory that goes before `Disk::SetAside` of `settings.json`.
    *Start fresh...* is offered only while the write permit is `Open`; before that only *Try again*. For `settings.json` while
-   signed in to an account, the core first saves `account.json` with an empty sync memory and sends `Disk::SetAside` only after
-   `Written`; while `account.json` is locked, *Start fresh...* for settings is not offered (`account-sync.md` S2).
+   signed in to an account, the data area does not send `Disk::SetAside` itself but the fact `Data::FreshSettingsWanted`;
+   `account-sync.md` S2 saves `account.json` with an empty sync memory and sends `Disk::SetAside(Settings)` after `Written`.
+   While `account.json` is `Failed` for any reason, *Start fresh...* for settings is not offered.
    **Two parts need no button.** `Chats` that are `Damaged` (SET-016): as soon as the permit is `Open` the core sends
    `Disk::SetAside(Chats)` by itself; the file is copied under a new name, an empty history is begun and the messages waiting
    in memory are merged into it. **Codes (TLB-021):** the first change the user makes does the same copy first and is then
    written; this holds for `Damaged` and `TooLarge`, with every other reason changes are refused. If a copy cannot be made,
-   nothing is written over the file.
+   nothing is written over the file. Both wait, like every save, while `Settings` is `Failed`: a code change is then
+   refused.
 5. **Naming of set-aside copies:** `<file name>.unreadable-<yyyyMMdd-HHmmss>` in UTC, and if that name exists, `-2`, `-3` and
    so on after it. For `totp.json` the first copy is named `totp.json.unreadable` if that name is free (TLB-021). A set-aside copy is created new (never overwrites), private, and is never deleted by Holm. Copies 2.10.1 made
    (`formats-files.md` 10.6) are kept as they are. A set-aside copy is always made by copying, never by moving.
-6. Proposed texts (conflict 1), with *Try again* (not where rule 3 says so; for damaged chats only while no copy exists,
+6. Proposed texts (conflict 1), with *Try again* (not where rule 3 says so; not on the two texts about a failed save, which
+   have only *Close* because the disk thread retries by itself; for damaged chats only while no copy exists,
    `chat.md` X32) and, where rule 4 offers it, *Start fresh...*. While `Settings` is not loaded, the texts are in the system
-   language (SET-027). A busy `holm3.json` shows the
-   settings text with its own path (nothing is sent before it is read, `architecture.md` 3.7):
+   language (SET-027). A `holm3.json` that is `Failed` shows the
+   first sentence of the settings text ("Holm can't read its settings file.", not the second, since the other files are still
+   saved) with its own path (nothing is sent before it is read, `architecture.md` 3.7):
 
 | Part and cause | Text |
 | --- | --- |
 | Settings, any `Failed` | "Holm can't read its settings file. Nothing is saved until this is solved." + the path |
 | Data folder or `settings.json` is a link | "Holm's data folder is a link, so Holm won't save anything." + the path that is a link |
 | Data folder cannot be made or used | "Holm can't use its data folder." + the path |
-| Identity cannot be opened | "Your friends and chats can't be opened on this computer right now." |
+| Identity cannot be opened, or stays busy (from the second failure, rule 3) | "Your friends and chats can't be opened on this computer right now." |
 | Chats | "Holm can't read your chats. The old file is kept." |
 | Account | "Holm can't read your sign-in." (instead of showing "signed out") |
 | Codes | "Your authenticator codes couldn't be unlocked." while the file is in place; "kept aside" with the file's name only after the copy (TLB-021, `tools-outside.md`) |
@@ -452,7 +494,9 @@ One rule for every part:
    cryptography in `holm-data`.
 2. A value that must be sealed (`FriendsKey`, `RefreshToken`, `DataKey`, the list of `totp.json`) is never written in plain
    text. If sealing fails, the change is refused with `SaveError::Seal`, the old file stays, and the user is told.
-3. Linux, `secret.key`: accepted only as `formats-files.md` 4.3 says. A refused key file is never replaced and never changed.
+3. Linux, `secret.key`: accepted only as `formats-files.md` 4.3 says. A refused key file is never replaced and never changed;
+   `Account` and `Codes` sealed with it are `Failed(NoRights)` (retried as in S3, step 4; *Start fresh...* is not offered),
+   `Identity` is as `crypto.md` A.1 says (`KeyFileRefused`) and `Chats` wait.
    A new key is created only when there is no `secret.key` **and** no sealed value anywhere in the data folder (`FriendsKey`,
    `account.json`'s two values, `totp.json`; only the live files count, not set-aside copies or backups, and an `account.json` or
    `totp.json` that exists but cannot be read counts as sealed). If sealed data exists without the key, the parts that need it are `Failed(NoKey)`,
@@ -483,7 +527,7 @@ mark and written as UTF-8 without one (`formats-files.md` 10.1), at most 64 KiB.
 Whether a second import of the same id asks first is DSN-007's.
 
 **`gifs/`**: names as `formats-files.md` 10.2, at most 150 files, each GIF at most 10 MiB before sealing. The 150 with the newest change
-time are kept, and a file taken from the cache gets the current time as its change time (`formats-files.md` 10.2); whoever
+time are kept (change time = last modification time, `formats-files.md` 10.2), and a file taken from the cache gets the current time as its change time (`formats-files.md` 10.2); whoever
 reads a cached file does this. The new Holm writes
 each file as `HMG1` + LF (`48 4d 47 31 0a`) followed by nonce (12), tag (16) and ciphertext of the GIF bytes, with the key and
 with the file's name as associated data as `crypto.md` D.4 says. A file that does not start with `HMG1` + LF is read as a plain
@@ -502,7 +546,7 @@ is lost without it, and a new member is added there first:
 | --- | --- | --- | --- | --- |
 | `Format` | whole number | 1 | 1 | this document |
 | `WrittenBy` | text | the version that wrote it, `MAJOR.MINOR.PATCH` | | this document |
-| `Waiting` | list of {`Chat` text, `Id` text} | ids of messages that wait to be sent (CHT-006, CHT-037) | [] | `chat.md` |
+| `Waiting` | list of {`Chat` text, `Id` text} | ids of messages that wait to be sent (CHT-006, CHT-037); with a group as `Chat`: a group message that a server has taken but that `chats.json` holds as `Failed` because members still wait (`chat.md`, *Group message*) | [] | `chat.md` |
 | `Unheard` | list of {`Inbox` text, `Kind` text, `Count` whole number, `Sent` list of times} | notes sent to a person since they were last heard from, per pace class, and the times of the last posts (at most the bucket size) (CHT-037) | [] | `chat.md`, `friends.md` (classes `card` and `waiting`; for `waiting`, `Count` 0 keeps the `Sent` times, the 24 h limits of FRD-031) |
 | `Owed` | list of {`Kind` text, `To` key text or null, `Chat` text or null, `Item` text or null, `Since` time, and for `group-left` only `Inbox` text and `Server` text or null} | what still has to go out (CHT-010, CHT-011, CHT-013, CHT-015, CHT-016, CHT-018, CHT-038, FRD-010, FRD-020, FRD-031). `Kind` is one of `edit`, `reaction`, `group-message`, `group-list`, `group-left`, `own-copy`, `profile`, `inbox-move`, `chat-delete` (a conversation the user deleted by removing or blocking while `chats.json` was not loaded; `Chat` = friend key, `To` and `Item` null; never posted; `chat.md` B6); `To` null means the user's own computers. `Item` is read as the owning document says | [] | `chat.md`, `friends.md` |
 | `Partial` | list of {`Folder` text, `Token` 12 lower-case hex, `Since` time} | receives and phone links that may have left helper files (BEA-031) | [] | `transfer.md` |
@@ -546,7 +590,9 @@ fails, the journal stays. At a start the disk thread deals with the journal whil
 `Settings` or `Account`: it reads both files, applies the rules below to the values in memory, and hands those on. The files
 are written and the journal is removed once the permit is `Open` (S2); until then the journal stays, and repeating it at
 another start gives the same result. While `settings.json` or `account.json` is busy or has no rights and a journal exists,
-both parts are `Failed(Busy)` or `Failed(NoRights)` and are retried together. A journal that does not read is removed. One
+both parts are `Failed(Busy)` or `Failed(NoRights)` and are retried together. If one of the two is `Damaged`, `TooLarge` or a
+link, the journal stays and nothing of it is applied: the file that reads is handed on as it is, the journal is dealt with at
+the next start at which both read, and *Start fresh...* for either file removes it. A journal that does not read is removed. One
 whose `AccountBefore` and `AccountAfter` both differ from the current `account.json` is removed. Otherwise the two writes are
 repeated, keeping any member whose current value differs from both its `Old` and `New` text (for `Friends` in that case the
 entries in `New` and not in `Old`, by key, are added to the current list and those in `Old` and not in `New` are removed), and
@@ -581,7 +627,8 @@ files. Every file and folder in it is private.
 ### S10. Error codes (SET-023)
 
 `ErrorCode` in `holm-base` has exactly the nine codes of SET-023; they never change meaning. One function in `holm-wire` turns
-the error of a transfer, stream or call into (code, reason), checking in this order, first match wins:
+the error of a transfer, stream or call (`TransferError` of `transfer.md` and the typed errors of streams and calls) into
+(code, reason), checking in this order, first match wins:
 
 | Order | Error | Code | Reason (English; translated by text id) |
 | --- | --- | --- | --- |
@@ -624,12 +671,16 @@ output: the caller reads the link state and the first 256 bytes and hands them i
    .cdxml .xaml .ade .adp .mdb .mde .accdb .hlp .cer .crt .pfx .p12 .pyz .pyzw .mht .mhtml .svg`.
 3. For a received file (Beam, phone, download, chat), or a file on the shelf (not a folder): it has no ending at all
    (TLA-030). Another local path is checked by rules 1, 2, 4 and 5.
+   The asking area applies rule 3, because it knows where the file came from, and sends `ShowInFolder` instead of `Open`; the
+   backend's check at `Open` covers rules 1, 2, 4 and 5.
 4. It is a link (also a folder that is a link).
 5. It is a regular file and its first 256 bytes (read without following links) start with `MZ`, `7F 45 4C 46`, or (macOS
    programs and Java classes) `FE ED FA CE`, `FE ED FA CF`, `CE FA ED FE`, `CF FA ED FE` or `CA FE BA BE`; or, after an optional
    `EF BB BF`, with `#!`; or, after leading blanks, tabs, line ends and whole `#` comment lines, with `[Desktop Entry]` compared
    ignoring ASCII case (256 bytes that end inside blanks or comments do not match). A regular file that cannot be read for this check is
    dangerous.
+
+Lengths in this step and in S12 count UTF-16 code units, as 2.10.1 does.
 
 **A link or path opens** only if, after trimming, it is at most 4096 characters (an `https://` address: 8192), has no control character, does not start with
 `-`, and is one of: an `https://` address of at most 8192 characters (TLB-027: a long web search opens) without white space and with a host; `ms-settings:` plus 1
@@ -697,7 +748,7 @@ damaged, too large, link, no key, unknown format), **Waiting** (chats only: seal
 | --- | --- | --- | --- | --- | --- |
 | read gives content | Loaded | Loaded, merge (S3.14) | Loaded, merge | Loaded, merge, message gone | Loaded, merge |
 | read gives no file | Loaded (defaults) | Loaded, memory kept; next save creates the file | Loaded, merge | Loaded, merge, message gone | Loaded (empty) |
-| read: passing error | Busy, timer | stays Loaded (only a re-read after `FileChanged` can fail); next save retries | Busy, next step of the timer | stays Bad | stays Waiting |
+| read: passing error | Busy, timer | stays Loaded (only a re-read after `FileChanged` can fail); read retried (S3, step 4), no save of that file until it works | Busy, next step of the timer | stays Bad | stays Waiting |
 | read: damaged | Bad, message | Bad, message; memory kept for the user's choice | Bad, message | stays Bad | Bad, message |
 | identity becomes Loaded | as read | no change | no change | no change | read again |
 | save asked | kept in memory | S5 | kept in memory, no write | kept in memory, no write (Codes, `Damaged` or `TooLarge`: copy, write, Loaded) | kept in memory, no write |
@@ -811,5 +862,5 @@ All tests run in a temporary data folder of their own (S2); none touches the rea
 - The settings window, Apply, Reset and the lock screen: `hub.md` (SET-008 to SET-012).
 - Purposes, labels and the key of the GIF cache: `crypto.md`.
 - Proxies and the connection that applies S12: `dialler.md`.
-- Left open: the size limits (conflict 2), the user texts (conflict 1), the words in `crypto.md` and `chat.md` about a damaged chat file (conflict 4). SET-006 (take-over from
+- Left open: the size limits (conflict 2), the user texts (conflict 1), SET-006 (take-over from
   WinNotch) is not built (`open-decisions.md`); its owner is `first-start.md`.

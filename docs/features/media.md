@@ -14,7 +14,7 @@ Words used here: a *cover-colour design* is a design that lets the cover's colou
   - Paused music gives no pill.
   - The pill is 21 px wider for each notification logo beyond two.
   - A running Holm timer takes the place of the bars; otherwise a Focumon session does.
-  - Without a cover the square is plain `#262628`.
+  - Without a cover the square is the design's faint ink (DSN-011).
   - Everything above "media" in the order of OVL-007 wins, for example a call, a pop-out or the volume. A running download wins only when it has just started.
   - With "Minimize over browser tabs" (`HideOverBrowsers`, default off) a maximized browser in front shrinks the pill to the slim bar, unless the microphone or camera is in use (OVL-010).
 - **Platform:** both.
@@ -210,7 +210,7 @@ Words used here: a *cover-colour design* is a design that lets the cover's colou
 - **Source:** `analysis/media.md MED-013`; OVL-025, WIN-016, LNX-012; `P2C` C020, C264; `P2S` T251; `P2T` T-028, T-041
 
 ### MED-014 Volume slider and mute in the open notch
-- **Behaviour:** At the right of the status row (at the left if that row is mirrored) are a mute button and an 84 px slider that sets the volume while it is dragged. The level is read again every 500 ms while the notch is open.
+- **Behaviour:** At the right of the status row (at the left if that row is mirrored) are a mute button and an 84 px slider that sets the volume while it is dragged. The level follows every change while the notch is open.
 - **Edge cases:**
   - Without an output the slider is pale (35 %); button and slider stay. So it is in 2.10.1 on Linux without `libpulse` too; hiding them there is decided in LNX-001.
   - While muted the slider stands at 0. Moving it above 0 also switches mute off.
@@ -250,7 +250,7 @@ Words used here: a *cover-colour design* is a design that lets the cover's colou
 - **Behaviour:** The tool "Volume per app" (`AppVolume`, default on; the start page can hide it) opens a page "Volume per app" with one row per app: its icon (22 px; a click mutes or unmutes, tooltip "Mute" or "Unmute"), name, "62 %" or "Muted", and a slider. It follows changes only while the page is open.
 - **Edge cases:**
   - One row per program file, whatever the letter case; programs whose file is unknown stay apart.
-  - The row shows the loudest of the app's sounds; it is muted only if all are; a change goes to all of them. Linux: a sound's level is the average of its channels, and a change sets them all alike (keeping the balance is decided in LNX-015).
+  - The row shows the loudest of the app's sounds; it is muted only if all are; a change goes to all of them. Linux: a sound's level is its loudest channel, and a change keeps the balance (LNX-015).
   - Muted: the icon is at 35 % opacity and the slider is dimmed. Moving the slider of a muted app does not unmute it: the percentage shows while dragging, then "Muted" again.
   - Name: the first name the app gives, else on Windows the description in the program file ("Google Chrome"), else the program's name without `.exe`. On Windows a given name beginning with "@" is not used.
   - Playing apps first, then by name, at most 6 rows. Left out: system sounds, sounds that ended, Holm itself.

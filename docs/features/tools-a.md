@@ -37,7 +37,7 @@ Features: 35 (2 from the delta or the second pass). Owner decisions: 27.
 - **Acceptance:**
   - Given Notes was opened and nothing typed, when the mouse leaves, then the notch closes.
   - Given one character was typed, when the mouse leaves, then the notch stays open.
-  - Given a field has the keyboard, when Escape is pressed, then the notch closes and further keys go to other apps.
+  - Given a field has the keyboard, when Escape is pressed, then the notch closes and further keys go to other apps (Windows: after a click elsewhere).
 - **Status:** keep
 - **Source:** `analysis/tools-a.md TLA-002`; same behaviour as OVL-033; `P2C` C091, C198; `P2S` I010, I011.
 
@@ -561,7 +561,7 @@ Features: 35 (2 from the delta or the second pass). Owner decisions: 27.
   - Several due at once: the alarm sounds once, and every text can be read and answered on its own, the earliest first.
   - Missed while Holm or the computer was off: rings at the next start. After sleep: checked on waking. Holm looks again at least every 15 minutes, so a changed clock does not delay a reminder.
   - Notch hidden (fullscreen app, or "Hide the notch"): the alarm sounds at the due time; the card follows when the notch is visible again.
-  - During a transfer or an update, or while another card waits for an answer (OVL-024): a line with the text shows for 10 s; the card follows afterwards. Another card that takes its place does not count as an answer.
+  - During a transfer or an update, or while another card waits for an answer (OVL-024): a line with the text shows for 10 s; the card follows afterwards. Another card that takes its place does not count as an answer: the reminder stays in the list as overdue.
   - Card closed without an answer (after 60 s or by a click elsewhere): the reminder stays in the list as overdue and does not sound again by itself until Holm's next start.
   - Mute pop-outs and quiet hours do not stop reminders.
   - An older Holm that reads the same settings file finds overdue reminders in the list and rings them; that is fine.
@@ -705,7 +705,7 @@ The system tells Holm only that the clipboard changed. This one notice feeds sev
 | at once | Snip (TLB-009) | `Screenshots`; Windows only | If a snipping tool owns the clipboard, it starts (or restarts) a wait of 1500 ms. Nothing is read yet. |
 | 120 ms | 1. Password (TLA-018) | `ClearPasswords` | Looks at the format names only. Private starts the 30 s; anything else, "Skip" included, cancels them. Ignored if another change came meanwhile. |
 | 120 ms | 2. History (TLA-016) | `ClipboardHistory` | Records ordinary content. Changes within the 120 ms are merged into one. |
-| 150 ms | 3. Holm codes | `Beam` | Searches the text for an invite code (FRD-003, CRY-010), then a long friend code (FRD-004), then a Beam code (BEA-007). The first kind found ends the search, even if it is the user's own or was offered before; then nothing is offered. |
+| when the text is read (120 ms) | 3. Holm codes | `Beam` | Searches the text for an invite code (FRD-003, CRY-010), then a long friend code (FRD-004), then a Beam code (BEA-007). The first kind found ends the search, even if it is the user's own or was offered before; then nothing is offered. |
 | 180 ms | 4. 2FA key (TLB-019) | `Totp` | Offers to add a setup key or export. Holm's own copied code, stored keys and the key offered last are skipped. |
 | 1500 ms | 5. Snip picture (TLB-009) | the wait is running | Keeps the picture as a file and shows the screenshot card, unless a screenshot card already showed within the last 4 s. |
 | 30 s | 6. Wipe (TLA-018) | the password check started it | Clears the clipboard if nothing changed since. |

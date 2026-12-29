@@ -60,6 +60,10 @@ whose `Content-Length` says it is larger, is a failure. An answer that is not 2x
 says otherwise. The time limit covers the whole attempt, from the request to the last byte of the body; for a GIF
 picture it covers all redirects together (`chat.md` F2).
 
+Besides `Host`, and `Content-Length` where there is a body, a request carries only the headers this file names for
+it: no `Accept` unless named, no `Accept-Encoding`, and no automatic `User-Agent` of the HTTP library. Answers are
+not decompressed; the size limit counts the body bytes as received.
+
 | Service | Method and address | Time limit | Answer limit | `User-Agent` and other fixed headers |
 | --- | --- | --- | --- | --- |
 | Focumon picture | GET, the picture address (3.6) | 8 s | 512 KiB | no `User-Agent`: the HTTP library's default is switched off |
@@ -75,7 +79,7 @@ picture it covers all redirects together (`chat.md` F2).
 
 `Holm/1.0.0` is what every 2.10.1 sends to Anthropic, GitHub and Cursor: the library that holds these readers carries
 no version of its own (derived from the build files, not observed). New Holm sends `Holm/<version>` with its own
-three-part version to all three (AI-005). This is a proposal (`ai-usage.md`, conflict 2); open point 3 only
+three-part version to all three (AI-005). This is a proposal (`ai-usage.md`, conflict 1); open point 3 only
 checks what 2.10.1 sends.
 
 Address texts below are written as old Holm builds them: parameter values are escaped with RFC 3986 percent
@@ -102,7 +106,9 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
    to UTC". New Holm takes: RFC 3339 with `Z` or an offset, the same without an offset (UTC), with 0 to 7
    decimals, and a date alone (`2027-01-15` is midnight UTC). `t`, `z` and a space in place of `T` are taken, as are
    hours and minutes without seconds, more than 7 decimals (rounded to 7), offsets written `+0100` or `+01`, and white
-   space at both ends (*computed*). Any other text is not a time; if the table of open point 4
+   space (`char::is_whitespace`) at both ends (*computed*). A date alone may carry `Z` or an offset. An offset is at
+   most 14:00 either way. A result outside the years 1 to 9999, after the offset or the rounding, is not a time. Any
+   other text is not a time; if the table of open point 4
    shows that 2.10.1 takes a further form a neighbour sends, it is added here.
 6. **Network bodies** of Open-Meteo, LRCLIB, GIPHY, Anthropic, GitHub and Cursor, and the body of a Focumon request,
    are turned into a text before they are parsed, every bad UTF-8 sequence becoming U+FFFD (the exception of
@@ -110,7 +116,9 @@ so a space is `%20` and `/` is `%2F`). Section 6 to 8 vectors show it.
    answer, the lines of a log, the sign-in files, `cli-config.json` and the Antigravity descriptor are read from their
    bytes by the default of `formats-basics.md` 2.2; a byte order mark at the start of one of these files makes it
    unreadable (in a log read line by line it spoils only the line it stands before, which is then not JSON). Cursor's
-   `Local State` and the middle part of its token are read from their bytes in the same way. **Imported designs,
+   `Local State` and the middle part of its token are read from their bytes in the same way. In all of these, a text
+   holding a bad UTF-8 byte is of the wrong kind and a member name holding one matches no name (item 3); the rest of
+   the line or file is read. **Imported designs,
    authenticator files, a Gemini `.json` log, Handy's `settings_store.json` and the output of `agy`** are decoded by their byte order mark
    (UTF-8, UTF-16 LE or BE, UTF-32 LE or BE; UTF-32 is more than DSN-007 names), else as UTF-8; damaged bytes become
    U+FFFD.
@@ -139,7 +147,7 @@ Used for the Focumon picture address (3.6) and GIF links (8.1). The address is p
 A host with any non-ASCII character is in no list of this file (no conversion of full-width letters or other dots).
 The checks of 3.6 and 8.1 compare the host with fixed names, so any other odd form (an IP address, a percent escape, a
 character other than ASCII letters, digits, `-`, `.`, `_`) or an address that does not parse is simply refused.
-An `https` address parses only if it is the scheme (any case), `://`, the host, then optionally `:` and a port, then
+An `https` address parses only if it is the scheme (any case), `://`, optionally `@` (the empty user part of step 1), the host, then optionally `:` and a port, then
 `/`, `?`, `#` or the end. So `https:\\host`, `https:/host`, `https:host`, `https:///host`, `//host`, a `\` or a tab
 directly in or after the host, and `..` at the end of the host are refused. A port is ASCII digits of a value up to
 65535 (leading zeros allowed); an empty port means the default. All of 2.3 applies to the `otpauth` path of 5.4 too
@@ -373,7 +381,8 @@ is in the running Holm, at every start (DSN-007).
 The digits are read by .NET's hex number rule, which also takes leading and trailing white space (09-0D, 20) but no
 sign and no `0x`; so `# FF` (four units) reads as `#0FF`. New Holm must read exactly this, because the same rule
 reads `AccentColor` in `settings.json` (an empty or bad accent means *the design's own accent*, and a good one
-replaces the accent and clears `toggle`).
+replaces the accent and clears `toggle`). In all three forms the digits left after that white space are parsed as
+**one number**, which is then split by the form: `#  FFFF` (seven units) is alpha FF, then `00 FF FF`.
 
 | ID | Text | Result (*computed*) |
 | --- | --- | --- |
@@ -421,7 +430,8 @@ failed write change nothing, and `look.md` shows "Holm couldn't save the design.
 the Design page is first opened (`look.md`). The
 folder is skipped if it is a link. Its `*.json` files (the pattern matches without regard to case on Windows and with it on Linux) are taken in the order of their names compared unit by unit
 without regard to letter case (ordinal: each unit is upper-cased on its own by the invariant rule, no full case mapping). A file that is a link or larger than 65,536 bytes is
-skipped; a file that is refused by 4.4 is skipped. At most 128 files are looked at and at most 64 designs loaded.
+skipped; a file that is refused by 4.4 is skipped. At most 128 files are looked at and at most 64 designs loaded; a file whose id is already loaded is loaded too and
+counts.
 The chosen design is the first, among built-in then loaded designs, whose id equals the saved `Design` without regard
 to letter case; none gives `classic`.
 
@@ -512,7 +522,9 @@ units, blank gives none (TLB-018). New Holm cuts without leaving a lone surrogat
 
 ### 5.4 `otpauth://` link
 
-1. Trimmed, it must parse as an absolute address with scheme `otpauth` and host `totp` (any case).
+1. Trimmed, it must be `otpauth://` (any case), optionally a user part ending in `@`, the host `totp` (any case, no
+   trailing `.`), optionally `:` and a port 0 to 65535, then `/`, `?`, `#` or the end (*computed*, .NET 10). User part
+   and port are ignored. Without `//`, or with `\` in its place, it is refused.
 2. Query: the part after `?` up to `#`, split at `&`; empty parts and parts whose `=` is missing or first are
    skipped; name and value are percent-decoded (`+` stays a plus); names are compared without regard to letter case;
    a later name replaces an earlier one. A part with an empty value counts: `algorithm=` is then invalid (refused),
@@ -577,7 +589,8 @@ Read with the document reader (default depth 64).
 ### 5.7 Order for a typed text or a file (up to 4,000,000 units)
 
 1. Blank or longer: nothing.
-2. Trimmed text starting with `{` or `[`: the JSON exports (5.6). Entries found: done. Not JSON or none found: go on.
+2. Trimmed text starting with `{` or `[`: the JSON exports (5.6). Entries found: done. A JSON root that 5.6 calls
+   encrypted, pasted or from a file: no entries, the *encrypted* result, stop. Not JSON or none found: go on.
 3. Split at CR and LF, empty lines dropped, each line trimmed: a line starting with `otpauth-migration://` (any case)
    adds its entries (5.5); one starting with `otpauth://` (any case) adds its entry (5.4). Entries found: done.
 4. The whole text normalised (5.1): 16 to 128 units that decode give one entry titled `Authenticator`, with 6
@@ -591,8 +604,10 @@ in 2.2 item 6 (a bad byte does not refuse it) and then goes through steps 1 to 4
 
 Trimmed; blank or longer than 8192 units: nothing. A list of several links is not offered: a text that starts like one
 of the two links below and still holds a CR or LF gives nothing. Starting with `otpauth-migration://` (any case): 5.5, offered if
-it gives entries. Starting with `otpauth://totp/` (any case): 5.4. Otherwise a bare key, offered as `New 2FA Code`,
-only if all hold: no CR or LF; at most 96 units; normalised 16 to 64 units; the normalised text has at least one digit
+it gives entries. Starting with `otpauth://totp/` (any case): 5.4. Otherwise a bare key, taken as one entry with the
+title `New 2FA Code` (6 digits, 30 s, SHA1). That English text is the title that is offered, **stored** and named by
+"Added …"; adding the offer does not read the text again by 5.7, so `Authenticator` does not apply. Such a key is
+offered only if all hold: no CR or LF; at most 96 units; normalised 16 to 64 units; the normalised text has at least one digit
 and one letter, and at least 8 different units; the trimmed text is not a GUID; and either the text has a
 space and every non-empty space-separated part has exactly 4 units, or it has no small letter (category Ll, per unit).
 *A GUID* is one of: 32 hex digits; the form 8-4-4-4-12 with hyphens; that form in `{}` or in `()`; or
@@ -658,7 +673,9 @@ the counting amounts; the minutes are those of the first counting slot: max(0, r
 .NET's default rounding (half to even).
 
 Texts and the code-to-word table are TLB-001's. Degrees: rounded half away from zero, `-0` shown as `0`, then `°`.
-Millimetres: below 10 with at most one decimal (half away from zero), from 10 without decimals, then ` mm`.
+Millimetres: a sum below 10 (tested on the number itself) with at most one decimal, from 10 without decimals, then
+` mm`. The rounding is that of the coordinates: 15 significant digits first, that decimal half away from zero
+(*computed*: 0.25 gives `0.3`, 2.675 gives `2.7`).
 
 ### 6.3 Vectors (*computed*)
 
@@ -686,7 +703,8 @@ letter case, every bracketed part `(` or `[` whose text *begins with the letters
 so `(Liverpool)` and `(Cleaning Day)` go too) `feat`, `feat.`, `ft`, `ft.`, `remaster`, `remastered`,
 `live`, `deluxe`, `radio edit`, `bonus track`, `explicit`, `clean` or `version` (with the white space before it,
 up to the first `)` or `]`), and everything from a ` - ` (white space, `-`, white space) followed by `remaster`,
-`remastered`, `live`, `single version`, `radio edit`, `feat` or `feat.`; The same prefix test holds after
+`remastered`, `live`, `single version`, `radio edit`, `feat` or `feat.` (at least one white space on each side of
+the `-`); The same prefix test holds after
 ` - `. Both removals are one pass from left to right over the title (at each place the first form that matches is
 taken and the walk goes on behind it); the ` - ` form removes to the end of the text. Nothing may stand between the
 bracket and the word: `Song ( Live)` stays. A bracket with no later `)` or `]` stays. Then trims; an empty result gives the
@@ -700,7 +718,7 @@ remembers the last three as nothing found).
 
 - **get**: a JSON object whose `syncedLyrics` is a text that gives lyrics (7.3); anything else: none.
 - **search**: a JSON list. Items that are objects with `syncedLyrics` giving lyrics are candidates. With a known length
-  (at least 5 s) the distance is |`duration` − length| when `duration` is a number, else 0; without a known length it
+  (at least 5 s) the distance is |`duration` − length| (length as it is, not the whole seconds of `get`) when `duration` is a number, else 0; without a known length it
   is 0. The first candidate with the smallest distance wins, and the walk stops at a distance of 1.5 or less. Taken
   only if the length is unknown or the distance is at most 12.
 - A body that is not JSON: a failure (7.1).
@@ -750,7 +768,7 @@ then used in this form. This is a summary of 2.3; for the query and fragment (wh
 detail 2.3 applies, because it is what 2.10.1 does.
 
 A typed or pasted text: the same checks 1 and 2; then, if the host is exactly `giphy.com` or `www.giphy.com` (any case,
-no trailing `.`) and the normalised path (2.3) starts with `/gifs/`: the last path segment (trailing `/` removed), after its last `-` if it has one, is the id; an id
+no trailing `.`) and the normalised path (2.3) starts with `/gifs/` (this case): the last path segment (trailing `/` removed), after its last `-` if it has one, is the id; an id
 of 5 to 39 units, each a letter or digit (per unit; in a normalised path these are ASCII), gives `https://media.giphy.com/media/<id>/giphy.gif`, else
 nothing; any other host goes through check 3.
 
@@ -809,7 +827,7 @@ link to send (each only if a text). Both must pass 8.1, else the item is skipped
 `images.fixed_height_small.width` and `.height`, each a number or a text holding a decimal number (white space at the
 ends, a sign, a point and an exponent allowed); a finite value above 0 is used, fractions kept, and everything else gives
 100.
-A body that is not JSON gives no results. A root that is not an object gives no results; an item or an `images` that
+A body that is not JSON gives no results (not an error: the picker shows an empty result and no error line). A root that is not an object gives no results; an item or an `images` that
 is not an object skips the item; `fixed_height`, `downsized` or `fixed_height_small` of another kind counts as missing
 (2.2 item 3), so the fallback named above applies (2.10.1 fails the whole answer for some of these).
 
@@ -821,8 +839,9 @@ is not an object skips the item; `fixed_height`, `downsized` or `fixed_height_sm
 
 ## 9. AI tools
 
-Everything here is read only, never written, and only after the user's *Allow* (AI-001). Folders are looked up once
-per run.
+Everything here is read only, never written, and only after the user's *Allow* (AI-001). Folder paths and the
+variables they come from are worked out once per run; whether a folder or file exists is looked at again in every
+pass, so a tool installed while Holm runs appears.
 
 ### 9.1 Where
 
@@ -847,10 +866,11 @@ patterns match without regard to case on Windows and with it on Linux.
 As AI-002: files not written for 7 days (Claude, Codex) or 24 hours (the others) are skipped and forgotten. An
 unchanged length and write time is not read. A changed file not longer than at the last read is read from the start (so is
 every Antigravity file that changed), and everything counted from that file before is forgotten first (tokens, ids,
-limits, step, events), so nothing counts twice. From the start and longer than 8 MiB: only the last 8 MiB, without the first
-partial line; for Codex the first 64 KiB are read as well, before the tail (where the two overlap, the lines are applied twice, which changes nothing), and every complete line there counts like any other (a first line
+limits, step, events), so nothing counts twice. From the start and longer than 8 MiB: only the last 8 MiB, without its first
+line (dropped even if the cut falls exactly on its start); for Codex the first 64 KiB are read as well, before the tail (where the two overlap, the lines are applied twice, which changes nothing), and every complete line there counts like any other (a first line
 longer than 64 KiB is lost, and the folder stays unknown until another line names it). A line is the bytes up to LF, one CR before it removed; a
-last line without LF waits (Antigravity: counts). Lines are UTF-8 JSON; a line that is not JSON is skipped. Each
+last line without LF waits (Antigravity: counts). A file is read in pieces, never whole, and a line longer than
+8 MiB (8,388,608 bytes) is skipped up to its LF without being kept, also in appended text (2.10.1 has no such limit). Lines are UTF-8 JSON; a line that is not JSON is skipped. Each
 tool below first looks for marker texts in the raw bytes and skips lines without them; every line of a Gemini CLI or
 Pi log is parsed:
 
@@ -871,8 +891,8 @@ negative gives 0.
 ### 9.3 Claude Code lines
 
 - Raw line without `"type":"assistant"` but with `"type":"user"`: the turn is open again (last was user; not ended);
-  if no folder is known yet, the text after the first `"cwd":"` up to its closing quote (at most 1024 bytes, JSON
-  escapes decoded) is the folder.
+  if no folder is known yet, the text after the first `"cwd":"` up to its closing quote (JSON escapes decoded) is
+  the folder; if that quote is not among the 1023 bytes after the opening one, there is no folder (never a cut one).
 - Parsed: root `type` = `assistant` and `message` an object, else skipped. `cwd` (text, not empty) is the folder. Last
   was not user. Ended = `message.stop_reason` is a text other than `tool_use`. Each item of `message.content` (list)
   with `type` = `tool_use` and a non-empty `name` sets the step (the last one wins), from `name` and `input`.
@@ -915,7 +935,7 @@ The 8 MiB rule of 9.2 is for logs read line by line; a `.json` snapshot is never
 
 `.jsonl`: each line: the messages of root `$set.messages` (a list), then the root itself as a message. `.json`: the
 whole file (only if at most 32 MiB), its events replaced by those of root `messages`. `$set.messages` adds to and replaces earlier messages by id and never removes one. A `.json` file read again replaces
-everything counted from it; over 32 MiB or not JSON it is left as last counted. A message counts if `type` =
+everything counted from it; over 32 MiB or not JSON it is left as last counted. Gemini CLI entries are never prompts. A message counts if `type` =
 `gemini`, `timestamp` is a time, `id` a text, and `tokens.total` a token count above 0; key = id.
 
 ### 9.6 Antigravity transcripts
@@ -945,7 +965,8 @@ For 9.5 to 9.8 an event counts if its time is within the last 24 hours and not i
 **Sign-in file**: in the Claude Code folder (9.1), `.credentials.json`, else `credentials.json`. Skipped if a link,
 empty, over 64 KiB, unreadable or not JSON. The object is root `claudeAiOauth` if present, else the root.
 A file that is missing or unusable (also without a usable token) leads to the second one; a usable but expired token
-does not. `accessToken` must be a non-blank text without CR or LF (AI-004); `expiresAt`, if present, is a number of unix **milliseconds**; absent means no expiry, and `null` is not a number. 2.10.1 fails the whole
+does not. `accessToken` must be a non-blank text without CR or LF (AI-004); new Holm also counts a token with any unit outside
+20 to 7E as unusable, so that nothing is sent that cannot be a header; `expiresAt`, if present, is a number of unix **milliseconds**; absent means no expiry, and `null` is not a number. 2.10.1 fails the whole
 pass when the root is not an object, `accessToken` is not a text or `expiresAt` is not a number; new Holm must count
 the file as not signed in (AI-004). Expired = the expiry is within one minute from now. The refresh token and every
 other member are never read.
@@ -966,8 +987,10 @@ other member are never read.
 3. Order: `session` and `five_hour` first, the rest as found.
 4. Name: `session`, `five_hour`: `Current session`; `seven_day`, `weekly_all`, `weekly`: `Weekly · all models`;
    `seven_day_opus`, `weekly_opus`: `Weekly · Opus`; `weekly_scoped`: `Weekly · model-scoped`; other kinds: `_`
-   replaced by a space then the invariant title-case rule: each word's first letter made a capital and its other
-   letters small; a word wholly in capitals stays. Window: 300 minutes for `session` and `five_hour`; 10080 for kinds starting `weekly` or
+   replaced by a space, then title case (*computed*, .NET 10): words are parted by the space and by punctuation except
+   the apostrophe; digits do not part them; the first letter of a word is made a capital, also after leading digits,
+   and its other letters small; a word wholly in capitals stays (`5h limit` gives `5H Limit`, `x2y` gives `X2y`,
+   `max-plan` gives `Max-Plan`, `o'neil` gives `O'neil`, `aBC` gives `Abc`). Window: 300 minutes for `session` and `five_hour`; 10080 for kinds starting `weekly` or
    `seven_day`; else unknown.
 
 ### 9.10 GitHub Copilot quotas
@@ -1003,7 +1026,7 @@ reason. The limits read before stay, as after any failure.
 `-safe-storage` (Cursor writes `cursor-safe-storage:v1:<Base64>`), the third part is standard Base64 of 19 to
 16,384 bytes, starting with the version `v10` or `v11`:
 
-- Windows, `v10`: AES-256-GCM, nonce = bytes 3 to 14, tag = the last 16 bytes, cipher text between. The key is in
+- Windows, `v10`: AES-256-GCM without additional data, nonce = bytes 3 to 14, tag = the last 16 bytes, cipher text between. The key is in
   `Local State` (JSON, at most 1 MiB, not a link) in the folder three levels above the state file:
   `os_crypt.encrypted_key` is Base64 of `DPAPI` (5 ASCII bytes) and a blob opened with the user's DPAPI without
   extra entropy, giving 32 bytes.
@@ -1012,7 +1035,7 @@ reason. The limits read before stay, as after any failure.
 - Linux, `v11` (key in the system keyring): "Cursor keeps its sign-in in the system keyring · not readable yet".
 - Anything else, or a failure: "Couldn't open Cursor's stored sign-in".
 
-The opened text (or the unsealed value) is trimmed; one pair of surrounding `"` is removed; it must have 20 to 8192
+The opened text (or, for a value that was not sealed, the value as stored) is trimmed; one pair of surrounding `"` is removed; it must have 20 to 8192
 units, exactly two `.`, and only ASCII letters, digits, `-`, `_`, `.`, else "Not signed in to Cursor" (AI-018). Its middle part, base64url with padding
 added, is JSON: `sub` (text) and `exp` (whole, *long*, above 0, unix seconds, capped at 253402300799). A part that is
 not Base64 or not JSON, or a member missing or of another kind, gives no such value, and that is no refusal: without
@@ -1032,7 +1055,8 @@ If 1 gave 200 without limits and 2 gave none, the status of 2 decides the reason
 
 **Answers**: times `billingCycleStart` and `billingCycleEnd` are a whole number of unix ms, a text of only ASCII
 digits (ms), or a time text; ms must be above 0 and below 253402300799999. Window = end − start in minutes, rounded to
-the nearest whole day (half to even) once it is a day or more; unknown if either is missing or end is not after start. From an object `plan`
+the nearest whole day (half to even) once it is a day or more, below a day to the nearest whole minute (half to
+even), and a result of 0 is unknown; unknown if either is missing or end is not after start. From an object `plan`
 (1: `planUsage`; 2: `individualUsage.plan`): total = `totalPercentUsed`, else the larger of `autoPercentUsed` and
 `apiPercentUsed` when either exists; none: no limits from it. Limits: `Included usage` (total, paused when `enabled`
 is `false`), and, only when both parts exist, `Auto and Composer` and `API models` in group `By model`; all clamped,
@@ -1112,7 +1136,8 @@ taken if it ends in `.exe` (any case). If the path from `InstallLocation` does n
 `%LOCALAPPDATA%\Handy\handy.exe`, the same conditions.
 
 Linux: `HOLM_HANDY_PATH` if an absolute path to an existing file (it may be a link); else `handy` in the first
-absolute folder of `PATH` (`/usr/bin` if `PATH` is unset) that has it; else the first, in reverse ordinal name order,
+absolute folder of `PATH` (`/usr/bin` if `PATH` is unset) that has a file of that name (a link counts; the
+executable bit is not looked at); else the first, in reverse ordinal name order,
 `Handy*.AppImage` that is not a link in `<home>/Applications`, then `<home>/.local/bin`.
 
 ### 10.3 Starting Handy
@@ -1132,7 +1157,7 @@ Not built: by decision 21 of `docs/open-decisions.md` new Holm downloads and sta
 | # | Point | Test or job that settles it |
 | --- | --- | --- |
 | 1 | No vector is *recorded*. The vectors of sections 3 to 10 must be replayed against the unchanged 2.10.1 functions | CI job *reference data* (`ci.md`) runs the 2.10.1 readers on every input above and compares; until then this contract is unfinished |
-| 2 | Missing vectors: a Handy window session (10.1), a Windows `v10` Cursor value (needs DPAPI of a test user), a Gemini `.json` snapshot, Pi, Antigravity and Copilot transcripts (until then the made-up lines under the test table of `ai-usage.md` serve), further GIPHY answers, the log reading rules (9.2), the Handy paths (10.2) | the same job, on a Windows runner for the first two; sample files made for it, never real ones |
+| 2 | Missing vectors: a Handy window session (10.1), a Windows `v10` Cursor value (needs DPAPI of a test user), a Gemini `.json` snapshot, Pi, Antigravity and Copilot transcripts (until then the made-up lines under the test table of `ai-usage.md` serve), further GIPHY answers, the log reading rules (9.2), the Handy paths (10.2). No vector here either for: Google part numbers (5.5), ZIP and encrypted exports (5.6), the GUID forms (5.8), the link and size refusals of a design file (4.4), the Focumon connection limits (3.3), GIF redirects (8.2), the Claude sign-in file and a token that cannot be a header (9.9), the Antigravity descriptor (9.12), the `agy` limits (9.13), the line length limit (9.2) | up to the Handy paths: the same job, on a Windows runner for the first two; the second list: tests of new Holm's own readers; sample files made for them, never real ones |
 | 3 | That 2.10.1 really sends `Holm/1.0.0` (2.1) | a recorded request of 2.10.1 against a local test server |
 | 4 | The full set of time texts .NET's invariant parse accepts (2.2 item 5) | a table of 200 forms parsed by .NET and by new Holm, compared in CI |
 | 5 | Whether new Holm keeps the .NET white-space tolerance of colour texts (4.3) | none needed: it must, for `AccentColor` texts written by old Holm; a vector table in CI keeps it |

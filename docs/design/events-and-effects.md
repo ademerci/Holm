@@ -13,7 +13,9 @@ in the tables below. Every value marked *proposal* is a guess of this draft that
 2. Architecture 3.7 lets a separate timer thread end the process 10 s after the end began. That is a timer outside the
    scheduler too; this draft accepts it, because the scheduler stops with the core at the end.
 3. Architecture 3.2 says jobs threads "end after 10 s without work". That timeout belongs to the job pool, not to the core.
-   Same treatment as point 1.
+   Same treatment as point 1. The program and the platform backend each have a job pool of their own, each of at most 4
+   threads, while architecture 3.2 counts 0 to 4 jobs; one shared pool would need an interface between the two, which this
+   draft does not add.
 4. Settled between shared asks: `first-start.md` adds `update` to the reasons of `Ending`, and `update.md` asks for an
    effect `RequestEnd`. Both kept, as one path: the update asks with `RequestEnd(EndReason::Update)` and the program
    answers with `Ending { reason: Update }`, so there is one way to end and no second one.
@@ -46,14 +48,14 @@ Everything below lives in the core on the main thread and is lost when the progr
 | What | Type | Owner | Notes |
 | --- | --- | --- | --- |
 | Next operation number | `OpId` counter | core | starts at 1 at every start of the program, grows by 1, never reused within one run |
-| Live operations | map `OpId` → `OpEntry { area }` | core, one map | an entry exists from the moment the number is taken until its final answer, its cancel or its worker's death; the whole map is cleared in the call that handles `Ending` |
+| Live operations | map `OpId` → `OpEntry { area }` | core, one map | an entry exists from the moment the number is taken until its final answer, its cancel or its holder's death; the whole map is cleared in the call that handles `Ending` |
 | Scheduler entries | map `TimerKey` → `Due { at, tolerance, repeat }` | core, one map | at most one entry per key |
 | Keys due in this batch | set of `TimerKey` | core | filled by `take_due`, see part C |
 | Late answers | one number | core | logged once at `Ending` |
 | Worker restarts | per worker: number of deaths, time of the last one | core, area `System` | the pauses of part E |
 | Worker table | per worker thread: alive or dead, its queue, how to wake it (part E) | program `holm` | the queue belongs to the table, not to the thread. The queues of backend threads live in the backend value, also outside the thread |
-| Operations | map `OpId` → `{ area, worker thread }` | program `holm` | `area` is the variant of the effect that starts the operation, written when the effect is dispatched. The thread is filled in when the effect is put on the queue of a thread; for a queue that several threads share (jobs), when a thread takes it. Removed at the final report of the worker or at the death of its thread, not at `Cancel`: a late report must still reach its area, which releases what it owns. It lives outside the threads, so a dead thread's operations are known |
-| Wake-up counter | one shared number | program `holm` | every own worker and the main loop add 1 each time a wait ends, one per thread, as the outside measurement of `ci.md` counts; threads inside libraries are not counted (that measurement covers them). The counter is a type of `holm-base`; the program hands it to the backend and to `holm-net` when it makes them. Development builds report it each minute they are awake; release builds write it to `diag.log` at the first wake-up after an hour, so it arms no timer (*proposal*) |
+| Operations | map `OpId` → `{ area, queue, holder }` | program `holm` | `area` is the variant of the effect that starts the operation, written when the effect is dispatched. The holder is the thread, or the group of threads (part E, step 1), that does the work. It is filled in when the effect is put on the queue of a thread; for a queue that several threads share (a job pool), when a thread takes it, which a job thread of a backend says with `took(OpId)` of `Threads`. Removed at the final report of the worker or at the death of its holder, not at `Cancel`: a late report must still reach its area, which releases what it owns. An entry whose worker never reports (a job that `Cancel` took out of a queue) stays until the run ends and harms nothing. The map lives outside the threads, so a dead thread's operations are known |
+| Wake-up counter | one shared number | program `holm` | every own worker and the main loop add 1 each time a wait ends, one per thread, as the outside measurement of `ci.md` counts; threads inside libraries are not counted (that measurement covers them). The counter is a type of `holm-base`; the program hands it to the backend and to `holm-net` when it makes them. Development builds report it at the first wake-up after a minute, release builds write it to `diag.log` at the first wake-up after an hour, so neither arms a timer (*proposal*) |
 
 **Time.** The core never reads a clock. Each call gets `Now { mono: Mono, wall: Wall }`. `Mono` is milliseconds since the
 start of the program from a monotonic clock **that also counts the time the computer sleeps**: on Windows the interrupt
@@ -66,7 +68,8 @@ clock minute, the date change) use `Wall`.
 trait `Locale`, which the program hands to `Core::new`: `offset_at(Wall) -> i32` minutes, answered by the backend from the system's zone rules at once, without waiting. It reflects
 a changed zone from the moment `ClockChanged` is sent. `Core::new` also takes `system: System` (`Windows` or `Linux`),
 set by the program with `cfg`; areas whose rules differ by system (`media.md`) read it, so the core has no `cfg` and both
-sides are tested on either system. The same trait has
+sides are tested on either system. `Core::new` also takes `notch_keyboard: bool`, the constant `NOTCH_KEYBOARD` of
+`holm-view` (`widgets-and-text.md` 7.6); tests pass `true`. The same trait has
 `locale() -> LocaleInfo { language: Option<String>, format_locale: Option<String>, decimal_sign: char }`. `Core::new`
 takes the trait object, calls `locale()` once and keeps the result for the areas (the decimal sign of
 `notifications.md`); the program calls it for the interface language (`widgets-and-text.md`). `language` is the raw interface language (`platform-windows.md` step 28, `platform-linux.md` F.11), `None`
@@ -135,7 +138,7 @@ Workers do not build core events. A backend or a network or media worker reports
 `holm-base`, `holm-wire`); the program converts each report into the area's event, and each effect into the worker's
 request, in one file (`holm/src/route.rs`). The conversion moves fields and decides nothing. "Sent by the platform
 backend" in any document means this. A report that answers an operation becomes the event of the area that the program's
-map holds for that number. So where several areas ask the same thing (`FreeSpace`, `WriteClipboard`, the microphone
+map holds for that number (the answer to `RetryClaim` becomes `SystemEvent::ClaimResult`, which `Data` hears). So where several areas ask the same thing (`FreeSpace`, `WriteClipboard`, the microphone
 mute), each of them has its own event variant for the answer, and the report itself names no area. A value the core has to keep is of a type from a crate `holm-core` may use
 (`crates.md` E1).
 
@@ -154,14 +157,16 @@ timer came due, the user did something. Rules:
 4. An event that owns something outside the core (a temporary file, decoded pixels) says so: the area gives a third
    function, `discard(event) -> Option<Effect>`, the effect (of the area's own type) that releases it. Resources not named in an event stay with
    the worker under the operation's number, and the worker releases them on `Cancel`.
-5. Stream pictures and `Loudness` values go through a bounded queue (section *Limits*); every other event goes through the
-   fact queue, which never drops.
+5. Stream pictures and `Loudness` values go through bounded queues (section *Limits*); every other event goes through the
+   fact queue, which never drops. A push into the fact queue or into a picture queue wakes the main loop. A push into the
+   loudness queue does not: `Media(Equalizer)` runs the whole time loudness is wanted (`media.md` E1, E3), and its wake-up
+   takes the values.
 
 `System` events, owned here:
 
 | Event | Sent by | Heard by | Meaning |
 | --- | --- | --- | --- |
-| `Started { instance, start_kind, store_data, last_backup, settings, designs }` | program | every area | first event of a run. The disk thread has read `settings.json` before; `settings` is the loaded value or the reason it failed, so no `Loaded` for that part follows at start. `designs: Option<list of (file name, text)>` holds the texts of `designs/`, read by the disk thread after `settings.json` when the saved `Design` starts with `custom-` (`look.md` S2), else none. The other fields: instance state, kind of start, Store data found (with the value `Unfinished`), name of the newest finished backup (`first-start.md`). Also `user_name: String`, filled from the backends' plain function `user_name()` and used by `friends.md` for an empty profile name, and `update: { version, island: Option, self_update: Can or Cannot(reason) }`, set before the core is made (`update.md` A.7 and G) |
+| `Started { instance, start_kind, store_data, last_backup, settings, designs }` | program | every area | first event of a run. The disk thread has read `settings.json` before; `settings` is the loaded value or the reason it failed, so no `Loaded` for that part follows at start; with a loaded value also `defaulted: Vec<member name>`, the members that took their default because of a wrong type (`storage.md` S3, step 6). `designs: Option<list of (file name, text)>` holds the texts of `designs/`, read by the disk thread after `settings.json` when the saved `Design` starts with `custom-` (`look.md` S2), else none. The other fields: instance state, kind of start, Store data found (with the value `Unfinished`), name of the newest finished backup (`first-start.md`). Also `user_name: String`, filled from the backends' plain function `user_name()` and used by `friends.md` for an empty profile name, and `update: { version, island: Option, self_update: Can or Cannot(reason) }`, set before the core is made (`update.md` A.7 and G) |
 | `ClaimResult(OpId, Claim)` | program | `Data` | answer to `RetryClaim`; only `Owner`, `Alone` or `Unsure` (`first-start.md` P1) |
 | `Capability(name, Available or Missing(reason) or Limited(what))`; `name` is an enum of `holm-platform`, `reason` and `what` are `&'static str` | platform backend | every area; an area ignores names it does not use | what this system can do (`platform-windows.md`, `platform-linux.md`) |
 | `Suspending` | platform backend | every area | the computer goes to sleep; an area may ignore it (*proposal*) |
@@ -186,22 +191,44 @@ carried out. Rules:
 1. An effect that starts an operation (part D) carries a fresh `OpId`, taken in the same call with `ops.next(area)`,
    which enters it in the live operations.
 2. Each effect names exactly one target: `Disk`, `Job`, `Net`, `Session`, `Nearby`, `Phone`, `Capture`, `Devices`,
-   `Platform`, `Sound`, `Log`, `Ui` or `Program`. The program maps the target to its queues. The core does not know
+   `Platform`, `Sound`, `Log`, `Ui` or `Program` (`Cancel` alone names none: it goes where its operation is). The program
+   maps each effect to a queue by the table below, in an exhaustive match on the effect. The core does not know
    threads. Where another document names a trait instead (`OverlayWindow`, `AudioControl`), that is a part of `Platform`,
-   and `route.rs` tells the parts apart by the effect. A plain call of the program into an object (the gatekeeper of
-   `relay.md`) is no effect and has no target. The program writes `Log` effects at once (`storage.md` S9).
+   and `route.rs` tells the parts apart by the effect. `SeedGate` and `SetCutOff` of `relay.md` are effects with target
+   `Net`, applied by the main thread as `Net(NetSettings)` is. The program writes `Log` effects at once (`storage.md` S9).
 3. Effects are handed to their queues in list order. A queue served by one thread (disk, relay, one session, each
    platform thread) carries them out in that order. The job pool starts them in that order and may finish them in any.
    Effects to different queues have no order among each other; a document that needs "B only after A" waits for the
    answer to A.
 4. An effect never waits for another effect.
 
+| Target | Effect | Carried out by | `WorkerId` |
+| --- | --- | --- | --- |
+| `Disk` | all | the disk thread | `Disk` |
+| `Job` | all | the program's job pool | `Job` |
+| `Net` | `Follow` whose `base` is `Ntfy` (ntfy.sh) | the second follower of `relay.md` O3 | `Ntfy` |
+| `Net` | every other `Follow` | the relay thread | `Relay` |
+| `Net` | `Post`, `PollInvite`, `FetchCover` | the program's job pool | `Job` |
+| `Net` | `Net(NetSettings)` | the main thread, applied to the dialler | none |
+| `Net` | `SeedGate`, `SetCutOff` (`relay.md`) | the main thread, applied to the gatekeeper of `relay.md` when taken from the list, before any later effect is handed on | none |
+| `Session` | `Listen`, `StopListening` (`tools-outside.md`) | the Focumon listener thread | `Listener` |
+| `Session` | every other | the session of its operation; `Start` makes a new one | `Session` |
+| `Nearby` | all | the nearby thread | `Nearby` |
+| `Phone` | all | the listening thread of the phone link | `Session` |
+| `Capture` | `GrabScreen`, `ReadText` | a job of the backend | `Job` |
+| `Capture` | the effects that `streams-and-calls.md` gives to the Capturer (`CaptureMask` is written by the main thread into a shared value of `holm-base` as it is dispatched; it does not wait in the capturer's queue) | the capturer thread | `Session` |
+| `Devices` | all | the backend's device threads | `Session` |
+| `Platform`, `Sound` | all | the backend, by the threads of the platform documents | the one the backend call returns |
+| `Log`, `Ui`, `Program` | all | the main thread | none |
+
+`Unfollow`, `Cancel` and the effects of a session that name an old operation go to the holder of that operation.
+
 `System` effects, and the other effects with target `Program` (a row that names an area is a variant of that area's
 effect type, not of `SystemEffect`):
 
 | Effect | Target | Meaning |
 | --- | --- | --- |
-| `Cancel(OpId)` | the thread the program gave that number to | stop the work; a socket is shut down, a job is told to stop at its next check (or taken out of the queue) |
+| `Cancel(OpId)` | the holder of the operation | stop the work; a socket is shut down, a job is told to stop at its next check (or taken out of the queue) |
 | `Log::Error(area, code, cause)` | `Log` | one line in `error.log`; `area` and `cause` are `&'static str`, `code` is an `ErrorCode` or none (`storage.md` S9). Text codes such as `HM-UI-FONT` or `first.lock-lost` are causes |
 | `Log::Diag(area, what, number)` | `Log` | one line in `diag.log`; `area` and `what` are `&'static str` |
 | `Platform::HighResTimer(bool)` (Windows only) | `Platform` | stays in the message list; not sent (rule R9, part C, rule 11) |
@@ -211,6 +238,7 @@ effect type, not of `SystemEffect`):
 | `NotchStartFailed { reason }` (area `Overlay`) | `Program` | the notch window could not be made at start; the program does step 8 of `first-start.md` P1 |
 | `RequestEnd(EndReason)` | `Program` | end the run; the program answers with `Ending { reason }`, as for *Quit*. Used by `update.md` with `EndReason::Update` and by `look.md` with `EndReason::Restart` and by `notch-cards.md` (*Quit*) with `EndReason::Quit` |
 | `StartSuccessor(OpId)` (area `Look`) | `Program` | start the program anew with `--restart` (`look.md` S7); answered by the event `SuccessorStarted { op, ok }` of `Look` |
+| `DropCallQueues(number)` (area `Calls`) | `Program` | drop the queues of that call (`streams-and-calls.md`) |
 | `Exit { code: u8 }` | `Program` | the last effect of a run, with the exit code of the process: 1 for `NoWindow`, else 0; see *Steps*, part F |
 
 ### Intents and view updates
@@ -234,40 +262,44 @@ core root. The handler of area `Account` also gets borrowed `Loaded` parts from 
 identity members, and the friends; their types are in `common`. The identity state and the trophies are not borrowed, the
 area keeps what the facts told it (`account-sync.md`, conflict 4: that choice has fewer parts than borrowing them too).
 
+0. If `Ending` was handled before, part F, step 4 applies and nothing below runs.
 1. If the event answers an operation (`answer()`): look the number up in the live operations. If it is not there, drop
    the event, add 1 to "late answers" and return only the effect of `discard`, if any. Nothing else is checked first, so
    a late answer can change no state.
 2. If it is there and `last` is true, remove the entry before the area sees the event.
-3. Hand the event to the area or areas that hear it, in the order of the area table; for `Started` and `Ending`, `Data`
-   is first. An area changes its own state and adds effects and facts.
+3. Hand the event to the area or areas that hear it, in the order of the area table. There are four exceptions, where
+   `Data` is first: `Started`, `Ending`, `WorkerBack(Disk)` and the fact `SettingsChanged`. An area changes its own state and adds effects and facts.
 4. Look up each fact in the fact table (architecture 2.6) and hand it to every area that hears it, in the order of the
    table. Facts wait in one first-in, first-out list: those made while hearing a fact are handled after all facts already
    waiting. A fact raised by the event is level 1, a fact raised while hearing level n is level n+1, at most 8; a ninth level is a mistake in our program and
    ends the call with a panic in development builds. In release builds the facts of that level and all still waiting are
-   dropped, a `Log::Error` line is added and the effects made so far are returned (*proposal*).
+   dropped, `Log::Error("core", none, "fact-depth")` is added and the effects made so far are returned (*proposal*).
    A fact is handled after the whole event, so an area that changes a network setting adds in the same call no network
    effect that depends on it: it raises `SettingsChanged`, which `Data` hears first, and acts when it hears the fact
    itself.
 5. When the event or timer and every fact it raised have been handled, the root calls area `Overlay` once (`settle`): it
    runs `Pick` and drains the card queue (`notch-cards.md` 1.5 and 4.7), then does the work of `motion.md` (retarget, view
    differences, pulse). Facts raised there are handled as in step 4; `settle` does not run again in this call. An event
-   dropped by step 1 or by F.4 gets no `settle`.
+   dropped by step 0, step 1 or part C, rule 5, gets no `settle`. In the call that handles `Ending`, `settle` runs before the
+   closing steps of part F, step 2.
 6. Return the effects.
 
 `handle` never waits and never fails. In development builds a call longer than 4 ms is reported (architecture 3.4).
 
 ### B. The main loop
 
-1. Wait for the earliest of: an event in the fact queue, a report in a bounded queue, a window system message, the time
+1. Wait for the earliest of: an event in the fact queue, a picture in a picture queue, a window system message, the time
    `core.wake(now)` gives (part C) or the earliest closing time of a socket (part E, step 6). `wake` gets a time read just
    before the wait. If events were left over, the wait is zero.
 2. Take the time `now` once for the whole batch. The `seed` is taken anew before each call of `handle`.
 3. `core.take_due(now)` returns the keys due, in the order of their `at`, then of their key. Call `handle` with
-   `Timer(key)` for each.
+   `Timer(key)` for each. To order a `Wall` entry among `Mono` ones, its `at` counts as `now.mono + (at - now.wall)`, not
+   below 0.
 4. Take the events waiting in the fact queue, at most 256 (*proposal*), and call `handle` for each, in queue order, each
    with a fresh `seed`.
    Window messages become intents in the UI first and are put in this queue. Then take everything in the bounded queues for
-   stream pictures and loudness; it does not count in the 256. The queue for call pictures is read by the UI.
+   stream pictures and loudness and call `handle` for each item in the same way; it does not count in the 256. The queue
+   for call pictures is read by the UI.
 5. Send each effect to its target queue, in list order. The window effects that the platform documents run on the main
    thread are carried out here, in list order, before step 6 gives the view updates to the UI. A window effect that a
    platform runs on another thread is only queued; an area that needs it in force before a picture waits for its answer.
@@ -349,29 +381,41 @@ cannot be counted), the write permit, the lock (`storage.md`), and `Disk::Rejoin
 ### E. Workers
 
 1. The program starts each worker with an explicit stack size (architecture 3.2) and catches a panic at the thread's edge.
-   Threads of a backend are started the same way: the backend gets from the program a value of the `holm-platform` trait
-   `Threads`, `spawn(WorkerId, stack size, body)`, and starts no thread of its own with any other call (threads inside
-   libraries aside). So the program sees their end and their panics. To start one again the program calls the backend's
-   `restart(WorkerId)`; the backend empties that thread's queue if it was not emptied yet and calls `spawn` with a new
-   body. Every backend call that starts an operation returns the `WorkerId` that took it (none for work done at once on the
-   main thread), for the program's map. A
-   file-dialog thread is a `Job`; the accept thread of nearby is `Nearby`; its connection threads and the phone server are
-   `Session`.
+   No crate starts a thread in another way (threads inside libraries aside), so the program sees every end and every panic.
+   A backend gets from the program a value of the `holm-platform` trait `Threads`:
+   `spawn(WorkerId, stack size, body)`, and `took(OpId)` for part *State*. `holm-net` gets the same `spawn` as a plain
+   function (`crates.md` E1 rule 5), for the threads it starts itself: the second thread of a session, the accept and
+   connection threads of nearby and of the phone link.
+   **Groups.** A thread started from a worker thread belongs to the group of the thread that started it (`spawn` runs on
+   that thread, so the program knows it). A group is one holder: a session's reader and writer, nearby's threads, the
+   phone link's threads. When one of them dies, the program ends the others as for `Cancel` (step 6), does not report
+   their end, and reports one `WorkerDied` with the operations of the group.
+   **Two calls after a death.** When the program handles the death of a backend thread it calls the backend's
+   `clear(WorkerId)`, which empties that thread's queue (not for `Job` and `Session`, whose queues are not one thread's).
+   It does this in the same pass in which it reads `ops` from its map, before it dispatches any later effect. Later, to
+   start the thread again, it calls `restart(WorkerId)`, which spawns a new body and empties nothing. For a queue of its
+   own the program does the same itself. Every backend call that starts an operation returns the `WorkerId` that took it
+   (none for work done at once on the main thread), for the program's map. If it returns `Unsupported` for an effect with
+   a number, the program reports `WorkerDied { worker: Job, ops: [that number] }`: the area ends it as failed and nothing
+   is restarted. Without a number nothing is reported. A file-dialog thread is a `Job`.
+   A thread started for one AI job (`ai-usage.md`, *Threads*) counts as `Job` too: if it panics or cannot be started,
+   `WorkerDied { worker: Job, ops: [its number] }` is sent and nothing is restarted.
    A job may use the network: the lyrics job in `holm` (`FetchLyrics`, target `Job`) builds the URL and parses with
    `holm-tools` and sends the request with the dialler of `holm-net`.
 2. A caught panic, an unexpected end or a thread that cannot be started becomes `WorkerDied`. The program fills `ops` from
-   its map: all open operations of that thread. A thread of the job pool or a session thread takes only its own with it.
-   If no job thread can be started, `ops` holds the numbers of all queued jobs, and they leave the queue. The core passes
-   on only numbers that are still live, so cancelled ones are never reported. Effects in the dead thread's own queue at
-   the moment of its death are thrown away (their operations are in `ops`). One without a number that set a state (a
-   wanted topic, a volume) is the backend's to apply again from what was asked for, or the area's to send again when it
-   hears `WorkerBack`.
+   its map: all open operations of that holder. A thread of the job pool or a session takes only its own with it.
+   If no job thread of a pool can be started, `ops` holds the numbers of all jobs queued in that pool, and they leave the
+   queue. The core passes on only numbers that are still live, so cancelled ones are never reported. Effects in the dead
+   thread's own queue when the program handles the death are thrown away (their operations are in `ops`). One without a
+   number that set a state (a wanted topic, a volume) a backend applies again from what was asked for; for every other
+   worker the area sends it again when it hears `WorkerBack`.
 3. The core ends each named operation and, for every worker but `Job` and `Session` (started on demand), restarts it:
    `RestartWorker` at once for the first death, then after 2, 4, 8, 16, 32 and 60 s, and 60 s for every death after that
    (*proposal*). The pause is the entry `System(Restart(worker))`. 10 minutes without a death reset the count.
 4. Effects dispatched after the death, for a worker that is still down, wait in its queue and are carried out by the new thread; an area's own timeout covers
-   the wait. On `RestartWorker` the program starts the thread only if the worker is still wanted (something was asked of it
-   and not taken back, or its queue holds effects), and sends `WorkerBack` in both cases. A worker that is started on demand
+   the wait. On `RestartWorker` the owner of the queue (the program, or the backend in `restart`) starts the thread if the
+   queue holds effects or, for a backend, something asked of that thread still stands; else the next effect put on the
+   queue starts it. The program sends `WorkerBack` in both cases. A worker that is started on demand
    for the first time and fails goes the same way as one that died.
 5. The disk worker is special: while it is dead nothing is written. An area keeps a value until the disk thread answered
    `Written` for it, and saves every unanswered one again after `WorkerBack(Disk)` and at `Ending`. The write permit died with the thread, so
@@ -382,13 +426,19 @@ cannot be counted), the write permit, the lock (`storage.md`), and `Disk::Rejoin
    over again in the same order (the core is not asked). `storage.md` owns what the user sees then.
 6. **Waking a blocked worker.** A queue alone does not reach a thread that waits on something else. Each such worker gives
    the program a way to end its wait, used right after an effect is put on its queue: the wake socket or wake event where
-   the backend has one; a datagram to the own port for the nearby thread. A thread blocked on a TCP or WebSocket
+   the backend has one; a datagram to the own port for the nearby thread. A thread that waits in `accept` (the Focumon
+   listener, the accept thread of nearby, the listening thread of the phone link) registers the address it listens on, and
+   the program makes a connection to it and closes it at once; the thread looks at its queue after every `accept`. A thread
+   blocked on a TCP or WebSocket
    connection registers a second handle of the socket with the program as soon as it is connected, then looks at its queue
    once, so a stop sent during the connect is not missed. For `Cancel`, `Stop`, `Unfollow` and `Ending` the program shuts
-   the receiving side of that socket at once, which ends a blocked read and leaves the thread able to finish the message
+   the receiving side of that socket at once (the same for `Send { what: End }` of a stream or call link,
+   `streams-and-calls.md`), which ends a blocked read and leaves the thread able to finish the message
    being written and its closing note (code 1000, a goodbye). The program shuts the whole socket when the closing time
    given with the registration has passed; the owning document sets it (`streams-and-calls.md`: 2 s for a goodbye), else
-   1 s (*proposal*). Whether shutting the receiving side ends a blocked read on Windows is not proven (*Tests*).
+   1 s (*proposal*). Whether shutting the receiving side ends a blocked read on Windows is not proven (*Tests*); if it does
+   not, the read ends when the whole socket is shut at the closing time, and the closing note may be lost. A thread takes
+   its registration back when it has closed its socket.
 
 ### F. Start and end
 
@@ -397,17 +447,22 @@ cannot be counted), the write permit, the lock (`storage.md`), and `Disk::Rejoin
    operations. `Data` is asked first, so its effects stand first in the list: with a take-over backup not yet done,
    `Disk::Backup` and `Disk::OpenPermit` stand before every save (`first-start.md` P3). The core then disarms all timers
    then adds `Disk::Flush` after all of them (not for `LockLost`, which saves nothing) and returns `Exit` as the very last
-   effect. `Flush` writes every save the disk thread still holds back (`storage.md` S4). The program counts the 10 s of
+   effect. Before `Flush` it adds `Log::Diag("core", "late-answers", n)`. At `Flush` every pending or failed save is tried once at once; one that may not be written or fails again is dropped; then the disk thread answers `Flushed` (`storage.md`, effects table). The program counts the 10 s of
    step 3 from the moment it sends `Ending`, before it calls `handle`.
 3. The program carries out `Exit` when `DiskEvent::Flushed` has arrived (the program sees it itself; the core no longer
-   does), or at once as far as the disk is concerned if the list held no `Disk::Flush` (`LockLost`), the sockets are closed and the session threads have
-   ended and the platform threads have carried out every effect queued before it (the password wipe on quit), but never
+   does), or at once as far as the disk is concerned if the list held no `Disk::Flush` (`LockLost`), every registered socket
+   has been taken back, the session threads have ended and every operation that a `Platform` effect of that list started has
+   been reported or its thread has died (the password wipe on quit, `ClipboardCleared`; the core waits for no answer, the
+   program does). It never exits
    before the earliest end of `first-start.md` P3 (6 s after the start; not at the end of a session and
    not in the self-test), so that an old updater does not take a quick *Quit* for a failed start. Independent of that, a
    timer thread ends the process 10 s after `Ending` and writes one line to `error.log` (OVL-052, architecture 3.7). With
-   reason `SessionEnd` on Windows the program calls the backend's `session_done()` where it would carry out `Exit`; the
-   backend holds the system's end-of-session message until then, at most 4 s (`platform-windows.md` C.9).
-4. Events that arrive after `Ending` was handled change nothing and are not counted; `handle` returns only the effect of
+   reason `SessionEnd` on Windows the program calls the backend's `session_done()` where it would carry out `Exit`, and
+   then ends the process; the backend holds the system's end-of-session message until then, at most 4 s
+   (`platform-windows.md` C.9). If the system ends the session after `Ending` was already sent for another reason, the
+   program sends no second `Ending`: it keeps the list it has, drops the earliest end and calls `session_done()` in the
+   same way.
+4. Events that arrive after `Ending` was handled change nothing and are not counted, as late answers or otherwise; `handle` returns only the effect of
    `discard`, if any. What can no longer be released then is removed by the start-up cleaning of its owning document.
 
 ## When something goes wrong
@@ -499,8 +554,11 @@ All core tests are lists of events with a fake `Now` and a fixed `Seed`; no test
 | A full bounded queue | the push returns the oldest item (B) |
 | `Ending` with a save held back | `Disk::Flush` stands after every save, just before `Exit` (F.2) |
 | An effect for a dead worker | it waits and the new thread carries it out (E.4) |
+| One thread of a session pair made to panic, reader and writer in turn | the other ends, one `WorkerDied` names the operation (E.1) |
+| A backend call answers `Unsupported` for an effect with a number | the area ends the operation as failed, no `RestartWorker` (E.1) |
+| `StopListening` while the listener waits in `accept` | the thread looks at its queue and closes the port (E.6) |
 | Ending | `Exit` is the last effect; all timers are disarmed; events after it are dropped (F) |
-| Wake-ups at rest | counted by the app and from outside for 10 minutes: Linux at most 10 a minute, Windows at most 50 (needs a real system on both, in the measurement job of `ci.md`) |
+| Wake-ups at rest | counted from outside by the measurement job of `ci.md` (M3: 3 runs, a window of 4 minutes each): Linux at most 10 a minute, Windows at most 50 (needs a real system on both). The app's own count (development builds) is for looking into a miss; the job does not read it |
 | An answer of a shared kind (`FreeSpace`) asked by two areas | each report becomes the event of the asking area (part *Inputs and outputs*) |
 | A backend thread made to panic | `WorkerDied` names its operations, `restart` starts it, a queued request after the death is carried out (E.1, E.4); both systems |
 | `Ending` with `LockLost` | no `Disk::Flush`; the program exits without waiting for `Flushed` (F.2, F.3) |

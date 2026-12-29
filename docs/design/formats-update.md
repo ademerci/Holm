@@ -59,7 +59,8 @@ Request: `GET https://api.github.com/repos/ademerci/Holm/releases/latest` with t
 | `Accept` | `application/vnd.github+json` |
 | `X-GitHub-Api-Version` | `2022-11-28` |
 
-The answer body is one JSON object of at most 1,048,576 bytes (release notes included), received within 30 s.
+The answer body is one JSON object of at most 1,048,576 bytes (release notes included), received within 30 s,
+counted from the first request over all redirects to the last byte of the body.
 The old updater reads it with a document reader, not with the typed reader of `formats-basics.md` section 5: a member
 of the wrong JSON kind counts as missing, and the last of two equal names wins. Members it reads (all other members
 are ignored):
@@ -110,7 +111,9 @@ A ZIP file as read by the .NET `ZipArchive` (central directory; ZIP64 is readabl
 | Content of `Holm.exe` | when unpacked, exactly its stated size, and at most 536,870,912 bytes |
 | Compression | Stored (method 0) or Deflate (method 8) in a release; the old reader also opens Deflate64 (method 9); no encryption. New Holm's own reader is stricter (section 4) |
 
-The ending is the text from the last `.` of the name. Only `Holm.exe` is checked for appearing once: a second `LICENSE` or other allowed name is accepted by the old updater; the release job writes every name once. Any entry that breaks a rule refuses the whole package. Other
+The ending is the text from the last `.` of the name. Every name and ending these rules ask for or forbid is ASCII:
+new Holm applies them to the name's bytes as stored (no code page), comparing endings with ASCII case folding; bytes
+from `0x80` up match nothing and are not by themselves a fault. Only `Holm.exe` is checked for appearing once: a second `LICENSE` or other allowed name is accepted by the old updater; the release job writes every name once. Any entry that breaks a rule refuses the whole package. Other
 entries are never unpacked; only `Holm.exe` is copied, everything else is thrown away (UPD-026).
 
 ### 2.5 `Holm.exe`
@@ -124,6 +127,26 @@ holds `VS_VERSION_INFO` with `VS_FIXEDFILEINFO` (signature `0xFEEF04BD`, then `d
 A release has exactly one version resource in one language; new Holm's own reader refuses a file with more than one, or
 one whose `VS_FIXEDFILEINFO` does not begin with `0xFEEF04BD`.
 
+The other positions a reader of our own needs (all numbers little-endian; `p` is the position of `PE\0\0`):
+
+- `NumberOfSections` (16 bits) at `p`+6, `SizeOfOptionalHeader` (16 bits) at `p`+20. The section table starts at
+  `p`+24+`SizeOfOptionalHeader`, 40 bytes per section: `VirtualSize` +8, `VirtualAddress` +12, `SizeOfRawData` +16,
+  `PointerToRawData` +20 (32 bits each). The number of data directories is at +108 of the optional header.
+- An address `a` in memory is in the section with `VirtualAddress` <= `a` < `VirtualAddress` + `SizeOfRawData`; its
+  file position is `PointerToRawData` + `a` - `VirtualAddress`.
+- Data directory 2 gives address and size of the resource tree. A directory is a 16-byte header (number of named
+  entries at +12, of numbered entries at +14, 16 bits each) followed by 8-byte entries: name or number, then offset.
+  An offset with bit 31 set points to a further directory, otherwise to a data entry; both count (without bit 31) from
+  the start of the tree. A data entry is 16 bytes: address in memory, size, code page, reserved. Level 1 is the type (16),
+  level 2 the name, level 3 the language.
+- The version resource is made of records: length of the record, length of its value, kind (1 text, 0 binary), each
+  16 bits; a UTF-16 key ending in U+0000; padding; the value; padding; child records up to the record's length. Every
+  value and child starts at a multiple of 4 bytes from the start of the resource.
+- The root record has the key `VS_VERSION_INFO`, `VS_FIXEDFILEINFO` (52 bytes) as its value, and the children
+  `StringFileInfo` and `VarFileInfo`. The children of `StringFileInfo` are string tables, keyed by eight hex digits
+  (compared ignoring ASCII case); their children are the strings, key = the name. A string's text ends at its first
+  U+0000 or at the end of its record; the stated value length is not trusted. Nothing is trimmed: `ProductName` is
+  compared as it stands, `FileVersion` needs at least one character.
 
 | Field | Required value |
 | --- | --- |
@@ -166,7 +189,7 @@ When the swap does not happen or is undone:
 | Case | Installed program | Old Holm | `Holm update` message |
 | --- | --- | --- | --- |
 | Helper reports an error, or is not ready within 30 s | untouched | keeps running (it creates `cancel`) and shows the error itself | no |
-| Old process still there after 90 s | untouched | keeps running | no |
+| Old process still there after 90 s | untouched | keeps running (the helper only writes its `error.txt`) | no |
 | A hash of step 2 differs after the old process ended, or the file is still locked after 10 s, or the replace fails otherwise | untouched | started again if the program file still has its old SHA-256, else not | yes |
 | Step 3 or 4 fails, or step 5 | backup put back | started again | yes |
 | Putting the backup back fails | the new program | not started; the message names the backup, which is kept | yes |
@@ -233,6 +256,9 @@ Where new Holm's own reader is stricter or has to choose:
 - JSON: UTF-8 without a byte-order mark, no comments, no trailing commas; `size` is a plain whole number (no decimal point,
   no exponent). At most 64 objects and arrays inside one another, the outermost counted. Anything its reader cannot
   parse, deeper nesting included, is the error of step 3.
+- JSON text: one byte that is not valid UTF-8, anywhere in the body, is the error of step 3. A lone surrogate escape is
+  ignored in a string that is not read and is an error in one that is (`tag_name`, `name`, `state`, `digest`,
+  `browser_download_url`).
 - JSON members are read as the old updater reads them (2.2): a member of the wrong kind counts as missing, the last of
   two equal names wins, unknown members are ignored.
 - Both downloads carry one header of 2.2 only, `User-Agent: Holm-Updater/1.0`.
@@ -240,7 +266,8 @@ Where new Holm's own reader is stricter or has to choose:
   package. The release writes none of these; whether the old reader refuses them is not relied on. Method and encryption
   are judged per entry in step 6, after that entry's rules of 2.4; the CRC is judged in step 8.
 - ZIP: every central-directory record is one entry, also when two have the same name. A library that merges equal names
-  cannot be used for the count of step 5 or the "exactly once" of 2.4.
+  cannot be used for the count of step 5 or the "exactly once" of 2.4: `holm-update` walks the records of the central
+  directory itself.
 - Program: the optional header's magic must be `0x20B` (step 9, with the header checks).
 - Program strings: only the block `040904B0` is read, at download as in `update.md` C.7. Every release of ours has it (3).
 - Program bounds: every offset and length is checked against the file, or the enclosing structure, before it is used. The
@@ -327,7 +354,8 @@ update too:
  "browser_download_url":"https://github.com/ademerci/Holm/releases/download/v3.0.0/Holm-3.0.0-win-x64.zip.sig"}
 ```
 
-Each change below gives the result named:
+Each change below gives the result named. For new Holm the answer also holds the signature asset above, so that
+"offered" means offered; without it, it is `Unsigned`.
 
 | ID | Change | Result |
 | --- | --- | --- |
@@ -351,6 +379,23 @@ Each change below gives the result named:
 | R18 | `"draft":true,"draft":false` | offered |
 
 R15 to R18 follow from the rules of this text and were not computed.
+
+Redirects (2.3, new Holm's tests; they follow from the rules and were not computed). Start: the address of 2.1 for
+`v3.0.0`; each answer is a 302 with the `Location` given, and after the last one a 200.
+
+| ID | `Location` | Result |
+| --- | --- | --- |
+| H1 | 5 in a row, each `https://objects.githubusercontent.com/x` | followed |
+| H2 | 6 in a row | error |
+| H3 | `/x` (relative) | followed |
+| H4 | `https://Objects.GitHubUserContent.COM.:443/x` | followed |
+| H5 | `http://objects.githubusercontent.com/x` | error |
+| H6 | `https://objects.githubusercontent.com:8443/x` | error |
+| H7 | `https://a@github.com/x` | error |
+| H8 | `https://192.0.2.1/x` | error |
+| H9 | `https://evilgithubusercontent.com/x` | error |
+| H10 | `https://githubusercontent.com.example/x` | error |
+| H11 | none (a 302 without the header) | error |
 
 ### 5.3 Package layout (Z1)
 
@@ -402,9 +447,12 @@ Archive rules, base `Holm.exe`, `LICENSE`, `README.txt`, plus:
 | Z27 | `Holm.exe` with a wrong CRC in both headers | new Holm: refused; old: not relied on |
 
 The Z, D and P packages are built by the test that uses them, not committed: the harness of 5.4 for the old code, the unit
-tests of `update.md` U2 for new Holm. Base and added files are Stored (Z23: Deflate); `Holm.exe`, `LICENSE` and
-`README.txt` hold what Z1 holds unless the run needs the empty program; an added file holds one byte unless the row gives a
-size. A field the ZIP library cannot set (Z14, Z24, Z25, Z26, Z27) is patched into the bytes.
+tests of `update.md` U2 for new Holm. Base and added files are Stored (Z23: Deflate); `LICENSE` and `README.txt` hold
+what Z1 holds; an added file holds one byte unless the row gives a size. From Z2 on, `Holm.exe` (unless the row changes
+it) is a program that passes 2.5 with file version 3.0.0.0, so that "accepted" means accepted to the end: in the harness
+the empty program (5.4) built with that version, in the unit tests a small PE file that the test builds in memory from
+the positions of 2.5 (it runs on both systems and is never started). Only Z1 keeps the two-byte `MZ`. A field the ZIP
+library cannot set (Z14, Z24, Z25, Z26, Z27) is patched into the bytes.
 
 Download and program, each one change to an accepted package; all refused unless the row says otherwise:
 
@@ -420,14 +468,18 @@ Download and program, each one change to an accepted package; all refused unless
 | P4 | `Holm.exe` with optional-header magic `0x10B` (new Holm: refused; old: not relied on) |
 | P5 | `Holm.exe` with two version resources (new Holm: refused; old: not relied on) |
 | P6 | `Holm.exe` whose `VS_FIXEDFILEINFO` signature is `0` (new Holm: refused; old: not relied on) |
+| P7 | `Holm.exe` whose language entry points to a fourth directory level (new Holm: refused; old: not relied on) |
+| P8 | `Holm.exe` whose version resource is stated as 65,536 bytes (new Holm: refused; old: not relied on) |
+| P9 | `Holm.exe` whose resource data address lies in no section (new Holm: refused; old: not relied on) |
 
 One install case, for new Holm's tests: I1, the program's folder is a junction: refused, nothing in it is changed.
 
 ### 5.4 Complete package (*missing*)
 
 A package of the build in hand (the test build on every push, the release build in the release job) whose `Holm.exe`
-passes 2.5, installed by the unchanged code of 2.9.1 and 2.10.1; and the refused variants of UPD-030, each a package with
-one fault. "Empty program" is a small Rust GUI program in `tools/fakes/versions/` (its own workspace, `crates.md`) that
+passes 2.5, installed by the unchanged code of 2.9.1 and 2.10.1; and the seven bad packages of UPD-030, each with one
+fault: six that are refused, and one (ends after 1 s) that is a valid package, is installed and then undone. New Holm's
+reader judges them the same way: six refused, the last accepted. "Empty program" is a small Rust GUI program in `tools/fakes/versions/` (its own workspace, `crates.md`) that
 stays alive 30 s, with the version resource of item 5 of section 3 for the release's version:
 
 | Variant | How it is made |
@@ -473,9 +525,10 @@ them is observed, not computed.
    on the installer, `CreatePlan(<target>, <returned path>, release.Version, <own process>, <new empty work folder>,
    showErrors: false)`, `StartHelper(plan)` and `WaitUntilReadyAsync`. Then it exits, so the helper's wait ends.
    `<target>` is a file named `My Holm.exe` in a folder whose name has a space and an apostrophe. For the run that must
-   succeed it is a copy of the released 2.10.1 `Holm.exe` (fetched before the test, checksum compared; UPD-029), for both
-   tags; it is replaced, never started. For the refused variants and the program that ends after 1 s it is the empty
-   program, so that putting back starts no real Holm. The work folder may be any new empty folder. UPD-030's two data
+   succeed it is a copy of the released 2.10.1 `Holm.exe` (the release asset of `v2.10.1`, fetched before the network is
+   cut; UPD-029), for both tags. Its SHA-256 is written once into `tools/old-updater/` from the digest GitHub lists for
+   that asset, never taken at run time, and compared before use; it is replaced, never started. For the refused variants
+   and the program that ends after 1 s it is the empty program, so that putting back starts no real Holm. The work folder may be any new empty folder. UPD-030's two data
    states (no data folder, and a made-up 2.10.1 one) are set up in the data folder of `formats-files.md` on the throwaway
    runner; the job runs with the network cut (`ci.md`, N).
 5. The job then observes files and processes from outside (`update.md` U30). A refused variant fails in `DownloadAsync`;
@@ -483,7 +536,10 @@ them is observed, not computed.
 6. The same program runs the vectors of 5.1 to 5.3 against both tags, running version 2.10.1: T and R vectors with
    `CheckAsync` alone; Z, D and P vectors with `CheckAsync` and `DownloadAsync`, the answer of 5.2 carrying the size and
    digest of that package (for D4, of the unchanged one), `Holm.exe` being the empty program unless the vector says
-   otherwise. Results marked "not relied on" are printed, not judged.
+   otherwise. Results marked "not relied on" are printed, not judged. How the old code answers: "no update" is a `null`
+   from `CheckAsync`; "offered" is a release object; "error" and "refused" are any exception; "limiting" is an
+   `HttpRequestException` whose message contains `limiting update checks` (other status errors throw the same type with
+   another message).
 
 This does not run the old program's own HTTP stack (redirects followed by the runtime, public addresses only) or its
 closing; the updates by hand of section 6 cover those.

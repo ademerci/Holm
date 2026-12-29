@@ -189,7 +189,7 @@ The full navigation tree, the list of every switch and the list of the 22 achiev
 - **Source:** `analysis/hub.md HUB-013` and its *Compatibility contract*; OVL-039 (same feature); `P2C` C328; `P2S` T272, I071; `HotKeyComboTests` (all)
 
 ### HUB-014 Winter page
-- **Behaviour:** 16 switches, all on by default, one for each winter effect (table *Switches*, Winter). The page's subtitle is "Choose winter effects for any design."; it does not say that the effects run only in December (DSN-025). Changes show at once after Apply.
+- **Behaviour:** 16 switches, all on by default, one for each winter effect (table *Switches*, Winter). The page's subtitle is "Choose winter effects for any design."; a second line under it says "Winter effects show in December." (DSN-025). Changes show at once after Apply.
 - **Edge cases:** The page is there all year, but effects run only in December; the countdown and the midnight sparkle also in the first minute of 1 January. Snow, the snow edge and the lights show inside the hub too, and stop while it is minimized or closed. With Animations off, decorations stand still.
 - **Platform:** both.
 - **Acceptance:**
@@ -223,7 +223,7 @@ The full navigation tree, the list of every switch and the list of the 22 achiev
 - **Source:** `analysis/hub.md HUB-016`; `P2T-001`; `P2C` C250, C253; seam 5 of `P2F`; `P2S` T209
 
 ### HUB-017 Beam, Friends and Weather pages
-- **Behaviour:** Beam has 4 switches, Friends 5 (4 in 2.10.1, CHT-022), Weather 2 (table *Switches*). "Beam (drop files on the notch)" starts or stops all sharing, friends and chat together.
+- **Behaviour:** Beam has 5 switches (with `BeamText`, BEA-018), Friends 5 (4 in 2.10.1, CHT-022), Weather 2 (table *Switches*). "Beam (drop files on the notch)" starts or stops all sharing, friends and chat together.
 - **Edge cases:** "Beam in the tool bar" and the Beam tool on the Start page change the same thing and always agree. With Beam off the friends pages stay in the sidebar and ask to turn Beam on. "Set up weather using approximate location" asks for the location once, only while no city is set; the rounded coordinates then go out with every forecast request, and the switch's help text must not say "once" (TLB-006).
 - **Platform:** both. Since 2.10.1 the location switch shows on Linux as well.
 - **Acceptance:**
@@ -254,7 +254,7 @@ The full navigation tree, the list of every switch and the list of the 22 achiev
 
 ### HUB-020 Updates page
 - **Behaviour:** Shows "Holm {version}", the check box "Check for updates automatically" (`CheckForUpdatesAutomatically`, on, acts at once), a status line, "Check for updates" ("Checking…" while it runs) and, if there is a newer release, "Version {0} is ready to download" and the update button ("Updating…" while it runs). All texts: UPD-002, UPD-006.
-- **Edge cases:** Buttons are disabled while checking or installing. A failed manual check says "Couldn't check for updates. Please try again."; an automatic one is silent. If GitHub limits the requests, the text says so (UPD-002). An update does not start while a transfer, card or share view is active: "Finish or dismiss the current activity, then try again." If this copy cannot replace itself, the update is still announced, but the button is disabled, the reason stands below the status line, and a link leads to the release page.
+- **Edge cases:** Buttons are disabled while checking or installing. A failed check, manual or automatic, says "Couldn't check for updates. Please try again." on the page; it never pops up (UPD-001). If GitHub limits the requests, the text says so (UPD-002). An update does not start while a transfer, card or share view is active: "Finish or dismiss the current activity, then try again." If this copy cannot replace itself, the update is still announced, but the button is disabled, the reason stands below the status line, and a link leads to the release page.
 - **Platform:** Windows: "Update to {0} and restart". Linux: "Get {0}" opens the release page and is never disabled for that reason.
 - **Acceptance:**
   - Given no newer release, when Check for updates is clicked, then "You're up to date · {version}" shows.
@@ -461,6 +461,7 @@ Every switch of the settings pages, in order, as of 2.10.1. Setting names as in 
 | | Beam in the tool bar | entry in the list `HomeHiddenTools` (shown) | yes | | |
 | | Send folders as ZIP | `SendFolders` (on) | yes | | |
 | | Send later when a friend is offline | `SendLater` (on) | yes | | |
+| | Beamed text goes to the clipboard | `BeamText` (on) | yes | Off, received text is saved as a file in Downloads. | |
 | Friends | Share my activity | `ShareActivity` (on) | yes | Shares music, games, calls and timers with friends. | |
 | | Chat pop-outs | `ChatPopups` (on) | yes | | |
 | | Load GIFs by themselves (new, CHT-022) | in `holm3.json` (on) | no | Loading a friend's GIF shows your internet address to GIPHY or Tenor. Off, it loads when you click it. | |
@@ -543,7 +544,7 @@ How the counters move:
 ## Cross-area behaviour
 
 - A switch changed on another computer takes effect here after the sync (ACC-012, `P2T-001`), but starts no program and opens no system page by itself: HUB-015, HUB-016. An open hub shows the new values and keeps drafts: HUB-006.
-- `Messages`, `MutedApps`, quiet hours, `Ai`, `Weather`, `SleepTimer` and the clock options have no switch in the hub, only in the notch's menus (NTF-008, NTF-011, AI-015, TLB-006, MED-024, TLA-011). The same holds for `BeamText` in 2.10.1; whether the Beam page gets a switch for it is decided in BEA-018.
+- `Messages`, `MutedApps`, quiet hours, `Ai`, `Weather`, `SleepTimer` and the clock options have no switch in the hub, only in the notch's menus (NTF-008, NTF-011, AI-015, TLB-006, MED-024, TLA-011). `BeamText` had none in 2.10.1; the Beam page now has one (BEA-018 a).
 - Showing the Authenticator or Beam tool on the Start page also switches that feature on (OVL-034); the hub's own row must follow: HUB-006.
 - Applying a new profile name restarts nearby discovery, so computers nearby see the device again (FRD-016, BEA-008, seam 6 of `P2F`).
 - A person without a picture shows initials on a colour made from the name, in the own card and on Active now (`P2F-001`, FRD-016).

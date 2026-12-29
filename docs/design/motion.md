@@ -43,7 +43,8 @@ settings, which `storage.md` owns.
 | Running timed changes ("tweens") | map `(ViewId, Property)` → `Tween { from, to, start: Mono, delay_ms, ms, curve }` | `Motion` | no | lost |
 | Start of the dictation dot | `Option<Mono>`, set while it breathes (M9) | `Motion` | no | lost |
 | Drag mark | bool: a drag has begun since the last press (M7.2) | `Motion` | no | lost |
-| The last `NotchView` of `notch-cards.md` | copy of state, page, main content and slot | `Motion` | no | lost |
+| The last `NotchView` of `notch-cards.md` | copy of state, page and slot, with what the main section held then (M5) | `Motion` | no | lost |
+| The last `NotchVisibility` | the value now and the one at the previous end step | `Motion` | no | lost |
 | Motion settings | `MotionSettings { animations, bounce, level, jelly }` | `Motion`, copied from settings | `Animations`, `Bounce`, `BounceLevel`, `Jelly` in `settings.json` | kept by `storage.md` |
 | Reduced-motion wish of the system | bool, false until reported | `Motion`, from the platform | no | read again at start |
 | `MotionChosen` | bool, false until read | `Motion` | `holm3.json` (`storage.md` S8) | kept |
@@ -62,6 +63,8 @@ settings, which `storage.md` owns.
 | `Main` | the player or the clock in the open notch | opacity, offset y |
 | `Row(0)` .. `Row(6)` | the unfolding parts of the open notch (M6) | offset y |
 | `Dot` | the violet dot of the "Listening" view | opacity |
+
+A positive offset y draws the part lower than its place.
 
 The state of the motion is one of two: **Resting** (all springs at rest, no tween) or **Moving** (a spring or a tween runs).
 The frame entry exists while the motion is Moving or the dictation dot breathes (M9). The dot, the equalizer and the AI ring do
@@ -100,7 +103,7 @@ a view shown or hidden, for unfolding, for a pulse or for a click on an empty sp
 | fact `Lean { target_px }` | `overlay-window.md` part 2 step 7; also with 0 at the end of a drag | retarget the lean spring (M7.3) |
 | fact `DragStarted`; `Notch::Pressed` | `overlay-window.md` part 2 step 7; UI | set the drag mark; clear it (M7.2) |
 | `Notch::Clicked { button: left, target: none }` while the notch is open | UI: a click on the open notch that no control took | jiggle with jelly (M7.2) |
-| fact `NotchVisibility(..)` | `notch-cards.md` | starts and stops the ring arc and the dot (M9) |
+| fact `NotchVisibility(..)` | `notch-cards.md` | starts and stops the ring arc and the dot (M9); decides whether a change moves or snaps (M3 step 6) |
 | fact `AiWorking(bool)` | `ai-usage.md` | arms and disarms `Overlay(AiRing)`, the ring arc (M9) |
 | fact `SettingsChanged(names, origin)` | the area that writes the setting: the hub after *Apply* (`hub.md` S5.5) and, with origin `Synced`, after a sync (S5.8); for a menu switch such as `BounceLevel`, the area that handles the menu | M8; if `origin` is `User` and `names` has `Animations`, `MotionChosen` becomes true and is saved (M8.4) |
 | `ReducedMotion(bool)` | `Screens` platform trait, at the first want and when the system setting changes | M8.4 |
@@ -113,12 +116,12 @@ a view shown or hidden, for unfolding, for a pulse or for a click on an empty sp
 | scheduler `disarm(Overlay(Frame))` | everything is at rest and no dot breathes |
 | scheduler `arm(Overlay(AiRing), Due { at: now + 33 ms, tolerance: 0, repeat: Every(33 ms) })`, `disarm(Overlay(AiRing))` | the ring arc starts or stops (M9) |
 | `Disk::Save(Holm3, MotionChosen true, due 0)` | M8.4, the first time only |
-| view update `NotchView` with `shape: Shape { w, h, radius, ear, scale, lean }` (the drawn values of this moment), `views: Vec<{ view: ViewId, opacity, scale, offset_y }>` with one entry for each view that has a running tween and for a breathing dot (a view without an entry is drawn at 1, 1, 0 if the `NotchView` shows it, else not at all), `ring_turn` (degrees) and `feel` | what `holm-ui` draws; `overlay-window.md` presents it |
+| view update `NotchView` with `shape: Shape { w, h, radius, ear, scale, lean }` (the drawn values of this moment), `views: Vec<{ view: ViewId, opacity, scale, offset_y }>` with one entry for each view that has a running tween and for a breathing dot (a view without an entry is drawn at 1, 1, 0 if the `NotchView` shows it, else not at all), `ring_turn` (degrees; 0 while the arc does not run) and `feel` | what `holm-ui` draws; `overlay-window.md` presents it |
 | fact `ShapeMoving { from: Shape, to: Shape }` (in this fact and the next, `lean` is always 0: the lean is drawing only, so it never makes `overlay-window.md` see a jump) | to `overlay-window.md` (frame box and hit area) and `media.md`; sent **every time** the shape targets change, also during a move, with `from` = the shape drawn now |
-| fact `ShapeAtRest(Shape)` | to the same, when the springs settle |
+| fact `ShapeAtRest(Shape)` | to the same, when the last spring is at rest and the last tween has ended (M3 step 4), or at once after a snap (M3 step 5) |
 | fact `AnimationsInForce(bool)` | to every area, at `Started` and on each change: the value of M8.4. Where another document says "with Animations off", it means this value |
 | `feel: Feel { animations, bounce, jelly }` in `NotchView` and `HubView` | the values in force, for the animations of the UI (M10) |
-| `Log::Diag("overlay", "motion-bad-value", spring number)` | at most once per run |
+| `Log::Diag("overlay", "motion-bad-value", spring number)` | at most once per run; the springs are numbered 0 to 5: width, height, radius, ear, scale, lean |
 
 This document asks for no finer timer on Windows: it is not built (`events-and-effects.md` rule C.11, WIN-007, rule R9).
 
@@ -138,7 +141,7 @@ the lean are centred on it, which differs from the middle of the box only near a
 step 5). `NotchView.frame.fit_scale` is the whole scale and replaces `shape.scale` when drawing. `Path` is a list of line and
 arc commands, a type of `holm-view`.
 
-1. Round `w` up so that `w * scaling` is an even number of device px.
+1. Round `w` up so that `w * scaling` is an even number of device px (`scaling` alone, not times `fit_scale`).
 2. `r = clamp(radius, 0, min(h, w / 2))`, `e = clamp(ear, 0, min(10, h - r))`, `L = notch_x - w / 2`, `R = L + w`.
 3. Start `(L - e, 0)`, line to `(R + e, 0)`, counter-clockwise arc radius `e` to `(R, e)`, line to `(R, h - r)`, clockwise arc
    radius `r` to `(R - r, h)`, line to `(L + r, h)`, clockwise arc radius `r` to `(L, h - r)`, line to `(L, e)`,
@@ -176,20 +179,26 @@ Defaults of a new spring: response .36, damping .64.
 
 1. **Start.** When a spring leaves rest, a tween starts or the dot begins to breathe and the frame entry is absent: arm
    `Overlay(Frame)` with the frame period (conflict 1; whole ms, rounded down, at least 1), tolerance 0, and remember `now` as
-   the last frame time. `ShapeMoving { from, to }` is sent not only when
-   the entry is created but at every `ShapeTarget` that changes the shape targets while it exists; `from` is then the shape as
-   drawn now.
+   the last frame time. `ShapeMoving { from, to }` is sent by every `ShapeTarget` that changes the shape targets and does
+   not snap, whether the entry exists or not; `from` is the shape as drawn now. A kick, the lean, a tween and the dot send
+   none.
 2. **Each `Timer(Overlay(Frame))`.** `dt = clamp(now - last, 1 ms, 50 ms)`; last = now. Step each spring not at rest by `dt`, in
    the order width, height, radius, ear, scale, lean. Step the tweens (M5). Make one `NotchView` update.
 3. **Drawn values.** The limits apply to what is drawn, never to the spring's own value: width at least 1, scale at least 0.1,
    radius and ear at least 0, height at least 12 px, or 1 px when the height target is below 12 (the slim shape).
-4. **Stop.** In the step in which the last spring comes to rest or the last tween ends, send `ShapeAtRest`, also while the dot
-   goes on breathing. The view update of this step shows the exact targets. Disarm `Overlay(Frame)` unless the dot breathes.
+4. **Stop.** In the step in which the last of all springs and tweens comes to rest or ends, send `ShapeAtRest`, also while the
+   dot goes on breathing. Springs at rest while a tween still runs send nothing yet. One exception: while the lean spring's
+   target is not 0 (the pointer holds still in a drag with jelly), the fact waits, so the buffer of `overlay-window.md` stays
+   wide enough; it is sent when the lean has come to rest on 0. The view update of this step shows the exact targets. Disarm
+   `Overlay(Frame)` unless the dot breathes.
 5. **Snap** (`Resumed`, `jump`, kind `Jump`, Animations off). The springs concerned are set to `value = target`, velocity 0,
    at rest; on `Resumed` and Animations off also every tween is set to its end value and removed. A jump sends
    no `ShapeMoving`. If the shape changed, also when no frame entry existed, send `ShapeAtRest(to)` once, with one view update,
-   so that the window box and hit area follow without a frame. If nothing moves any more and no dot breathes, disarm the frame
-   entry.
+   so that the window box and hit area follow without a frame (the lean exception of step 4 applies). If nothing moves any more
+   and no dot breathes, disarm the frame entry.
+6. **Out of sight.** If `NotchVisibility` was not `Shown` at the previous end step and is not `Shown` after this call's `Pick`,
+   a new shape target snaps (step 5) and new tweens are set to their end values: no frames run for a notch nobody sees. A
+   motion already running when the notch is hidden, and one started by the call that hides or shows it, runs as usual.
 
 ### M4. Choosing the spring values (OVL-017, OVL-021)
 
@@ -233,7 +242,8 @@ On a `ShapeTarget`:
 A tween changes one property of one view from `from` to `to` in `ms` after `delay_ms`, by a curve. Rules:
 
 1. A new tween on the same `(view, property)` replaces the old one; its `from` is the value the old one reached, so reversing never
-   jumps.
+   jumps. Where the timing table gives a number as the start, the new tween starts at that number instead: a show that is not
+   reversing (scale), a page switch, a cross-fade, and the rows of M6.
 2. A tween with `delay_ms = 0` sets `from` at once. During the delay the value stays at `from`.
 3. Each frame: `t = min(1, (now - start - delay) / ms)`; before the delay nothing changes; at `t = 1` the value is `to` and the
    tween is removed.
@@ -246,8 +256,9 @@ starts none: it appears at once, like the first shape):
 - Page switch and cross-fade move only the incoming page or content, from the start values in the table; the outgoing one is
   gone at once, as in 2.10.1.
 - The state stays open and the page changed (home, a tool page, the large clock, between any two): **page switch** on `Page`.
-- The state stays open on home and what the main section of `NotchView.sections` holds changed between the player and the
-  clock: **cross-fade** on `Main`. The weather place field counts as the clock (it takes the clock's place), so changing between
+- The state stays open on home and what the main section holds changed between the player and the clock: **cross-fade** on
+  `Main`. `NotchView.sections` does not say what main holds; `Motion`, in the same area as `notch-cards.md`, works it out from
+  `player_shown` and `choosing_place` by that document's step 10.2. The weather place field counts as the clock (it takes the clock's place), so changing between
   those two starts nothing. When the clock comes back, the today part is drawn with the same values as `Main`.
 
 Timings, in ms (closed view / open view):
@@ -272,7 +283,9 @@ The open view scales from its top centre, all other views from their middle. **A
 from the content it last drew: the UI keeps that content and its layout, per `State(s)`, from the last `NotchView` that showed
 it until its opacity is 0, aligns it in the shape of this moment as while it was shown, and clips it (M1 step 4). The core
 sends no old content, and the new shape size takes no account of the old view. When its opacity reaches 0 it takes no room and
-the UI drops the content; then its scale tween ends, before its own length is over, and its scale is 1. A hide of a view already at opacity 0 does nothing. For a
+the UI drops the content; then its scale tween ends, before its own length is over, and its scale is 1. A hide always removes the
+running tweens of its view, also a show that still waits in its delay; if the opacity is already 0 it starts no new tween, and
+the scale is 1. So a state left again within the delay never appears. For a
 peek replacing the clock, show waits 95 ms while hide takes 100 ms from full opacity, so both are never fully opaque together.
 
 **Timed curves.** A curve is a unit-time spring from 0 to 1 with damping `d`: Bouncy `d = .64`, Snappy `.58`, Smooth `1`. With
@@ -292,9 +305,10 @@ top to bottom, with one running number `n`, and draws part `n` with the offset o
 - on a tool page: the bar, the page, then the status parts;
 - in the large clock: each of its lines.
 
-Of the section rows and clock lines only the first eight move; the bar, a page and the status parts always move. If
+Every part takes a number `n`, moving or not. Of the section rows and clock lines, counted by themselves, only the first eight
+move; the bar, a page and the status parts always move. If
 `State(Open)` had opacity above 0, no row tween starts and running ones go on. A new row tween replaces a running one and
-starts at its own value above, not at the value reached (the one exception to rule M5.1); offsets are never added.
+starts at its own value above, not at the value reached (rule M5.1); offsets are never added.
 
 ### M7. Jelly (OVL-020, DSN-032, HUB-012)
 
@@ -306,10 +320,12 @@ starts at its own value above, not at the value reached (the one exception to ru
    the kick values of M4 step 5. The targets do not change, so the notch ends at the same size. The click that ends a drag
    does not jiggle: while the drag mark is set, a `Notch::Clicked` does nothing here.
 3. **Lean.** During a drag `overlay-window.md` sends `Lean { target_px }` with `target_px` already clamped to -18 .. 18; the lean
-   spring is retargeted to it with .18 / .65 (M2, so jelly applies), and to 0 at the end of the drag. Drawn: `limit = clamp(min(notch_x, box_w - notch_x) - w / 2 - 10, 0, 18)`,
+   spring is retargeted to it with .18 / .65 (M2, so jelly applies), and to 0 at the end of the drag. `Motion` (the core, not
+   the UI) puts the drawn values into `NotchView.shape`: `limit = clamp(min(notch_x, box_w - notch_x) - w / 2 - 10, 0, 18)`,
+   with `notch_x` and `box_w` of M1 from the frame in force and `w` the drawn width,
    `lean = clamp(spring value, -limit, limit)`; the drawn height is `h * (1 - min(|spring value| / 225, .08))`, not below the
-   least height of M3 step 3; outline and content together are sheared horizontally, top edge fixed, so that the bottom edge moves
-   by `lean` px; positive moves the bottom edge to the right (`x' = x + tan(angle) * y`, `y` downwards), for this and for the
+   least height of M3 step 3. The UI shears outline and content together horizontally, top edge fixed, so that the bottom edge moves
+   by `lean` px (`tan(angle) = lean / h`, the drawn height); positive moves the bottom edge to the right (`x' = x + tan(angle) * y`, `y` downwards), for this and for the
    wobble's shear angle, which turns about the middle, so there the top edge moves left by the same amount. The hit area is not sheared. Switching `Jelly` off puts the lean spring at 0.
 4. **The Holm window** (HUB-012) wobbles. The UI runs this (M10) with two springs that rest at 0, *tilt* (response .34, damping
    .65) and *squash* (.29, .65), with the jelly values of step 1 (rest tolerances .01 / .05). Each push has a strength `(a, b)`:
@@ -326,7 +342,8 @@ starts at its own value above, not at the value reached (the one exception to ru
    gains the focus; before the first stored one there is no push.
 
    A push sets the tilt velocity to `clamp(v + 25 a, -35, 35)` and the squash velocity to `clamp(v + 24 b, -34, 34)`; `(0, 0)`
-   does nothing. Each frame draws, about the middle of the window: shear angle `9° * tanh(tilt)`; `q = .15 * tanh(squash)`;
+   does nothing. Each frame draws, about the middle of the window, first the shear and then the two scales on the sheared
+   picture (the other order can exceed `W`): shear angle `9° * tanh(tilt)`; `q = .15 * tanh(squash)`;
    height scale `1 - max(0, q)`; width scale `(1 + min(0, q)) * W / (W + abs(tan(angle)) * H)`. The content shrinks by what the
    shear adds, so nothing is cut off and the window needs no extra room. While a question shows, or jelly or Animations are off (`HubView.feel`),
    or the window is closing or not visible, both springs snap to 0 and no push counts. The UI knows this from its own window; no
@@ -370,7 +387,9 @@ starts at its own value above, not at the value reached (the one exception to ru
    | Dictation dot | the frame entry; the opacity of `Dot` is worked out from the time since the dot's start, not by a tween: 1 → .35 → 1, 550 ms each way, curve `(1 - cos(pi t)) / 2`, repeating every 1100 ms | the shown state is "Listening" and the notch is `Shown` | listening ends; the dot is then 1 |
    | Verity, winter | `winter-and-verity.md` | there | there |
 
-   The ring start and the dot start are set when their conditions begin to hold and cleared when they stop.
+   The ring start and the dot start are set when their conditions begin to hold and cleared when they stop. The conditions are
+   checked at every `NotchView`, `NotchVisibility` and `AiWorking`, and whenever the value in force changes (switch, reduced
+   motion, `Holm3` loaded); what holds again starts in that same call.
 3. Refreshes that are not animations and belong to other documents: the open notch every 500 ms while open, the idle clock once a
    minute, a timer, call or countdown text when its shown second changes, a live Focumon session when its shown second
    changes (at most once a second, TLB-023, as `open-decisions.md` settles it).
@@ -386,6 +405,10 @@ These depend only on the UI's own state. They use the springs and curves of `hol
 - **Switch knob** (HUB-005): slides in 240 ms by back ease-out, `1 - p^3 + p sin(pi p)` with `p = 1 - t`. Bounce settings do not
   change it; at once with `Animations` off.
 - **Wobble of the Holm window**: M7.4.
+- **Minute roll** (TLA-009; `tools.md` D1): when the time shown on home changes while home was already drawn, the new time moves
+  and fades as in the *Minute turns* rows of M5. Not with `Animations` off, and not while the notch changes shape, which the UI
+  takes to be so if a `NotchView` whose `shape.w` or `shape.h` differs from the one before arrived in the last 100 ms
+  (*proposal*).
 - **Cover wash** (MED-006; when it shows is `media.md` C3): opacity, a new wash over the old one in 700 ms, sine ease-out; to
   none in 500 ms, linear; at once with `Animations` off. It runs here, not as an M5 tween, because only the UI draws the wash
   and the core needs no new view for it.
@@ -401,6 +424,11 @@ These depend only on the UI's own state. They use the springs and curves of `hol
 | --- | --- | --- | --- | --- | --- |
 | R | retarget lean; arm frame; → M (off: nothing) | keep period, snap (nothing changes); R | arm or disarm the ring (M9); R | start or stop ring and dot; R | M8.4; R |
 | M | retarget lean; M | keep period, snap all springs; tweens go on; R if no tween runs, else M | arm or disarm the ring; M | start or stop ring and dot; M | M8.4; if now off, snap all; → R |
+
+| State \ Event | `Timer(AiRing)` | `DragStarted` / `Notch::Pressed` | `Started` | Animations turned on again |
+| --- | --- | --- | --- | --- |
+| R | new `ring_turn`, one view update (a late one after disarm is ignored); R | set / clear the drag mark; R | read settings; springs at the idle shape; R | ring and dot start if their conditions hold (M9); nothing else moves; R |
+| M | new `ring_turn`, one view update; M | set / clear the drag mark; M | cannot happen: first event of the run | cannot happen: turning off had snapped everything, and nothing moves while off |
 
 A `NotchScreen` without `jump` only keeps the period; a running frame entry is armed again with it. A breathing dot does not
 make the motion Moving, but it keeps the frame entry (M3, M9).
@@ -469,6 +497,9 @@ The springs, curves and tables are the same on both systems and live in `holm-vi
 | OVL-030: idle untouched 10 s with no AI session: no frames | after rest assert no `Overlay(Frame)` entry; count frames in the measurement job of `ci.md` | the count, yes |
 | OVL-030: music pauses, equalizer stops; AI session ends, ring and frames stop | assert `Overlay(AiRing)` is disarmed on `AiWorking(false)`; the equalizer is `media.md`'s test | no |
 | a second `ShapeTarget` during a move sends `ShapeMoving` again | core test | no |
+| a state left within the show delay never appears | core test: two state changes 50 ms apart; at rest the first new view has no entry and is not drawn | no |
+| a held drag with jelly sends no `ShapeAtRest` until the lean is back at 0 | core test | no |
+| a shape change while the notch stays hidden arms no frame entry | core test | no |
 | `ShapeAtRest` arrives while the dot breathes; the frame entry stays | core test with the "Listening" view | no |
 | a replacing peek with the same content pulses once | core test: two views that differ only in `slot.number` | no |
 | reduced motion, then *Apply* with `Animations`: `Holm3` is saved once | core test | no |

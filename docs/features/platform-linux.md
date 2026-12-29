@@ -70,7 +70,7 @@ What each session type means for the user:
 
 ### LNX-004 Clicks beside the notch go through
 - **Behaviour:** The window is larger than the notch. Only a rectangle around the visible notch takes the mouse (X Shape extension, input shape): width (notch + both shoulders) × 1.12, height × 1.15 + 2, in device pixels. It follows every change of size.
-- **Edge cases:** An empty region is ignored and the old one stays. Without `libXext` the whole window takes the mouse.
+- **Edge cases:** An empty region is ignored and the old one stays. Without the X server extension SHAPE the whole window takes the mouse.
 - **Platform:** Linux part of OVL-003; X11, and XWayland (whether each compositor honours it is not tested).
 - **Acceptance:** Given the notch is closed, when the user clicks next to it but inside the window's bounds, then the window below gets the click.
 - **Status:** keep
@@ -192,7 +192,7 @@ What each session type means for the user:
 - **Source:** `analysis/platform-linux.md LNX-014`; P2C-015
 
 ### LNX-015 Volume per app
-- **Behaviour:** While the mixer page is open, the sound server's playback streams are listed and followed by events. Streams of one program (`application.process.binary`, any case) are one row: the loudest level, muted if all are, playing if any is; at most 6 rows. Setting a row sets all its streams. The level of a stream is the average of its channels, and setting it gives every channel the same value (question about the balance below).
+- **Behaviour:** While the mixer page is open, the sound server's playback streams are listed and followed by events. Streams of one program (`application.process.binary`, any case) are one row: the loudest level, muted if all are, playing if any is; at most 6 rows. Setting a row sets all its streams. The level of a stream is its loudest channel; setting it keeps the left/right balance.
 - **Edge cases:** Left out: event sounds (`media.role = event`), Holm itself, streams without a process number (some sandboxed or remote apps). Icons go by the icon name the stream gives, else the program's name: PNG from the hicolor theme (sizes 48, 64, 32, 128, 256, 96, 24) in `~/.local/share/icons`, `/usr/share/icons`, `/usr/local/share/icons`, `/var/lib/flatpak/exports/share/icons`, then `/var/lib/snapd/desktop/icons`, then `/usr/share/pixmaps`; names with `/`, `\`, NUL or `..` are refused; no SVG (question at LNX-025). If the sound server restarts while the page is open, the list comes back *(proposal)*.
 - **Platform:** Linux part of MED-016; without `libpulse` its page says that it is not possible (MED-016).
 - **Acceptance:**
@@ -418,7 +418,7 @@ What each session type means for the user:
   - Alarm: the first of `alarm-clock-elapsed`, `complete`, `bell` from the freedesktop sound theme with `paplay` or `pw-play`, else three generated 880 Hz beeps. Received-file sound: `paplay`, `pw-play` or `aplay`.
   - Handy (dictation): `HOLM_HANDY_PATH`, `handy` in `PATH`, or `Handy*.AppImage` in `~/Applications` and `~/.local/bin`; started hidden.
 - **Edge cases:**
-  - The target comes from outside. Opened are only: `https` links up to 2048 characters without blanks; `whatsapp:`, `discord:`, `tg:`, `slack:` with at most 200 plain characters; an existing absolute path that is no link. Nothing that starts with `-` or holds control characters. App ids: letters, digits, `.`, `_`, `@`, `-`, at most 128, not starting with a symbol, without `..`.
+  - The target comes from outside. Opened are only: `https` links up to 8192 characters without blanks; `whatsapp:`, `discord:`, `tg:`, `slack:` with at most 200 plain characters; an existing absolute path that is no link. Nothing that starts with `-` or holds control characters. App ids: letters, digits, `.`, `_`, `@`, `-`, at most 128, not starting with a symbol, without `..`.
   - If nothing can open the target, the user is told *(proposal)*. No sound player: silent. The players get only a file of the sound theme or a private file of Holm's; `aplay` is not used for the theme's Ogg files.
   - Without a `Screenshots` folder 2.10.1 takes every new PNG in the pictures folder for a screenshot; TLB-008 changes that. Without a pictures folder nothing is watched.
   - Handy is started only with `--start-hidden`, only if none is running, and only from the place found again at that moment. `HOLM_HANDY_PATH` must be absolute; an AppImage that is a link is passed over. Handy is never searched in Downloads, so a downloaded file cannot be started by accident. Holm cannot install Handy on Linux and opens its download page. Handy does not say when it listens; Holm concludes it from Handy using the microphone.
