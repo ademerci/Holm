@@ -17,7 +17,7 @@ pub mod spring;
 use paint_skia::{self as paint, SkiaPainter as ThePainter};
 #[cfg(not(feature = "skia"))]
 use paint_vello::{self as paint, VelloPainter as ThePainter};
-use paint::painter::{Brush, Path as Shape, Picture, Seg};
+use paint::painter::{Brush, Glyph, Path as Shape, Picture, Seg};
 use paint::{Painter, Text, argb, draw_text, notch, rounded};
 use spring::{CLOSED, GROW, OPEN, SHRINK, Spring};
 use std::path::Path;
@@ -606,6 +606,8 @@ struct P7 {
 }
 
 const FLAKES: usize = 44;
+/// M5 flakes only: the side of the device-pixel squares drawn and sent again.
+const TILE: u32 = 32;
 
 /// The screen reader tree of step 5 (shell code): the window, the text field `Test` of P4 and all
 /// 200 bubbles of P7 as list items, in view or not.
@@ -686,6 +688,7 @@ impl P7 {
         (laid, drawn, rect)
     }
     /// M5: one snow frame at `now`. Flakes are behind the bubbles (W6); the bubbles' layouts are kept.
+    /// Flakes only: just the `TILE` x `TILE` squares under the flakes' old and new boxes are drawn and sent.
     fn snow_frame(&mut self, c: &mut Ctx, now: Instant) {
         let (s, all) = (c.scale as f32, self.snow == Some(true));
         let t = now.duration_since(*self.snow_t0.get_or_insert(now)).as_secs_f32();
@@ -697,39 +700,68 @@ impl P7 {
             (left, top, size)
         }).collect();
         let new: Vec<_> = at.iter().map(|&(x, y, r)| (x - r - 1.0, y - r - 1.0, 2.0 * r + 2.0, 2.0 * r + 2.0)).collect();
-        let dirty: Vec<_> = self.boxes.iter().chain(&new).copied().collect();
         let (pw, ph) = self.win.as_ref().unwrap().size;
-        c.p.begin(pw, ph);
-        if !all {
-            c.p.push_clip(&union(dirty.iter().map(|&(x, y, bw, bh)| rounded(x * s, y * s, bw * s, bh * s, 0.0))));
-        }
-        c.p.fill_path(&rounded(0.0, 0.0, pw as f32, ph as f32, 0.0), &Brush::Solid(argb(paint::CLASSIC.fill)));
-        c.p.fill_path(&union(at.iter().map(|&(x, y, r)| rounded((x - r) * s, (y - r) * s, 2.0 * r * s, 2.0 * r * s, r * s))), &Brush::Solid(argb(0xCCFFFFFF)));
-        for (l, (bx, by, bw, bh), fill) in &self.scene {
-            c.p.fill_path(&rounded(bx * s, by * s, bw * s, bh * s, 14.0 * s), &Brush::Solid(argb(*fill)));
-            draw_text(&mut c.p, l, (bx + 10.0) * s, (by + 6.0) * s, &Brush::Solid(argb(0xFFFFFFFF)));
-        }
-        if !all {
-            c.p.pop_clip();
-        }
-        let fresh = c.p.finish();
         if all {
-            self.buf.copy_from_slice(fresh);
+            c.p.begin(pw, ph);
+            Self::paint_snow(c, &self.scene, &at, (0.0, 0.0), (pw, ph));
+            self.buf.copy_from_slice(c.p.finish());
+            self.win.as_mut().unwrap().show(&self.buf);
         } else {
-            for &(x, y, bw, bh) in &dirty {
-                let (x0, y0) = (((x * s).floor().max(0.0) as u32).min(pw), ((y * s).floor().max(0.0) as u32).min(ph));
+            let mut tiles = std::collections::BTreeSet::new();
+            for &(x, y, bw, bh) in self.boxes.iter().chain(&new) {
+                let (x0, y0) = ((x * s).floor().max(0.0) as u32 / TILE, (y * s).floor().max(0.0) as u32 / TILE);
                 let (x1, y1) = ((((x + bw) * s).ceil().max(0.0) as u32).min(pw), (((y + bh) * s).ceil().max(0.0) as u32).min(ph));
-                for row in y0..y1 {
-                    let a = (row * pw + x0) as usize..(row * pw + x1) as usize;
-                    self.buf[a.clone()].copy_from_slice(&fresh[a]);
+                for ty in y0..y1.div_ceil(TILE) {
+                    tiles.extend((x0..x1.div_ceil(TILE)).map(|tx| (ty, tx)));
+                }
+            }
+            let mut rects = Vec::with_capacity(tiles.len());
+            for (ty, tx) in tiles {
+                let (x0, y0) = (tx * TILE, ty * TILE);
+                let (tw, th) = (TILE.min(pw - x0), TILE.min(ph - y0));
+                // Always a full TILE square, so the painter keeps its surface; edge tiles copy only what fits.
+                c.p.begin(TILE, TILE);
+                Self::paint_snow(c, &self.scene, &at, (x0 as f32, y0 as f32), (TILE, TILE));
+                let fresh = c.p.finish();
+                for row in 0..th {
+                    let a = ((y0 + row) * pw + x0) as usize;
+                    self.buf[a..a + tw as usize].copy_from_slice(&fresh[(row * TILE) as usize..][..tw as usize]);
+                }
+                rects.push((x0, y0, tw, th));
+            }
+            self.win.as_mut().unwrap().pres.present_rects(&self.buf, pw, ph, &rects);
+        }
+        self.boxes = new;
+    }
+    /// Draws the snow scene seen from device pixel `o` into a frame of `size`: background, flakes, bubbles
+    /// (only those that reach into the frame).
+    fn paint_snow(c: &mut Ctx, scene: &[(parley::Layout<()>, (f32, f32, f32, f32), u32)], at: &[(f32, f32, f32)], o: (f32, f32), size: (u32, u32)) {
+        let s = c.scale as f32;
+        let (fw, fh) = (size.0 as f32, size.1 as f32);
+        let meets = |x: f32, y: f32, w: f32, h: f32| x - o.0 < fw && x + w - o.0 > 0.0 && y - o.1 < fh && y + h - o.1 > 0.0;
+        c.p.fill_path(&rounded(0.0, 0.0, fw, fh, 0.0), &Brush::Solid(argb(paint::CLASSIC.fill)));
+        let dots = at.iter().map(|&(x, y, r)| ((x - r) * s, (y - r) * s, 2.0 * r * s)).filter(|&(x, y, d)| meets(x - 1.0, y - 1.0, d + 2.0, d + 2.0));
+        c.p.fill_path(&union(dots.map(|(x, y, d)| rounded(x - o.0, y - o.1, d, d, d / 2.0))), &Brush::Solid(argb(0xCCFFFFFF)));
+        for (l, (bx, by, bw, bh), fill) in scene {
+            if !meets(bx * s, by * s, bw * s, bh * s) {
+                continue;
+            }
+            c.p.fill_path(&rounded(bx * s - o.0, by * s - o.1, bw * s, bh * s, 14.0 * s), &Brush::Solid(argb(*fill)));
+            // Only the glyphs that reach into the frame (a glyph stays within one font size of its origin).
+            let (x, y) = ((bx + 10.0) * s - o.0, (by + 6.0) * s - o.1);
+            for line in l.lines() {
+                for item in line.items() {
+                    if let parley::PositionedLayoutItem::GlyphRun(gr) = item {
+                        let (font, size) = (gr.run().font().data.data(), gr.run().font_size());
+                        let glyphs: Vec<Glyph> = gr.positioned_glyphs().map(|g| Glyph { id: g.id, x: x + g.x, y: y + g.y })
+                            .filter(|g| g.x > -size && g.x < fw + size && g.y > -size && g.y < fh + size).collect();
+                        if !glyphs.is_empty() {
+                            c.p.glyphs(font, size, &glyphs, &Brush::Solid(argb(0xFFFFFFFF)));
+                        }
+                    }
                 }
             }
         }
-        // shortcut: the presenter still sends the whole buffer, as in `change` (no damaged-rectangle present yet).
-        let buf = std::mem::take(&mut self.buf);
-        self.win.as_mut().unwrap().show(&buf);
-        self.buf = buf;
-        self.boxes = new;
     }
     fn frame(&mut self, c: &mut Ctx, what: String) {
         let (w, h) = self.win.as_ref().unwrap().size;

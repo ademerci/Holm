@@ -41,6 +41,16 @@ impl Presenter {
         r.is_ok() && self.conn.flush().is_ok()
     }
 
+    /// Like `present`, but only the rectangles `(x, y, width, height)` changed: one PutImage each.
+    pub fn present_rects(&mut self, pixels: &[u32], width: u32, _height: u32, rects: &[(u32, u32, u32, u32)]) -> bool {
+        let sent = rects.iter().all(|&(x, y, w, h)| {
+            let bytes: Vec<u8> = (y..y + h).flat_map(|row| &pixels[(row * width + x) as usize..][..w as usize]).flat_map(|p| p.to_le_bytes()).collect();
+            let r = self.conn.put_image(xproto::ImageFormat::Z_PIXMAP, self.window, self.gc, w as u16, h as u16, x as i16, y as i16, 0, self.depth, &bytes);
+            r.is_ok()
+        });
+        sent && self.conn.flush().is_ok()
+    }
+
     pub fn backend(&self) -> &'static str {
         if self.depth == 32 { "x11-argb32" } else { "x11-no-alpha-visual" }
     }
