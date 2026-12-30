@@ -105,9 +105,70 @@ M6 is the bare shell: the closed notch's 1.5 s front-window check is not armed y
 
 M2 and M5 were skipped with a warning: the shell has no `--piece p1` and no `--snow` yet.
 
-### Part D: no decision yet
+### Part D (superseded below)
 
 Step 1 (hard rules) passes for both on both systems. Steps 2 (M2) and 4 (M5) have no numbers for either
 candidate, step 3 waits for the owner, step 5 waits for the screen reader nodes and the hand checks. Since no
 step separates them, no painter is chosen and no `crates.md` row would go yet. When one is chosen, the rows of
 the other painter go (skia chosen: `vello_cpu` and `tiny-skia`; vello chosen: `skia-safe`; crates.md lines 228-230).
+
+## Run 52597089767: M2, M5 and step 5 for both painters
+
+Artifacts of CI run [52597089767](https://github.com/ademerci/Holm/actions/runs/52597089767) (both jobs
+green; the Windows job ran twice, the first attempt lost Skia's source download to an HTTP 500). New in the
+shell: `--piece p1 --pose closed|open` (the notch drawn once in the fixed 560 x 310 box, then at rest),
+`--snow flakes|all` on P7 (44 flakes of `winter-and-verity.md` W6 every 33 ms, crystals drawn as dots), both
+painters through the same pieces code, and the accesskit tree of the P7 window. p7.png: the right-to-left
+bubble now stays inside its box, aligned right, in both painters (parley aligned it to the wrap width).
+
+### M2, closed notch at rest (`--piece p1 --pose closed`)
+
+| | vello_cpu Windows | skia-safe Windows | vello_cpu Linux | skia-safe Linux |
+| --- | --- | --- | --- | --- |
+| program file MiB | 5.19 | 6.58 | 8.07 | 8.88 |
+| private MiB (step 2 limit 20) | 4.14 | 4.77 | – | – |
+| working set / resident MiB (peak) | 17.00 (20.37) | 19.16 (22.53) | 13.10 | 18.19 |
+| USS MiB | – | – | 9.70 | 12.37 |
+| M2 minus M1 private (11.1: 7 MiB for painter, buffers and fonts) | 1.35 | 1.98 | – | – |
+| idle CPU ms per minute | 0.0 | 0.0 | 0.0 | 0.0 |
+
+### M5, snow on the standing P7 window, processor seconds a minute (median of 3)
+
+| | vello_cpu Windows | skia-safe Windows | vello_cpu Linux | skia-safe Linux |
+| --- | --- | --- | --- | --- |
+| flakes only (step 4 limit 1.7 Windows, 4.4 Linux) | 10.19 | 7.43 | 8.14 | 6.56 |
+| everything | 10.27 | 6.58 | 8.47 | 6.14 |
+| "ruled out if" line (old program, 11.3 / 29) | under | under | under | under |
+| private MiB while snowing | 14.11 | 15.61 | – | – |
+
+Flakes only costs as much as everything: each frame still ends in the painter's whole-frame `finish` and
+the presenter's whole-buffer present (`shortcut:` in `P7::snow_frame`), so the boxes save only drawing. A
+damaged-rectangle present and a partial `finish` are the first thing to try before M5 is read as final.
+
+### Step 5, screen reader tree (P7 window: field `Test` and all 200 bubbles)
+
+| | vello_cpu | skia-safe |
+| --- | --- | --- |
+| Windows, UI Automation (CI) | passed: 1 edit `Test` with its value, 1 list, 200 list items | passed, same |
+| Linux, AT-SPI on its own a11y bus under Xvfb (CI) | passed: entry, list, 200 list items | passed, same |
+
+The CI checks read the tree only; the hand checks (Narrator, Orca reading P4 and P7) are still required by
+the hand-check table. P4's field stands in the P7 window until P4 is built (`shortcut:` in `a11y_tree`).
+
+### Part D: no painter chosen
+
+| Step | vello_cpu | skia-safe |
+| --- | --- | --- |
+| 1 hard rules | passed | passed |
+| 2 M2 private at most 20 MiB | passed (4.14) | passed (4.77) |
+| 3 pictures | accepted by the owner as equal (both draw the same pictures) | the same |
+| 4 M5 flakes only | failed (10.19 / 8.14) | failed (7.43 / 6.56) |
+| 5 screen reader | passed in CI (hand checks open) | passed in CI (hand checks open) |
+| 6 owned lines (painter module, no tests) | 319 | 323 |
+
+No step separates them: both fail step 4, for painter reasons (drawing time), and neither meets the "ruled
+out if" snow line. By part D, no painter is chosen, no `crates.md` row is deleted, and the numbers go to the
+planner and the owner. Skia draws the snow 27 % (Windows) and 19 % (Linux) faster but is still over the line;
+vello has the smaller program and memory. If the owner sets step 4 aside, or both pass it after the
+damaged-rectangle work, steps 1 to 5 do not separate them and step 6 chooses vello_cpu (319 against 323
+lines); then the `skia-safe` row of `crates.md` goes (lines 228-230; `vello_cpu` and `tiny-skia` stay).
