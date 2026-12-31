@@ -42,7 +42,7 @@ rounds the folder must not be readable (`git worktree remove docs/analysis`, add
 | 3 Goldfish test | **done** (2026-12-29): five blind reading rounds of all 41 documents; blocking findings 313, 278, 163, 99, then a last fix round; decisions in `docs/decisions-stop1.md` |
 | STOP 1 (owner's yes) | **waiting** |
 | 4 Risk and foundation | open |
-| 5 Work packages (`docs/waves.md`) | open |
+| 5 Work packages (`docs/waves.md`) | draft (2026-12-31): 5 waves, 34 packages; wave 3 waits for the painter |
 | STOP 2 | open |
 
 ## Next step: Phase 2
