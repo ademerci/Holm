@@ -53,6 +53,8 @@ impl AreaId {
 pub enum Fact {
     /// A setting changed; `Data` hears it first (A.3).
     SettingsChanged,
+    /// A fact of `media.md` *Facts sent*; `notch-cards.md` (in `Overlay`) hears them.
+    Media(MediaFact),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -63,6 +65,7 @@ impl Fact {
     pub fn all() -> Vec<Fact> {
         vec![
             Fact::SettingsChanged,
+            Fact::Media(MediaFact::SongCounted),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -71,8 +74,40 @@ impl Fact {
     pub fn hearers(&self) -> &'static [AreaId] {
         match self {
             Fact::SettingsChanged => &[AreaId::Data],
+            Fact::Media(_) => &[AreaId::Overlay],
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }
     }
+}
+
+/// Facts `media.md` sends (*Facts sent*); peeks go to `notch-cards.md`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaFact {
+    MediaPlaying(bool),
+    PlayerShown(bool),
+    SliderDragged(bool),
+    MusicPlaying(bool),
+    VolumeChanged { level: f32, muted: bool },
+    NowPlaying(Option<(String, String, String)>),
+    SongCounted,
+    KeysHeld(Option<u8>),
+    CloseNotch,
+    Peek(Peek),
+}
+impl Eq for MediaFact {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Peek {
+    CallPause,
+    SleepStarted(u32),
+    SleepEnded,
+    Failure(String),
+    Charging(u8),
+    LowBattery(u8),
+    Device {
+        name: String,
+        percent: u8,
+        low: bool,
+    },
 }
