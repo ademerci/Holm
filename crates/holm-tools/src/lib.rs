@@ -1,1 +1,5 @@
-//! `holm-tools`: empty until its package of `docs/waves.md` fills it.
+//! `holm-tools`: pure functions of the tools and of the notifications (`notifications.md` *State*).
+
+pub mod downloads;
+pub mod messengers;
+pub mod vpn;
