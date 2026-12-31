@@ -1,7 +1,7 @@
 # ci.md N2: runs the given command with outbound traffic blocked by the firewall, except loopback,
 # UDP port 47811 (nearby discovery) and the programs of the runner agent. Everything is undone
 # afterwards, also when the command fails.
-param([Parameter(Mandatory, ValueFromRemainingArguments)] [string[]] $Command)
+# Usage: netcut.ps1 <program> <arguments…>; no param block, so every argument reaches the program.
 $ErrorActionPreference = 'Stop'
 $group = 'holm-netcut'
 $before = Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultOutboundAction
@@ -15,7 +15,7 @@ try {
         New-NetFirewallRule -Group $group -DisplayName "holm runner $p" -Direction Outbound -Program $p -Action Allow | Out-Null
     }
     Set-NetFirewallProfile -All -Enabled True -DefaultOutboundAction Block
-    $exe, $rest = $Command
+    $exe, $rest = $args
     & $exe @rest
     $code = $LASTEXITCODE
 } finally {
