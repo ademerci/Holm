@@ -8,10 +8,12 @@ gdbus call --session --dest org.a11y.Bus --object-path /org/a11y/bus \
 fail=0
 for exe in "$@"; do
   echo "== $exe"
-  "$exe" --piece p7 --snow flakes & p=$!
-  sleep 3
-  /usr/bin/python3 a11y/check-atspi.py || fail=1
-  kill $p; wait $p 2>/dev/null
+  for run in "p7 --snow flakes" "p4 --pose hold"; do
+    "$exe" --piece $run & p=$!
+    sleep 3
+    /usr/bin/python3 a11y/check-atspi.py ${run%% *} || fail=1
+    kill $p; wait $p 2>/dev/null
+  done
 done
 kill $bus
 exit $fail
