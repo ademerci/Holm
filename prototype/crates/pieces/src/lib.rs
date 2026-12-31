@@ -606,8 +606,6 @@ struct P7 {
 }
 
 const FLAKES: usize = 44;
-/// M5 flakes only: the side of the device-pixel squares drawn and sent again.
-const TILE: u32 = 32;
 
 /// The screen reader tree of step 5 (shell code): the window, the text field `Test` of P4 and all
 /// 200 bubbles of P7 as list items, in view or not.
@@ -688,7 +686,7 @@ impl P7 {
         (laid, drawn, rect)
     }
     /// M5: one snow frame at `now`. Flakes are behind the bubbles (W6); the bubbles' layouts are kept.
-    /// Flakes only: just the `TILE` x `TILE` squares under the flakes' old and new boxes are drawn and sent.
+    /// Flakes only: just the flakes' old and new boxes are drawn and sent.
     fn snow_frame(&mut self, c: &mut Ctx, now: Instant) {
         let (s, all) = (c.scale as f32, self.snow == Some(true));
         let t = now.duration_since(*self.snow_t0.get_or_insert(now)).as_secs_f32();
@@ -707,28 +705,36 @@ impl P7 {
             self.buf.copy_from_slice(c.p.finish());
             self.win.as_mut().unwrap().show(&self.buf);
         } else {
-            let mut tiles = std::collections::BTreeSet::new();
-            for &(x, y, bw, bh) in self.boxes.iter().chain(&new) {
-                let (x0, y0) = ((x * s).floor().max(0.0) as u32 / TILE, (y * s).floor().max(0.0) as u32 / TILE);
+            // Each flake's old and new box together, or apart when that is too large (it wrapped to the top,
+            // or the frame was late), drawn in an `f` x `f` frame so the painter keeps its surface.
+            let f = (8.0 * s).ceil() as u32 + 2;
+            let dev = |(x, y, bw, bh): (f32, f32, f32, f32)| {
+                let (x0, y0) = (((x * s).floor().max(0.0) as u32).min(pw), ((y * s).floor().max(0.0) as u32).min(ph));
                 let (x1, y1) = ((((x + bw) * s).ceil().max(0.0) as u32).min(pw), (((y + bh) * s).ceil().max(0.0) as u32).min(ph));
-                for ty in y0..y1.div_ceil(TILE) {
-                    tiles.extend((x0..x1.div_ceil(TILE)).map(|tx| (ty, tx)));
+                (x0, y0, x1, y1)
+            };
+            let old = if self.boxes.is_empty() { &new } else { &self.boxes };
+            let mut rects = Vec::with_capacity(2 * new.len());
+            for (&o, &n) in old.iter().zip(&new) {
+                let ((a0, b0, a1, b1), (c0, d0, c1, d1)) = (dev(o), dev(n));
+                let u = (a0.min(c0), b0.min(d0), a1.max(c1), b1.max(d1));
+                if u.2 - u.0 <= f && u.3 - u.1 <= f {
+                    rects.push(u);
+                } else {
+                    rects.extend([(a0, b0, a1, b1), (c0, d0, c1, d1)]);
                 }
             }
-            let mut rects = Vec::with_capacity(tiles.len());
-            for (ty, tx) in tiles {
-                let (x0, y0) = (tx * TILE, ty * TILE);
-                let (tw, th) = (TILE.min(pw - x0), TILE.min(ph - y0));
-                // Always a full TILE square, so the painter keeps its surface; edge tiles copy only what fits.
-                c.p.begin(TILE, TILE);
-                Self::paint_snow(c, &self.scene, &at, (x0 as f32, y0 as f32), (TILE, TILE));
+            rects.retain(|r| r.2 > r.0 && r.3 > r.1);
+            for &(x0, y0, x1, y1) in &rects {
+                c.p.begin(f, f);
+                Self::paint_snow(c, &self.scene, &at, (x0 as f32, y0 as f32), (f, f));
                 let fresh = c.p.finish();
-                for row in 0..th {
+                for row in 0..y1 - y0 {
                     let a = ((y0 + row) * pw + x0) as usize;
-                    self.buf[a..a + tw as usize].copy_from_slice(&fresh[(row * TILE) as usize..][..tw as usize]);
+                    self.buf[a..a + (x1 - x0) as usize].copy_from_slice(&fresh[(row * f) as usize..][..(x1 - x0) as usize]);
                 }
-                rects.push((x0, y0, tw, th));
             }
+            let rects: Vec<_> = rects.iter().map(|&(x0, y0, x1, y1)| (x0, y0, x1 - x0, y1 - y0)).collect();
             self.win.as_mut().unwrap().pres.present_rects(&self.buf, pw, ph, &rects);
         }
         self.boxes = new;
