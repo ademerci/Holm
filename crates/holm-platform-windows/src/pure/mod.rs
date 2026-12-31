@@ -1,0 +1,17 @@
+//! The pure half: no system call, no input or output. Each module names the steps of `platform-windows.md` it serves.
+
+pub mod apps;
+pub mod autostart;
+pub mod badges;
+pub mod bluetooth;
+pub mod caps;
+pub mod front;
+pub mod keys;
+pub mod logos;
+pub mod net;
+pub mod power;
+pub mod privacy;
+pub mod proxy;
+pub mod screens;
+pub mod shell;
+pub mod text;
