@@ -24,6 +24,15 @@ code; where a rule was missing the code takes the narrower reading and says so.
    `Unsupported`. They are reported `Missing("not built yet")` until built, so A.4's rule "a missing capability answers
    `Unsupported`" holds. Each later builder moves its names to `BUILT` in `win/mod.rs`.
 
+7. **No `session_done()` call.** C.9 says the `WM_ENDSESSION` handler sends `SessionEnding` and keeps running queued
+   effects until the program calls `session_done()`, at most 4 s. `Platform` of 1.1 has no such method, so the handler
+   sends `SessionEnding` and returns at once. Needs the method in `holm-platform` (owner: 1.1).
+8. **`ClipboardFormats` carries `can_include` as a bool.** C.12 says "the raw bytes of `CanIncludeInClipboardHistory`";
+   the event of 1.1 has `bool`. The backend sends false when the format is there and is 0, short or unreadable, true
+   else (`pure/clip.rs`).
+9. **Clipboard pictures.** `ReadClipboard(Picture)` and the picture half of `TextOrPicture` need WinRT `BitmapDecoder`
+   (C.12); not built: they answer `Nothing`, and `WriteClipboard(PictureFile)` answers `Busy`. Marked `shortcut:`.
+
 ## Done
 
 - Pure half, tested on both systems: capabilities table (WIN-001), power values and broadcasts (WIN-021, T21), Bluetooth
@@ -39,14 +48,20 @@ code; where a rule was missing the code takes the narrower reading and says so.
   behind the checks (T47), `Play`, `StopSound`, `set_chime` (T44), `FreeSpace`, `ReadSystemDisk`, `CheckPaths`, `seal`,
   `open_sealed`, `open_foreign`, `user_name`, `computer_name` (T40 part), `known_folder` (WIN-048 part), `pointer_x`,
   `HighResTimer` and `TrimMemory` as accepted no-ops (rule R9).
+- Second builder: the job pool of at most 4 threads, 10 s idle end, `cancel` of queued and running jobs (`pool.rs`,
+  tested on both systems). The system events thread with window *H* (B.1, `win/sys.rs`): suspend, resume, unlock, clock
+  change and session end for the whole run (C.9, without `session_done`, finding 7), instant power notices while `Power`
+  is wanted, the hot key (C.5, T5), the clipboard listener with owner and text reads, writes, marks, formats and clear
+  (C.12, T12, pictures: finding 9), USB drive arrival, removal and the list at start (C.16), `restart(SystemEvents)`
+  registering again from what was asked. Capabilities `HotKey`, `Clipboard`, `ProgramThatCopied`, `Sleep`, `Sticks`
+  moved to `BUILT`.
 
 ## Not done (next builders of 1.2)
 
-Window *H* and the system events thread (B.1), so: power and session notices, `Suspending`/`Resumed`, `SessionEnding`
-(C.9), the hot key (C.5), clipboard (C.12), USB drives (C.16), registry and folder watches (C.17, C.18, C.26), network
-events (C.15). The input hook thread (B.3, C.4). Overlay `attach`, styles, presenter and hit region (C.2), screens and
+On the system events thread: registry and folder watches (C.17, C.18, C.26), network events and `Adapters` (C.15),
+`Eject` (C.16), the `MsgWaitForMultipleObjectsEx` wait handles (it runs a plain message loop for now). The input hook thread (B.3, C.4). Overlay `attach`, styles, presenter and hit region (C.2), screens and
 front window calls (C.3). Core Audio volume, outputs, mixer, microphone mute (C.6), loopback (C.7), media sessions (C.8),
 Bluetooth calls (C.10), screen grabs and capture exclusion (C.13), OCR (C.14), notifications listener and badge copy (C.18),
 Handy (C.20), location (C.21), call devices (C.22), `Activate` (C.23), the database reader (C.24), drag and drop (C.27),
-proxy calls, locale and clock (C.28), processes (C.29), file dialogs (C.30), one running copy (C.1). The job pool of at most
-4 threads and `cancel` (*State*): jobs run on one thread each for now.
+proxy calls, locale and clock (C.28), processes (C.29), file dialogs (C.30), one running copy (C.1), clipboard pictures
+(finding 9). No job looks at its `Cancel` flag yet: none of the built jobs has steps.

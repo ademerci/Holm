@@ -361,3 +361,59 @@ pub fn pointer_x() -> Option<i32> {
     let mut p = POINT::default();
     unsafe { GetCursorPos(&mut p) }.ok().map(|_| p.x)
 }
+
+pub fn logical_drives() -> u32 {
+    unsafe { windows::Win32::Storage::FileSystem::GetLogicalDrives() }
+}
+
+/// A removable drive with a readable volume (C.16), or `None`.
+pub fn drive(root: &str, at_start: bool) -> Option<holm_platform::Drive> {
+    use windows::Win32::Storage::FileSystem::{GetDriveTypeW, GetVolumeInformationW};
+    const DRIVE_REMOVABLE: u32 = 2;
+    let r = wide(root);
+    if unsafe { GetDriveTypeW(PCWSTR(r.as_ptr())) } != DRIVE_REMOVABLE {
+        return None;
+    }
+    let mut name = [0u16; 261];
+    unsafe { GetVolumeInformationW(PCWSTR(r.as_ptr()), Some(&mut name), None, None, None, None) }
+        .ok()?;
+    let end = name.iter().position(|&c| c == 0).unwrap_or(name.len());
+    let (free, total) = disk_space(Path::new(root)).unwrap_or((0, 0));
+    Some(holm_platform::Drive {
+        id: root.to_string(),
+        label: crate::pure::clip::label(&String::from_utf16_lossy(&name[..end])),
+        free,
+        total,
+        at_start,
+    })
+}
+
+/// Program name of a process id; `None` if it cannot be read.
+pub fn process_name(pid: u32) -> Option<String> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
+    }
+    .is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    ok.then(|| crate::pure::front::program_name(&String::from_utf16_lossy(&buf[..n as usize])))
+}
+
+/// The program that owns the clipboard (C.12).
+pub fn clipboard_owner() -> Option<String> {
+    use windows::Win32::System::DataExchange::GetClipboardOwner;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+    let w = unsafe { GetClipboardOwner() }.ok()?;
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
+    (pid != 0).then(|| process_name(pid)).flatten()
+}

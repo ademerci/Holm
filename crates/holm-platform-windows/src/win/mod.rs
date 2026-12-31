@@ -1,15 +1,23 @@
 //! The Windows half: the system calls of `platform-windows.md`. Every raw answer goes through `crate::pure`.
 //! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
-//! sounds, free space and path checks, sealed secrets, user and computer name, known folders and the pointer.
+//! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
+//! the system events thread (power, session, hot key, clipboard, USB drives).
 
 mod calls;
+mod clipboard;
+mod sys;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
 use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
+use crate::pool::{IDLE, Pool};
 use crate::pure::{autostart, caps::CapTable, power, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
@@ -21,6 +29,11 @@ pub struct WindowsPlatform {
     chime: Mutex<Option<&'static [u8]>>,
     /// The `Run` value name; tests use their own so they never touch a real Holm's entry.
     run_value: String,
+    pool: Pool,
+    wants: Mutex<sys::Wants>,
+    /// Window *H* of the system events thread; 0 until it is up.
+    h: AtomicIsize,
+    me: std::sync::Weak<WindowsPlatform>,
 }
 
 impl WindowsPlatform {
@@ -35,18 +48,53 @@ impl WindowsPlatform {
         threads: Arc<dyn Threads>,
         run_value: &str,
     ) -> Arc<Self> {
-        let p = Arc::new(WindowsPlatform {
+        let p = Arc::new_cyclic(|me| WindowsPlatform {
+            pool: Pool::new(threads.clone(), events.clone(), IDLE),
             events,
             threads,
             caps: Mutex::new(CapTable::new(first_caps())),
             last_power: Mutex::new(power::LastPower::default()),
             chime: Mutex::new(None),
             run_value: run_value.to_string(),
+            wants: Mutex::default(),
+            h: AtomicIsize::new(0),
+            me: me.clone(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
         }
+        p.spawn_system_events();
         p
+    }
+
+    fn spawn_system_events(self: &Arc<Self>) {
+        let me = self.clone();
+        self.threads.spawn(
+            WorkerId::SystemEvents,
+            256 * 1024,
+            Box::new(move || sys::run(me)),
+        );
+    }
+
+    fn log(&self, what: &'static str, number: i64) {
+        self.send(PlatformEvent::Log {
+            area: "win",
+            what,
+            number,
+        });
+    }
+
+    fn hwnd(&self) -> Option<HWND> {
+        let h = self.h.load(Ordering::Acquire);
+        (h != 0).then_some(HWND(h as *mut _))
+    }
+
+    /// Changes what was asked for and lets the system events thread match it (or its start does).
+    fn ask(&self, f: impl FnOnce(&mut sys::Wants)) {
+        f(&mut self.wants.lock().unwrap());
+        if let Some(h) = self.hwnd() {
+            let _ = unsafe { PostMessageW(Some(h), sys::SYNC, WPARAM(0), LPARAM(0)) };
+        }
     }
 
     fn send(&self, e: PlatformEvent) {
@@ -59,21 +107,9 @@ impl WindowsPlatform {
         }
     }
 
-    /// Runs one call that can take time on a job thread.
-    // shortcut: one thread per job instead of the pool of at most 4 (State); upgrade when a job runs often.
+    /// Runs one call that can take time on the job pool (*State*).
     fn job(&self, op: Option<OpId>, body: impl FnOnce() -> PlatformEvent + Send + 'static) -> Done {
-        let events = self.events.clone();
-        let threads = self.threads.clone();
-        self.threads.spawn(
-            WorkerId::Job,
-            256 * 1024,
-            Box::new(move || {
-                if let Some(op) = op {
-                    threads.took(op);
-                }
-                events(body());
-            }),
-        );
+        self.pool.submit(op, Box::new(move |_| body()));
         Ok(Some(WorkerId::Job))
     }
 
@@ -106,9 +142,19 @@ impl Platform for WindowsPlatform {
     fn capabilities(&self) -> Capabilities {
         self.caps.lock().unwrap().get()
     }
+    /// The system events thread keeps its asks in `wants`, so there is no queue to empty.
     fn clear(&self, _: WorkerId) {}
-    fn restart(&self, _: WorkerId) {}
-    fn cancel(&self, _: OpId) {}
+    fn restart(&self, worker: WorkerId) {
+        if worker == WorkerId::SystemEvents {
+            self.h.store(0, Ordering::Release);
+            if let Some(me) = self.me.upgrade() {
+                me.spawn_system_events();
+            }
+        }
+    }
+    fn cancel(&self, op: OpId) {
+        self.pool.cancel(op);
+    }
 }
 
 impl Topics for WindowsPlatform {
@@ -116,10 +162,19 @@ impl Topics for WindowsPlatform {
         match topic {
             // Send current value (D); the instant power notices are not registered yet (findings, Not done).
             Topic::Power => {
+                self.ask(|w| w.power = on);
                 if on {
                     self.send_power();
                 }
-                Ok(None)
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Clipboard => {
+                self.ask(|w| w.clipboard = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Drives => {
+                self.ask(|w| w.drives = on);
+                Ok(Some(WorkerId::SystemEvents))
             }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
@@ -135,8 +190,54 @@ impl OverlayWindow for WindowsPlatform {
     }
 }
 
-impl Keyboard for WindowsPlatform {}
-impl Clipboard for WindowsPlatform {}
+impl Keyboard for WindowsPlatform {
+    fn register_hot_key(&self, op: OpId, combo: HotKeyCombo) -> Done {
+        self.ask(|w| w.hot = sys::HotAsk::Register(op, combo));
+        Ok(Some(WorkerId::SystemEvents))
+    }
+    fn unregister_hot_key(&self) -> Done {
+        self.ask(|w| w.hot = sys::HotAsk::Unregister);
+        Ok(Some(WorkerId::SystemEvents))
+    }
+}
+
+impl Clipboard for WindowsPlatform {
+    fn read_clipboard_formats(&self, op: OpId) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::ClipboardFormats(op, clipboard::formats())
+        })
+    }
+    fn read_clipboard(&self, op: OpId, ask: ClipboardAsk) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::ClipboardRead(op, clipboard::read(ask))
+        })
+    }
+    fn write_clipboard(&self, op: OpId, content: ClipboardContent, mark: ClipboardMark) -> Done {
+        let h = self.h.load(Ordering::Acquire);
+        self.job(Some(op), move || {
+            let seq = match (h, content) {
+                (0, _) => None,
+                (h, ClipboardContent::Text(t)) => {
+                    clipboard::write_text(HWND(h as *mut _), &t, mark)
+                }
+                // shortcut: pictures are not written yet (needs the WinRT decoder); answers `Busy`.
+                (_, ClipboardContent::PictureFile(_)) => None,
+            };
+            PlatformEvent::ClipboardWritten(op, seq)
+        })
+    }
+    fn clear_clipboard(&self, op: OpId, if_seq: u64) -> Done {
+        let h = self.h.load(Ordering::Acquire);
+        self.job(Some(op), move || {
+            let r = if h == 0 {
+                ClipboardCleared::Busy
+            } else {
+                clipboard::clear(HWND(h as *mut _), if_seq)
+            };
+            PlatformEvent::ClipboardCleared(op, r)
+        })
+    }
+}
 impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
@@ -283,6 +384,11 @@ pub const BUILT: &[Cap] = &[
     Cap::Open,
     Cap::ShowInFolder,
     Cap::Battery,
+    Cap::HotKey,
+    Cap::Clipboard,
+    Cap::ProgramThatCopied,
+    Cap::Sleep,
+    Cap::Sticks,
 ];
 
 fn first_caps() -> Capabilities {

@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod badges;
 pub mod bluetooth;
 pub mod caps;
+pub mod clip;
 pub mod front;
 pub mod keys;
 pub mod logos;

@@ -8,12 +8,29 @@ use holm_platform::*;
 
 use super::WindowsPlatform;
 
-struct Inline;
-impl Threads for Inline {
-    fn spawn(&self, _: WorkerId, _: usize, body: Box<dyn FnOnce() + Send>) {
-        body();
+struct Real;
+impl Threads for Real {
+    fn spawn(&self, _: WorkerId, stack: usize, body: Box<dyn FnOnce() + Send>) {
+        std::thread::Builder::new()
+            .stack_size(stack)
+            .spawn(body)
+            .unwrap();
     }
     fn took(&self, _: OpId) {}
+}
+
+type Seen = Arc<Mutex<Vec<PlatformEvent>>>;
+
+/// Waits up to 10 s for an event that `f` accepts.
+fn wait(seen: &Seen, f: impl Fn(&PlatformEvent) -> bool) -> PlatformEvent {
+    let t = Instant::now();
+    loop {
+        if let Some(e) = seen.lock().unwrap().iter().find(|e| f(e)) {
+            return e.clone();
+        }
+        assert!(t.elapsed() < Duration::from_secs(10), "no such event");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn platform(run_value: &str) -> (Arc<WindowsPlatform>, Arc<Mutex<Vec<PlatformEvent>>>) {
@@ -21,7 +38,7 @@ fn platform(run_value: &str) -> (Arc<WindowsPlatform>, Arc<Mutex<Vec<PlatformEve
     let s = seen.clone();
     let p = WindowsPlatform::start_with_run_value(
         Arc::new(move |e| s.lock().unwrap().push(e)),
-        Arc::new(Inline),
+        Arc::new(Real),
         run_value,
     );
     (p, seen)
@@ -45,12 +62,9 @@ fn t1_capabilities_and_missing_calls() {
             assert!(matches!(v, Capability::Missing(_)), "{cap:?}");
         }
     }
+    assert_eq!(p.read_bluetooth(OpId(1)), Err(Unsupported));
     assert_eq!(
-        p.register_hot_key(OpId(1), HotKeyCombo::default()),
-        Err(Unsupported)
-    );
-    assert_eq!(
-        p.read_clipboard(OpId(1), ClipboardAsk::Picture),
+        p.grab_screen(OpId(1), ScreenId::default()),
         Err(Unsupported)
     );
     assert_eq!(p.high_res_timer(true), Ok(None));
@@ -64,11 +78,17 @@ fn t24_autostart() {
     let (p, seen) = platform(&name);
     let exe = std::env::current_exe().unwrap().display().to_string();
     p.autostart(OpId(2), true).unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::AutostartDone(OpId(2), _))
+    });
     assert_eq!(
         super::calls::reg_get_string(crate::pure::autostart::RUN_KEY, &name),
         Some(format!("\"{exe}\""))
     );
     p.autostart(OpId(3), false).unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::AutostartDone(OpId(3), _))
+    });
     assert_eq!(
         super::calls::reg_get_string(crate::pure::autostart::RUN_KEY, &name),
         None
@@ -80,6 +100,7 @@ fn t24_autostart() {
         &exe
     ));
     p.autostart_read().unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::AutostartState(_)));
     assert!(super::calls::reg_delete(
         crate::pure::autostart::RUN_KEY,
         &name
@@ -131,7 +152,12 @@ fn t47_open_refusals_and_paths() {
         vec![dir.clone(), dir.join("gone.txt"), "Q:\\none".into()],
     )
     .unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::PathExists(OpId(7), _))
+    });
     assert!(t.elapsed() < Duration::from_secs(4));
+    wait(&seen, |e| matches!(e, PlatformEvent::OpenFailed(OpId(6))));
+    wait(&seen, |e| matches!(e, PlatformEvent::OpenFailed(OpId(5))));
     std::fs::remove_dir(&dir).unwrap();
     let ev = seen.lock().unwrap();
     assert!(ev.contains(&PlatformEvent::OpenFailed(OpId(5))));
@@ -155,6 +181,10 @@ fn power_and_disk() {
     p.read_power().unwrap();
     p.free_space(OpId(8), std::env::temp_dir()).unwrap();
     p.read_system_disk(OpId(9)).unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::FreeSpace(OpId(8), _)));
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::SystemDisk(OpId(9), _))
+    });
     let ev = seen.lock().unwrap();
     assert!(ev.iter().any(|e| matches!(e, PlatformEvent::Power { .. })));
     assert!(
@@ -182,4 +212,183 @@ fn t44_sounds() {
     p.play(Sound::Alarm).unwrap();
     p.stop_sound().unwrap();
     assert!(t.elapsed() < Duration::from_secs(1));
+}
+
+/// T5 (real part): a free shortcut registers, the same shortcut a second time from another window is `Taken`, a key
+/// outside the set is refused; unregistering frees it.
+#[test]
+fn t5_hot_key() {
+    let (a, seen_a) = platform("HolmTestT5a");
+    let (b, seen_b) = platform("HolmTestT5b");
+    let combo = HotKeyCombo {
+        ctrl: true,
+        alt: true,
+        shift: true,
+        win: false,
+        key: "F11".into(),
+    };
+    a.register_hot_key(OpId(1), combo.clone()).unwrap();
+    let PlatformEvent::HotKeyResult(_, ok_a) = wait(&seen_a, |e| {
+        matches!(e, PlatformEvent::HotKeyResult(OpId(1), _))
+    }) else {
+        unreachable!()
+    };
+    b.register_hot_key(OpId(2), combo.clone()).unwrap();
+    assert_eq!(
+        wait(&seen_b, |e| matches!(
+            e,
+            PlatformEvent::HotKeyResult(OpId(2), _)
+        )),
+        // Another program may already hold this combo on the runner; then neither gets it.
+        PlatformEvent::HotKeyResult(OpId(2), false)
+    );
+    b.register_hot_key(
+        OpId(3),
+        HotKeyCombo {
+            key: "Tab".into(),
+            ..combo.clone()
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        wait(&seen_b, |e| matches!(
+            e,
+            PlatformEvent::HotKeyResult(OpId(3), _)
+        )),
+        PlatformEvent::HotKeyResult(OpId(3), false)
+    );
+    if ok_a {
+        a.unregister_hot_key().unwrap();
+        // The unregister runs before the next sync of `a`; give it a moment, then `b` can take it.
+        std::thread::sleep(Duration::from_millis(200));
+        b.register_hot_key(OpId(4), combo).unwrap();
+        assert_eq!(
+            wait(&seen_b, |e| matches!(
+                e,
+                PlatformEvent::HotKeyResult(OpId(4), _)
+            )),
+            PlatformEvent::HotKeyResult(OpId(4), true)
+        );
+        b.unregister_hot_key().unwrap();
+    }
+}
+
+/// T12 (real part): a written text reads back with its number; a private write is marked and reads `Nothing`, but a
+/// paste still gets it; `ClearClipboard` with an old number answers `Moved`, with the current one `Cleared`;
+/// `ClipboardChanged` arrives while the topic is wanted.
+#[test]
+fn t12_clipboard() {
+    let (p, seen) = platform("HolmTestT12");
+    // Window H must be up before a write.
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    p.want(Topic::Clipboard, true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    p.write_clipboard(
+        OpId(1),
+        ClipboardContent::Text("holm test".into()),
+        ClipboardMark::None,
+    )
+    .unwrap();
+    let PlatformEvent::ClipboardWritten(_, Some(seq1)) = wait(&seen, |e| {
+        matches!(e, PlatformEvent::ClipboardWritten(OpId(1), _))
+    }) else {
+        panic!("write failed")
+    };
+    p.read_clipboard(OpId(2), ClipboardAsk::TextOrPicture)
+        .unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardRead(OpId(2), _)
+        )),
+        PlatformEvent::ClipboardRead(OpId(2), ClipboardRead::Text("holm test".into()))
+    );
+    p.read_clipboard(OpId(3), ClipboardAsk::Picture).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardRead(OpId(3), _)
+        )),
+        PlatformEvent::ClipboardRead(OpId(3), ClipboardRead::Nothing)
+    );
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::ClipboardChanged { .. })
+    });
+    p.write_clipboard(
+        OpId(4),
+        ClipboardContent::Text("secret".into()),
+        ClipboardMark::Private,
+    )
+    .unwrap();
+    let PlatformEvent::ClipboardWritten(_, Some(seq2)) = wait(&seen, |e| {
+        matches!(e, PlatformEvent::ClipboardWritten(OpId(4), _))
+    }) else {
+        panic!("write failed")
+    };
+    assert!(seq2 > seq1);
+    p.read_clipboard_formats(OpId(5)).unwrap();
+    let PlatformEvent::ClipboardFormats(_, Some((names, _))) = wait(&seen, |e| {
+        matches!(e, PlatformEvent::ClipboardFormats(OpId(5), _))
+    }) else {
+        panic!("formats unreadable")
+    };
+    assert!(names.iter().any(|n| n == crate::pure::clip::EXCLUDE));
+    p.read_clipboard(OpId(6), ClipboardAsk::TextOrPicture)
+        .unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardRead(OpId(6), _)
+        )),
+        PlatformEvent::ClipboardRead(OpId(6), ClipboardRead::Nothing)
+    );
+    p.read_clipboard(OpId(7), ClipboardAsk::PasteText).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardRead(OpId(7), _)
+        )),
+        PlatformEvent::ClipboardRead(OpId(7), ClipboardRead::Text("secret".into()))
+    );
+    p.clear_clipboard(OpId(8), seq1).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardCleared(OpId(8), _)
+        )),
+        PlatformEvent::ClipboardCleared(OpId(8), ClipboardCleared::Moved)
+    );
+    p.clear_clipboard(OpId(9), seq2).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ClipboardCleared(OpId(9), _)
+        )),
+        PlatformEvent::ClipboardCleared(OpId(9), ClipboardCleared::Cleared)
+    );
+    p.want(Topic::Clipboard, false).unwrap();
+}
+
+/// T16 (real part): `Want(Drives)` lists only removable drives, never A or B, and a restarted system events thread
+/// comes back with window H.
+#[test]
+fn drives_and_restart() {
+    let (p, seen) = platform("HolmTestDrives");
+    p.want(Topic::Drives, true).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    for e in seen.lock().unwrap().iter() {
+        if let PlatformEvent::DriveArrived(d) = e {
+            assert!(d.at_start && !d.id.starts_with('A') && !d.id.starts_with('B'));
+        }
+    }
+    p.restart(WorkerId::SystemEvents);
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
