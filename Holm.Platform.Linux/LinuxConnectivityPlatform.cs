@@ -125,14 +125,28 @@ public sealed class LinuxConnectivityPlatform : IConnectivityPlatform
         return null;
     }
 
-    static string Run(string program, params string[] arguments)
+    static string Run(string program, params string[] arguments) => RunAsync(program, arguments, TimeSpan.FromSeconds(3)).GetAwaiter().GetResult();
+
+    /// <summary>What the tool wrote; empty when it hangs past the limit or floods, and then it doesn't stay behind.</summary>
+    internal static async System.Threading.Tasks.Task<string> RunAsync(string program, string[] arguments, TimeSpan limit)
     {
         var start = new System.Diagnostics.ProcessStartInfo(program) { RedirectStandardOutput = true, UseShellExecute = false };
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         using var process = System.Diagnostics.Process.Start(start);
         if (process == null) return "";
-        string output = process.StandardOutput.ReadToEnd();
-        process.WaitForExit(3000);
-        return output;
+        using var timeout = new System.Threading.CancellationTokenSource(limit);
+        try
+        {
+            byte[] output = await WinNotch.BoundedIo.ReadAllBytesAsync(process.StandardOutput.BaseStream, 1024 * 1024, timeout.Token)
+                .WaitAsync(timeout.Token).ConfigureAwait(false);
+            await process.WaitForExitAsync(timeout.Token).ConfigureAwait(false);
+            return System.Text.Encoding.UTF8.GetString(output);
+        }
+        catch (Exception ex) when (ex is OperationCanceledException or System.IO.IOException)
+        {
+            try { process.Kill(entireProcessTree: true); }
+            catch (Exception kill) when (kill is InvalidOperationException or System.ComponentModel.Win32Exception) { }
+            return "";
+        }
     }
 }

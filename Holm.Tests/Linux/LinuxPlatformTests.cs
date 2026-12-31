@@ -260,6 +260,22 @@ public class RemovableDriveTests : IDisposable
             .WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(tool + " timed out", error);
     }
+
+    [Fact]
+    public async Task A_network_tool_that_hangs_is_given_up()
+    {
+        var (tool, args) = OperatingSystem.IsWindows()
+            ? ("cmd.exe", new[] { "/d", "/c", "ping -n 20 127.0.0.1 >nul" })
+            : ("sh", new[] { "-c", "sleep 20" });
+        Assert.Equal("", await LinuxConnectivityPlatform.RunAsync(tool, args, TimeSpan.FromSeconds(1)).WaitAsync(TimeSpan.FromSeconds(5)));
+
+        var (echo, words) = OperatingSystem.IsWindows() ? ("cmd.exe", new[] { "/d", "/c", "echo yes" }) : ("sh", new[] { "-c", "echo yes" });
+        Assert.Equal("yes", (await LinuxConnectivityPlatform.RunAsync(echo, words, TimeSpan.FromSeconds(10))).Trim());
+    }
+
+    [Fact]
+    public void A_mount_root_that_went_away_has_no_drives()
+        => Assert.Empty(LinuxRemovableDrivesPlatform.Folders(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"))));
 }
 
 public class LinuxScreenTests

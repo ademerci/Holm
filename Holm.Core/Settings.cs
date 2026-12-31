@@ -311,7 +311,7 @@ internal sealed class AppSettings
             if (Directory.Exists(Diag.Folder)) SecurityGuards.EnsurePrivateDirectory(Diag.Folder);
             if (!File.Exists(FilePath)) return new();
             SecurityGuards.SetPrivatePermissions(FilePath);
-            return JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath)) ?? new();
+            return JsonSerializer.Deserialize<AppSettings>(ReadPatiently(FilePath)) ?? new();
         }
         catch (Exception ex)
         {
@@ -319,6 +319,16 @@ internal sealed class AppSettings
             Diag.Log("Settings unreadable, kept as settings.json.corrupt: " + ex.Message);
             try { File.Copy(FilePath, FilePath + ".corrupt", overwrite: true); } catch { }
             return new();
+        }
+    }
+
+    /// <summary>A virus scanner or backup may hold the file for a moment: giving up would start with defaults and save them over it.</summary>
+    internal static string ReadPatiently(string path)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (IOException ex) when (attempt < 10 && ex is not (FileNotFoundException or DirectoryNotFoundException)) { System.Threading.Thread.Sleep(50); }
         }
     }
 

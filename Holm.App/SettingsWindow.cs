@@ -194,6 +194,7 @@ sealed partial class SettingsWindow : Window
         _clearSearch.PointerReleased += (_, e) => { e.Handled = true; _search.Text = ""; };
         var searchIcon = Glyph("\uE721", 13, Dim);
         searchIcon.Margin = new Thickness(10, 0, 0, 0);
+        _search.MaxLength = 200; // a pasted document would be searched word by word at every key
         _search.InnerLeftContent = searchIcon;
         _search.InnerRightContent = _clearSearch;
         _search.Margin = new Thickness(0, 0, 0, 14);

@@ -9,5 +9,8 @@
   },
   "devDependencies": {
     "wrangler": "^4.59.1"
+  },
+  "overrides": {
+    "ws": "^8.23.4"
   }
 }

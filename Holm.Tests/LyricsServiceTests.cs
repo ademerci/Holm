@@ -98,6 +98,10 @@ public sealed class LyricsServiceTests
         // Unknown track duration (< 5s) still accepts valid synced lyrics
         var unknownDuration = LyricsService.ParseSearchResponse("Song|Artist", results, TimeSpan.Zero);
         Assert.NotNull(unknownDuration);
+
+        // A duration that isn't a number doesn't throw the other matches away
+        var odd = LyricsService.ParseSearchResponse("Song|Artist", results.Replace("220.0", "\"3:40\""), TimeSpan.FromSeconds(184));
+        Assert.NotNull(odd);
     }
 
     [Fact]
