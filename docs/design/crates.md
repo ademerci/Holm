@@ -225,9 +225,8 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `taffy` | 0.17.0 | 2026-12-16 | ui | on | — |  |
 | `accesskit` | 0.25.2 | 2026-10-25 | ui | on | — |  |
 | `accesskit_winit` | 0.34.3 | 2026-12-06 | ui | on | — | `async-io` on Linux, no `tokio` |
-| `vello_cpu` | 0.5.0 | 2026-12-07 | ui | on | png | candidate 1 only |
-| `tiny-skia` | 0.12.0 | 2026-02-02 | ui | on | — | fallback of candidate 1 only |
-| `skia-safe` | 0.159.0 | 2026-12-13 | ui | on | — | candidate 2 only, built from source with the static C runtime |
+| `vello_cpu` | 0.5.0 | 2026-12-07 | ui | on | png | chosen painter (prototype part D) |
+| `tiny-skia` | 0.12.0 | 2026-02-02 | ui | on | — | fallback of the painter |
 | `winresource` | 0.1.34 | 2026-10-12 | holm (build windows) | on | — |  |
 | `proptest` | 1.12.0 | 2026-10-10 | * (dev) | on | — |  |
 | `cargo_metadata` | not read | not read | xtask | on | — |  |
