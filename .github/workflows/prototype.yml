@@ -230,6 +230,22 @@ jobs:
           for p in p2 p3 p6 p7; do grep -v "^frame" ../out/pieces/$p.log || true; done
           exit $fail
 
+      # The same pieces with candidate 2 (prototype.md B4), shell-skia from the painter-skia step.
+      - name: Pieces P2 P3 P6 P7 (skia-safe)
+        run: |
+          mkdir -p ../out/pieces-skia
+          if [ "$RUNNER_OS" = Windows ]; then
+            fail=0; for p in p2 p3 p6 p7; do ./target/release/shell-skia.exe --piece $p --log ../out/pieces-skia || fail=1; done
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              fail=0; for p in p2 p3 p6 p7; do DISPLAY=:99 ./target/release/shell-skia --piece $p --log ../out/pieces-skia || fail=1; done
+              exit $fail' && fail=0 || fail=1
+          fi
+          for p in p2 p3 p6 p7; do grep -v "^frame" ../out/pieces-skia/$p.log || true; done
+          exit $fail
+
       # measure: prototype.md C jobs M1 (idle CPU again, median of 3), M6 and M7 with candidate 1 (no --piece), and M2
       # (--piece p1) and M5 (--snow) with both candidates (shell-vello, and shell-skia from the painter-skia step).
       # Tables in out/measure.
