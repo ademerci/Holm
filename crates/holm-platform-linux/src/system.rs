@@ -21,6 +21,8 @@ pub struct LinuxPlatform {
     autostart_file: PathBuf,
     /// `<command>` of this running program; `None` when its path has CR, LF, NUL or is not UTF-8.
     command: Option<String>,
+    /// `/sys/class/power_supply` (D.1); tests point it at a fixture folder.
+    power_root: PathBuf,
 }
 
 impl LinuxPlatform {
@@ -46,7 +48,19 @@ impl LinuxPlatform {
             send,
             autostart_file,
             command,
+            power_root: PathBuf::from("/sys/class/power_supply"),
         }
+    }
+
+    /// For tests: another power supply folder.
+    pub fn with_power_root(mut self, root: PathBuf) -> Self {
+        self.power_root = root;
+        self
+    }
+
+    /// D.4: the adapter list, also handed to `holm-net` for the nearby broadcast.
+    pub fn adapters(&self) -> Vec<Adapter> {
+        crate::devices::adapters()
     }
 
     fn autostart_write(&self, on: bool) -> Result<(), ()> {
@@ -196,7 +210,6 @@ unsupported!(
     MediaControl,
     AudioControl,
     AudioStreams,
-    Power,
     Bluetooth,
     Connectivity,
     Location,
@@ -205,6 +218,19 @@ unsupported!(
     Drives,
     Shell
 );
+
+impl Power for LinuxPlatform {
+    /// D.1: read on every `ReadPower`, on the calling thread (a few small files).
+    fn read_power(&self) -> Done {
+        let p = sys::battery(&self.power_root);
+        (self.send)(PlatformEvent::Power {
+            percent: p.percent,
+            charging: p.charging,
+            on_mains: p.on_mains,
+        });
+        Ok(None)
+    }
+}
 
 impl Autostart for LinuxPlatform {
     fn autostart(&self, op: OpId, on: bool) -> Done {
@@ -252,6 +278,14 @@ impl Platform for LinuxPlatform {
     fn capabilities(&self) -> Capabilities {
         let mut c = Capabilities::all(NOT_BUILT);
         c.set(Cap::Autostart, Capability::Available);
+        c.set(
+            Cap::Battery,
+            if crate::devices::has_battery(&self.power_root) {
+                Capability::Available
+            } else {
+                Capability::Missing("no battery")
+            },
+        );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
         c
     }
@@ -413,7 +447,56 @@ mod tests {
         let c = p.capabilities();
         assert_eq!(c.get(Cap::Volume), NOT_BUILT);
         assert_eq!(c.get(Cap::Autostart), Capability::Available);
-        assert_eq!(p.read_power(), Err(Unsupported));
+        assert_eq!(p.read_link(op(1)), Err(Unsupported));
         assert_eq!(p.set_volume(0.5), Err(Unsupported));
+    }
+
+    #[test]
+    fn lnx_018_read_power_from_folder_and_capability() {
+        let d = sys::temp("power");
+        let (p, got) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
+        let p = p.with_power_root(d.clone());
+        assert_eq!(
+            p.capabilities().get(Cap::Battery),
+            Capability::Missing("no battery")
+        );
+        assert_eq!(p.read_power(), Ok(None));
+        std::fs::create_dir(d.join("BAT0")).unwrap();
+        for (f, v) in [
+            ("type", "Battery"),
+            ("capacity", "41"),
+            ("status", "Charging"),
+        ] {
+            std::fs::write(d.join("BAT0").join(f), v).unwrap();
+        }
+        assert_eq!(p.capabilities().get(Cap::Battery), Capability::Available);
+        assert_eq!(p.read_power(), Ok(None));
+        let got = got.lock().unwrap();
+        assert!(matches!(
+            got[0],
+            PlatformEvent::Power {
+                percent: None,
+                charging: false,
+                on_mains: true
+            }
+        ));
+        assert!(matches!(
+            got[1],
+            PlatformEvent::Power {
+                percent: Some(41),
+                charging: true,
+                on_mains: true
+            }
+        ));
+    }
+
+    #[test]
+    fn lnx_018_real_sys_folder_answers() {
+        let (p, got) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
+        assert_eq!(p.read_power(), Ok(None));
+        let want = sys::battery(Path::new("/sys/class/power_supply"));
+        assert!(
+            matches!(&got.lock().unwrap()[0], PlatformEvent::Power { percent, .. } if *percent == want.percent)
+        );
     }
 }
