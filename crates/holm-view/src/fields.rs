@@ -2,8 +2,6 @@
 
 use std::collections::BTreeMap;
 
-use holm_base::Zeroizing;
-
 /// A live field (D2): the area holds the text and raises `text_rev` only when it changes it.
 #[derive(Debug, Default)]
 pub struct LiveField {
@@ -78,10 +76,12 @@ impl ValueField {
 
 /// A field sent once that the area can refuse (D2.4) and the password fields (D2.6).
 /// The text stays when sent; it is cleared only once the view says it was taken.
-/// The buffer is wiped when dropped; a password is never cleaned (intent rule 3).
+/// A password is never cleaned (intent rule 3).
+/// shortcut: plain `String`, not wiped on drop; switch to `holm_base::Zeroizing` once
+/// `zeroize` can enter the workspace (docs/findings-pkg-0-7.md, finding 5).
 #[derive(Debug, Default)]
 pub struct SentField {
-    text: Zeroizing<String>,
+    text: String,
     sent_at: Option<u64>,
 }
 
@@ -90,10 +90,10 @@ impl SentField {
         &self.text
     }
     pub fn typed(&mut self, text: &str) {
-        self.text = Zeroizing::new(text.to_owned());
+        self.text = text.to_owned();
     }
     /// Sends the text as typed, remembering the view's `taken` at that moment.
-    pub fn send(&mut self, taken_now: u64) -> Zeroizing<String> {
+    pub fn send(&mut self, taken_now: u64) -> String {
         self.sent_at = Some(taken_now);
         self.text.clone()
     }

@@ -20,7 +20,10 @@ Gaps found while building `holm-view` from `view-models.md`. Nothing here was gu
    "Sign-in form typed, other page, back", "Self-test with hand-written views", and the question queue of
    `hub.md` S4. `holm-view` provides the pieces (`ViewSlot`, `ChatDrafts`, `SentField`, `SettingDrafts`,
    `HubWindow`); the owning packages wire and test them.
-5. **`zeroize` with `derive` fails the duplicate ban.** `crates.md` lists `zeroize` 1.9.2 with feature
-   `derive`; `zeroize_derive` 1.5.0 pulls a second `syn`, and `cargo deny` refuses it. `holm-base` needs only
-   `Zeroizing`, so it takes `zeroize` without `derive`. The crate that first needs the derive (crypto, data,
-   account) has to settle this with the planner.
+5. **`zeroize` cannot enter the workspace as written.** `crates.md` lists `zeroize` 1.9.2 with feature
+   `derive` for `holm-base`, and `xtask edges` demands that feature. `zeroize_derive` 1.5.0 needs `syn` 2,
+   while `xtask`'s `cargo_metadata` (through `serde_derive` and `thiserror-impl`, also at the pinned 2.0.21)
+   needs `syn` 3, so `cargo deny` refuses the duplicate. Without `derive`, the edge check refuses. This
+   package therefore does not add `zeroize`: `SentField` (refusable fields and passwords) holds a plain
+   `String`, marked as a shortcut. The planner has to choose: drop `derive` from the row, or allow the `syn`
+   duplicate. Then `holm_base::Zeroizing` replaces the `String`.
