@@ -172,3 +172,37 @@ planner and the owner. Skia draws the snow 27 % (Windows) and 19 % (Linux) faste
 vello has the smaller program and memory. If the owner sets step 4 aside, or both pass it after the
 damaged-rectangle work, steps 1 to 5 do not separate them and step 6 chooses vello_cpu (319 against 323
 lines); then the `skia-safe` row of `crates.md` goes (lines 228-230; `vello_cpu` and `tiny-skia` stay).
+
+## Run 52970390316: M5 with damaged rectangles
+
+Artifacts of CI run [52970390316](https://github.com/ademerci/Holm/actions/runs/52970390316) (both jobs
+green, P1 compare passed). With `--snow flakes` each frame now draws only each flake's old and new box
+(together in one small frame, apart when the flake wrapped or the frame was late) and presents only those:
+Windows with one `UpdateLayeredWindowIndirect` whose `prcDirty` is their bounding box, from a DIB section kept
+between presents; Linux with one `PutImage` per box. Glyphs outside a box are skipped. `--snow all` is unchanged.
+An earlier try with 32 px squares (run 52764496876) gave Windows 1.83 (vello) and 1.73 (skia), still over the line.
+
+### M5, snow on the standing P7 window, processor seconds a minute (median of 3)
+
+| | vello_cpu Windows | skia-safe Windows | vello_cpu Linux | skia-safe Linux |
+| --- | --- | --- | --- | --- |
+| flakes only (step 4 limit 1.7 Windows, 4.4 Linux) | 1.20 | 1.39 | 0.70 | 0.70 |
+| everything | 7.47 | 4.76 | 5.20 | 2.91 |
+| private MiB while snowing (flakes only) | 13.34 | 15.61 | – | – |
+
+On the development machine (Windows, vello_cpu) flakes only went from 26.0 to 2.75 s a minute with the same tool.
+
+### Part D: vello_cpu chosen
+
+| Step | vello_cpu | skia-safe |
+| --- | --- | --- |
+| 1 hard rules | passed | passed |
+| 2 M2 private at most 20 MiB | passed (4.14) | passed (4.77) |
+| 3 pictures | accepted by the owner as equal | the same |
+| 4 M5 flakes only | passed (1.20 / 0.70) | passed (1.39 / 0.70) |
+| 5 screen reader | passed in CI (hand checks open) | passed in CI (hand checks open) |
+| 6 owned lines (painter module, no tests) | 319 | 323 |
+
+Steps 1 to 5 do not separate them (both pass all), so step 6 decides: vello_cpu, 319 lines against 323. The
+`crates.md` row that would go is `skia-safe` (line 230); `vello_cpu` and `tiny-skia` stay. The row is not deleted
+here. Still open: the Narrator and Orca hand checks of step 5.
