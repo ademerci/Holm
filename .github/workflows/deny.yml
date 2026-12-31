@@ -1,0 +1,23 @@
+# ci.md C2: cargo deny with deny.toml (crates.md L1, D1). Callable for the release (R2); daily once on main.
+name: Deny
+
+on:
+  workflow_call:
+  schedule:
+    - cron: "17 4 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  deny:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          cargo install cargo-deny --version 0.22.3 --locked
+      - name: cargo deny check
+        run: cargo deny check

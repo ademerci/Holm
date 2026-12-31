@@ -1,0 +1,17 @@
+# ci.md C and table J: every push and pull request runs the gates on both systems.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    uses: ./.github/workflows/gates.yml
+    with:
+      kind: test
+  deny:
+    uses: ./.github/workflows/deny.yml

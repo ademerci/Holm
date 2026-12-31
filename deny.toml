@@ -1,0 +1,39 @@
+# cargo-deny 0.22.3 (docs/design/crates.md, tables L1 and D1). It skips and ignores nothing else;
+# xtask's test `real_deny_toml_matches_l1_and_d1` keeps this file and those tables alike.
+
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
+all-features = false
+
+[licenses]
+allow = [
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "MIT",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "Unicode-3.0",
+    "MPL-2.0",
+    "OpenSSL",
+    "CC0-1.0",
+]
+confidence-threshold = 0.93
+unused-allowed-license = "allow"
+
+[bans]
+multiple-versions = "deny"
+wildcards = "allow"
+# A D1 row gets an entry here only when Cargo.lock holds its second version: { crate = "name@x.y.z", reason = "…" }.
+skip = []
+
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+# A dated exception: { id = "RUSTSEC-…", reason = "<why>; until <YYYY-MM-DD>" }.
+ignore = []
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

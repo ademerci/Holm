@@ -1,0 +1,10 @@
+[package]
+name = "holm-update"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+holm-base = { path = "../holm-base" }
+holm-crypto = { path = "../holm-crypto" }

@@ -1,0 +1,17 @@
+[package]
+name = "holm-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+holm-base = { path = "../holm-base" }
+holm-data = { path = "../holm-data" }
+holm-wire = { path = "../holm-wire" }
+holm-tools = { path = "../holm-tools" }
+holm-social = { path = "../holm-social" }
+holm-account = { path = "../holm-account" }
+holm-view = { path = "../holm-view" }
+holm-platform = { path = "../holm-platform" }
+holm-update = { path = "../holm-update" }

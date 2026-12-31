@@ -1,0 +1,17 @@
+# The workspace of docs/design/crates.md (State): the 16 libraries, the program `holm` and `xtask`.
+[workspace]
+resolver = "3"
+members = ["crates/*", "xtask"]
+exclude = ["prototype", "fuzz", "tools/fakes/versions"]
+
+[workspace.package]
+edition = "2024"
+version = "0.0.0"
+license = "Apache-2.0"
+
+# crates.md State; lto, codegen-units and strip are proposals until the measurement of ci.md M.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

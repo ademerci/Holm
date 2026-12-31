@@ -1,0 +1,28 @@
+[package]
+name = "holm"
+version = "3.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+holm-base = { path = "../holm-base" }
+holm-crypto = { path = "../holm-crypto" }
+holm-media = { path = "../holm-media" }
+holm-view = { path = "../holm-view" }
+holm-platform = { path = "../holm-platform" }
+holm-wire = { path = "../holm-wire" }
+holm-data = { path = "../holm-data" }
+holm-update = { path = "../holm-update" }
+holm-net = { path = "../holm-net" }
+holm-tools = { path = "../holm-tools" }
+holm-social = { path = "../holm-social" }
+holm-account = { path = "../holm-account" }
+holm-core = { path = "../holm-core" }
+holm-ui = { path = "../holm-ui" }
+
+[target.'cfg(windows)'.dependencies]
+holm-platform-windows = { path = "../holm-platform-windows" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+holm-platform-linux = { path = "../holm-platform-linux" }

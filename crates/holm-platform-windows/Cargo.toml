@@ -1,0 +1,10 @@
+[package]
+name = "holm-platform-windows"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+holm-base = { path = "../holm-base" }
+holm-platform = { path = "../holm-platform" }
