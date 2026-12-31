@@ -33,3 +33,6 @@ Builder of `feature/rust-pkg-1-4`. Built from `docs/design/first-start.md` only.
 6. **Rename without replace.** `std::fs::rename` is used after a free-name check; on Linux an empty folder made in between
    under that name could be replaced. `renameat2(RENAME_NOREPLACE)` needs `libc`, which `holm-data` may not use
    (`crates.md`). Marked `shortcut:` in the code.
+7. **Tests not built here (reviewer 1).** T17 (put the backup back, run 2.10.1, compare self-test pictures) and T19
+   (fixture of each system, every item equal to what 2.10.1 showed) need the CI reference data of the old version; T20
+   needs `chat.md` and a local test relay; T22 waits for the Store take-over (gap 4). None of them is in this branch.
