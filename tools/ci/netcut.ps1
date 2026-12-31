@@ -7,7 +7,7 @@ $group = 'holm-netcut'
 $before = Get-NetFirewallProfile | Select-Object Name, Enabled, DefaultOutboundAction
 try {
     New-NetFirewallRule -Group $group -DisplayName 'holm loopback v4' -Direction Outbound -RemoteAddress 127.0.0.0/8 -Action Allow | Out-Null
-    New-NetFirewallRule -Group $group -DisplayName 'holm loopback v6' -Direction Outbound -RemoteAddress ::1 -Action Allow | Out-Null
+    # ::1 cannot be named in a rule; the Windows firewall never filters loopback traffic anyway.
     New-NetFirewallRule -Group $group -DisplayName 'holm nearby' -Direction Outbound -Protocol UDP -RemotePort 47811 -Action Allow | Out-Null
     $agents = Get-Process -Name 'Runner.Listener', 'Runner.Worker' -ErrorAction SilentlyContinue | ForEach-Object Path | Sort-Object -Unique
     if (-not $agents) { throw 'netcut: runner agent programs not found' }
