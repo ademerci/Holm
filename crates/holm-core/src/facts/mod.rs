@@ -53,6 +53,14 @@ impl AreaId {
 pub enum Fact {
     /// A setting changed; `Data` hears it first (A.3).
     SettingsChanged,
+    /// A fact of `media.md` *Facts sent*; `notch-cards.md` (in `Overlay`) hears them.
+    Media(MediaFact),
+    /// The wake answer of `first-start.md` P1, step 7: `OpenWindow(Hub(general))`.
+    OpenSettings,
+    /// `PermitChanged(Open)` reaches every area (`first-start.md` P2, step 9).
+    PermitOpen,
+    /// The file tidying ran; (send-queue item id, new path) of moved files (`first-start.md` P2, step 9).
+    TidyDone(Vec<(String, String)>),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -63,6 +71,10 @@ impl Fact {
     pub fn all() -> Vec<Fact> {
         vec![
             Fact::SettingsChanged,
+            Fact::Media(MediaFact::SongCounted),
+            Fact::OpenSettings,
+            Fact::PermitOpen,
+            Fact::TidyDone(Vec::new()),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -71,8 +83,51 @@ impl Fact {
     pub fn hearers(&self) -> &'static [AreaId] {
         match self {
             Fact::SettingsChanged => &[AreaId::Data],
+            Fact::Media(_) => &[AreaId::Overlay],
+            Fact::OpenSettings => &[AreaId::Hub],
+            Fact::PermitOpen => &[
+                AreaId::Relay,
+                AreaId::Friends,
+                AreaId::Chat,
+                AreaId::Beam,
+                AreaId::Calls,
+                AreaId::Account,
+                AreaId::Update,
+            ],
+            Fact::TidyDone(_) => &[AreaId::Beam],
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }
     }
+}
+
+/// Facts `media.md` sends (*Facts sent*); peeks go to `notch-cards.md`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum MediaFact {
+    MediaPlaying(bool),
+    PlayerShown(bool),
+    SliderDragged(bool),
+    MusicPlaying(bool),
+    VolumeChanged { level: f32, muted: bool },
+    NowPlaying(Option<(String, String, String)>),
+    SongCounted,
+    KeysHeld(Option<u8>),
+    CloseNotch,
+    Peek(Peek),
+}
+impl Eq for MediaFact {}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Peek {
+    CallPause,
+    SleepStarted(u32),
+    SleepEnded,
+    Failure(String),
+    Charging(u8),
+    LowBattery(u8),
+    Device {
+        name: String,
+        percent: u8,
+        low: bool,
+    },
 }
