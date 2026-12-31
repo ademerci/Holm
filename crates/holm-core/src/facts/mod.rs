@@ -55,6 +55,12 @@ pub enum Fact {
     SettingsChanged,
     /// A fact of `media.md` *Facts sent*; `notch-cards.md` (in `Overlay`) hears them.
     Media(MediaFact),
+    /// The wake answer of `first-start.md` P1, step 7: `OpenWindow(Hub(general))`.
+    OpenSettings,
+    /// `PermitChanged(Open)` reaches every area (`first-start.md` P2, step 9).
+    PermitOpen,
+    /// The file tidying ran; (send-queue item id, new path) of moved files (`first-start.md` P2, step 9).
+    TidyDone(Vec<(String, String)>),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -66,6 +72,9 @@ impl Fact {
         vec![
             Fact::SettingsChanged,
             Fact::Media(MediaFact::SongCounted),
+            Fact::OpenSettings,
+            Fact::PermitOpen,
+            Fact::TidyDone(Vec::new()),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -75,6 +84,17 @@ impl Fact {
         match self {
             Fact::SettingsChanged => &[AreaId::Data],
             Fact::Media(_) => &[AreaId::Overlay],
+            Fact::OpenSettings => &[AreaId::Hub],
+            Fact::PermitOpen => &[
+                AreaId::Relay,
+                AreaId::Friends,
+                AreaId::Chat,
+                AreaId::Beam,
+                AreaId::Calls,
+                AreaId::Account,
+                AreaId::Update,
+            ],
+            Fact::TidyDone(_) => &[AreaId::Beam],
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }

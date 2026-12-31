@@ -3,6 +3,7 @@
 
 pub mod aside;
 pub mod doc;
+pub mod first;
 pub mod folder;
 pub mod fsx;
 pub mod gifs;
