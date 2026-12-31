@@ -253,6 +253,11 @@ jobs:
             m vello m7-efficiency --repeat 3 --efficiency
             m vello m7-giveback --giveback
           fi
+          # M7 giving memory back, full sequence (pieces M7): off, then on; the program reads its own memory
+          for g in m7 m7-giveback; do
+            "$(bin vello)" --piece $g --log ../out/measure/$g || echo "$g: a piece inside failed"
+            grep -E "giving|memory|gave" ../out/measure/$g/$g.log || true
+          done
           SH
           if [ "$RUNNER_OS" = Windows ]; then
             bash "$RUNNER_TEMP/measure.sh"

@@ -30,7 +30,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId, WindowLevel};
 
-pub const NAMES: [&str; 5] = ["p1", "p2", "p3", "p6", "p7"];
+pub const NAMES: [&str; 7] = ["p1", "p2", "p3", "p6", "p7", "m7", "m7-giveback"];
 const MS: Duration = Duration::from_millis(1);
 
 /// `pose`: closed or open (P1); `snow`: flakes or all (P7, job M5).
@@ -40,6 +40,7 @@ pub fn run(name: &str, pose: Option<&str>, snow: Option<&str>, log: Option<&Path
         "p2" => Box::new(P2::default()),
         "p3" => Box::new(P3::default()),
         "p6" => Box::new(P6::default()),
+        "m7" | "m7-giveback" => Box::new(M7::new(name == "m7-giveback")),
         _ => Box::new(P7 { snow: snow.map(|s| s == "all"), ..Default::default() }),
     };
     let mut r = Runner { piece, c: None, started: false, done: false };
@@ -908,6 +909,114 @@ impl Piece for P7 {
                 }
             }
             _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// M7, giving memory back (prototype.md C; UPD-015, WIN-008, LNX-006): at rest, then the notch opens
+// and closes (P2), the GIF window (P6) and the bubble window (P7) open and close; memory is read by the
+// process itself. `m7-giveback` gives memory back 6 s after start, after the notch rests and 5 s after
+// the windows closed; `m7` never does.
+
+/// Working set (Windows) or resident memory (Linux) of this process, in MiB.
+fn memory_mb() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+        use windows_sys::Win32::System::Threading::GetCurrentProcess;
+        let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+        m.cb = std::mem::size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut m, m.cb);
+        m.WorkingSetSize as f64 / 1048576.0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+        let kb = s.lines().find_map(|l| l.strip_prefix("VmRSS:")).and_then(|v| v.trim().trim_end_matches("kB").trim().parse::<f64>().ok());
+        kb.unwrap_or(0.0) / 1024.0
+    }
+}
+
+/// The remedy itself: hand the pages back to the system (WIN-008) or free malloc's unused heap (LNX-006).
+pub fn give_back() -> bool {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, SetProcessWorkingSetSize};
+        SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) != 0
+    }
+    #[cfg(target_os = "linux")]
+    {
+        extern "C" {
+            fn malloc_trim(pad: usize) -> i32; // glibc
+        }
+        unsafe { malloc_trim(0) };
+        true
+    }
+}
+
+struct M7 {
+    on: bool,
+    step: usize,
+    at: Option<Instant>,
+    sub: Option<Box<dyn Piece>>,
+}
+
+impl M7 {
+    fn new(on: bool) -> Self {
+        M7 { on, step: 0, at: None, sub: None }
+    }
+    fn read(&self, c: &mut Ctx, what: &str) {
+        c.note(format!("memory {what}: {:.2} MiB", memory_mb()));
+    }
+    fn trim(&self, c: &mut Ctx, why: &str) {
+        if self.on {
+            let ok = give_back();
+            c.check(ok, format!("gave memory back {why}"));
+        }
+    }
+}
+
+impl Piece for M7 {
+    fn start(&mut self, c: &mut Ctx, _: &ActiveEventLoop) {
+        c.note(format!("giving memory back: {}", if self.on { "on" } else { "off" }));
+        self.at = Some(c.t0 + Duration::from_secs(6));
+    }
+    fn tick(&mut self, c: &mut Ctx, el: &ActiveEventLoop, now: Instant) -> Option<Instant> {
+        if let Some(sub) = self.sub.as_mut() {
+            match sub.tick(c, el, now) {
+                Some(at) => return Some(at),
+                None => self.sub = None, // the piece's windows close here
+            }
+        }
+        if let Some(at) = self.at.filter(|at| now < *at) {
+            return Some(at);
+        }
+        let t0 = c.t0;
+        let (sub, wait): (Option<Box<dyn Piece>>, Duration) = match self.step {
+            0 => { self.trim(c, "6 s after start"); (None, (t0 + Duration::from_secs(25)).saturating_duration_since(now)) }
+            1 => { self.read(c, "at rest (25 s)"); (Some(Box::new(P2::default())), Duration::ZERO) }
+            // P2 ends 10 s after the notch came to rest (the doc's 6 s has passed).
+            2 => { self.trim(c, "after the notch came to rest"); (Some(Box::new(P6::default())), Duration::ZERO) }
+            // shortcut: GIF (P6) and bubbles (P7) open one after the other in two windows, not together in one
+            3 => (Some(Box::new(P7::default())), Duration::ZERO),
+            4 => { self.read(c, "when the windows closed"); (None, Duration::from_secs(5)) }
+            5 => { self.trim(c, "5 s after the windows closed"); (None, Duration::from_secs(5)) }
+            6 => { self.read(c, "10 s after closing"); (None, Duration::from_secs(50)) }
+            _ => { self.read(c, "60 s after closing"); return None }
+        };
+        self.step += 1;
+        self.at = Some(now + wait);
+        if let Some(mut s) = sub {
+            s.start(c, el);
+            self.sub = Some(s);
+            return Some(now);
+        }
+        self.at
+    }
+    fn event(&mut self, c: &mut Ctx, id: WindowId, e: &WindowEvent) {
+        if let Some(s) = self.sub.as_mut() {
+            s.event(c, id, e);
         }
     }
 }
