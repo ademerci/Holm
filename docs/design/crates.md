@@ -185,7 +185,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | Outside crate | Version | Seen | Named by | Default | Features | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `thiserror` | 2.0.21 | 2026-09-23 | * | on | — |  |
-| `zeroize` | 1.9.2 | 2026-11-17 | base, crypto, data, account | on | derive | `base`: re-exported as `holm_base::Zeroizing` |
+| `zeroize` | 1.9.2 | 2026-11-17 | base, crypto, data, account | on | — | `base`: re-exported as `holm_base::Zeroizing`; no `derive` (it pulls a second `syn`, which D1 does not allow): types implement `Zeroize`/`ZeroizeOnDrop` by hand, calling `zeroize` on each field (no wiping code of its own) |
 | `aws-lc-rs` | 1.20.0 | 2026-12-12 | crypto | on | prebuilt-nasm | the feature matters on Windows only |
 | `serde` | 1.0.230 | 2026-12-08 | wire, data, account, update, tools, view, net, platform-linux (linux) | on | derive | `net`: relay frame; `platform-linux`: D-Bus types |
 | `serde` | 1.0.230 | 2026-12-08 | base | on | — | the visitor that keeps every member and its raw text, `formats-basics.md` |
@@ -205,7 +205,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `rqrr` | 0.11.0 | 2026-09-02 | media | off | — |  |
 | `socket2` | not read | not read | net | on | — | TCP keep-alive on the transit and nearby connections (`dialler.md`) |
 | `zip` | 9.10.0 | 2026-12-18 | update, net, xtask | off | deflate | `xtask`: package check. `holm-update` counts and names the entries by walking the central directory itself (`formats-update.md` 4); `zip` only unpacks there |
-| `rustls` | 0.23.49 | 2026-12-11 | net | off | aws_lc_rs, std, tls12 |  |
+| `rustls` | 0.23.49 | 2026-12-11 | net | off | aws_lc_rs, std, tls12 | never `ring` |
 | `rustls-platform-verifier` | 0.7.1 | 2026-09-24 | net | on | — |  |
 | `ureq` | 3.6.0 | 2026-12-05 | net | off | rustls-no-provider, json | no default TLS provider |
 | `tungstenite` | 0.30.0 | 2026-07-11 | net | off | handshake | TLS is our own stream |
@@ -298,7 +298,7 @@ included.
 | `p256`, `aes-gcm`, `hkdf`, `hmac`, `pbkdf2`, `sha2`, `aes`, `cbc`, `ed25519-dalek` | * | — | — | until architecture 8.4 switches to its alternative; then only `holm-crypto`, and `aws-lc-rs` leaves it |
 | `sha1` | * | — | tungstenite | the WebSocket handshake needs it; it protects nothing. Same later rule as the row above |
 | `libpulse-binding`, `libpulse-sys`, `rusqlite`, `libsqlite3-sys`, `softbuffer` | * | — | — | a missing system library must hide a feature, not stop the program (architecture 6.3, 5.4) |
-| `aws-lc-rs`, `aws-lc-sys` | * | crypto | crypto, rustls | a direct dependency is already refused by O1 (conflict 1) |
+| `aws-lc-rs`, `aws-lc-sys` | * | crypto | crypto, rustls, rustls-webpki | a direct dependency is already refused by O1 (conflict 1); `rustls-webpki` reaches it through its `aws-lc-rs` feature (planner, 2026-12-31) |
 
 ### Table D1: crates that may be in the tree in two versions
 
@@ -466,8 +466,10 @@ No part needs a real device or desktop.
     every BMP that 2.10.1 shows was not checked.
   - Which crates of the real tree pull `sha1`, `sha2`, `windows-sys` or a second version of one crate is not known; the
     rows of D1 are expectations. The first build shows it, and a row changes only with the planner's word.
-  - On Linux `rustls-platform-verifier` may use `rustls-webpki` directly, which reaches `aws-lc-rs` beside `rustls`. If the
-    first build shows it, F1 needs `rustls-webpki` under *Allowed below*, with the planner's word.
+  - Settled 2026-12-31 (package 0.6): `rustls-platform-verifier` uses `rustls-webpki` directly on Linux, which reaches
+    `aws-lc-rs`; F1 allows it below `rustls-webpki`. `ring` stays forbidden everywhere. The checker follows only edges
+    that cargo builds (an optional dependency whose feature is off is not an edge); `ring` listed by `cargo metadata` for
+    `rustls-webpki` with its `ring` feature off is not in the tree. If `ring` is ever built, F1 fails.
   - The licence list L1 was not checked against the actual tree; a certificate-list crate under a licence not in L1 would
     fail the build and is then the planner's decision.
 - **Left open on purpose:** whether a second set of crypto crates enters for suite 2 (architecture 8.6, owner's decision).

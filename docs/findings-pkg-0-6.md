@@ -12,8 +12,10 @@ Gaps and readings of `dialler.md` that the builder did not guess beyond what is 
    off), but `cargo metadata` lists it in the resolve node. The checker reads every resolve edge, so it counts a crate that
    is never compiled. Either the checker skips optional dependencies whose feature is off (package 0.1's code), or F1
    names the case. Not changed here.
-   Until 1 and 2 are decided, the *Edges* step of the CI `check` job fails on both systems, and the test steps after it
-   do not run there.
+   **Settled (planner, 38ca838):** 1 is allowed in F1. For 2, `xtask edges` now drops a resolve edge to an optional
+   dependency that no enabled feature switches on (`dep:x`, `x/f` or the implicit `x`; a weak `x?/f` does not), the
+   case behind `rustls-webpki`'s `alloc = ["ring?/alloc"]`. `ring` stays forbidden; if it is ever built, F1 fails.
+   Test: `optional_dependency_only_when_switched_on` in `xtask/src/tests.rs`.
 3. **`check_server` (`formats-identity.md` 6.4) is named as a function of `holm-base`.** `holm-base` is being filled by
    package 0.2 at the same time. Built: the function in `holm-net` (`dialler::check_server`), to move into `holm-base`
    when that package lands; `holm-account` cannot call it from here.
