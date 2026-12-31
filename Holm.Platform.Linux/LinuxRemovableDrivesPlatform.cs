@@ -63,7 +63,14 @@ public sealed class LinuxRemovableDrivesPlatform : IRemovableDrivesPlatform
     }
 
     public List<RemovableDrive> Present()
-        => Roots().SelectMany(root => Directory.EnumerateDirectories(root)).Select(Read).OfType<RemovableDrive>().ToList();
+        => Roots().SelectMany(Folders).Select(Read).OfType<RemovableDrive>().ToList();
+
+    /// <summary>The folders in a mount root; none when it can't be read or went away since (the last drive was pulled out).</summary>
+    internal static string[] Folders(string root)
+    {
+        try { return Directory.GetDirectories(root); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return []; }
+    }
 
     /// <summary>The drive mounted at that folder, once it is mounted.</summary>
     static RemovableDrive? Read(string path)

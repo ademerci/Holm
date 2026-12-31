@@ -208,7 +208,8 @@ public static class LyricsService
                 if (parsed == null) continue;
 
                 double diff = 0;
-                if (targetSec >= 5 && item.TryGetProperty("duration", out var durEl) && durEl.TryGetDouble(out double d))
+                if (targetSec >= 5 && item.TryGetProperty("duration", out var durEl)
+                    && durEl.ValueKind == JsonValueKind.Number && durEl.TryGetDouble(out double d))
                     diff = Math.Abs(d - targetSec);
                 if (diff < bestDiff)
                 {

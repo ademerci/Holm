@@ -76,8 +76,13 @@ internal sealed class ClaudeLimits
         switch (status)
         {
             case HttpStatusCode.OK when body != null:
-                using (var json = JsonDocument.Parse(body))
+                try
+                {
+                    using var json = JsonDocument.Parse(body);
                     Limits = Parse(json.RootElement);
+                }
+                // A reply of another shape must not take the other tools' usage down with it.
+                catch (Exception ex) when (ex is JsonException or InvalidOperationException) { Problem = "Claude's answer couldn't be read"; break; }
                 FetchedAt = nowUtc;
                 Problem = null;
                 _rateLimited = 0;
@@ -115,7 +120,7 @@ internal sealed class ClaudeLimits
         }
     }
 
-    sealed record Credential(string Token, DateTime? ExpiresAt)
+    internal sealed record Credential(string Token, DateTime? ExpiresAt)
     {
         public bool Expired(DateTime nowUtc) => ExpiresAt is { } at && at <= nowUtc.AddMinutes(1);
     }
@@ -146,15 +151,23 @@ internal sealed class ClaudeLimits
                     raw = copy.ToArray();
                 }
                 using var json = JsonDocument.Parse(raw);
-                var oauth = json.RootElement.TryGetProperty("claudeAiOauth", out var o) ? o : json.RootElement;
-                if (!oauth.TryGetProperty("accessToken", out var t) || t.GetString() is not { Length: > 0 } token || string.IsNullOrWhiteSpace(token)) continue;
-                DateTime? expires = oauth.TryGetProperty("expiresAt", out var e) && e.TryGetDouble(out double ms)
-                    ? DateTime.UnixEpoch.AddMilliseconds(ms) : null;
-                return new Credential(token, expires);
+                if (CredentialFrom(json.RootElement) is { } credential) return credential;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { }
         }
         return null;
+    }
+
+    /// <summary>The sign-in in the file, or null when it holds none that could be sent.</summary>
+    internal static Credential? CredentialFrom(JsonElement root)
+    {
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var oauth = root.TryGetProperty("claudeAiOauth", out var o) ? o : root;
+        if (oauth.ValueKind != JsonValueKind.Object || Str(oauth, "accessToken") is not { } token
+            || string.IsNullOrWhiteSpace(token) || token.Any(char.IsControl)) return null;
+        // Milliseconds; past the year 9999 is no date.
+        DateTime? expires = Num(oauth, "expiresAt", out double ms) && ms is >= 0 and <= 253402300799000 ? DateTime.UnixEpoch.AddMilliseconds(ms) : null;
+        return new Credential(token, expires);
     }
 
     /// <summary>
