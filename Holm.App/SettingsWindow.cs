@@ -6,6 +6,7 @@ using Avalonia;
 using Avalonia.Animation;
 using Avalonia.Animation.Easings;
 using Avalonia.Controls;
+using Avalonia.Controls.Documents;
 using Avalonia.Controls.Primitives;
 using Avalonia.Input;
 using Avalonia.Interactivity;
@@ -57,6 +58,12 @@ sealed partial class SettingsWindow : Window
         OnAccent = HubTheme.OnAccent;
 
     readonly List<(SettingsSwitch Setting, ToggleSwitch Toggle)> _rows = new();
+    /// <summary>The switches among the search results, each showing (and changing) the one on its own page.</summary>
+    readonly List<(ToggleSwitch Staged, ToggleSwitch Toggle)> _resultRows = new();
+    readonly IReadOnlyList<SettingsGroup> _groups;
+    readonly TextBox _search = HubTheme.Field(L10n.T("Search settings"));
+    readonly Border _clearSearch;
+    bool _searching;
     static int _unlockFailures;
     static DateTimeOffset _unlockLockedUntil = DateTimeOffset.MinValue;
     readonly SantaHat _brandHat = new()
@@ -79,7 +86,7 @@ sealed partial class SettingsWindow : Window
     void RefreshWinterEffects()
         => _winterEffects.SetScene(IsVisible && WindowState != WindowState.Minimized ? _winterScene : default);
 
-    readonly Dictionary<string, (Border Item, Control Icon, Border Badge, TextBlock BadgeText)> _navItems = new();
+    readonly Dictionary<string, (Border Item, Control Icon, Border Badge, TextBlock BadgeText, TextBlock Matches)> _navItems = new();
     readonly IReadOnlyList<HubPage> _social, _extra, _tools;
     HubView? _shownView;
     Control _footer = null!;
@@ -117,6 +124,7 @@ sealed partial class SettingsWindow : Window
     {
         // Navigate detaches a page when another opens; closing the window must too, or its timers and handlers live on.
         Closed += (_, _) => { _shownView?.Detach(); _shownView = null; };
+        _groups = groups;
         _tools = tools ?? Array.Empty<HubPage>();
         _extra = extra ?? Array.Empty<HubPage>();
         _animations = animations;
@@ -177,6 +185,29 @@ sealed partial class SettingsWindow : Window
             DockPanel.SetDock(card, Dock.Top);
             sidebar.Children.Add(card);
         }
+        _clearSearch = new Border
+        {
+            Width = 28, Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), Opacity = 0, IsHitTestVisible = false, Child = Glyph("\uE711", 10, Dim),
+        };
+        ToolTip.SetTip(_clearSearch, L10n.T("Clear search"));
+        _clearSearch.PointerPressed += (_, e) => e.Handled = true;
+        _clearSearch.PointerReleased += (_, e) => { e.Handled = true; _search.Text = ""; };
+        var searchIcon = Glyph("\uE721", 13, Dim);
+        searchIcon.Margin = new Thickness(10, 0, 0, 0);
+        _search.InnerLeftContent = searchIcon;
+        _search.InnerRightContent = _clearSearch;
+        _search.Margin = new Thickness(0, 0, 0, 14);
+        Avalonia.Automation.AutomationProperties.SetName(_search, L10n.T("Search settings"));
+        _search.PropertyChanged += (_, e) => { if (e.Property == TextBox.TextProperty) Search(); };
+        _search.KeyDown += (_, e) =>
+        {
+            // Esc empties the box first; only then does it close the window.
+            if (e.Key != Key.Escape || string.IsNullOrEmpty(_search.Text)) return;
+            e.Handled = true;
+            _search.Text = "";
+        };
+        DockPanel.SetDock(_search, Dock.Top);
+        sidebar.Children.Add(_search);
         sidebar.Children.Add(Scroller(nav));
 
         if (_social.Count > 0)
@@ -616,6 +647,7 @@ sealed partial class SettingsWindow : Window
     public void GoBack()
     {
         if (IsLocked) { Close(); return; }
+        if (_searching) { Navigate(Page, recordHistory: false); return; }
         if (_history.Count > 0) Navigate(_history.Pop(), recordHistory: false);
         else Close();
     }
@@ -627,6 +659,9 @@ sealed partial class SettingsWindow : Window
         if (IsLocked) { _pendingPage = key; return; }
         if (recordHistory && Page.Length > 0 && Page != key) _history.Push(Page);
         _typed = "";
+        _searching = false;
+        _resultRows.Clear();
+        _search.Text = "";
         _shownView?.Detach();
         _shownView = null;
         bool settings = _pages.TryGetValue(key, out var page);
@@ -643,6 +678,8 @@ sealed partial class SettingsWindow : Window
         {
             bool on = k == key;
             item.Item.Background = on ? Selected : Brushes.Transparent;
+            item.Item.Opacity = 1;
+            item.Matches.IsVisible = false;
             var ink = on ? Accent : Dim;
             if (item.Icon is TextBlock glyph) glyph.Foreground = ink;
             if (item.Icon is Avalonia.Controls.Shapes.Path path) path.Stroke = ink;
@@ -651,10 +688,113 @@ sealed partial class SettingsWindow : Window
         WobbleSettings(0, 0.60);
     }
 
+    /// <summary>
+    /// Shows what the search box finds in place of the page: switches to flip right there and pages to open, under
+    /// their page's name in the sidebar's order. Emptying the box goes back to <see cref="Page"/>.
+    /// </summary>
+    void Search()
+    {
+        string query = _search.Text ?? "";
+        // Hidden by opacity: it keeps its place, so the box never lays out anew while you type.
+        _clearSearch.IsHitTestVisible = query.Length > 0;
+        _clearSearch.Opacity = query.Length > 0 ? 1 : 0;
+        if (string.IsNullOrWhiteSpace(query))
+        {
+            if (!_searching) return;
+            Navigate(Page, recordHistory: false);
+            _search.Focus(); // the General page takes the focus when it opens
+            return;
+        }
+        _searching = true;
+        _typed = "";
+        _shownView?.Detach();
+        _shownView = null;
+        _resultRows.Clear();
+        var results = new StackPanel();
+        bool anySwitch = false;
+        foreach (var (key, nav) in _navItems)
+        {
+            var (title, subtitle) = _titles[key];
+            bool page = WinNotch.SettingsSearch.Matches(query, title, subtitle);
+            var group = _groups.FirstOrDefault(g => g.Key == key);
+            var found = group == null ? new() : group.Switches.Where(s => WinNotch.SettingsSearch.Matches(query, s.Header, s.Help)
+                && !_secretRows.Any(secret => secret.Setting == s && !secret.Row.IsVisible)).ToList();
+            int count = found.Count + (page ? 1 : 0);
+            nav.Item.Background = Brushes.Transparent;
+            nav.Item.Opacity = count > 0 ? 1 : 0.4;
+            if (nav.Icon is TextBlock glyph) glyph.Foreground = Dim;
+            if (nav.Icon is Avalonia.Controls.Shapes.Path path) path.Stroke = Dim;
+            nav.Matches.Text = count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            nav.Matches.IsVisible = count > 0;
+            if (count == 0) continue;
+            anySwitch |= found.Count > 0;
+            var rows = new StackPanel();
+            if (page) rows.Children.Add(PageRow(key, title, subtitle, query));
+            for (int i = 0; i < found.Count; i++)
+            {
+                var staged = _rows.First(r => r.Setting == found[i]).Toggle;
+                AddRow(rows, found[i], group!.Color, first: i == 0 && !page, last: i == found.Count - 1, (staged, query));
+            }
+            var caption = Caption(title);
+            if (results.Children.Count > 0) caption.Margin = new Thickness(4, 16, 0, 6);
+            results.Children.Add(caption);
+            results.Children.Add(RowCard(rows));
+        }
+        if (results.Children.Count == 0)
+            results.Children.Add(new TextBlock { Text = L10n.T("No settings found"), Foreground = Dim, FontSize = 14, Margin = new Thickness(4, 0, 0, 0) });
+        _pageHost.Child = Scroller(results);
+        _pageTitle.Text = Look.Heading(L10n.T("Search results"));
+        _pageSubtitle.IsVisible = false;
+        _footer.IsVisible = anySwitch;
+        ToolTip.SetTip(_backButton, L10n.T("Clear search"));
+    }
+
+    /// <summary>A page among the search results: a click opens it.</summary>
+    Control PageRow(string key, string title, string subtitle, string query)
+    {
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(Marked(new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap }, title, query));
+        if (subtitle.Length > 0)
+            words.Children.Add(Marked(new TextBlock { Foreground = Dim, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) }, subtitle, query));
+        var content = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto"), Children = { words } };
+        var chevron = Glyph("\uE76C", 12, Dim);
+        Grid.SetColumn(chevron, 1);
+        content.Children.Add(chevron);
+        var row = new Border
+        {
+            Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = 40, Focusable = true, Child = content,
+            Padding = Look.Pick(new Thickness(2, 11, 4, 11), new Thickness(14, 10, 16, 10)), CornerRadius = new CornerRadius(HubTheme.Round(12)),
+        };
+        Avalonia.Automation.AutomationProperties.SetName(row, title);
+        row.PointerEntered += (_, _) => row.Background = Hover;
+        row.PointerExited += (_, _) => row.Background = Brushes.Transparent;
+        row.PointerReleased += (_, _) => Navigate(key);
+        row.KeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Space or Key.Enter)) return;
+            e.Handled = true;
+            Navigate(key);
+        };
+        return row;
+    }
+
+    /// <summary>Writes the text with the words of the query marked.</summary>
+    static TextBlock Marked(TextBlock block, string text, string query)
+    {
+        var marks = WinNotch.SettingsSearch.Marks(query, text);
+        var fill = B(WinNotch.Designs.WithAlpha(Look.Current.Accent, 0x50));
+        for (int start = 0, end; start < text.Length; start = end)
+        {
+            for (end = start + 1; end < text.Length && marks[end] == marks[start];) end++;
+            block.Inlines!.Add(marks[start] ? new Run(text[start..end]) { Background = fill, Foreground = Look.Ink } : new Run(text[start..end]));
+        }
+        return block;
+    }
+
     /// <summary>Letters typed on the General page, not into a box: a secret word shows its switch.</summary>
     void RevealSecret(object? sender, KeyEventArgs e)
     {
-        if (Page != SecretPage || _dialog.IsVisible || !_secretRows.Any(s => !s.Row.IsVisible)) return;
+        if (Page != SecretPage || _searching || _search.IsFocused || _dialog.IsVisible || !_secretRows.Any(s => !s.Row.IsVisible)) return;
         bool plain = (e.KeyModifiers & (KeyModifiers.Control | KeyModifiers.Alt | KeyModifiers.Meta)) == 0;
         _typed = plain && e.Key is >= Key.A and <= Key.Z ? (_typed + (char)('a' + (e.Key - Key.A)))[^Math.Min(_typed.Length + 1, 16)..] : "";
         foreach (var (code, row, setting) in _secretRows)
@@ -701,6 +841,8 @@ sealed partial class SettingsWindow : Window
 
     void RefreshApplyState()
     {
+        foreach (var (staged, toggle) in _resultRows)
+            if (toggle.IsOn != staged.IsOn) toggle.Set(staged.IsOn, animate: false);
         _apply.IsEnabled = HasChanges;
         _apply.Background = HasChanges ? HubTheme.ActionFill : HubTheme.ActionSurface;
         if (!Look.Instrument && !Look.Aero && Look.Current.IsDark) return;
@@ -710,7 +852,7 @@ sealed partial class SettingsWindow : Window
 
     Border NavItem(string key, string glyph, string title, Geometry? vector = null)
     {
-        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto") };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("28,*,Auto,Auto") };
         Control icon = vector == null ? Glyph(glyph, 15, Dim) : new Avalonia.Controls.Shapes.Path
         {
             Data = vector, Width = 15, Height = 15, Stretch = Stretch.Uniform,
@@ -730,15 +872,18 @@ sealed partial class SettingsWindow : Window
         };
         Grid.SetColumn(badge, 2);
         grid.Children.Add(badge);
+        var matches = new TextBlock { FontSize = 11, Foreground = Dim, IsVisible = false, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 2, 0) };
+        Grid.SetColumn(matches, 3);
+        grid.Children.Add(matches);
         var item = new Border
         {
             CornerRadius = new CornerRadius(Look.Prism ? 18 : HubTheme.Round(8)), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 2),
             Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), Child = grid,
         };
-        item.PointerEntered += (_, _) => { if (Page != key) item.Background = Hover; };
-        item.PointerExited += (_, _) => { if (Page != key) item.Background = Brushes.Transparent; };
+        item.PointerEntered += (_, _) => { if (Page != key || _searching) item.Background = Hover; };
+        item.PointerExited += (_, _) => { if (Page != key || _searching) item.Background = Brushes.Transparent; };
         item.PointerReleased += (_, _) => Navigate(key);
-        _navItems[key] = (item, icon, badge, badgeText);
+        _navItems[key] = (item, icon, badge, badgeText, matches);
         return item;
     }
 
@@ -755,24 +900,38 @@ sealed partial class SettingsWindow : Window
                 _secretRows.Add((secret, target, setting));
                 rows.Children.Add(target);
             }
-            if (Look.Instrument) target.Children.Add(new Border { Height = 1, Background = Line });
-            else if (i > 0) target.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(58, 0, 0, 0) });
-            target.Children.Add(Row(setting, group.Color, first: i == 0, last: i == group.Switches.Count - 1));
+            AddRow(target, setting, group.Color, first: i == 0, last: i == group.Switches.Count - 1);
         }
-        // The instrument look: a plain list between hairlines, no card behind it.
-        var card = Look.Instrument
-            ? new Border { Child = rows, VerticalAlignment = VerticalAlignment.Top }
-            : new Border { Background = Card, BorderBrush = Look.Aero ? Line : null, BorderThickness = new Thickness(Look.Aero ? 1 : 0),
-                CornerRadius = new CornerRadius(HubTheme.Round(12)), Child = rows, VerticalAlignment = VerticalAlignment.Top };
-        return Scroller(card);
+        return Scroller(RowCard(rows));
     }
 
-    Control Row(SettingsSwitch setting, Color color, bool first, bool last)
+    void AddRow(StackPanel target, SettingsSwitch setting, Color color, bool first, bool last, (ToggleSwitch Staged, string Query)? result = null)
+    {
+        if (Look.Instrument) target.Children.Add(new Border { Height = 1, Background = Line });
+        else if (!first) target.Children.Add(new Border { Height = 1, Background = Line, Margin = new Thickness(58, 0, 0, 0) });
+        target.Children.Add(Row(setting, color, first, last, result));
+    }
+
+    /// <summary>The card behind a list of rows; in the instrument look a plain list between hairlines.</summary>
+    static Border RowCard(StackPanel rows) => Look.Instrument
+        ? new Border { Child = rows, VerticalAlignment = VerticalAlignment.Top }
+        : new Border { Background = Card, BorderBrush = Look.Aero ? Line : null, BorderThickness = new Thickness(Look.Aero ? 1 : 0),
+            CornerRadius = new CornerRadius(HubTheme.Round(12)), Child = rows, VerticalAlignment = VerticalAlignment.Top };
+
+    /// <param name="result">Set for a row among the search results: the switch on the setting's own page, and what was searched.</param>
+    Control Row(SettingsSwitch setting, Color color, bool first, bool last, (ToggleSwitch Staged, string Query)? result)
     {
         var toggle = new ToggleSwitch { Focusable = true, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(16, 0, 0, 0) };
         Avalonia.Automation.AutomationProperties.SetName(toggle, setting.Header);
-        toggle.Set(setting.Get(), animate: false);
-        _rows.Add((setting, toggle));
+        toggle.Set(result?.Staged.IsOn ?? setting.Get(), animate: false);
+        if (result is { } shown) _resultRows.Add((shown.Staged, toggle));
+        else _rows.Add((setting, toggle));
+        TextBlock Words(TextBlock block, string text)
+        {
+            if (result is { } r) return Marked(block, text, r.Query);
+            block.Text = text;
+            return block;
+        }
 
         var row = new Grid { Background = Brushes.Transparent, Cursor = new Cursor(StandardCursorType.Hand), MinHeight = setting.Help == null ? 40 : 56 };
         double round = HubTheme.Round(12);
@@ -787,9 +946,9 @@ sealed partial class SettingsWindow : Window
             content.Children.Add(tile);
         }
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        words.Children.Add(new TextBlock { Text = setting.Header, FontSize = 14, TextWrapping = TextWrapping.Wrap });
+        words.Children.Add(Words(new TextBlock { FontSize = 14, TextWrapping = TextWrapping.Wrap }, setting.Header));
         if (setting.Help != null)
-            words.Children.Add(new TextBlock { Text = setting.Help, Foreground = Dim, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) });
+            words.Children.Add(Words(new TextBlock { Foreground = Dim, FontSize = 12, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2, 0, 0) }, setting.Help));
         Grid.SetColumn(words, 1);
         content.Children.Add(words);
         if (setting.RunAction != null && setting.ActionLabel != null)
@@ -814,7 +973,12 @@ sealed partial class SettingsWindow : Window
 
         row.PointerEntered += (_, _) => hover.Background = Hover;
         row.PointerExited += (_, _) => hover.Background = null;
-        void Flip() { toggle.Set(!toggle.IsOn, _animations()); RefreshApplyState(); }
+        void Flip()
+        {
+            toggle.Set(!toggle.IsOn, _animations());
+            result?.Staged.Set(toggle.IsOn, animate: false);
+            RefreshApplyState();
+        }
         row.PointerReleased += (_, e) => { if (!e.Handled) Flip(); };
         toggle.KeyDown += (_, e) =>
         {
