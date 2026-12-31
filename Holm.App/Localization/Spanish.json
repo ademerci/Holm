@@ -1161,5 +1161,9 @@
   "Dev": "Dev",
   "Admin": "Admin",
   "Holm developer, checked by their key": "Desarrollador de Holm, verificado por su clave",
-  "Holm admin, checked by their key": "Admin de Holm, verificado por su clave"
+  "Holm admin, checked by their key": "Admin de Holm, verificado por su clave",
+  "Search settings": "Buscar en ajustes",
+  "Search results": "Resultados de la búsqueda",
+  "No settings found": "No se encontraron ajustes",
+  "Clear search": "Borrar la búsqueda"
 }

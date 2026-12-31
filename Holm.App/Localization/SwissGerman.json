@@ -1161,5 +1161,9 @@
   "Dev": "Dev",
   "Admin": "Admin",
   "Holm developer, checked by their key": "Holm-Entwickler, dur de Schlüssel bestätigt",
-  "Holm admin, checked by their key": "Holm-Admin, dur de Schlüssel bestätigt"
+  "Holm admin, checked by their key": "Holm-Admin, dur de Schlüssel bestätigt",
+  "Search settings": "Iistellige sueche",
+  "Search results": "Suechergäbnis",
+  "No settings found": "Kei Iistellige gfunde",
+  "Clear search": "Suechi lösche"
 }
