@@ -186,6 +186,7 @@ version = "0.0.0"
 dependencies = [
  "unicode-general-category",
  "unicode-segmentation",
+ "zeroize",
 ]
 
 [[package]]
