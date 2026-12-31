@@ -72,7 +72,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
 ### CHT-006 Failed messages and trying again
 - **Behaviour:** A message that was not accepted shows "Not sent · Click to try again" in red. A click sends the same message again; the friend gets it once even if the first try had arrived after all. A message that was still being sent when Holm ended is shown as "Not sent" at the next start and can be sent again.
-- **Edge cases:** Holm does not retry by itself after a failed try. A refusal because of too many notes is no failure: the message then waits and goes by itself (CHT-037, SRV-027). A friend whose inbox lies on a server Holm does not trust cannot be written to (CRY-026): the message says "Not sent" and names that reason, because trying again cannot help. A retry within 7 days keeps the message's identity and its original time. A retry later than that goes as a new message with the present time, because the friend's Holm refuses anything older.
+- **Edge cases:** Holm does not retry by itself after a failed try. A refusal because of too many notes is no failure: the message then waits and goes by itself (CHT-037, SRV-027). A friend whose inbox lies on a server Holm does not trust cannot be written to (CRY-026): the message says "Not sent" and names that reason, because trying again cannot help. A retry within 7 days keeps the message's identity and its original time. A retry later than that goes as a new message with the present time, because the friend's Holm refuses anything older. In a group the message keeps its identity, because other members already have it; only the note to the members still missing takes the present time.
 - **Platform:** both.
 - **Acceptance:**
   - Given no network, when I send, then the bubble says "Not sent" within 30 s; when the network is back and I click it, then it says "Sent" and the friend has it once.
@@ -147,7 +147,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 - **Platform:** both.
 - **Acceptance:**
   - Given two computers with one identity, when I write on A, then B shows it as mine and not as unread.
-  - Given B was off for a day and I wrote 50 messages on A, when B starts, then all 50 are there with their original times.
+  - Given B was off for a day and 50 messages I wrote on A were sent, when B starts, then all 50 are there with their original times.
 - **Old behaviour:** The copy was tried once for 20 s; if that failed, the message was missing on the other computer without a sign.
 - **Status:** `keep, fix` (copies lost silently)
 - **Source:** `analysis/chat.md CHT-011`; FRD-020 (when copies are sent at all); P2C C322; `OwnDevicesTests.Own_chat_and_reaction_sync_notes_round_trip`, `.A_message_and_reaction_sent_from_another_PC_sync_into_this_PCs_chat`
@@ -267,7 +267,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
 ### CHT-020 Send a GIF
 - **Behaviour:** The *GIF* button opens a picker (CHT-021); a click on a GIF sends it. A pasted link to a GIF on GIPHY or Tenor, alone in the message, goes as a GIF too. The link of a GIPHY page is turned into the link of its picture.
-- **Edge cases:** Only the link travels, never the picture. Links of more than 600 characters, to any other server, without `https`, with a port, a user name or a number instead of a server name go as plain text. The same check is made on received GIFs; if it fails, the link shows as plain text and nothing is loaded. Tenor page links (`tenor.com/view/…`) are not recognised. The last 24 GIFs, sent and received, are remembered on this computer (`RecentGifs`).
+- **Edge cases:** Only the link travels, never the picture. Links of more than 600 characters, to any other server, without `https`, with a port other than 443, a user name or a number instead of a server name go as plain text. The same check is made on received GIFs; if it fails, the link shows as plain text and nothing is loaded. Tenor page links (`tenor.com/view/…`) are not recognised. The last 24 GIFs, sent and received, are remembered on this computer (`RecentGifs`).
 - **Platform:** both.
 - **Acceptance:**
   - Given `https://giphy.com/gifs/cat-typing-JIX9t2j0ZTN9S`, when I send it, then the friend sees the GIF `https://media.giphy.com/media/JIX9t2j0ZTN9S/giphy.gif`.
@@ -475,7 +475,7 @@ Words used below. *Old Holm*: 2.10.1 or earlier; the chat did not change between
 
     Each kind has its own allowance, but drops of all kinds count together: the third within 10 minutes silences. So the 11th message is dropped, and the 13th of a burst silences the sender for 5 minutes, next time for 30 minutes, then for 24 hours, for everything including calls and files.
   - *What the relay accepts (enforced there):* from one internet address for one inbox 20 notes a minute and 100 an hour, all kinds of note together, and it keeps the newest 60; from everybody 60 a minute for one inbox. In the first minute of a burst this is stricter than the receiver. Holm stays below it (SRV-027) and lets the rest wait, because every refusal counts as a serious fault: three close together cut the address off for good (SRV-011).
-  - *A friend who is offline (rule for the new app as sender):* spacing does not help, because old Holm counts everything that waited as sent at the moment it comes back. Not more than 10 messages (12 for groups, 15 reactions and edits) may be waiting in the inbox of someone who has not been heard from since. Further ones wait on this computer until the friend is heard from. They then go only while both are online, and **not in one burst**: what waited in the inbox has used up the friend's allowance, so after 10 waiting messages the next go one per 3 s (group messages, reactions and edits one per 2 s).
+  - *A friend who is offline (rule for the new app as sender):* spacing does not help, because old Holm counts everything that waited as sent at the moment it comes back. Not more than 10 messages (12 for groups, 15 reactions and edits) may be waiting in the inbox of someone who has not been heard from since. Further ones wait on this computer until the friend is heard from. A group member who is not a friend counts as heard from when any note of theirs arrives that did not wait on the server. At most 250 messages wait per conversation; beyond that "Too many messages are still waiting." shows and the text stays in the box. They then go only while both are online, and **not in one burst**: what waited in the inbox has used up the friend's allowance, so after 10 waiting messages the next go one per 3 s (group messages, reactions and edits one per 2 s).
   - Old Holm does not announce that it is back. Holm finds out by asking, as for waiting files (CHT-035, FRD-013).
   - A message that waited more than 7 days goes with the present time, as in CHT-006; otherwise old Holm refuses it.
   - Parts of a split text, GIFs and retries count like messages. My other computers share the limits, because old Holm counts per person.

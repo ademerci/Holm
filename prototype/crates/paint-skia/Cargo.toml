@@ -1,0 +1,16 @@
+[package]
+name = "paint-skia"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# Candidate 2 of prototype.md part D: skia-safe, raster only (no gl, vulkan, d3d: prototype.md Tests).
+# Built from source (architecture 5.4): `binary-cache` is on only because skia-bindings fetches Skia's
+# source through it; CI sets FORCE_SKIA_BUILD=1 so no prebuilt binary is ever taken. Static C runtime on
+# Windows from .cargo/config.toml (skia-bindings compiles /MT when crt-static is set).
+# Not a default member of the workspace: only the painter-skia step builds it.
+[dependencies]
+skia-safe = { version = "=0.159.0", default-features = false, features = ["binary-cache"] }
+parley = "=0.14.0"
+png = "=0.18.1"

@@ -403,7 +403,7 @@ Names in `code` are messages. "Main" is the main thread with core and UI.
    conversation is right either way.
 7. The user presses Enter. The UI returns `Chat::Send{conversation, text}`. The core adds the message with
    the state `Sending`, builds the note (`holm-wire`) and puts it into the pacing queue of this friend
-   (CHT-037: ten at once, then 20 a minute). If it must wait, the view model says so.
+   (CHT-037: ten at once, then at most one per 4 s). If it must wait, the view model says so.
 8. The scheduler releases it. The effect `Relay::Post` goes to the **relay gatekeeper** in `holm-net`,
    which checks form and rate once more and posts it. The answer sets `Sent` or `Failed`. A copy for the
    user's own computers takes the same way.
@@ -873,12 +873,13 @@ between two writes loses nothing and invents nothing:
 - **Message and reading position:** first `chats.json`, then the position and the replay ids in `settings.json` (4.2, step 6). A
   message that comes twice is recognised by its id.
 - **Waiting message:** first `chats.json` with the message as `Failed`, then its id in `holm3.json`. After sending, first `chats.json` with
-  `Sent`; an id whose message is no longer `Failed` is dropped. A stop between sending and saving sends the message once more with the same
-  message id; old and new receivers show it once.
+  `Sent`; an id whose message is no longer `Failed` is dropped. A message whose turn has come leaves `Waiting` before it is posted; a stop
+  during the post leaves it `Failed` with *try again*, and a try after that uses the same id; old and new receivers show it once.
 - **Leaving a group:** first `holm3.json` with the people who have to be told, then `chats.json` without the group. The other way round a
   stop in between would leave nobody who knows whom to tell.
-- **New identity:** `secret.key` (Linux), then `settings.json`, then `chats.json` with the new key. The
-  old chat file is kept until the new one has been read back.
+- **New identity:** `secret.key` (Linux), then `settings.json`, then `chats.json` with the new key. When the
+  old key is known, the old chat file is kept until the new one has been read back. When it cannot be opened, the file is kept as
+  its set-aside copy and an empty history is begun.
 - **Account sync:** the values are in `settings.json` and the memory of the sync in `account.json`.
   Either order alone is wrong: a half-done pair would look like a change made by the user. So the disk
   thread writes `sync.journal` with the new values and the new memory, then `settings.json`, then

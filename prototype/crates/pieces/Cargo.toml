@@ -1,0 +1,30 @@
+[package]
+name = "pieces"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+# The piece runs of prototype.md part A for either candidate: P1 closed notch, P2 springs, P3 click, P6 GIF,
+# P7 scroll (and the snow of M5), and `compare`, the picture rule of ci.md Steps P3 and P5.
+# Feature `skia` draws with candidate 2, else candidate 1. accesskit is shell code (step 5).
+[dependencies]
+paint-vello = { path = "../paint-vello", optional = true }
+paint-skia = { path = "../paint-skia", optional = true }
+parley = "=0.14.0"
+accesskit = "0.21"
+accesskit_winit = { version = "0.29", default-features = false, features = ["accesskit_unix", "async-io", "rwh_06"] }
+winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
+png = "=0.18.1"
+gif = "=0.14.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "0.13", features = ["shape", "xtest"] }
+
+[features]
+default = ["vello"]
+vello = ["dep:paint-vello"]
+skia = ["dep:paint-skia"]

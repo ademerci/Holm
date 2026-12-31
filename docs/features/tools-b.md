@@ -286,7 +286,7 @@ Words used below:
 
 ### TLB-017 Copied codes and the clipboard history
 - **Behaviour:** In 2.10.1 a code copied from Holm's authenticator is ordinary text: it goes into the clipboard history, if that is on, and stays on the clipboard. **Proposal:** a code copied from Holm's authenticator (notch or Authenticator page) is marked private. It can be pasted, but stays out of Holm's clipboard history and out of others that respect the mark, and is wiped after 30 s (TLB-022).
-- **Edge cases:** A setup key that the user copied from a website is an ordinary copy: in 2.10.1 it stays on the clipboard and in the history even after Holm added it (TLB-019). It is worth more than a code, because it makes all future codes. Once Holm has added it, it is removed from both, unless something else was copied meanwhile.
+- **Edge cases:** A setup key that the user copied from a website is an ordinary copy: in 2.10.1 it stays on the clipboard and in the history even after Holm added it (TLB-019). It is worth more than a code, because it makes all future codes. Once Holm has added it, it is removed from the history; the clipboard is cleared unless something else was copied meanwhile.
 - **Platform:** both; each system has its own mark.
 - **Acceptance:** Given the history is on, when a code is copied in Holm, then it can be pasted, it is not in the history, and 30 s later the clipboard is empty. Given a setup key was copied and then added through the offer, then it is neither in Holm's history nor on the clipboard.
 - **Old behaviour:** codes and keys were ordinary text: they stayed in the history (up to 20 entries, until Holm closed) and on the clipboard.

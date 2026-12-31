@@ -405,7 +405,7 @@ Words used below. Colours are `AARRGGBB` hex (`RRGGBB` = opaque); "ink `14`" mea
 - **Edge cases:** A change shows at once. Unknown bits are ignored, also the value 16 of an early test build. The date is checked every minute, twice a second while the notch is open. The settings stay on this computer.
 - **Platform:** both.
 - **Acceptance:**
-  - 30 November 23:59:59: none. 1 December: every effect that is switched on. 1 January 00:00:30: countdown and sparkle, no snow. 00:01:00: none.
+  - 30 November 23:59:59: none. 1 December: every effect that is switched on. 1 January 00:00:05: countdown and sparkle, no snow. 00:00:30: countdown only. 00:01:00: none.
   - Given `{"WinterMode":1,"WinterFeatures":50}`, then snow along the bottom and Verity's hat are on, all others off, except the logo's hat (default on).
   - Given each switch in turn is switched off in December, then only its effect disappears, in the notch and in the Holm window.
 - **Old behaviour:** The page said "Choose winter effects for any design." and nothing about December, so for eleven months the switches seemed broken.
@@ -654,7 +654,7 @@ What a builder needs to draw the same picture as 2.10.1. Read from the drawing c
 
 | Part | Colour (new) | Shape (as in 2.10.1) |
 |---|---|---|
-| Menu | the opaque panel colour, in Classic exactly `F7202022`; border ink `2E`; pointed-at row and separator ink `24`; text ink | corners 10, border 1, padding 4; at least 210 wide; row padding 8,7,16,7, corners 6; text 13; tick 12 px in a column of 24; separator 1 px, 4 above and below, 8 at the sides; disabled 45 % |
+| Menu | the opaque panel colour; Classic: `F7202022`, which is not its panel colour; border ink `2E`; pointed-at row and separator ink `24`; text ink | corners 10, border 1, padding 4; at least 210 wide; row padding 8,7,16,7, corners 6; text 13; tick 12 px in a column of 24; separator 1 px, 4 above and below, 8 at the sides; disabled 45 % |
 | Tooltip | as the menu | corners 6, padding 8,4, text 12 |
 | Text field in the notch | border ink `1F` (instrument layout `33`), focused: accent `99` (instrument `CC`) | DSN-009 |
 | Missing cover | ink `26` | DSN-009 |
@@ -746,7 +746,7 @@ What a builder needs to draw the same picture as 2.10.1. Read from the drawing c
 **DSN-026 Snow and lights.**
 - Flakes have a size s from .7 to 1.85 px and fall 14 to 33 px a second, swaying by 3 + 3s px to each side; 18 px at the sides stay free. Dots of radius s in ink `38` (s under 1.2) or `59`. Every sixth flake is a crystal: three crossed lines, arms 2.7 + .4s long, .85 px, ink `69`. Start places and speeds are not fixed by this text: reference picture needed.
 - Snow edge: ink `B5`, on the bottom, outline stretched in width only from 100 to the surface: `M0,0 L0,-3 C5,-3 7,-5 12,-4 C16,-3 18,-2 22,-3 C28,-5 32,-5 38,-3 C44,-1 47,-2 52,-3 C58,-5 61,-4 67,-3 C73,-2 75,-5 81,-5 C86,-5 89,-2 93,-3 C96,-4 98,-4 100,-3 L100,0Z`.
-- Lights: bulbs at y 7, hanging 3 px lower in the middle of a loop; a 1 px cord 2.5 px above them; a bulb has radii 1.6 and 1.8 or 2.2 in turn, its glow 4.5 and 5. Notch: 16 px in from each side, one loop per 84 px (rounded, at least one), 6 gaps each. Window: two strands of 40 px, 70 px in from the sides, 4 gaps each. Nothing on surfaces under 36 px wide.
+- Lights: bulbs at y 7, hanging 3 px lower in the middle of a loop; a 1 px cord 2.5 px above them; a bulb has radii 1.6 and 1.8 or 2.2 in turn, its glow 4.5 and 5. Notch: 16 px in from each side, one loop per 84 px (rounded, at least one), 6 gaps each. Window: two strands of 40 px, 70 px in from the sides, 4 gaps each. Nothing on surfaces 36 px wide or less.
 
 **DSN-027 Village and countdown.** 120x22 px, 3 px below the text above. Ground: 1 px ink `38`, 2 px above the bottom, x 1 to 119. Houses as (x, width, height): (4, 13, 7), (22, 16, 12), (42, 13, 9), (61, 16, 11), (83, 12, 7), (101, 14, 10). Walls ink `23`; roof two 1 px lines ink `90`, from 2 px outside and 1 px below the top of the wall to a ridge 5 px above it; two warm windows 2.5x3, starting at 25 % and 60 % of the width, 2 px below the top of the wall. Countdown: 11 px semibold ink, 4 px below the date.
 

@@ -107,9 +107,9 @@ The four are UPD-033, 034, 040 and 041. 18 more were added for owner requirement
   - If a file with the name of the temporary, backup or failed copy already exists beside the program, the update stops and that file is neither overwritten nor deleted.
   - If the process number of the old Holm meanwhile belongs to another program, nothing is replaced.
   - Folder without write permission: "Holm cannot update this folder. Move the app to a folder you can write to, then try again." shows to the user. Holm never asks for administrator rights.
-  - Cancelled (Holm is quit by the user while preparing): the old program stays.
+  - Cancelled (Holm is quit by the user while preparing): the old program stays. Once Holm has begun to end itself for the update, a *Quit* no longer stops it.
   - The old Holm does not end within 90 s: the update is given up and the old file stays. If the file is briefly locked, replacing is retried for 10 s.
-  - Clean-up deletes only `<temp>/Holm-update-<id>/<id>/Holm.exe`, both ids being 32 hex digits, directly below the temp folder, and then these two folders if they are empty. Any other path is left alone.
+  - Clean-up deletes only files and folders of the exact names listed in UPD-035 and, inside the download folder `<temp>/Holm-update-<id>/<id>/` (both ids 32 hex digits, directly below the temp folder), `Holm.exe`, `download.zip` and `download.sig`; folders only when empty; never a backup and never a link. Any other path is left alone.
 - **Platform:** Windows x64.
 - **Acceptance:**
   - Given a valid newer release and a writable folder, when the user updates, then the same path holds the new program, it runs, and no temporary or backup file of the update is left.
@@ -236,7 +236,7 @@ Owner requirement: the updater inside an installed Holm 1.5.1 to 2.10.1 must be 
 ### UPD-022 A flat package with only the allowed files
 - **Behaviour:** The package is a normal ZIP without folders. It holds exactly one `Holm.exe` and beside it only `LICENSE` or files ending in `.txt`, `.md` or `.pdb`. Content as today: `Holm.exe`, `LICENSE`, `README.txt`. Proposal: also the licences of the libraries used, as `THIRD-PARTY.txt`; the rule allows it, but no release has had a fourth file so far.
 - **Edge cases:**
-  - Refused as a whole: a DLL, a second program, an icon or JSON file, any folder entry, a link, an encrypted file, and any other name without an extension (`NOTICE`, `COPYING`, `LICENSE-MIT`, `LICENSE-APACHE`).
+  - Refused as a whole: a DLL, a second program, an icon or JSON file, any folder entry, a link, and any other name without an extension (`NOTICE`, `COPYING`, `LICENSE-MIT`, `LICENSE-APACHE`).
   - Upper and lower case count for `Holm.exe` and `LICENSE` (`holm.exe` and `License` are refused), not for the endings. A name with `/`, `\` or `:` is refused.
   - At most 20 files, `Holm.exe` included. Unpacked, `Holm.exe` has 1 byte to 512 MiB (536,870,912 bytes) and exactly the size the package states; each other file at most 16 MiB (16,777,216 bytes).
   - Compression only Deflate or none.

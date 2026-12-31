@@ -44,12 +44,12 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 - **Source:** `analysis/crypto.md CRY-003`, contract 4 and 14; `analysis/settings.md SET-001, SET-013` (tightening at start); `SecurityStorageTests.The_identity_key_is_created_private_and_opens_again`, `.Unix_identity_publication_is_atomic_without_the_in_process_lock`, `.Unix_identity_refuses_symlinked_wrong_mode_and_wrong_length_keys`, `.Unix_identity_refuses_a_key_that_is_not_a_regular_file`, `.Unprotect_without_any_key_does_not_create_one`; `ClientPlatformSecurityTests.UnixIdentityPlatform_roundtrips_secret_and_rejects_tampered_ciphertext`
 
 ### CRY-004 An identity that cannot be opened is never replaced silently
-- **Behaviour:** If the stored identity cannot be opened, Holm keeps it, says so, and does nothing that needs an identity until the user decides. The user can try again, take the identity from the Holm account if signed in, or make a new one. The message says what a new one costs: friends must add the user again, and the old chat history cannot be read without the old key. Before a new identity is stored, the old sealed values and the old chat file are kept as a backup.
+- **Behaviour:** If the stored identity cannot be opened, Holm keeps it, says so, and does nothing that needs an identity until the user decides. The user can try again, take the identity from the Holm account if signed in, or make a new one. When the key file is refused or the settings cannot be read, only *Try again* is offered, because nothing can be saved. The message says what a new one costs: friends must add the user again, and the old chat history cannot be read without the old key. Before a new identity is stored, the old sealed values and the old chat file are kept as a backup.
 - **Edge cases:**
   - It counts as "cannot be opened" when the sealed key does not open or is no valid key, when only one of `FriendsKey` and `FriendsTopic` is there, and on Linux also when `secret.key` is missing or refused. A missing `secret.key` is not made anew while sealed values exist.
   - A failure may pass (the system was not ready). Holm tries again and does not remember the failure until the next start.
   - While undecided, `chats.json` stays untouched (CRY-021), and friends, chat, calls and sending to friends say why they do not work. The rest of Holm works.
-  - Signed in: if the account's identity has the same inbox name as the stored one, it is the same identity and is restored without a question. If it differs, the user is asked. A new identity never replaces the account's without a question.
+  - Signed in: if the account's identity has the same inbox name as the stored one, it is the same identity and is restored without a question. If it differs and this computer has friends, the user is asked (CRY-005). A new identity never replaces the account's without a question.
   - A damaged `settings.json` leads to the same state: a sealed identity in the `.corrupt` copy is not forgotten.
 - **Platform:** both.
 - **Acceptance:**
@@ -281,7 +281,7 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 
 ### CRY-024 Automatic quarantine
 - **Behaviour:** Three violations of any kind within 10 minutes silence a person for everything: for 5 minutes, then 30 minutes, then 24 hours. For friends, only real abuse counts: a full waiting line (FRD-025), or offers over the limit, less than 15 s apart or during the pause after "Decline" (CRY-023), not a burst of messages.
-- **Edge cases:** The steps start again when the last quarantine began more than 24 hours ago. A part of a group's member list from someone who is neither a friend nor in that group is a violation at once. A restart lifts every quarantine. The log gets at most one line per minute and person, with a shortened key. Notes that arrive meanwhile are lost.
+- **Edge cases:** The steps start again when the last quarantine began more than 24 hours ago. A part of a group's member list from someone who is neither a friend nor in that group is a violation at once. A restart lifts every quarantine. The log gets at most one line per minute, without a name or key. Notes that arrive meanwhile are lost.
 - **Platform:** both.
 - **Acceptance:** Given three violations, then notes of that person are dropped 4 minutes later and accepted 6 minutes later. Given a restart in between, then they are accepted at once. Given a friend who sends many messages at once, then no quarantine starts.
 - **Old behaviour:** Any three notes over a limit silenced a friend too, chat included, and neither side was told.
@@ -407,7 +407,7 @@ Words used here: a *note* is a small sealed message left in a friend's inbox. Th
 - **Edge cases:** The vectors come from the old code (2.9.2 and 2.10.1, the same in this area) and are made in GitHub Actions, on Windows and Linux where the systems may differ, with the .NET version old Holm ships with. Only throwaway keys and invented texts are used, never a person's data. What the analysis marks as seen on one system only counts as open until its vector exists. No test touches the real data folder or the live relay.
 - **Platform:** both.
 - **Acceptance:**
-  - Given the list of vectors 1 to 54 in the analysis, then each has a stored result and a test in the new app, or a written reason why not.
+  - Given the vector table of `docs/design/crypto.md` (*Tests*), then each has a stored result and a test in the new app, or a written reason why not.
   - Given a complete data folder written by old Holm on each system, when the new app opens a copy, then identity, friends, chats, account and authenticator entries are there, and old Holm still opens the folder afterwards.
   - Given a full test run, then no file in the real Holm data folder was created or changed.
 - **Status:** keep

@@ -1,0 +1,320 @@
+# The prototype of docs/design/prototype.md: library run (crypto-check) and job M1 (the floor).
+# Not a gate of ci.md: a number over a limit is recorded; a failed check turns the run red.
+name: Prototype
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - "prototype/**"
+      - ".github/workflows/prototype.yml"
+      - "tools/measure.py"
+
+permissions:
+  contents: read
+
+jobs:
+  prototype:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest] # never drop either (AGENTS rule, prototype.md)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120 # measure step alone takes about 35 min
+    defaults:
+      run:
+        shell: bash
+        working-directory: prototype
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          python -m pip install psutil
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb xdotool libxkbcommon-x11-0 libfontconfig1-dev pkg-config at-spi2-core libglib2.0-bin python3-gi gir1.2-atspi-2.0; fi
+
+      # No live names (prototype.md A, baseline.md): the live services point to 127.0.0.1.
+      - name: Hosts entries
+        run: |
+          names="relay.holmnotch.ch ntfy.sh transit.magic-wormhole.io"
+          if [ "$RUNNER_OS" = Windows ]; then
+            printf '\r\n127.0.0.1 %s\r\n' "$names" >> /c/Windows/System32/drivers/etc/hosts
+          else
+            echo "127.0.0.1 $names" | sudo tee -a /etc/hosts
+          fi
+          for n in $names; do
+            a=$(python -c "import socket,sys; print(socket.gethostbyname(sys.argv[1]))" "$n")
+            echo "$n -> $a"
+            [ "$a" = 127.0.0.1 ] || { echo "::error::$n resolves to $a"; exit 1; }
+          done
+
+      - name: Fetch crates
+        run: cargo fetch --locked
+
+      - name: Build (release, offline)
+        run: |
+          start=$(date +%s)
+          cargo build --release --locked --offline
+          echo "clean build: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # prototype.md Tests: no network crate and no graphics-card crate in the shell's tree.
+      - name: Shell tree check
+        run: |
+          cargo tree --locked --offline -p shell --target all -e normal --prefix none > ../shell-tree.txt
+          if grep -E '^(ureq|rustls|tungstenite|hyper|reqwest|native-tls|wgpu|ash|glow|glutin|vulkano|softbuffer) ' ../shell-tree.txt; then
+            echo "::error::forbidden crate in the shell build"; exit 1
+          fi
+
+      - name: Linux network namespace
+        if: runner.os == 'Linux'
+        # Everything that runs a program below runs in a namespace with only loopback (ci.md N2).
+        run: echo "CUT=sudo env PATH=$PATH unshare --net --" >> "$GITHUB_ENV"
+
+      - name: Windows outbound block
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          foreach ($exe in "crypto-check.exe", "shell.exe", "shell-vello.exe", "shell-skia.exe") {
+            $p = Join-Path $PWD "target\release\$exe"
+            New-NetFirewallRule -DisplayName "prototype $exe" -Direction Outbound -Program $p -Action Block | Out-Null
+          }
+
+      - name: Library run (crypto-check)
+        run: |
+          mkdir -p ../out
+          $CUT ./target/release/crypto-check | tee ../out/crypto-check.log
+
+      - name: M1 floor
+        run: |
+          mkdir -p ../out/m1
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/shell --log ../out/m1 --resumed-after 2 & pid=$!
+            sleep 8; kill $pid || true
+            ./target/release/shell --pictures ../out/m1
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              export DISPLAY=:99
+              timeout 8 ./target/release/shell --log ../out/m1 --resumed-after 2; [ $? -eq 124 ] || exit 1
+              ./target/release/shell --pictures ../out/m1'
+          fi
+          cat ../out/m1/m1.log ../out/m1/report.txt
+          grep -q "first picture: presented" ../out/m1/m1.log
+          grep -q "input region: set" ../out/m1/m1.log
+          grep -q "resumed: kinds reasserted" ../out/m1/m1.log
+          ! grep -q FAILED ../out/m1/m1.log
+
+      - name: M1 measurement (tools/measure.py)
+        run: |
+          exe=$PWD/target/release/shell
+          if [ "$RUNNER_OS" = Windows ]; then
+            python ../tools/measure.py "$exe.exe" --label prototype-m1 --out ../out/m1/measure.json
+          else
+            $CUT bash -c "
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap \"kill \$!\" EXIT; sleep 2
+              DISPLAY=:99 $(which python) ../tools/measure.py '$exe' --label prototype-m1 --out ../out/m1/measure.json"
+          fi
+
+
+      # m4-tls
+      - name: M4 TLS probe (local server, platform certificate check, 127.0.0.1 only)
+        run: |
+          # Test root and server certificate made anew each run; the root goes into this runner's store only.
+          export MSYS2_ARG_CONV_EXCL='*' # Git bash would turn -subj /CN=... into a Windows path
+          d=$RUNNER_TEMP/m4; mkdir -p "$d"
+          openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 1 -subj "/CN=M4 test root" \
+            -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign \
+            -keyout "$d/root-key.pem" -out "$d/root.pem"
+          openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=localhost" -keyout "$d/key.pem" -out "$d/req.pem"
+          printf 'subjectAltName=DNS:localhost\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' > "$d/ext.cnf"
+          openssl x509 -req -in "$d/req.pem" -CA "$d/root.pem" -CAkey "$d/root-key.pem" -CAcreateserial -days 1 -extfile "$d/ext.cnf" -out "$d/cert.pem"
+          if [ "$RUNNER_OS" = Windows ]; then
+            certutil -addstore -f Root "$(cygpath -w "$d/root.pem")"
+            ./target/release/probe-tls-server.exe 8443 "$d/cert.pem" "$d/key.pem" & sleep 1
+            ./target/release/probe-tls.exe 8443 | tee "$d/m4.md"
+          else
+            sudo cp "$d/root.pem" /usr/local/share/ca-certificates/m4-test-root.crt && sudo update-ca-certificates
+            $CUT bash -c "
+              ip link set lo up
+              ./target/release/probe-tls-server 8443 '$d/cert.pem' '$d/key.pem' & sleep 1
+              ./target/release/probe-tls 8443" | tee "$d/m4.md"
+          fi
+          mkdir -p ../out && cp "$d/m4.md" ../out/m4.md
+          grep -q "certificate check: passed" "$d/m4.md"
+          cat "$d/m4.md" >> "$GITHUB_STEP_SUMMARY"
+
+      # m3-backends: prototype.md C job M3, Windows only; each backend alone, then all in one process.
+      - name: M3 backend probes
+        if: runner.os == 'Windows'
+        run: |
+          mkdir -p ../out/m3
+          exe="$(cygpath -w "$PWD/target/release/probe-backends.exe")"
+          powershell -NoProfile -Command "New-NetFirewallRule -DisplayName 'prototype probe-backends' -Direction Outbound -Program '$exe' -Action Block | Out-Null"
+          ./target/release/probe-backends | tee ../out/m3/m3.md
+          cat ../out/m3/m3.md >> "$GITHUB_STEP_SUMMARY"
+
+      # painter-vello: prototype.md B4 candidate 1, the capture-free pictures (closed, closed-neon, p5, p7, report).
+      - name: Painter vello_cpu pictures
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y fonts-noto-color-emoji; fi
+          cargo build --release --locked --offline -p shell --features paint-vello
+          cargo test --release --locked --offline -p paint-vello
+          mkdir -p ../out/paint-vello
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/shell --pictures ../out/paint-vello
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              DISPLAY=:99 ./target/release/shell --pictures ../out/paint-vello'
+          fi
+          cat ../out/paint-vello/report.txt
+          for f in closed.png closed-neon.png p5.png p7.png report.txt; do test -s ../out/paint-vello/$f; done
+          grep -q "^backend: vello_cpu" ../out/paint-vello/report.txt
+
+      # painter-skia: prototype.md B4 candidate 2, the same pictures with skia-safe. Skia is built from source
+      # (FORCE_SKIA_BUILD: no prebuilt binary), static C runtime on Windows (.cargo/config.toml); the build
+      # script fetches Skia's source, so this build is not --offline. No cache: every run is a clean build (B4).
+      - name: Painter skia-safe pictures
+        env:
+          FORCE_SKIA_BUILD: "1"
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y ninja-build clang fonts-noto-color-emoji; else
+            # The runner's MSVC STL asks for Clang 22 (STL1000) and Skia's sources have paths over 260 characters.
+            choco install ninja -y --no-progress; choco upgrade llvm -y --no-progress; clang-cl --version
+            git config --global core.longpaths true
+          fi
+          if cargo tree --locked -p shell --features paint-skia -e features --target all | grep -E 'skia-(bindings|safe) feature "(gl|vulkan|d3d)"'; then
+            echo "::error::graphics-card feature in the skia build"; exit 1
+          fi
+          start=$(date +%s)
+          cargo build --release --locked -p shell --features paint-skia
+          exe=target/release/shell; [ -f $exe.exe ] && exe=$exe.exe; cp $exe ${exe/shell/shell-skia} # kept for M2, M5 and step 5
+          echo "skia clean build: $(( $(date +%s) - start )) s" | tee -a "$GITHUB_STEP_SUMMARY"
+          cargo test --release --locked -p paint-skia
+          mkdir -p ../out/paint-skia
+          if [ "$RUNNER_OS" = Windows ]; then
+            ./target/release/shell --pictures ../out/paint-skia
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              DISPLAY=:99 ./target/release/shell --pictures ../out/paint-skia'
+          fi
+          cat ../out/paint-skia/report.txt
+          for f in closed.png closed-neon.png p5.png p7.png report.txt; do test -s ../out/paint-skia/$f; done
+          grep -q "^backend: skia-safe" ../out/paint-skia/report.txt
+
+      # pieces: prototype.md part A runs of candidate 1 (P2 springs, P3 click, P4 text field, P6 GIF, P7 scroll) and the compare tool's tests.
+      - name: Pieces P2 P3 P4 P6 P7 (vello_cpu)
+        run: |
+          # P4: Japanese and Arabic need system fonts on Linux (Windows has its own).
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y fonts-noto-cjk fonts-noto-core; fi
+          cargo test --release --locked --offline -p pieces
+          cargo build --release --locked --offline -p shell --features paint-vello
+          mkdir -p ../out/pieces
+          if [ "$RUNNER_OS" = Windows ]; then
+            fail=0; for p in p2 p3 p4 p6 p7; do ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              fail=0; for p in p2 p3 p4 p6 p7; do DISPLAY=:99 ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
+              exit $fail' && fail=0 || fail=1
+          fi
+          for p in p2 p3 p4 p6 p7; do grep -v "^frame" ../out/pieces/$p.log || true; done
+          exit $fail
+
+      # The same pieces with candidate 2 (prototype.md B4), shell-skia from the painter-skia step.
+      - name: Pieces P2 P3 P6 P7 (skia-safe)
+        run: |
+          mkdir -p ../out/pieces-skia
+          if [ "$RUNNER_OS" = Windows ]; then
+            fail=0; for p in p2 p3 p6 p7; do ./target/release/shell-skia.exe --piece $p --log ../out/pieces-skia || fail=1; done
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              fail=0; for p in p2 p3 p6 p7; do DISPLAY=:99 ./target/release/shell-skia --piece $p --log ../out/pieces-skia || fail=1; done
+              exit $fail' && fail=0 || fail=1
+          fi
+          for p in p2 p3 p6 p7; do grep -v "^frame" ../out/pieces-skia/$p.log || true; done
+          exit $fail
+
+      # measure: prototype.md C jobs M1 (idle CPU again, median of 3), M6 and M7 with candidate 1 (no --piece), and M2
+      # (--piece p1) and M5 (--snow) with both candidates (shell-vello, and shell-skia from the painter-skia step).
+      # Tables in out/measure.
+      - name: M1 M2 M5 M6 M7 measurements (tools/measure.py, both painters)
+        run: |
+          cargo build --release --locked --offline -p shell --features paint-vello
+          exe=target/release/shell; [ -f $exe.exe ] && exe=$exe.exe; cp $exe ${exe/shell/shell-vello}
+          mkdir -p ../out/measure
+          cat > "$RUNNER_TEMP/measure.sh" <<'SH'
+          set -e
+          bin() { e=$PWD/target/release/shell-$1; [ -f "$e.exe" ] && e=$e.exe; echo "$e"; }
+          m() { exe=$(bin $1); name=$2; shift 2; python ../tools/measure.py "$exe" --runs 0 --label "$name" --out ../out/measure/$name.json --table ../out/measure/$name.md "$@"; }
+          m vello m1-idle --repeat 3
+          m vello m6-wakeups --sample 600
+          for k in vello skia; do
+            m $k m2-closed-$k --args "--piece p1 --pose closed"
+            m $k m5-snow-flakes-$k --repeat 3 --args "--piece p7 --snow flakes"
+            m $k m5-snow-all-$k --repeat 3 --args "--piece p7 --snow all"
+          done
+          if [ "$RUNNER_OS" = Windows ]; then # M7 remedies off: m1-idle; on:
+            m vello m7-efficiency --repeat 3 --efficiency
+            m vello m7-giveback --giveback
+          fi
+          # M7 giving memory back, full sequence (pieces M7): off, then on; the program reads its own memory
+          for g in m7 m7-giveback; do
+            "$(bin vello)" --piece $g --log ../out/measure/$g || echo "$g: a piece inside failed"
+            grep -E "giving|memory|gave" ../out/measure/$g/$g.log || true
+          done
+          SH
+          if [ "$RUNNER_OS" = Windows ]; then
+            bash "$RUNNER_TEMP/measure.sh"
+          else
+            $CUT bash -c "
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap \"kill \$!\" EXIT; sleep 2
+              PATH=$(dirname $(which python)):\$PATH DISPLAY=:99 bash '$RUNNER_TEMP/measure.sh'"
+          fi
+          cat ../out/measure/*.md
+
+      # step 5 (prototype.md D): the screen reader trees of the P7 window (200 bubbles) and P4 (field Test), both
+      # builds. Windows through UI Automation, Linux through AT-SPI on its own a11y bus under Xvfb.
+      - name: Step 5 screen reader tree (UIA / AT-SPI, both painters)
+        run: |
+          mkdir -p ../out/a11y
+          if [ "$RUNNER_OS" = Windows ]; then
+            fail=0
+            for k in vello skia; do
+              for run in "p7 --snow flakes" "p4 --pose hold"; do
+                ./target/release/shell-$k.exe --piece $run & p=$!
+                sleep 3
+                powershell -NoProfile -ExecutionPolicy Bypass -File a11y/check-uia.ps1 -Piece ${run%% *} | tee -a ../out/a11y/$k.txt; [ ${PIPESTATUS[0]} = 0 ] || fail=1
+                kill $p || true
+              done
+            done
+            exit $fail
+          else
+            $CUT bash -c '
+              ip link set lo up
+              Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
+              DISPLAY=:99 dbus-run-session -- bash a11y/check-atspi.sh ./target/release/shell-vello ./target/release/shell-skia' | tee ../out/a11y/linux.txt
+            exit ${PIPESTATUS[0]}
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: prototype-${{ runner.os }}
+          path: |
+            out/
+            shell-tree.txt
