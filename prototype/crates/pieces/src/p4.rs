@@ -52,6 +52,7 @@ pub(crate) struct P4 {
     pub(crate) win: Option<Win>,
     pub(crate) ed: Option<PlainEditor<()>>,
     pub(crate) a11y: Option<accesskit_winit::Adapter>,
+    pub(crate) value: std::sync::Arc<std::sync::Mutex<String>>,
     pub(crate) mods: Modifiers,
     /// The last candidate box sent to the system, device px in the window.
     pub(crate) ime_area: Option<(f64, f64, f64, f64)>,
@@ -68,7 +69,20 @@ fn tree(value: &str) -> accesskit::TreeUpdate {
     let mut field = Node::new(Role::TextInput);
     field.set_label("Test");
     field.set_value(value);
-    TreeUpdate { nodes: vec![(NodeId(0), win), (NodeId(1), field)], tree: Some(Tree::new(NodeId(0))), focus: NodeId(1) }
+    field.set_children(vec![NodeId(2)]);
+    // The text itself as one run: AT-SPI's Text interface (Orca) needs it, UI Automation reads the value.
+    let mut run = Node::new(Role::TextRun);
+    run.set_value(value);
+    run.set_character_lengths(value.chars().map(|c| c.len_utf8() as u8).collect::<Vec<_>>());
+    TreeUpdate { nodes: vec![(NodeId(0), win), (NodeId(1), field), (NodeId(2), run)], tree: Some(Tree::new(NodeId(0))), focus: NodeId(1) }
+}
+
+/// Gives the tree with the field's current value whenever a screen reader turns the adapter on.
+struct Current(std::sync::Arc<std::sync::Mutex<String>>);
+impl accesskit::ActivationHandler for Current {
+    fn request_initial_tree(&mut self) -> Option<accesskit::TreeUpdate> {
+        Some(tree(&self.0.lock().unwrap()))
+    }
 }
 
 impl P4 {
@@ -109,6 +123,7 @@ impl P4 {
         let win = self.win.as_mut().unwrap();
         win.show(&px);
         let value = ed.raw_text().to_string();
+        *self.value.lock().unwrap() = value.clone();
         if let Some(a) = self.a11y.as_mut() {
             a.update_if_active(|| tree(&value));
         }
@@ -253,7 +268,7 @@ impl Piece for P4 {
         ed.edit_styles().insert(StyleProperty::FontFamily("Inter, emoji".into()));
         self.ed = Some(ed);
         let win = Win::open(el, c, "Holm prototype P4", (VIEW.0 as f64, VIEW.1 as f64), (40.0, 40.0), false, false);
-        self.a11y = Some(accesskit_winit::Adapter::with_direct_handlers(el, &win.w, InitialTree(Some(tree(""))), NoActions, NoActions));
+        self.a11y = Some(accesskit_winit::Adapter::with_direct_handlers(el, &win.w, Current(self.value.clone()), NoActions, NoActions));
         win.w.set_ime_allowed(true);
         let mut win = win;
         win.w.set_visible(true);
