@@ -1,0 +1,86 @@
+# The fuzz targets of crypto.md *Tests* (CRY-035): a workspace of its own (crates.md *State*), run by fuzz.yml.
+[package]
+name = "holm-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+holm-crypto = { path = "../crates/holm-crypto" }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "key_text"
+path = "fuzz_targets/key_text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "note_open"
+path = "fuzz_targets/note_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "local_open"
+path = "fuzz_targets/local_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chats_gif_open"
+path = "fuzz_targets/chats_gif_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite_code"
+path = "fuzz_targets/invite_code.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "beam_code"
+path = "fuzz_targets/beam_code.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "card_open"
+path = "fuzz_targets/card_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "channel_receive"
+path = "fuzz_targets/channel_receive.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nearby_finish"
+path = "fuzz_targets/nearby_finish.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "account_open"
+path = "fuzz_targets/account_open.rs"
+test = false
+doc = false
+bench = false
