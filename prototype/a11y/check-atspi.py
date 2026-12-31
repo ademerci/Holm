@@ -1,8 +1,12 @@
-"""Step 5 on Linux (prototype.md D): the P7 window's screen reader tree as AT-SPI shows it.
-Expects a running `shell --piece p7 ...` on the a11y bus; passes when the field `Test` and all 200 bubbles are there.
+"""Step 5 on Linux (prototype.md D): the screen reader tree of P7 or P4 as AT-SPI shows it.
+Usage: check-atspi.py [p7|p4]. Expects a running `shell --piece p7 ...` (passes when all 200 bubbles are there) or
+`shell --piece p4 --pose hold` (passes when the field `Test` is there with the value the run typed).
 Run with the system python3 (python3-gi, gir1.2-atspi-2.0)."""
 import sys
 import time
+
+PIECE = sys.argv[1] if len(sys.argv) > 1 else "p7"
+WANT = "Grüße, 日本語, مرحبا بالعالم"
 
 import gi
 
@@ -24,7 +28,7 @@ def find_window():
         app = desktop.get_child_at_index(a)
         for w in range(app.get_child_count() if app else 0):
             win = app.get_child_at_index(w)
-            if win is not None and win.get_name() == "Holm prototype P7":
+            if win is not None and win.get_name() == "Holm prototype " + PIECE.upper():
                 return win
     return None
 
@@ -45,9 +49,15 @@ for n in nodes:
     roles[n.get_role_name()] = roles.get(n.get_role_name(), 0) + 1
 field = [n for n in nodes if n.get_role() in (Atspi.Role.ENTRY, Atspi.Role.TEXT) and n.get_name() == "Test"]
 items = sum(1 for n in nodes if n.get_role() == Atspi.Role.LIST_ITEM)
-print("screen reader (AT-SPI): %d nodes; field Test: %s; list items: %d" % (len(nodes), bool(field), items))
+value = ""
+if field:
+    try:
+        value = Atspi.Text.get_text(field[0], 0, -1)
+    except Exception as e:  # noqa: BLE001 - written down, the check then fails
+        value = "(no text: %s)" % e
+print("screen reader (AT-SPI): %d nodes; field Test: %s value %r; list items: %d" % (len(nodes), bool(field), value, items))
 for r, c in sorted(roles.items()):
     print("  %s: %d" % (r, c))
-ok = bool(field) and items == 200
+ok = (bool(field) and value == WANT) if PIECE == "p4" else items == 200
 print("screen reader (AT-SPI): " + ("passed" if ok else "FAILED"))
 sys.exit(0 if ok else 1)

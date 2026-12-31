@@ -11,6 +11,7 @@ mod present;
 #[allow(dead_code)]
 mod present;
 mod inject;
+mod p4;
 pub mod spring;
 
 #[cfg(feature = "skia")]
@@ -30,7 +31,7 @@ use winit::keyboard::{Key, NamedKey};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use winit::window::{Window, WindowId, WindowLevel};
 
-pub const NAMES: [&str; 5] = ["p1", "p2", "p3", "p6", "p7"];
+pub const NAMES: [&str; 6] = ["p1", "p2", "p3", "p4", "p6", "p7"];
 const MS: Duration = Duration::from_millis(1);
 
 /// `pose`: closed or open (P1); `snow`: flakes or all (P7, job M5).
@@ -39,6 +40,7 @@ pub fn run(name: &str, pose: Option<&str>, snow: Option<&str>, log: Option<&Path
         "p1" => Box::new(P1 { open: pose == Some("open"), win: None }),
         "p2" => Box::new(P2::default()),
         "p3" => Box::new(P3::default()),
+        "p4" => Box::new(p4::P4 { hold: pose == Some("hold"), ..Default::default() }),
         "p6" => Box::new(P6::default()),
         _ => Box::new(P7 { snow: snow.map(|s| s == "all"), ..Default::default() }),
     };
@@ -607,27 +609,23 @@ struct P7 {
 
 const FLAKES: usize = 44;
 
-/// The screen reader tree of step 5 (shell code): the window, the text field `Test` of P4 and all
-/// 200 bubbles of P7 as list items, in view or not.
+/// The screen reader tree of step 5 (shell code): the window and all 200 bubbles of P7 as list items,
+/// in view or not. The field `Test` is in P4's window.
 fn a11y_tree(texts: &[String]) -> accesskit::TreeUpdate {
     use accesskit::{Node, NodeId, Role, Tree, TreeUpdate};
     let mut win = Node::new(Role::Window);
     win.set_label("Holm prototype P7");
-    win.set_children(vec![NodeId(1), NodeId(2)]);
-    // shortcut: P4 is not built, so its field stands here with a fixed value; it moves to P4's window with P4.
-    let mut field = Node::new(Role::TextInput);
-    field.set_label("Test");
-    field.set_value("Grüße, 日本語, مرحبا");
+    win.set_children(vec![NodeId(2)]);
     let mut list = Node::new(Role::List);
     list.set_label("Bubbles");
     list.set_children((0..texts.len()).map(|i| NodeId(3 + i as u64)).collect::<Vec<_>>());
-    let mut nodes = vec![(NodeId(0), win), (NodeId(1), field), (NodeId(2), list)];
+    let mut nodes = vec![(NodeId(0), win), (NodeId(2), list)];
     for (i, t) in texts.iter().enumerate() {
         let mut n = Node::new(Role::ListItem);
         n.set_label(t.as_str());
         nodes.push((NodeId(3 + i as u64), n));
     }
-    TreeUpdate { nodes, tree: Some(Tree::new(NodeId(0))), focus: NodeId(1) }
+    TreeUpdate { nodes, tree: Some(Tree::new(NodeId(0))), focus: NodeId(2) }
 }
 
 struct InitialTree(Option<accesskit::TreeUpdate>);
@@ -839,7 +837,7 @@ impl Piece for P7 {
         self.heights = vec![None; self.texts.len()];
         let win = Win::open(el, c, "Holm prototype P7", (VIEW.0 as f64, VIEW.1 as f64), (40.0, 40.0), false, false);
         let tree = a11y_tree(&self.texts);
-        c.note(format!("screen reader nodes: {} (window, field Test, list, {} bubbles)", tree.nodes.len(), self.texts.len()));
+        c.note(format!("screen reader nodes: {} (window, list, {} bubbles)", tree.nodes.len(), self.texts.len()));
         self.a11y = Some(accesskit_winit::Adapter::with_direct_handlers(el, &win.w, InitialTree(Some(tree)), NoActions, NoActions));
         let mut win = win;
         win.w.set_visible(true);

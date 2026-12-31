@@ -212,22 +212,24 @@ jobs:
           for f in closed.png closed-neon.png p5.png p7.png report.txt; do test -s ../out/paint-skia/$f; done
           grep -q "^backend: skia-safe" ../out/paint-skia/report.txt
 
-      # pieces: prototype.md part A runs of candidate 1 (P2 springs, P3 click, P6 GIF, P7 scroll) and the compare tool's tests.
-      - name: Pieces P2 P3 P6 P7 (vello_cpu)
+      # pieces: prototype.md part A runs of candidate 1 (P2 springs, P3 click, P4 text field, P6 GIF, P7 scroll) and the compare tool's tests.
+      - name: Pieces P2 P3 P4 P6 P7 (vello_cpu)
         run: |
+          # P4: Japanese and Arabic need system fonts on Linux (Windows has its own).
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get install -y fonts-noto-cjk fonts-noto-core; fi
           cargo test --release --locked --offline -p pieces
           cargo build --release --locked --offline -p shell --features paint-vello
           mkdir -p ../out/pieces
           if [ "$RUNNER_OS" = Windows ]; then
-            fail=0; for p in p2 p3 p6 p7; do ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
+            fail=0; for p in p2 p3 p4 p6 p7; do ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
           else
             $CUT bash -c '
               ip link set lo up
               Xvfb :99 -screen 0 1920x1080x24 & trap "kill $!" EXIT; sleep 2
-              fail=0; for p in p2 p3 p6 p7; do DISPLAY=:99 ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
+              fail=0; for p in p2 p3 p4 p6 p7; do DISPLAY=:99 ./target/release/shell --piece $p --log ../out/pieces || fail=1; done
               exit $fail' && fail=0 || fail=1
           fi
-          for p in p2 p3 p6 p7; do grep -v "^frame" ../out/pieces/$p.log || true; done
+          for p in p2 p3 p4 p6 p7; do grep -v "^frame" ../out/pieces/$p.log || true; done
           exit $fail
 
       # measure: prototype.md C jobs M1 (idle CPU again, median of 3), M6 and M7 with candidate 1 (no --piece), and M2
@@ -264,7 +266,7 @@ jobs:
           fi
           cat ../out/measure/*.md
 
-      # step 5 (prototype.md D): the screen reader tree of the P7 window (field Test and the 200 bubbles), both
+      # step 5 (prototype.md D): the screen reader trees of the P7 window (200 bubbles) and P4 (field Test), both
       # builds. Windows through UI Automation, Linux through AT-SPI on its own a11y bus under Xvfb.
       - name: Step 5 screen reader tree (UIA / AT-SPI, both painters)
         run: |
@@ -272,10 +274,12 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then
             fail=0
             for k in vello skia; do
-              ./target/release/shell-$k.exe --piece p7 --snow flakes & p=$!
-              sleep 3
-              powershell -NoProfile -ExecutionPolicy Bypass -File a11y/check-uia.ps1 | tee ../out/a11y/$k.txt || fail=1
-              kill $p || true
+              for run in "p7 --snow flakes" "p4 --pose hold"; do
+                ./target/release/shell-$k.exe --piece $run & p=$!
+                sleep 3
+                powershell -NoProfile -ExecutionPolicy Bypass -File a11y/check-uia.ps1 -Piece ${run%% *} | tee -a ../out/a11y/$k.txt; [ ${PIPESTATUS[0]} = 0 ] || fail=1
+                kill $p || true
+              done
             done
             exit $fail
           else

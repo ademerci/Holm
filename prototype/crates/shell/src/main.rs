@@ -42,8 +42,8 @@ fn parse() -> Result<Args, String> {
         match flag.as_str() {
             "--piece" => a.piece = Some(val()?),
             "--pose" => match val()?.as_str() {
-                p @ ("closed" | "open") => a.pose = Some(p.into()),
-                p => return Err(format!("--pose {p}: closed or open")),
+                p @ ("closed" | "open" | "hold") => a.pose = Some(p.into()),
+                p => return Err(format!("--pose {p}: closed, open or hold (P4 stays open)")),
             },
             "--snow" => match val()?.as_str() {
                 v @ ("flakes" | "all") => a.snow = Some(v.into()),

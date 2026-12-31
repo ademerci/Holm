@@ -220,8 +220,8 @@ pub fn rounded(x: f32, y: f32, w: f32, h: f32, r: f32) -> Path {
 
 /// Text shaping with parley: Inter built in, the system fonts for fallback (the emoji of P5 and P7).
 pub struct Text {
-    fcx: FontContext,
-    lcx: LayoutContext<()>,
+    pub fcx: FontContext,
+    pub lcx: LayoutContext<()>,
 }
 
 impl Default for Text {
