@@ -1,5 +1,7 @@
 //! `holm-base`: shared rules of `docs/design/formats-basics.md` and the shared message types of `events-and-effects.md`.
 
+pub use zeroize::Zeroizing;
+
 pub mod base64;
 pub mod json;
 pub mod msg;

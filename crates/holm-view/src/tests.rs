@@ -342,3 +342,14 @@ fn colour_cleared_is_some_none() {
     );
     assert!(!d.any());
 }
+
+#[test]
+fn sent_field_copies_are_wiped_buffers() {
+    let mut p = SentField::default();
+    p.typed("secret");
+    // Both the sent copy and the kept text are wiped on drop (crates.md, wiped buffers).
+    let sent: holm_base::Zeroizing<String> = p.send(0);
+    assert_eq!(sent.as_str(), "secret");
+    p.view(1, false);
+    assert_eq!(p.text(), "");
+}
