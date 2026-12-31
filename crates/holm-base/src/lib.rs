@@ -1,11 +1,14 @@
 //! `holm-base`: shared rules of `docs/design/formats-basics.md` and the shared message types of `events-and-effects.md`.
 
+pub use errcode::ErrorCode;
 pub use zeroize::Zeroizing;
 
 pub mod base64;
+pub mod errcode;
 pub mod json;
 pub mod msg;
 pub mod number;
+pub mod safety;
 pub mod text;
 pub mod time;
 
