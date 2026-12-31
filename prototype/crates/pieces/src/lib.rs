@@ -947,7 +947,7 @@ pub fn give_back() -> bool {
     }
     #[cfg(target_os = "linux")]
     {
-        extern "C" {
+        unsafe extern "C" {
             fn malloc_trim(pad: usize) -> i32; // glibc
         }
         unsafe { malloc_trim(0) };
