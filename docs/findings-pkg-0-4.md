@@ -10,12 +10,9 @@ Gaps and choices met while building `crypto.md` with the vectors of `formats-ide
    account K1 to K9, S1, S2, R1 to R6; TOTP TO1 to TO6; FIPS 180-4 `abc`. The 138-byte key is read and written, a
    compressed point and a point off the curve are refused after our byte check. The RustCrypto fallback of
    `architecture.md` 8.4 is not needed.
-2. **`zeroize` with `derive` against `cargo deny` (conflict of `crates.md`).** Table O1 makes `holm-crypto` name
-   `zeroize` with the feature `derive` (and the edge check refuses it without). `derive` brings `zeroize_derive`, which
-   needs `syn` 2, while `serde_derive` 1.0.230 already brings `syn` 3. `deny.toml` (`multiple-versions = "deny"`) then
-   fails on `syn`, and table D1 has no row for it. `holm-crypto` uses no derive macro. Decide: drop `derive` from the O1
-   row of `zeroize` (then `syn` 2 leaves the tree), or add a D1 row for `syn` (pulled in by `zeroize_derive`). Until then
-   the job *deny* of this branch fails on `bans`; the gates on both systems pass.
+2. **`zeroize` with `derive` (settled by the planner, `crates.md` now has no `derive`).** `holm-crypto` names
+   `zeroize = "1.9.2"` without features; it used no derive macro (only `Zeroizing`), so no code changed. `syn` 2 and
+   `zeroize_derive` left `Cargo.lock`; `cargo deny check` and `xtask edges` pass locally.
 3. **Email lower-case table (E.1).** No copy of `UnicodeData.txt` 15.0.0 was at hand. The table was made from Rust's
    single-character lower case of every code point, without U+0130 and without the letters Unicode added after 15.0
    (U+1C89, U+A7CB, U+A7CC, U+A7CE, U+A7D2, U+A7D4, U+A7DA, U+A7DC, U+A7DD, U+A7E2, U+AB6C, U+AB6D and the blocks
@@ -33,7 +30,15 @@ Gaps and choices met while building `crypto.md` with the vectors of `formats-ide
    `holm-data` for the files); D.1 (the Windows seal is `Secrets` of `holm-platform-windows`, vector *missing*); the JSON
    checks of notes and cards (C.3 steps 7 to 10, 7.3 steps 5 to 7) and the long friend code (`holm-wire`); `CleanText` and
    `same_name` (H, `holm-base`).
-8. **Not done here:** the `cargo fuzz` targets of CRY-035 (the workspace excludes `fuzz/`, and nothing in CI runs
-   `cargo fuzz` yet; each reader refuses without panicking, tested with the refusal vectors); the "script fails if a file
-   outside `holm-crypto` names a library primitive" of CRY-034 is today covered only by O1 (no other crate may name
-   `aws-lc-rs`); the *reference data* comparisons with 2.10.1.
+8. **Fuzz (CRY-035).** `fuzz/` (own workspace, nightly pinned in `fuzz/rust-toolchain.toml`) has targets for F3
+   `KeyText::parse`, F6 `open_note`, F10 `open_local` (all three purposes), F9 `open_chats` and `open_gif`, F11
+   `find_invite_code`, `find_beam_code`, F12 `open_card`, F16 `Channel::receive`, F17 `peer_length` and `finish`, F18
+   `vault_open`, `section_open` and `normalize_email`. `fuzz.yml` runs each for 10 minutes, nightly and by hand, Linux, no
+   output, "a fuzz target failed" on a finding. GitHub runs the schedule only from the default branch, so it has not run
+   yet; the targets were type-checked on Windows, not fuzzed. Not here (owned by `holm-wire`/`holm-data`): the long friend
+   code, card and note JSON, `chats.json` and `totp.json` JSON and the trailing-newline check, GIF decoding.
+9. **Primitive names (CRY-034).** The test `tests/primitives.rs` fails if any `.rs` file under `crates/` or `xtask/`
+   outside `holm-crypto` names `aws_lc_rs`. `rustls::crypto::aws_lc_rs` is let through, since `holm-net` may pick the
+   rustls provider by that path; decide if that should go through `holm-crypto` instead.
+10. **Still not done:** a computed sealed Cursor vector (4), the OpenSSL release vectors (5), the *reference data*
+   comparisons with 2.10.1, and the logging run searched for every test key (CRY-034, needs the program).
