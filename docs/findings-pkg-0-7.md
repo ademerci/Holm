@@ -20,3 +20,7 @@ Gaps found while building `holm-view` from `view-models.md`. Nothing here was gu
    "Sign-in form typed, other page, back", "Self-test with hand-written views", and the question queue of
    `hub.md` S4. `holm-view` provides the pieces (`ViewSlot`, `ChatDrafts`, `SentField`, `SettingDrafts`,
    `HubWindow`); the owning packages wire and test them.
+5. **`zeroize` with `derive` fails the duplicate ban.** `crates.md` lists `zeroize` 1.9.2 with feature
+   `derive`; `zeroize_derive` 1.5.0 pulls a second `syn`, and `cargo deny` refuses it. `holm-base` needs only
+   `Zeroizing`, so it takes `zeroize` without `derive`. The crate that first needs the derive (crypto, data,
+   account) has to settle this with the planner.
