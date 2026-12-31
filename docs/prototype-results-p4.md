@@ -24,7 +24,7 @@ AT-SPI needs for its Text interface. The field left P7's tree; step 5 now checks
 | final value `Grüße, 日本語, مرحبا بالعالم`, no glyph without a font | passed, 0 missing | passed, 0 missing (needs `fonts-noto-cjk`, `fonts-noto-core`) |
 | screen reader reads name and value (UIA / AT-SPI), vello and skia builds | passed | passed |
 
-Code size of the test window: `pieces/src/p4.rs` 330 lines (limit 3,000 for shell, text, layout, screen reader and P4).
+Code size of the test window: `pieces/src/p4.rs` 323 lines (limit 3,000 for shell, text, layout, screen reader and P4).
 
 ## Findings
 
