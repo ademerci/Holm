@@ -95,8 +95,11 @@ impl Model {
                 )
             })
             .collect();
+        let by_id: HashMap<_, _> = m.packages.iter().map(|p| (&p.id, p)).collect();
         let mut edges = HashMap::new();
         for n in &m.resolve.as_ref()?.nodes {
+            let pkg = by_id.get(&n.id)?;
+            let on: Vec<String> = n.features.iter().map(|f| f.to_string()).collect();
             let next = n
                 .deps
                 .iter()
@@ -105,6 +108,17 @@ impl Model {
                         || d.dep_kinds
                             .iter()
                             .any(|k| k.kind != DependencyKind::Development)
+                })
+                // cargo metadata keeps an optional dependency named only by a weak `x?/f` feature; cargo never builds it
+                .filter(|d| {
+                    let target = by_id.get(&d.pkg).map(|p| p.name.to_string());
+                    pkg.dependencies
+                        .iter()
+                        .filter(|dep| Some(&dep.name) == target.as_ref())
+                        .any(|dep| {
+                            let key = dep.rename.as_deref().unwrap_or(&dep.name);
+                            !dep.optional || optional_on(&pkg.features, &on, key)
+                        })
                 })
                 .map(|d| d.pkg.repr.clone())
                 .collect();
@@ -117,6 +131,23 @@ impl Model {
             member_ids,
         })
     }
+}
+
+/// Whether the enabled `features` of a package switch on its optional dependency `dep`
+/// (`dep:x`, `x/f`, or the implicit feature `x`; a weak `x?/f` does not).
+pub fn optional_on(
+    table: &std::collections::BTreeMap<String, Vec<String>>,
+    enabled: &[String],
+    dep: &str,
+) -> bool {
+    let explicit = table.values().flatten().any(|v| v == &format!("dep:{dep}"));
+    enabled.iter().any(|f| {
+        (f == dep && !explicit)
+            || table.get(f).is_some_and(|vals| {
+                vals.iter()
+                    .any(|v| v == &format!("dep:{dep}") || v.starts_with(&format!("{dep}/")))
+            })
+    })
 }
 
 /// `Some(Some(os))` for a known section, `Some(None)` for none, `None` for any other text.
