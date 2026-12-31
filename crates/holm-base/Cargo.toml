@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 unicode-segmentation = "1.14.0"
 unicode-general-category = "1.1.0"
+zeroize = "1.9.2"
