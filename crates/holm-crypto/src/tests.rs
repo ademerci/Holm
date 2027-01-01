@@ -1312,7 +1312,10 @@ fn cursor_v10_both_systems() {
         Some(CryptoError::CannotOpen)
     );
     // AI14 (formats-neighbours 9.14): the Linux stored value opens to its token text.
-    let ai14 = holm_base::base64::decode("djEwZwZsRBKU9vYxvdKI48S74MNgmQEiv/7GL8cWL+J1zWI0O+IdP9cXzyw4pu0cl2Vr").unwrap();
+    let ai14 = holm_base::base64::decode(
+        "djEwZwZsRBKU9vYxvdKI48S74MNgmQEiv/7GL8cWL+J1zWI0O+IdP9cXzyw4pu0cl2Vr",
+    )
+    .unwrap();
     assert_eq!(
         cursor_open(&ai14, &CursorKey::Linux).unwrap().expose(),
         b"aaaaaaaaaa.bbbbbbbbbb.cccccccccc"
