@@ -492,12 +492,20 @@ fn t26_grab_screen() {
     };
     let frame = p.grab_frame(&ScreenId(id.clone())).unwrap();
     assert!(frame.width.max(frame.height) <= 1280);
-    let before = counts();
-    for _ in 0..500 {
-        assert!(super::grab::grab(r, false).is_some());
-        assert!(p.grab_frame(&ScreenId(id.clone())).is_some());
-    }
-    assert_eq!(counts(), before);
+    // Other tests of this process make windows at the same time, so a round counts only if nothing else moved the
+    // counts; a leak of even one object per grab changes every round.
+    let unchanged = (0..5).any(|_| {
+        let before = counts();
+        for _ in 0..500 {
+            assert!(super::grab::grab(r, false).is_some());
+            assert!(p.grab_frame(&ScreenId(id.clone())).is_some());
+        }
+        counts() == before
+    });
+    assert!(
+        unchanged,
+        "GDI or user objects changed in every round of 1000 grabs"
+    );
 }
 
 /// T32 (real part): an internal disk letter is never ejected.
