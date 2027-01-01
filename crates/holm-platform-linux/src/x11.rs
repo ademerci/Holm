@@ -194,9 +194,15 @@ impl X {
                 .and_then(|r| r.reply().ok())
                 .is_some_and(|r| (r.major_version, r.minor_version) >= (1, 5));
         }
-        // K.2 and K.4: the group part of StateNotify and IndicatorStateNotify, the two XKB events selected.
+        // K.2 and K.4: the group part of StateNotify and IndicatorStateNotify. An XKB client gets no core MappingNotify
+        // for a new keymap (Xvfb, `setxkbmap`), so K.2's MappingNotify is also read as XKB MapNotify (key symbols) and
+        // NewKeyboardNotify (keycodes).
         if f.xkb {
             let aux = xkb::SelectEventsAux::new()
+                .new_keyboard_notify(xkb::SelectEventsAuxNewKeyboardNotify {
+                    affect_new_keyboard: xkb::NKNDetail::KEYCODES,
+                    new_keyboard_details: xkb::NKNDetail::KEYCODES,
+                })
                 .state_notify(xkb::SelectEventsAuxStateNotify {
                     affect_state: xkb::StatePart::GROUP_STATE,
                     state_details: xkb::StatePart::GROUP_STATE,
@@ -209,9 +215,9 @@ impl X {
                 &conn,
                 xkb::ID::USE_CORE_KBD.into(),
                 xkb::EventType::from(0u16),
-                xkb::EventType::from(0u16),
-                xkb::MapPart::from(0u16),
-                xkb::MapPart::from(0u16),
+                xkb::EventType::MAP_NOTIFY,
+                xkb::MapPart::KEY_SYMS,
+                xkb::MapPart::KEY_SYMS,
                 &aux,
             );
         }
@@ -477,6 +483,10 @@ impl X {
             Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) if s.screens_on => {
                 drop(s);
                 self.screens_changed();
+            }
+            Event::XkbMapNotify(_) | Event::XkbNewKeyboardNotify(_) => {
+                drop(s);
+                self.layout_changed();
             }
             Event::MappingNotify(m) if m.request == Mapping::KEYBOARD => {
                 drop(s);
