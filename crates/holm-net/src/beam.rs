@@ -1,0 +1,282 @@
+//! The Beam Session of `transfer.md` (part *Session*): the transit meeter's one try (M.3, `formats-channel.md` 5),
+//! and the conversation of `formats-transfer.md` 4 for both roles over an encrypted channel. Time limits are the
+//! caller's socket timeouts (30 s per message after a yes, 10 s for the Offer).
+
+use holm_wire::transfer::{
+    ANSWER, AnswerReader, CANCELLED, Channel, DATA, DONE, MAX_PIECE, OFFER, Offer, RECEIVED,
+    free_name, greeting, read_answer, read_offer, safe_name, safe_text_name, write_offer,
+};
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+
+/// One try on the transit relay: greeting, then the answer up to LF. `true` is `ok` (met).
+pub fn meet<S: Read + Write>(s: &mut S, token: &[u8; 32], side: &[u8; 8]) -> bool {
+    if s.write_all(&greeting(token, side))
+        .and_then(|_| s.flush())
+        .is_err()
+    {
+        return false;
+    }
+    let mut answer = AnswerReader::default();
+    let mut b = [0u8; 1];
+    loop {
+        match s.read(&mut b) {
+            Ok(1) => {
+                if let Some(met) = answer.push(b[0]) {
+                    return met;
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// How a transfer ended, for either side.
+#[derive(Debug, PartialEq, Eq)]
+pub enum End {
+    /// Sender: `05` came. Receiver: every file has its name (`saved`, in offer order), or the text in memory.
+    Sent,
+    Received {
+        saved: Vec<PathBuf>,
+        text: Option<Vec<u8>>,
+    },
+    Declined,
+    /// `06` from the sender.
+    SenderCancelled,
+    /// Receiver: the Offer failed 4.4; closed without an Answer.
+    BadOffer,
+    /// Sender: file `index` ended early; closed without a message.
+    FileShort(usize),
+    /// Any wrong message, a closed connection or a file system failure (`HM-R03`, `HM-F01`).
+    Failed,
+}
+
+/// Sender side of 4.2 from the Offer on. `files` are read from their start, exactly the offered sizes.
+pub fn send<R: Read, W: Write>(
+    ch: &Channel<R, W>,
+    offer: &Offer,
+    files: &mut [&mut dyn Read],
+) -> End {
+    let Ok(m) = write_offer(offer) else {
+        return End::Failed;
+    };
+    if ch.send(&m).is_err() {
+        return End::Failed;
+    }
+    match ch.receive().ok().as_deref().map(read_answer) {
+        Some(Some(true)) => {}
+        Some(Some(false)) => return End::Declined,
+        _ => return End::Failed,
+    }
+    let mut buf = vec![0u8; MAX_PIECE + 1];
+    for (i, (f, file)) in offer.files.iter().zip(files.iter_mut()).enumerate() {
+        let mut left = f.size as u64;
+        while left > 0 {
+            let want = left.min(MAX_PIECE as u64) as usize;
+            buf[0] = DATA;
+            if file.read_exact(&mut buf[1..=want]).is_err() {
+                return End::FileShort(i);
+            }
+            if ch.send(&buf[..=want]).is_err() {
+                return End::Failed;
+            }
+            left -= want as u64;
+        }
+    }
+    if ch.send(&[DONE]).is_err() {
+        return End::Failed;
+    }
+    match ch.receive() {
+        Ok(m) if m == [RECEIVED] => End::Sent,
+        _ => End::Failed,
+    }
+}
+
+/// Where and how the receiver saves (`transfer.md` R.5 to R.7).
+pub struct Target<'a> {
+    pub folder: &'a Path,
+    /// The `Partial` token, 12 hex digits.
+    pub token: &'a str,
+    /// A text offer stays in memory (`BeamText` on).
+    pub text_to_memory: bool,
+    pub linux: bool,
+}
+
+fn helper_name(index: usize, safe: &str, token: &str) -> String {
+    let tail = format!(".{token}.tmp");
+    let mut name = format!("{index}-{safe}");
+    while name.len() + tail.len() > 255 {
+        name.pop();
+    }
+    name + &tail
+}
+
+fn create_helper(path: &Path) -> io::Result<File> {
+    let f = OpenOptions::new().write(true).create_new(true).open(path)?;
+    #[cfg(windows)]
+    {
+        // formats-transfer.md 4.5: a drive without the mark keeps the file.
+        let mut mark = path.as_os_str().to_owned();
+        mark.push(":Zone.Identifier");
+        let _ = fs::write(mark, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+    }
+    Ok(f)
+}
+
+/// R.7: each helper gets a free name without ever replacing a file.
+fn name_files(helpers: &[PathBuf], names: &[String], t: &Target) -> Option<Vec<PathBuf>> {
+    let mut saved = Vec::new();
+    let mut hex = || {
+        holm_wire::transfer::random_bytes::<4>()
+            .map(|b| b.iter().map(|x| format!("{x:02x}")).collect())
+            .unwrap_or_default()
+    };
+    for (h, n) in helpers.iter().zip(names) {
+        let taken = |c: &str| fs::symlink_metadata(t.folder.join(c)).is_ok();
+        let done = (|| {
+            for _ in 0..4 {
+                let name = free_name(n, &taken, &mut hex, t.linux)?;
+                let to = t.folder.join(&name);
+                if fs::hard_link(h, &to).is_ok() {
+                    let _ = fs::remove_file(h);
+                    return Some(to);
+                }
+                if OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&to)
+                    .is_ok()
+                {
+                    if fs::rename(h, &to).is_ok() {
+                        return Some(to);
+                    }
+                    let _ = fs::remove_file(&to);
+                    return None;
+                }
+            }
+            None
+        })();
+        match done {
+            Some(p) => saved.push(p),
+            None => {
+                for p in &saved {
+                    let _ = fs::remove_file(p);
+                }
+                return None;
+            }
+        }
+    }
+    Some(saved)
+}
+
+fn folder_ok(folder: &Path, token: &str) -> bool {
+    let is_link = fs::symlink_metadata(folder)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(true);
+    let probe = folder.join(format!("probe.{token}.tmp"));
+    !is_link && create_helper(&probe).is_ok() && fs::remove_file(&probe).is_ok()
+}
+
+/// Receiver side of 4.2 from the first message on. `decide` is the question (or the automatic yes); it gets the
+/// checked Offer. Nothing of a batch stays unless it ends `Received`.
+pub fn receive<R: Read, W: Write>(
+    ch: &Channel<R, W>,
+    t: &Target,
+    decide: impl FnOnce(&Offer) -> bool,
+) -> End {
+    let Some(offer) = ch
+        .receive()
+        .ok()
+        .filter(|m| m.first() == Some(&OFFER))
+        .and_then(|m| read_offer(&m))
+    else {
+        return End::BadOffer;
+    };
+    let yes = decide(&offer);
+    let memory = offer.text && t.text_to_memory;
+    if !yes || (!memory && !folder_ok(t.folder, t.token)) {
+        let _ = ch.send(&[ANSWER, 0]);
+        return if yes { End::Failed } else { End::Declined };
+    }
+    if ch.send(&[ANSWER, 1]).is_err() {
+        return End::Failed;
+    }
+    let names: Vec<String> = offer
+        .files
+        .iter()
+        .map(|f| {
+            if offer.text {
+                safe_text_name(f.name.as_deref())
+            } else {
+                safe_name(f.name.as_deref())
+            }
+        })
+        .collect();
+    let mut helpers: Vec<PathBuf> = Vec::new();
+    let mut memory_text = Vec::new();
+    let end = (|| {
+        for (i, f) in offer.files.iter().enumerate() {
+            let mut out: Option<File> = None;
+            if !memory {
+                let p = t.folder.join(helper_name(i, &names[i], t.token));
+                out = Some(create_helper(&p).map_err(|_| End::Failed)?);
+                helpers.push(p);
+            }
+            let mut left = f.size as u64;
+            while left > 0 {
+                let m = ch.receive().map_err(|_| End::Failed)?;
+                if m == [CANCELLED] {
+                    return Err(End::SenderCancelled);
+                }
+                if m.len() < 2 || m[0] != DATA || (m.len() - 1) as u64 > left {
+                    return Err(End::Failed);
+                }
+                match &mut out {
+                    Some(o) => o.write_all(&m[1..]).map_err(|_| End::Failed)?,
+                    None => memory_text.extend_from_slice(&m[1..]),
+                }
+                left -= (m.len() - 1) as u64;
+            }
+        }
+        match ch.receive().map_err(|_| End::Failed)?.as_slice() {
+            [DONE] => Ok(()),
+            [CANCELLED] => Err(End::SenderCancelled),
+            _ => Err(End::Failed),
+        }
+    })();
+    if let Err(e) = end {
+        for h in &helpers {
+            let _ = fs::remove_file(h);
+        }
+        return e;
+    }
+    let (saved, text) = if memory {
+        (Vec::new(), Some(memory_text))
+    } else {
+        match name_files(&helpers, &names, t) {
+            Some(s) => (s, None),
+            None => {
+                for h in &helpers {
+                    let _ = fs::remove_file(h);
+                }
+                return End::Failed;
+            }
+        }
+    };
+    let _ = ch.send(&[RECEIVED]);
+    End::Received { saved, text }
+}
+
+/// R.9: at start, deletes the files in `folder` whose name ends in `.<token>.tmp`; links are not followed.
+pub fn clean_partial(folder: &Path, token: &str) {
+    let tail = format!(".{token}.tmp");
+    let Ok(dir) = fs::read_dir(folder) else {
+        return;
+    };
+    for e in dir.flatten() {
+        if e.file_name().to_string_lossy().ends_with(&tail) {
+            let _ = fs::remove_file(e.path());
+        }
+    }
+}
