@@ -386,7 +386,7 @@ fn member<'a>(n: &'a Node, name: &str) -> Option<&'a Node> {
     }
 }
 
-fn text<'a>(n: Option<&'a Node>) -> Option<&'a str> {
+fn text(n: Option<&Node>) -> Option<&str> {
     match n.map(|n| &n.value) {
         Some(Value::Text(Ok(s))) => Some(s),
         _ => None,
