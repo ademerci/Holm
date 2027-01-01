@@ -27,6 +27,13 @@ no-op). Gaps for the planner; where a rule was missing the code takes the narrow
    `%USERPROFILE%\Pictures\Screenshots` is watched through its parent.
 10. **T53** (release page text) belongs to `ci.md`, not this crate. **T55** needs `session_done()` (findings-pkg-1-2.md 7).
 
+11. **deny fails on `windows-link` twice (blocks the merge).** `holm-net` now names `socket2` 0.6, which pulls
+    `windows-sys` 0.61 and `windows-link` 0.2.1; this crate names `windows` 0.101.0 (O1), which pulls `windows-link`
+    0.101.0. Every branch carrying both fails `cargo deny` (`duplicate`); it is not caused by group 4's code. Not
+    skipped here (a twice-allowed row needs the planner's word). Choices: a `windows-link` row pulled in by `socket2`
+    in the twice-allowed table, `socket2` 0.5 (uses `windows-sys` 0.52 without `windows-link`), or a `windows`
+    version of the 0.2 `windows-link` line in O1.
+
 ## Done
 
 - C.24 `foreign_rows`: `winsqlite3.dll` from System32 only, `mode=ro` URI with escaped name, links and missing files
