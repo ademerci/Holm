@@ -70,9 +70,36 @@ impl Names {
     }
 }
 
+/// The last value sent; a value equal to it is not news (`FrontWindow`, `ReducedMotion`).
+#[derive(Debug)]
+pub struct Last<T>(Option<T>);
+
+impl<T> Default for Last<T> {
+    fn default() -> Self {
+        Last(None)
+    }
+}
+
+impl<T: PartialEq + Clone> Last<T> {
+    pub fn changed(&mut self, v: T) -> Option<T> {
+        (self.0.as_ref() != Some(&v)).then(|| {
+            self.0 = Some(v.clone());
+            v
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_changed_value_is_news() {
+        let mut l = Last::default();
+        assert_eq!(l.changed(true), Some(true));
+        assert_eq!(l.changed(true), None);
+        assert_eq!(l.changed(false), Some(false));
+    }
 
     const MON: Rect = Rect {
         x: 0,

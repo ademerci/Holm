@@ -98,6 +98,28 @@ impl LinuxPlatform {
         p
     }
 
+    /// W.8 `present(buffer, offset, changed rectangles)` of a window, on the main thread: `buffer` is premultiplied
+    /// BGRA of `area`'s size, `area` its place in the box, `changed` relative to the buffer.
+    pub fn present(
+        &self,
+        window: WindowId,
+        buffer: &[u8],
+        area: Rect,
+        changed: &[Rect],
+    ) -> crate::x11::Presented {
+        match &self.x {
+            Some(x) => x.present(window, buffer, area, changed),
+            None => crate::x11::Presented::Failed,
+        }
+    }
+
+    /// `decode_png` of `start` (`crates.md` rule 5), for clipboard pictures (K.7).
+    pub fn set_decode_png(&self, d: crate::x11::DecodePng) {
+        if let Some(x) = &self.x {
+            x.set_decode_png(d);
+        }
+    }
+
     /// W.1: the program hands the X id of a window it built (`raw-window-handle`), with its id and kind.
     pub fn adopt_window(&self, xid: u32, window: WindowId, kind: WindowKind) {
         if let Some(x) = &self.x {
@@ -442,7 +464,6 @@ macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
 unsupported!(
-    Clipboard,
     DragDrop,
     MediaControl,
     AudioControl,
@@ -452,6 +473,22 @@ unsupported!(
     Location,
     Shell
 );
+
+/// K.7, K.8: on the system events thread, through Holm's hidden window.
+impl Clipboard for LinuxPlatform {
+    fn read_clipboard_formats(&self, op: OpId) -> Done {
+        self.on_x(Cap::Clipboard, move |x| x.read_formats(op))
+    }
+    fn read_clipboard(&self, op: OpId, ask: ClipboardAsk) -> Done {
+        self.on_x(Cap::Clipboard, move |x| x.read(op, ask))
+    }
+    fn write_clipboard(&self, op: OpId, content: ClipboardContent, mark: ClipboardMark) -> Done {
+        self.on_x(Cap::Clipboard, move |x| x.write(op, content, mark))
+    }
+    fn clear_clipboard(&self, op: OpId, if_seq: u64) -> Done {
+        self.on_x(Cap::Clipboard, move |x| x.clear(op, if_seq))
+    }
+}
 
 impl OverlayWindow for LinuxPlatform {
     fn create(&self, op: OpId, window: WindowId, _kind: WindowKind) -> Done {
@@ -468,6 +505,9 @@ impl OverlayWindow for LinuxPlatform {
         self.on_x(Cap::Overlay, X::reassert_all)
     }
     fn place(&self, window: WindowId, rect: Rect) -> Done {
+        if let Some(x) = &self.x {
+            x.note_place(window, rect);
+        }
         self.on_x(Cap::Overlay, move |x| x.place(window, rect))
     }
     fn set_hit_rect(&self, window: WindowId, rect: Rect) -> Done {
@@ -764,7 +804,6 @@ impl Platform for LinuxPlatform {
                 Cap::Screens,
                 Cap::FrontWindow,
                 Cap::CapsLock,
-                // K.6 only: reading and writing (K.7, K.8) still answer `Unsupported`.
                 Cap::Clipboard,
                 // C.2 (X11, and under Wayland the helpers and the portal), C.4.
                 Cap::ScreenPicture,

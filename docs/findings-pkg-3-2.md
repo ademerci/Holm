@@ -14,8 +14,9 @@ row of *Tests* that needs no real system, except the two HUB-012 rows named belo
 Drawn headless with vello_cpu 0.5.0 from `outline` and `Motion::drawn`, at scaling 2 in a 560 x 220 box
 (`findings-pkg-3-2/`): `idle.png` (150 x 30, radius 15, ears 10: 170 at the top), `o064.png` to `o384.png` (the opening
 every 64 ms at 16 ms frames: width 300, 477, 545, 544, 528, 519, then `open-rest.png` exactly 520 x 190, the overshoot
-of OVL-017), `lean-jelly.png` (jelly, lean 18 px held, height squashed to 27.6). The drawing tool is a scratch crate
-outside the workspace, because no crate of the workspace depends on the painter yet (see gap 4).
+of OVL-017), `lean-jelly.png` (jelly, lean 18 px held, height squashed to 27.6). The drawing tool was a scratch crate
+outside the workspace (written before package 3.3 brought `vello_cpu` into `holm-ui`); a picture test belongs to
+package 4.1 (see gap 4).
 
 ## Gaps for the planner
 

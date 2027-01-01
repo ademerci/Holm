@@ -21,6 +21,13 @@ impl Threads for Real {
 
 type Seen = Arc<Mutex<Vec<PlatformEvent>>>;
 
+/// Tests that make windows or send input take turns: focus and key state are one per desktop.
+static DESKTOP: Mutex<()> = Mutex::new(());
+
+fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    DESKTOP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Waits up to 10 s for an event that `f` accepts.
 fn wait(seen: &Seen, f: impl Fn(&PlatformEvent) -> bool) -> PlatformEvent {
     let t = Instant::now();
@@ -393,9 +400,269 @@ fn drives_and_restart() {
     }
 }
 
+/// C.3: `Want(Front)` and `CheckFront` answer one `FrontWindow`, a repeat with nothing changed sends nothing; the
+/// monitor list has one primary when there are monitors.
+#[test]
+fn c3_front_window_and_screens() {
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC3");
+    p.want(Topic::Front, true).unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::FrontWindow { .. }));
+    let n = |s: &Seen| {
+        s.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::FrontWindow { .. }))
+            .count()
+    };
+    let before = n(&seen);
+    assert_eq!(p.check_front(), Ok(None));
+    assert!(n(&seen) <= before + 1);
+    let screens = p.screens();
+    if !screens.is_empty() {
+        assert_eq!(screens.iter().filter(|s| s.primary).count(), 1);
+        assert!(screens.iter().all(|s| s.scale > 0.0 && s.rect.width > 0));
+    }
+    // The start sent the list (D); a display notice with nothing changed sends nothing more.
+    let PlatformEvent::ScreensChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::ScreensChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(list.len(), screens.len());
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let h = p.hwnd().unwrap();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            h,
+            windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+            None,
+            None,
+        )
+    };
+    let count = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::ScreensChanged(_)))
+        .count();
+    assert_eq!(count, 1);
+}
+
+/// C.6: the volume, the outputs and the microphone answer with or without a sound device (CI runners have none).
+/// Every set call writes the value just read, so a developer's machine keeps its state.
+#[test]
+fn c6_volume_outputs_and_mic() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC6");
+    p.want(Topic::Volume, true).unwrap();
+    let PlatformEvent::Volume {
+        level,
+        muted,
+        cause,
+    } = wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(cause, VolumeCause::Read);
+    // The start also sends the outputs (D).
+    wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)));
+    let outside = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::Volume {
+                        cause: VolumeCause::Outside,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    if let Some(l) = level {
+        assert!((0.0..=1.0).contains(&l));
+        seen.lock().unwrap().clear();
+        // Holm's own change is answered as `Read` and its notice is not reported (T17's own half).
+        p.set_mute(muted).unwrap();
+        wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(outside(&seen), 0, "own change reported as outside");
+    }
+    // A notice with another context is `Outside` with its values; one with Holm's context is dropped.
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.42, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::Volume {
+            level: Some(0.42),
+            muted: true,
+            cause: VolumeCause::Outside,
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(outside(&seen), 1);
+    p.read_outputs().unwrap();
+    let PlatformEvent::OutputsChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert!(list.iter().filter(|o| o.current).count() <= 1);
+    assert_eq!(level.is_some(), list.iter().any(|o| o.current));
+    let state = super::audio::mic_muted();
+    p.mute_mic(OpId(9), state.unwrap_or(false)).unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::MicMuteDone { op: OpId(9), .. })
+    });
+    assert_eq!(
+        wait(&seen, |e| matches!(e, PlatformEvent::MicMuted(_))),
+        PlatformEvent::MicMuted(state)
+    );
+    // Off: the notices are removed and later ones are not sent.
+    p.want(Topic::Volume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.5, false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(outside(&seen), 0);
+}
+
+/// C.6, WIN-017 and WIN-019: rows at the start, a burst of session notices read once, a row written back, nothing after
+/// the topic goes; `ChooseOutput` of the current default takes all three roles, an unknown id changes none.
+#[test]
+fn c6_app_volume_and_choose_output() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC6Apps");
+    let count = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::AppVolumes(_)))
+            .count()
+    };
+    p.want(Topic::AppVolume, true).unwrap();
+    let PlatformEvent::AppVolumes(first) =
+        wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(_)))
+    else {
+        unreachable!()
+    };
+    if let Some(rows) = &first {
+        assert!(rows.len() <= 6);
+        let me = super::procs::info(std::process::id()).map(|i| i.program);
+        assert!(
+            rows.iter()
+                .all(|r| Some(std::path::PathBuf::from(&r.app)) != me)
+        );
+        seen.lock().unwrap().clear();
+        for _ in 0..5 {
+            super::audio::session_notice();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(count(&seen), 1, "a burst is read once");
+        if let Some(r) = rows.first() {
+            seen.lock().unwrap().clear();
+            p.set_app_volume(r.app.clone(), r.level).unwrap();
+            wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(Some(_))));
+        }
+    }
+    p.want(Topic::AppVolume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::session_notice();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(&seen), 0);
+
+    let (_, current) = super::audio::outputs();
+    if let Some(id) = current {
+        p.choose_output(OpId(21), id).unwrap();
+        let e = wait(&seen, |e| {
+            matches!(e, PlatformEvent::OutputChosen(OpId(21), _))
+        });
+        let refused = matches!(
+            p.capabilities().get(Cap::ChooseOutput),
+            Capability::Missing(_)
+        );
+        assert!(refused || e == PlatformEvent::OutputChosen(OpId(21), true));
+    }
+    let before = super::audio::outputs().1;
+    p.choose_output(OpId(22), "{not-a-device}".into()).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::OutputChosen(OpId(22), _)
+        )),
+        PlatformEvent::OutputChosen(OpId(22), false)
+    );
+    assert_eq!(super::audio::outputs().1, before);
+}
+
+/// B.1: the system events thread wakes for a signalled handle and for a due time, and still dispatches messages.
+#[test]
+fn b1_handle_and_timer_wait() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let (p, _) = platform("HolmTestB1");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "thread not up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ev = unsafe { CreateEventW(None, false, false, None) }.unwrap();
+    let raw = ev.0 as isize;
+    let hits = Arc::new(AtomicU32::new(0));
+    let timer = Arc::new(AtomicU32::new(0));
+    let (h2, t2) = (hits.clone(), timer.clone());
+    assert!(p.on_system(Box::new(move || {
+        let h = HANDLE(raw as *mut _);
+        assert!(super::sys::on_handle(h, move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        }));
+        super::sys::after(Duration::from_millis(60), move || {
+            t2.fetch_add(1, Ordering::SeqCst);
+        });
+    })));
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "no wake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until(&|| timer.load(Ordering::SeqCst) == 1);
+    for n in 1..=2 {
+        unsafe { SetEvent(ev) }.unwrap();
+        until(&|| hits.load(Ordering::SeqCst) == n);
+    }
+    // After stop_handle a signal no longer calls the handler.
+    let done = Arc::new(AtomicU32::new(0));
+    let d = done.clone();
+    assert!(p.on_system(Box::new(move || {
+        super::sys::stop_handle(HANDLE(raw as *mut _));
+        d.store(1, Ordering::SeqCst);
+    })));
+    until(&|| done.load(Ordering::SeqCst) == 1);
+    unsafe { SetEvent(ev) }.unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(timer.load(Ordering::SeqCst), 1, "a timer runs once");
+    unsafe { CloseHandle(ev) }.unwrap();
+}
+
 /// T26: a red pixel reads red; 1000 grabs leave the GDI and user object counts unchanged.
 #[test]
 fn t26_grab_screen() {
+    let _turn = desktop();
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
     use windows::Win32::System::Threading::{
@@ -831,6 +1098,174 @@ fn locale_and_clock() {
     let a = p.mono_now();
     std::thread::sleep(Duration::from_millis(30));
     assert!(p.mono_now() > a);
+}
+
+/// C.4 (T14, T16 real part): a taken play/pause press gives one event and its repeat one with `repeat`; Escape while
+/// grabbed gives `EscapePressed`; Caps Lock is read on the system events thread after the press; with no cause left
+/// the hook thread ends. Injected keys count like physical ones (rule 3); Caps Lock is pressed twice, so it ends as
+/// it was. An untaken media key is never injected (it would reach the desktop's player).
+#[test]
+fn c4_hooks() {
+    let _turn = desktop();
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    fn key(vk: u16, up: bool) {
+        let i = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+    }
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (p, seen) = platform("HolmTestHooks");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    p.take_keys(KeySet::default().with(MediaKey::PlayPause))
+        .unwrap();
+    p.grab_escape(true).unwrap();
+    until(&|| super::hook::running());
+    std::thread::sleep(Duration::from_millis(200));
+    key(0xB3, false);
+    key(0xB3, false);
+    key(0xB3, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaKey(MediaKey::PlayPause, true)
+    });
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::MediaKey(..)))
+            .count(),
+        2
+    );
+    key(0x1B, false);
+    key(0x1B, true);
+    wait(&seen, |e| *e == PlatformEvent::EscapePressed);
+    p.want(Topic::CapsLock, true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut states = Vec::new();
+    for _ in 0..4 {
+        let before = seen.lock().unwrap().len();
+        key(0x14, false);
+        key(0x14, true);
+        let t = Instant::now();
+        loop {
+            let got = seen.lock().unwrap()[before..].iter().find_map(|e| match e {
+                PlatformEvent::CapsLock(on) => Some(*on),
+                _ => None,
+            });
+            if let Some(on) = got {
+                states.push(on);
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "no CapsLock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // Each press toggles, so states read after them alternate. The front window's thread may take in a key later
+    // than 60 ms on a loaded runner (findings 9), so some steps may read late; a reader that never sees
+    // the new state gives no step at all.
+    let flips = states.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(flips >= 1, "the state read after the press: {states:?}");
+    p.want(Topic::CapsLock, false).unwrap();
+    p.grab_escape(false).unwrap();
+    p.take_keys(KeySet::default()).unwrap();
+    until(&|| !super::hook::running());
+}
+
+/// C.7: with a sound device, `Loudness` values (0 to 1) arrive about every 10 ms; without one (CI), `LoudnessLost`.
+/// Topic off: the thread ends.
+#[test]
+fn c7_loudness() {
+    let (p, seen) = platform("HolmTestLoud");
+    p.want(Topic::Loudness, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Loudness(_) | PlatformEvent::LoudnessLost)
+    });
+    if let PlatformEvent::Loudness(_) = e {
+        std::thread::sleep(Duration::from_millis(500));
+        let vals: Vec<f32> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlatformEvent::Loudness(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        // One per 10 ms of time; the sleeps of a busy runner may make it fewer, never none.
+        assert!(vals.len() >= 10, "{} values in 0.5 s", vals.len());
+        assert!(vals.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+    p.want(Topic::Loudness, false).unwrap();
+    let t = Instant::now();
+    while super::loopback::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// C.8: `Want(Media)` answers `Players` (any number, CI has none) or `PlayersFailed`; a command, a cover and a raise
+/// for a player that is not in the reading answer false or none (no real player is ever commanded here); off ends the
+/// thread.
+#[test]
+fn c8_players() {
+    let (p, seen) = platform("HolmTestMedia");
+    p.want(Topic::Media, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Players(_) | PlatformEvent::PlayersFailed)
+    });
+    if let PlatformEvent::Players(list) = e {
+        assert!(list.iter().filter(|s| s.is_current).count() <= 1);
+        let mut ids: Vec<_> = list.iter().map(|s| s.id.clone()).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), list.len(), "ids are unique");
+        assert!(
+            list.iter()
+                .all(|s| s.length.is_none_or(|l| s.position <= l))
+        );
+    }
+    let none = "holm-test-no-such-player.exe".to_string();
+    p.media_command(OpId(1), none.clone(), MediaCommand::Pause)
+        .unwrap();
+    p.read_cover(OpId(2), none.clone()).unwrap();
+    p.raise_player(OpId(3), none).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaCommandDone(OpId(1), false)
+    });
+    wait(&seen, |e| *e == PlatformEvent::Cover(OpId(2), None));
+    wait(&seen, |e| *e == PlatformEvent::PlayerRaised(OpId(3), false));
+    p.want(Topic::Media, false).unwrap();
+    let t = Instant::now();
+    while super::media::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "media thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn set_qword(key: &str, name: &str, v: u64) {
