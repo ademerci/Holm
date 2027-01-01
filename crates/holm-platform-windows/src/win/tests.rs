@@ -570,3 +570,35 @@ fn t30_connectivity_start() {
     );
     p.want(Topic::Connectivity, false).unwrap();
 }
+
+/// Group 2 (C.9 to C.16): every capability these items name is built, or is one of the gaps of
+/// `findings-pkg-1-2-g2.md` (3: radio and OCR, 4: Bluetooth batteries, 5: capture exclusion) and stays `Missing`.
+#[test]
+fn group_2_capabilities_complete() {
+    let built = [
+        Cap::Battery,
+        Cap::Sleep,
+        Cap::Autostart,
+        Cap::Clipboard,
+        Cap::ProgramThatCopied,
+        Cap::ScreenPicture,
+        Cap::Online,
+        Cap::Sticks,
+        Cap::DiskEject,
+    ];
+    let gaps = [
+        Cap::BluetoothRadio,
+        Cap::BluetoothBatteries,
+        Cap::CaptureExclusion,
+        Cap::TextRecognition,
+    ];
+    let caps = super::first_caps();
+    for c in built {
+        assert!(super::BUILT.contains(&c), "{c:?} not built");
+        assert_eq!(caps.get(c), Capability::Available, "{c:?}");
+    }
+    for c in gaps {
+        assert!(!super::BUILT.contains(&c), "{c:?} claimed built");
+        assert!(matches!(caps.get(c), Capability::Missing(_)), "{c:?}");
+    }
+}
