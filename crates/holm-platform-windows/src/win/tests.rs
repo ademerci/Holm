@@ -21,6 +21,13 @@ impl Threads for Real {
 
 type Seen = Arc<Mutex<Vec<PlatformEvent>>>;
 
+/// Tests that make windows or send input take turns: focus and key state are one per desktop.
+static DESKTOP: Mutex<()> = Mutex::new(());
+
+fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    DESKTOP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Waits up to 10 s for an event that `f` accepts.
 fn wait(seen: &Seen, f: impl Fn(&PlatformEvent) -> bool) -> PlatformEvent {
     let t = Instant::now();
@@ -397,6 +404,7 @@ fn drives_and_restart() {
 /// monitor list has one primary when there are monitors.
 #[test]
 fn c3_front_window_and_screens() {
+    let _turn = desktop();
     let (p, seen) = platform("HolmTestC3");
     p.want(Topic::Front, true).unwrap();
     wait(&seen, |e| matches!(e, PlatformEvent::FrontWindow { .. }));
@@ -415,6 +423,34 @@ fn c3_front_window_and_screens() {
         assert_eq!(screens.iter().filter(|s| s.primary).count(), 1);
         assert!(screens.iter().all(|s| s.scale > 0.0 && s.rect.width > 0));
     }
+    // The start sent the list (D); a display notice with nothing changed sends nothing more.
+    let PlatformEvent::ScreensChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::ScreensChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(list.len(), screens.len());
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let h = p.hwnd().unwrap();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            h,
+            windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+            None,
+            None,
+        )
+    };
+    let count = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::ScreensChanged(_)))
+        .count();
+    assert_eq!(count, 1);
 }
 
 /// C.6: the volume, the outputs and the microphone answer with or without a sound device (CI runners have none).
@@ -432,12 +468,44 @@ fn c6_volume_outputs_and_mic() {
         unreachable!()
     };
     assert_eq!(cause, VolumeCause::Read);
+    // The start also sends the outputs (D).
+    wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)));
+    let outside = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::Volume {
+                        cause: VolumeCause::Outside,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
     if let Some(l) = level {
         assert!((0.0..=1.0).contains(&l));
         seen.lock().unwrap().clear();
+        // Holm's own change is answered as `Read` and its notice is not reported (T17's own half).
         p.set_mute(muted).unwrap();
         wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(outside(&seen), 0, "own change reported as outside");
     }
+    // A notice with another context is `Outside` with its values; one with Holm's context is dropped.
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.42, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::Volume {
+            level: Some(0.42),
+            muted: true,
+            cause: VolumeCause::Outside,
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(outside(&seen), 1);
     p.read_outputs().unwrap();
     let PlatformEvent::OutputsChanged(list) =
         wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)))
@@ -455,6 +523,13 @@ fn c6_volume_outputs_and_mic() {
         wait(&seen, |e| matches!(e, PlatformEvent::MicMuted(_))),
         PlatformEvent::MicMuted(state)
     );
+    // Off: the notices are removed and later ones are not sent.
+    p.want(Topic::Volume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.5, false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(outside(&seen), 0);
 }
 
 /// B.1: the system events thread wakes for a signalled handle and for a due time, and still dispatches messages.
@@ -514,6 +589,7 @@ fn b1_handle_and_timer_wait() {
 /// T26: a red pixel reads red; 1000 grabs leave the GDI and user object counts unchanged.
 #[test]
 fn t26_grab_screen() {
+    let _turn = desktop();
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
     use windows::Win32::System::Threading::{
@@ -957,6 +1033,7 @@ fn locale_and_clock() {
 /// it was. An untaken media key is never injected (it would reach the desktop's player).
 #[test]
 fn c4_hooks() {
+    let _turn = desktop();
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
     fn key(vk: u16, up: bool) {
         let i = INPUT {
@@ -1037,4 +1114,39 @@ fn c4_hooks() {
     p.grab_escape(false).unwrap();
     p.take_keys(KeySet::default()).unwrap();
     until(&|| !super::hook::running());
+}
+
+/// C.7: with a sound device, `Loudness` values (0 to 1) arrive about every 10 ms; without one (CI), `LoudnessLost`.
+/// Topic off: the thread ends.
+#[test]
+fn c7_loudness() {
+    let (p, seen) = platform("HolmTestLoud");
+    p.want(Topic::Loudness, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Loudness(_) | PlatformEvent::LoudnessLost)
+    });
+    if let PlatformEvent::Loudness(_) = e {
+        std::thread::sleep(Duration::from_millis(500));
+        let vals: Vec<f32> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlatformEvent::Loudness(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        // One per 10 ms of time; the sleeps of a busy runner may make it fewer, never none.
+        assert!(vals.len() >= 10, "{} values in 0.5 s", vals.len());
+        assert!(vals.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+    p.want(Topic::Loudness, false).unwrap();
+    let t = Instant::now();
+    while super::loopback::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }

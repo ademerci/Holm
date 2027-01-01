@@ -68,6 +68,8 @@ pub struct Wants {
     pub drives: bool,
     pub connectivity: bool,
     pub bluetooth: bool,
+    pub volume: bool,
+    pub front: bool,
     /// Folder watches (C.26).
     pub downloads: bool,
     pub shots: bool,
@@ -95,6 +97,8 @@ struct Applied {
     connectivity: bool,
     online: LastOnline,
     adapters: Option<Vec<Adapter>>,
+    audio: Option<super::audio::Watch>,
+    outputs: Option<Vec<holm_platform::Output>>,
 }
 
 type Handler = Box<dyn FnMut()>;
@@ -268,6 +272,16 @@ fn due() {
     }
 }
 
+/// `OutputsChanged` when the list or the default changed (or always, with `force`).
+fn send_outputs(p: &WindowsPlatform, a: &mut Applied, force: bool) {
+    let (raw, current) = super::audio::outputs();
+    let list = crate::pure::audio::outputs(raw, current.as_deref());
+    if force || a.outputs.as_ref() != Some(&list) {
+        a.outputs = Some(list.clone());
+        p.send(PlatformEvent::OutputsChanged(list));
+    }
+}
+
 /// The backend value, on this thread only.
 pub fn platform() -> Option<Arc<WindowsPlatform>> {
     with(|p, _| p.clone())
@@ -295,6 +309,20 @@ fn sync(h: HWND) {
             for n in a.power.drain(..) {
                 let _ = unsafe { UnregisterPowerSettingNotification(n) };
             }
+        }
+        // Volume and output notices (C.6); the current value at the start (D).
+        if w.volume && a.audio.is_none() {
+            match super::audio::Watch::start(h) {
+                Some(watch) => {
+                    a.audio = Some(watch);
+                    p.send(WindowsPlatform::volume_event());
+                    send_outputs(p, a, true);
+                }
+                None => p.log("volume notice", calls::last_error()),
+            }
+        } else if !w.volume {
+            a.audio = None;
+            a.outputs = None;
         }
         // Clipboard listener.
         if w.clipboard != a.clipboard {
@@ -380,6 +408,32 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             sync(h);
             Some(0)
         }
+        super::audio::NOTICE => {
+            with(|p, a| {
+                if a.audio.is_none() {
+                    return;
+                }
+                match wp.0 {
+                    super::audio::OUTSIDE => {
+                        let (level, muted) = super::audio::unpack(lp.0);
+                        p.send(PlatformEvent::Volume {
+                            level: Some(level),
+                            muted,
+                            cause: holm_platform::VolumeCause::Outside,
+                        });
+                    }
+                    super::audio::NEW_DEFAULT => {
+                        if let Some(w) = a.audio.as_mut() {
+                            w.follow_default();
+                        }
+                        p.send(WindowsPlatform::volume_event());
+                        send_outputs(p, a, true);
+                    }
+                    _ => send_outputs(p, a, false),
+                }
+            });
+            Some(0)
+        }
         super::hook::HOOK => {
             if let Some(p) = platform() {
                 super::hook::on_post(&p, wp.0, lp.0);
@@ -415,6 +469,18 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                 }
             });
             Some(0)
+        }
+        // Monitors added, moved, rescaled, or the work area changed (C.3).
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            with(|p, _| {
+                if p.wants.lock().unwrap().front {
+                    let e = crate::pure::screens::event(p.screens());
+                    if let Some(e) = p.last_screens.lock().unwrap().changed(e) {
+                        p.send(e);
+                    }
+                }
+            });
+            None
         }
         WM_TIMECHANGE => {
             with(|p, _| p.send(PlatformEvent::ClockChanged));

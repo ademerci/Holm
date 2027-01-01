@@ -13,6 +13,7 @@ pub mod eject;
 pub mod front;
 pub mod keys;
 pub mod logos;
+pub mod loudness;
 pub mod net;
 pub mod power;
 pub mod privacy;

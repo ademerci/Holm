@@ -15,6 +15,7 @@ mod env;
 mod front;
 mod grab;
 mod hook;
+mod loopback;
 mod net;
 pub mod procs;
 mod sqlite;
@@ -58,6 +59,7 @@ pub struct WindowsPlatform {
     names: Mutex<Names>,
     last_front: Mutex<Last<PlatformEvent>>,
     last_motion: Mutex<Last<bool>>,
+    last_screens: Mutex<Last<PlatformEvent>>,
     #[cfg(test)]
     test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
 }
@@ -89,6 +91,7 @@ impl WindowsPlatform {
             names: Mutex::default(),
             last_front: Mutex::default(),
             last_motion: Mutex::default(),
+            last_screens: Mutex::default(),
             #[cfg(test)]
             test_folders: Mutex::default(),
         });
@@ -175,8 +178,7 @@ impl WindowsPlatform {
         }
     }
 
-    /// The monitors of C.3. shortcut: there is no `ScreensChanged` event yet (docs/findings-pkg-1-2-g1.md 2), so the
-    /// list is read on demand; send it from the notch's subclass when the event and `attach` exist.
+    /// The monitors of C.3, sent as `ScreensChanged` at `Want(Front)` and on each display change while wanted.
     pub fn screens(&self) -> Vec<Screen> {
         front::screens()
     }
@@ -345,19 +347,21 @@ impl Topics for WindowsPlatform {
                 Ok(Some(WorkerId::SystemEvents))
             }
             Topic::Front => {
+                self.ask(|w| w.front = on);
                 if on {
+                    let e = crate::pure::screens::event(self.screens());
+                    *self.last_screens.lock().unwrap() = Last::default();
+                    if let Some(e) = self.last_screens.lock().unwrap().changed(e) {
+                        self.send(e);
+                    }
                     self.send_motion();
                     self.send_front();
                 }
-                Ok(None)
+                Ok(Some(WorkerId::SystemEvents))
             }
-            // shortcut: the current value only; outside changes are not heard yet (findings 3).
             Topic::Volume => {
-                if on {
-                    self.job(None, Self::volume_event)
-                } else {
-                    Ok(None)
-                }
+                self.ask(|w| w.volume = on);
+                Ok(Some(WorkerId::SystemEvents))
             }
             Topic::Connectivity => {
                 self.ask(|w| w.connectivity = on);
@@ -367,6 +371,11 @@ impl Topics for WindowsPlatform {
             Topic::Bluetooth => {
                 self.ask(|w| w.bluetooth = on);
                 Ok(Some(WorkerId::SystemEvents))
+            }
+            // Nothing is sent until sound is read (D).
+            Topic::Loudness => {
+                loopback::want(self, on);
+                Ok(Some(WorkerId::Loopback))
             }
             // Nothing is sent until the key is pressed (D).
             Topic::CapsLock => {
@@ -736,6 +745,7 @@ pub const BUILT: &[Cap] = &[
     Cap::CapsLock,
     Cap::MediaKeys,
     Cap::ClickWatch,
+    Cap::Loudness,
 ];
 
 fn first_caps() -> Capabilities {
