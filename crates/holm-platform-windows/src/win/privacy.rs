@@ -115,9 +115,17 @@ fn list(recs: &[Record], own: &str) -> Vec<InUse> {
 fn open(path: &str) -> Option<HKEY> {
     let k = calls::wide(path);
     let mut h = HKEY::default();
-    unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), None, KEY_NOTIFY, &mut h) }
-        .is_ok()
-        .then_some(h)
+    unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            None,
+            KEY_NOTIFY,
+            &mut h,
+        )
+    }
+    .is_ok()
+    .then_some(h)
 }
 
 fn arm(key: Option<HKEY>, ev: HANDLE) {

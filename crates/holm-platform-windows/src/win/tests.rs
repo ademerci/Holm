@@ -466,7 +466,11 @@ fn t33_privacy_records() {
     set_qword(&cmd, "LastUsedTimeStop", 0);
     let crashed = format!(r"{np}\C:#nowhere#crashed.exe");
     set_qword(&crashed, "LastUsedTimeStart", now);
-    let own = std::env::current_exe().unwrap().display().to_string().replace('\\', "#");
+    let own = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "#");
     set_qword(&format!(r"{np}\{own}"), "LastUsedTimeStart", now);
     set_qword(
         &format!(r"{root}\webcam\Contoso.VideoRecorderPro_x1y2"),
@@ -484,11 +488,15 @@ fn t33_privacy_records() {
     );
     p.want(Topic::Privacy, true).unwrap();
     let rec = wait(&seen, |e| matches!(e, PlatformEvent::Recording(_)));
-    let PlatformEvent::Recording(list) = rec else { unreachable!() };
+    let PlatformEvent::Recording(list) = rec else {
+        unreachable!()
+    };
     let keys: Vec<_> = list.iter().map(|u| u.key.to_lowercase()).collect();
     assert_eq!(keys, ["cmd"]);
     let cam = wait(&seen, |e| matches!(e, PlatformEvent::Camera(_)));
-    let PlatformEvent::Camera(list) = cam else { unreachable!() };
+    let PlatformEvent::Camera(list) = cam else {
+        unreachable!()
+    };
     assert_eq!(list.len(), 1);
     assert_eq!(list[0].key, "Contoso.VideoRecorderPro");
     assert_eq!(list[0].name, "Video Recorder Pro");
@@ -535,12 +543,17 @@ fn t43_position() {
     let t = Instant::now();
     p.ask_position(OpId(1)).unwrap();
     let e = loop {
-        let found = seen.lock().unwrap().iter().find(|e| {
-            matches!(
-                e,
-                PlatformEvent::PositionFound(..) | PlatformEvent::PositionFailed(..)
-            )
-        }).cloned();
+        let found = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::PositionFound(..) | PlatformEvent::PositionFailed(..)
+                )
+            })
+            .cloned();
         if let Some(e) = found {
             break e;
         }
@@ -560,6 +573,9 @@ fn notifications_answered() {
     p.refresh_notifications(OpId(1)).unwrap();
     p.refresh_notifications(OpId(2)).unwrap();
     for op in [OpId(1), OpId(2)] {
-        wait(&seen, |e| matches!(e, PlatformEvent::Notifications(o, _) if *o == op));
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::Notifications(o, _) if *o == op),
+        );
     }
 }

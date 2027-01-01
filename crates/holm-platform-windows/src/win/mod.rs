@@ -336,7 +336,9 @@ impl Power for WindowsPlatform {
 
 impl Drives for WindowsPlatform {
     fn eject(&self, op: OpId, drive: String) -> Done {
-        self.job(Some(op), move || PlatformEvent::Ejected(op, eject::eject(&drive)))
+        self.job(Some(op), move || {
+            PlatformEvent::Ejected(op, eject::eject(&drive))
+        })
     }
     fn free_space(&self, op: OpId, folder: PathBuf) -> Done {
         self.job(Some(op), move || {

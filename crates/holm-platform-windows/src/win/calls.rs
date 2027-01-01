@@ -432,8 +432,16 @@ pub fn reg_subkeys(key: &str) -> Vec<String> {
     };
     let k = wide(key);
     let mut h = HKEY::default();
-    if unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, PCWSTR(k.as_ptr()), None, KEY_READ, &mut h) }
-        .is_err()
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            None,
+            KEY_READ,
+            &mut h,
+        )
+    }
+    .is_err()
     {
         return Vec::new();
     }
@@ -442,7 +450,16 @@ pub fn reg_subkeys(key: &str) -> Vec<String> {
         let mut name = [0u16; 512];
         let mut n = name.len() as u32;
         if unsafe {
-            RegEnumKeyExW(h, i, Some(PWSTR(name.as_mut_ptr())), &mut n, None, None, None, None)
+            RegEnumKeyExW(
+                h,
+                i,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut n,
+                None,
+                None,
+                None,
+                None,
+            )
         }
         .is_err()
         {
@@ -473,8 +490,15 @@ pub fn processes() -> Vec<(u32, String)> {
     let mut out = Vec::new();
     let mut ok = unsafe { Process32FirstW(snap, &mut e) }.is_ok();
     while ok {
-        let end = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-        out.push((e.th32ProcessID, String::from_utf16_lossy(&e.szExeFile[..end])));
+        let end = e
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(e.szExeFile.len());
+        out.push((
+            e.th32ProcessID,
+            String::from_utf16_lossy(&e.szExeFile[..end]),
+        ));
         ok = unsafe { Process32NextW(snap, &mut e) }.is_ok();
     }
     unsafe {

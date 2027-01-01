@@ -77,8 +77,12 @@ pub fn position() -> Result<(f64, f64), PositionFailure> {
         .map_err(fail)?;
     let op = g
         .GetGeopositionAsyncWithAgeAndTimeout(
-            TimeSpan::from(Duration::from_secs(24 * 3600)),
-            TimeSpan::from(Duration::from_secs(10)),
+            TimeSpan {
+                duration: 24 * 3600 * 10_000_000,
+            },
+            TimeSpan {
+                duration: 10 * 10_000_000,
+            },
         )
         .map_err(fail)?;
     let rest = Duration::from_secs(12).saturating_sub(t.elapsed());
@@ -117,13 +121,13 @@ fn toast(n: &UserNotification) -> windows::core::Result<SystemToast> {
     let app_id = info
         .as_ref()
         .and_then(|i| i.AppUserModelId().ok())
-        .map(|s| s.to_string())
+        .map(|s| s.to_string_lossy())
         .unwrap_or_default();
     let app_name = info
         .as_ref()
         .and_then(|i| i.DisplayInfo().ok())
         .and_then(|d| d.DisplayName().ok())
-        .map(|s| s.to_string())
+        .map(|s| s.to_string_lossy())
         .unwrap_or_default();
     let binding = n
         .Notification()?
@@ -132,14 +136,14 @@ fn toast(n: &UserNotification) -> windows::core::Result<SystemToast> {
     let texts = binding.GetTextElements()?;
     let mut lines = Vec::new();
     for i in 0..texts.Size()? {
-        lines.push(texts.GetAt(i)?.Text()?.to_string());
+        lines.push(texts.GetAt(i)?.Text()?.to_string_lossy());
     }
     Ok(SystemToast {
         id: n.Id()?,
         app_id,
         app_name,
         lines,
-        ticks: n.CreationTime()?.UniversalTime + TICKS_1601,
+        ticks: n.CreationTime()?.universal_time + TICKS_1601,
     })
 }
 

@@ -37,8 +37,14 @@ mod tests {
     #[test]
     fn answers() {
         assert_eq!(answer(&[Try::Done]), Ok(()));
-        assert_eq!(answer(&[Try::Vetoed, Try::Vetoed, Try::Vetoed]), Err(IN_USE));
-        assert_eq!(answer(&[Try::Vetoed, Try::Vetoed, Try::Failed]), Err(NO_LET_GO));
+        assert_eq!(
+            answer(&[Try::Vetoed, Try::Vetoed, Try::Vetoed]),
+            Err(IN_USE)
+        );
+        assert_eq!(
+            answer(&[Try::Vetoed, Try::Vetoed, Try::Failed]),
+            Err(NO_LET_GO)
+        );
         assert_eq!(answer(&[]), Err(NO_LET_GO));
         assert_eq!(volume_path("E:\\").as_deref(), Some("\\\\.\\E:"));
         assert_eq!(volume_path("E:"), None);

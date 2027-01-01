@@ -10,7 +10,10 @@ fn strip(s: &str) -> &str {
 
 /// The path to try from the uninstall entry (10.2): `InstallLocation` + `\handy.exe`; only if that value is empty,
 /// `DisplayIcon` with a last `,<integer>` cut off, taken if it ends in `.exe`.
-pub fn from_uninstall(install_location: Option<&str>, display_icon: Option<&str>) -> Option<String> {
+pub fn from_uninstall(
+    install_location: Option<&str>,
+    display_icon: Option<&str>,
+) -> Option<String> {
     let loc = strip(install_location.unwrap_or(""));
     if !loc.is_empty() {
         return Some(format!("{}\\handy.exe", loc.trim_end_matches('\\')));
@@ -38,7 +41,10 @@ pub fn find(
     {
         return Some(p);
     }
-    let fallback = format!("{}\\Handy\\handy.exe", strip(local_app_data?).trim_end_matches('\\'));
+    let fallback = format!(
+        "{}\\Handy\\handy.exe",
+        strip(local_app_data?).trim_end_matches('\\')
+    );
     is_plain_file(&fallback).then_some(fallback)
 }
 
@@ -64,7 +70,9 @@ pub fn overlay_off(settings_store: &[u8]) -> Option<bool> {
 /// process is `handy`, any case (10.1).
 pub fn is_bar(class: &[u16], title: &[u16], program: &str) -> bool {
     let cut = |s: &[u16]| String::from_utf16_lossy(&s[..s.len().min(64)]);
-    cut(class) == "Tauri Window" && cut(title) == "Recording" && program.eq_ignore_ascii_case("handy")
+    cut(class) == "Tauri Window"
+        && cut(title) == "Recording"
+        && program.eq_ignore_ascii_case("handy")
 }
 
 /// Start only if no `handy` runs and the path found again equals the one to start, ignoring case (10.3).
@@ -105,11 +113,20 @@ mod tests {
         let f = |p: &str| files.contains(&p);
         // InstallLocation path missing: DisplayIcon is not tried, the local one is.
         assert_eq!(
-            find(Some("C:\\Gone"), Some("C:\\L\\Handy\\handy.exe"), Some("C:\\L"), f).as_deref(),
+            find(
+                Some("C:\\Gone"),
+                Some("C:\\L\\Handy\\handy.exe"),
+                Some("C:\\L"),
+                f
+            )
+            .as_deref(),
             Some("C:\\L\\Handy\\handy.exe")
         );
         // A link (not a plain file) is refused everywhere.
-        assert_eq!(find(Some("C:\\Link"), None, Some("C:\\Other"), |_| false), None);
+        assert_eq!(
+            find(Some("C:\\Link"), None, Some("C:\\Other"), |_| false),
+            None
+        );
         assert_eq!(find(None, None, None, f), None);
     }
 
@@ -133,9 +150,21 @@ mod tests {
         assert!(is_bar(&u("Tauri Window"), &u("Recording"), "Handy"));
         assert!(!is_bar(&u("Tauri Window"), &u("Recording "), "handy"));
         assert!(!is_bar(&u("Tauri Window"), &u("Recording"), "handy2"));
-        assert!(may_start(false, Some("C:\\H\\Handy.exe"), "c:\\h\\handy.exe"));
-        assert!(!may_start(true, Some("C:\\H\\handy.exe"), "C:\\H\\handy.exe"));
+        assert!(may_start(
+            false,
+            Some("C:\\H\\Handy.exe"),
+            "c:\\h\\handy.exe"
+        ));
+        assert!(!may_start(
+            true,
+            Some("C:\\H\\handy.exe"),
+            "C:\\H\\handy.exe"
+        ));
         assert!(!may_start(false, None, "C:\\H\\handy.exe"));
-        assert!(!may_start(false, Some("C:\\X\\handy.exe"), "C:\\H\\handy.exe"));
+        assert!(!may_start(
+            false,
+            Some("C:\\X\\handy.exe"),
+            "C:\\H\\handy.exe"
+        ));
     }
 }
