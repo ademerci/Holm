@@ -37,3 +37,10 @@ first 1.2 builder.)
    manual; `Calls` stays `Missing("not built yet")`, against T1's "Calls Available on Windows" until built.
 4. **`StartHandy` has no answer event** in `PlatformEvent`; the backend sends a `Log` line.
 5. **`NotificationAccess` when the listener type is missing**: the doc names no answer; the backend sends `false`.
+6. **`cargo deny` fails on `windows-link` twice** (needs the planner). `windows` 0.101 (O1) brings `windows-link` 0.101;
+   `socket2` and `rustls-platform-verifier` (through `holm-net`, merged into `feature/rust-app` after 1.2 began) bring
+   `windows-sys` 0.61 with `windows-link` 0.2.1. D1 has no `windows-link` row, so `deny.toml` may not skip it. Left
+   failing rather than weakened; a D1 row `windows-link` (pulled in by socket2, rustls-platform-verifier) and its
+   `skip` entry fix it. Any branch on `feature/rust-app` that builds this crate hits the same failure.
+7. **Cargo.lock after the merge**: the merge of `feature/rust-app` had dropped `windows` from `holm-platform-windows`
+   in the lock; it is back.
