@@ -257,7 +257,7 @@ fn serve(c: &Connection, h: &mut impl Handler, stop: &AtomicBool) {
         match rx.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => h.message(c, &m),
             Err(RecvTimeoutError::Timeout) => {
-                if stop.load(Ordering::SeqCst) {
+                if stop.load(Ordering::SeqCst) || c.is_closed() {
                     break;
                 }
                 h.tick(c);
@@ -858,6 +858,9 @@ fn position_on(c: &Connection, timeout: Duration) -> Result<(f64, f64), Position
             {
                 Err(PositionFailure::Refused)
             }
+            Err(zbus::Error::FDO(e)) if matches!(*e, zbus::fdo::Error::AccessDenied(_)) => {
+                Err(PositionFailure::Refused)
+            }
             Err(_) => Err(PositionFailure::Unavailable),
             Ok(_) => {
                 let (tx, rx) = mpsc::channel();
@@ -925,7 +928,9 @@ pub fn toast(m: &Message, ticks: i64) -> Option<SystemToast> {
         return None;
     }
     let body = m.body();
-    if body.signature().to_string() != "susssasa{sv}i" {
+    // zbus may write the body's signature with or without the outer parentheses of a struct.
+    let sig = body.signature().to_string();
+    if sig != "susssasa{sv}i" && sig != "(susssasa{sv}i)" {
         return None;
     }
     #[allow(clippy::type_complexity)]
