@@ -936,6 +936,42 @@ fn t33_privacy_records() {
     delete_tree(&top);
 }
 
+/// T33 (real part, live sources): this test's own open microphone is an active session of the session source; the
+/// camera monitor starts or fails cleanly. Without a microphone (CI runners) only the start is checked.
+#[test]
+fn t33_live_sources() {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let ev = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, None) }
+        .unwrap();
+    if let Some(mut src) = super::sessions::MicSessions::start(ev.0 as isize) {
+        let before = src.active();
+        if let Ok(mic) = super::calldev::open_sound(false) {
+            let me = std::process::id();
+            let t = std::time::Instant::now();
+            while !src.active().contains(&me) && t.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                src.active().contains(&me),
+                "own capture is an active session"
+            );
+            mic.close();
+        } else {
+            assert!(!before.contains(&std::process::id()));
+        }
+        drop(src);
+    }
+    if let Some(cam) = super::sessions::CameraMonitor::start(ev.0 as isize) {
+        assert!(!cam.pids().contains(&std::process::id()));
+        drop(cam);
+    }
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(ev);
+        CoUninitialize();
+    }
+}
+
 /// T42 (real part): `FindHandy` is answered; a path it names is a plain file. Nothing is downloaded or started.
 #[test]
 fn t42_find_handy() {
@@ -1007,7 +1043,8 @@ fn notifications_answered() {
 }
 
 /// C.22 (T45's automatic part): each named device is answered on its own, whatever the machine has; closing ends it.
-/// Only the default devices are opened; nothing is recorded or played.
+/// Only the default devices are opened. An opened microphone fills the call's queue with 160-sample blocks, the
+/// opened speakers take a silent piece from theirs; nothing is kept or sent anywhere.
 #[test]
 fn t45_call_devices_answer_each() {
     let (p, seen) = platform("HolmTestT45");
@@ -1016,15 +1053,33 @@ fn t45_call_devices_answer_each() {
         CallDevice::Speakers,
         CallDevice::Camera,
     ];
+    let queues = holm_base::msg::CallQueues::new(45, None);
+    queues.speakers.lock().unwrap().push(vec![0i16; 640]);
     assert_eq!(
-        p.open_call_devices(OpId(45), all.clone()),
+        p.open_call_devices(OpId(45), all.clone(), queues.clone()),
         Ok(Some(WorkerId::Session))
     );
-    for d in &all {
+    let opened = |d: CallDevice| {
         wait(
             &seen,
-            |e| matches!(e, PlatformEvent::CallDevice(OpId(45), x, _) if x == d),
-        );
+            |e| matches!(e, PlatformEvent::CallDevice(OpId(45), x, _) if *x == d),
+        ) == PlatformEvent::CallDevice(OpId(45), d, holm_platform::CallDeviceResult::Opened)
+    };
+    let (mic, speakers) = (opened(CallDevice::Microphone), opened(CallDevice::Speakers));
+    opened(CallDevice::Camera);
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(2)
+        && ((mic && queues.mic.lock().unwrap().is_empty())
+            || (speakers && !queues.speakers.lock().unwrap().is_empty()))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if mic {
+        let b = queues.mic.lock().unwrap().pop();
+        assert_eq!(b.map(|b| b.len()), Some(holm_base::msg::MIC_BLOCK));
+    }
+    if speakers {
+        assert!(queues.speakers.lock().unwrap().is_empty(), "piece played");
     }
     assert_eq!(p.close_call_devices(all), Ok(None));
     let n = seen

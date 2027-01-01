@@ -555,3 +555,47 @@ pub fn now_filetime() -> u64 {
         .unwrap_or(0);
     (ms + 11_644_473_600_000) * 10_000
 }
+
+/// The `FileDescription` of a program file, first language of its version block.
+pub fn file_description(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    let p = wide(path);
+    let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(p.as_ptr()), None) };
+    if size == 0 {
+        return None;
+    }
+    let mut block = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(PCWSTR(p.as_ptr()), None, size, block.as_mut_ptr().cast()) }
+        .ok()?;
+    let query = |sub: &str| -> Option<(*mut c_void, u32)> {
+        let s = wide(sub);
+        let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+        unsafe {
+            VerQueryValueW(
+                block.as_ptr().cast(),
+                PCWSTR(s.as_ptr()),
+                &mut ptr,
+                &mut len,
+            )
+        }
+        .as_bool()
+        .then_some((ptr, len))
+    };
+    let (t, tl) = query(r"\VarFileInfo\Translation")?;
+    if tl < 4 {
+        return None;
+    }
+    let lang = unsafe { std::slice::from_raw_parts(t as *const u16, 2) };
+    let (d, dl) = query(&format!(
+        r"\StringFileInfo\{:04x}{:04x}\FileDescription",
+        lang[0], lang[1]
+    ))?;
+    let text = unsafe { std::slice::from_raw_parts(d as *const u16, dl as usize) };
+    let s = String::from_utf16_lossy(text)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    (!s.is_empty()).then_some(s)
+}

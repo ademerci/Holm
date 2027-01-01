@@ -62,4 +62,9 @@ windows = { version = "0.101.0", default-features = false, features = [
     "Win32_Security",
     "Win32_Networking_WinHttp",
     "Win32_Globalization",
+    "Win32_Media_MediaFoundation",
+    "Win32_Storage_Packaging_Appx",
+    "Media_Capture_Frames",
+    "Media_MediaProperties",
+    "Graphics_DirectX",
 ] }

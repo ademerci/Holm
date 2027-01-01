@@ -9,6 +9,7 @@ mod bt;
 mod calldev;
 mod calls;
 mod clipboard;
+mod com;
 mod dialogs;
 mod eject;
 mod env;
@@ -17,6 +18,7 @@ mod handy;
 mod net;
 mod privacy;
 pub mod procs;
+mod sessions;
 mod sqlite;
 mod sys;
 mod watch;
@@ -31,7 +33,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use holm_base::msg::{OpId, WorkerId};
+use holm_base::msg::{CallQueues, OpId, WorkerId};
 use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
@@ -448,17 +450,18 @@ impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
 impl AudioStreams for WindowsPlatform {
     /// One thread for each named device; a device already open is closed and opened again.
-    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>) -> Done {
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, queues: CallQueues) -> Done {
         for d in devices {
             let stop = calldev::Stop::default();
             if let Some(old) = self.call_stops.lock().unwrap().insert(d, stop.clone()) {
                 old.store(true, Ordering::Release);
             }
             let events = self.events.clone();
+            let queues = queues.clone();
             self.threads.spawn(
                 WorkerId::Session,
                 256 * 1024,
-                Box::new(move || calldev::run(d, op, stop, events)),
+                Box::new(move || calldev::run(d, op, queues, stop, events)),
             );
         }
         Ok(Some(WorkerId::Session))
@@ -791,15 +794,8 @@ fn first_caps() -> Capabilities {
     for &b in BUILT {
         c.set(b, Capability::Available);
     }
-    // The camera monitor is not built: the records only (C.17, findings-pkg-1-2-g3 1).
+    // The camera monitor runs with the privacy watch, which sets it Available or keeps this (C.17).
     c.set(Cap::CameraMonitor, Capability::Limited("registry only"));
-    // Devices open but no queues carry audio or frames yet (C.22, findings-pkg-1-2-g3 6).
-    for cap in [Cap::Calls, Cap::CallSound, Cap::Camera] {
-        c.set(
-            cap,
-            Capability::Limited("devices open, no media queues yet"),
-        );
-    }
     // Counts need the database; the watch sets the value after each read.
     if !badges::folder().is_some_and(|d| d.join("wpndatabase.db").is_file()) {
         c.set(Cap::BadgeCounts, Capability::Limited("no numbers"));

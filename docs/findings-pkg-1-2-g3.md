@@ -26,10 +26,19 @@ first 1.2 builder.)
 
 ## Not done / gaps
 
-1. **Microphone session source and camera monitor** (C.17): `IAudioSessionManager2` sessions and
-   `MFCreateSensorActivityMonitor` are not built. C.17's own fallback holds: the records are the list for both, and
-   `CameraMonitor` is `Limited("registry only")`. The file description of a program is not read (known name, else the
-   file name; marked `shortcut:`).
+1. **Microphone session source and camera monitor (C.17), built in round 6** (`win/sessions.rs`, `win/privacy.rs`,
+   `pure::privacy::camera_list`): `IAudioSessionManager2` of every active capture endpoint, session notices and the
+   state notice of every session set an event of the privacy thread; active sessions (muted or not) are the microphone
+   list, sent after 150 ms without further change; "since" is when the backend first saw the process. Camera:
+   `MFCreateSensorActivityMonitor` (MF started lite), processes streaming per camera; the list is the monitor's plus
+   every open record whose program the monitor never named in this run, package records matched by
+   `GetPackageFamilyName` and giving their earlier "since". `CameraMonitor` is `Available` when the monitor starts,
+   else stays `Limited("registry only")`. The file description is now read (`calls::file_description`). Tests: pure
+   `camera_list` cases; T33 real part with its test root checks the records alone (the live sources start only with
+   the real `ConsentStore`, so a test never reads the user's records); `t33_live_sources` opens this test's own
+   microphone and finds its own process among the active sessions (skipped without a microphone, as on CI).
+   Gaps: the capture endpoints are those active when the topic starts (a microphone plugged in later shows through
+   the records only; marked `shortcut:`).
 2. **C.18 database watch, badges and logos, built in round 5** (`win/badges.rs`, `winrt::logo`): a thread while
    `Notifications` is wanted; fingerprint 0.7 s and 2.5 s after a folder notice and every 60 s; `NotificationsChanged`
    at every changed fingerprint (at most once a minute while reads fail); the database and `-wal` copied with full
@@ -42,16 +51,19 @@ first 1.2 builder.)
    `ReadDirectoryChangesW` names (marked `shortcut:`; the fingerprint filters other files); the read runs on the watch
    thread, not the job pool; `diag.log` does not yet count safety looks that found an unannounced change; T38's proof
    of the file-time unit on a real badge is manual.
-3. **C.22 call devices, partly built** (round 4, `win/calldev.rs`, `pure/calldev.rs`): `OpenCallDevices` starts one
-   `Session` thread per device and answers each on its own; `CloseCallDevices` stops and releases them. Microphone and
-   speakers: default *communications* endpoint, `IAudioClient2` category Communications, shared, 16 kHz mono 16-bit
-   with `AUTOCONVERTPCM`, render buffer 500 ms, read every 10 ms. Camera: `MediaCapture`, front panel first, exclusive
-   else `SharedReadOnly`. Error codes to `Blocked` / `Missing` / `InUse` / `Failed` and the vanished-device retry waits
-   (0.3 s doubling to 3 s, speakers 1 s) are pure and tested; T45's automatic part checks one answer per device. Caps
-   `Calls`, `CallSound`, `Camera` are Available. **Not built:** the queues (`traits.rs` has no `queues` argument yet,
-   findings 6 of 1.2), so microphone blocks are read and dropped, the speakers play nothing and the camera has no frame
-   reader and no WIN-046 format pick; the `IMMNotificationClient` switch to a new *communications* default and
-   `CallDeviceSwitched` (needs the `windows` `implement` feature). T45's manual part is not done.
+3. **C.22 call devices, built in round 6** (`win/calldev.rs`, `pure/calldev.rs`, `holm_base::msg::CallQueues`):
+   `OpenCallDevices(op, devices, queues)` now carries the call's queues (`traits.rs`, findings 6 of 1.2 closed).
+   `CallQueues` (holm-base): microphone queue of 160-sample blocks, speaker queue of pieces, and the camera function
+   (`FrameSink`, top-down BGRA, width, height). Microphone: every packet joined into 160-sample blocks (silent
+   packets as zeros) and pushed. Speakers: each piece judged by S.3 against the device padding plus the queue behind
+   it (over 240 ms dropped, 60 ms silence after a gap), what does not fit the 500 ms buffer dropped. Camera: the colour
+   frame source, the format of WIN-046 (`pick_format`) within 640 x 480, a `BGRA8` frame reader, the newest frame
+   handed on at most every 66 ms. An `IMMNotificationClient` on each sound thread: a new *communications* default is
+   opened, the old closed after it, then `CallDeviceSwitched`; a failed new one keeps the old and sends
+   `CallDevice(.., Failed)`. Caps `Calls`, `CallSound`, `Camera` Available. Tests: pure `place`, `blocks`,
+   `pick_format`; T45 automatic part also checks a 160-sample block from an opened microphone and that opened
+   speakers take their piece. Gaps: T45's manual part (access off, unplug, default change within 1 s, camera
+   released) is not done; the queue sizes (8 blocks, 16 pieces) are not named by the documents (marked `shortcut:`).
 4. **`StartHandy` has no answer event** in `PlatformEvent`; the backend sends a `Log` line.
 5. **`NotificationAccess` when the listener type is missing**: the doc names no answer; the backend sends `false`.
 6. **`cargo deny` and `windows-link`**: fixed by the planner's D1 row (round 3) and the `skip` in `deny.toml`, merged in
@@ -60,3 +72,9 @@ first 1.2 builder.)
    branch's copy and test dropped. Handy's window message moved to `WM_APP + 3` (group 2 took `+ 2`).
 8. **Cargo.lock after the merge**: the merge of `feature/rust-app` had dropped `windows` from `holm-platform-windows`
    in the lock; it is back.
+9. **COM callbacks without `implement`** (round 6): `windows-core`'s `implement` macro (crates.md names it for the
+   callbacks) pulls `windows-implement` and `windows-interface`, which use `syn` 2 next to the workspace's `syn` 3;
+   `cargo deny` refuses the second `syn` (D1). The four callbacks (`IMMNotificationClient`,
+   `IAudioSessionNotification`, `IAudioSessionEvents`, `IMFSensorActivitiesReportCallback`) are hand-built objects with
+   static vtables and one shared `IUnknown` (`win/com.rs`, tested for reference counts and interfaces); `windows-core`
+   is not a dependency. The crates.md row for `windows-core` should say so (planner).
