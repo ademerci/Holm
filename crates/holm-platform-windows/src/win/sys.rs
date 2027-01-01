@@ -52,6 +52,9 @@ pub type Job = Box<dyn FnOnce() + Send>;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
+const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const WTS_SESSION_UNLOCK: u32 = 0x8;
 const DBT_DEVICEARRIVAL: u32 = 0x8000;
 const DBT_DEVICEREMOVECOMPLETE: u32 = 0x8004;
 const DBT_DEVTYP_VOLUME: u32 = 2;
@@ -265,6 +268,11 @@ fn due() {
     }
 }
 
+/// The backend value, on this thread only.
+pub fn platform() -> Option<Arc<WindowsPlatform>> {
+    with(|p, _| p.clone())
+}
+
 fn with<R>(f: impl FnOnce(&Arc<WindowsPlatform>, &mut Applied) -> R) -> Option<R> {
     CTX.with(|c| c.borrow_mut().as_mut().map(|(p, a)| f(p, a)))
 }
@@ -372,6 +380,12 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             sync(h);
             Some(0)
         }
+        super::hook::HOOK => {
+            if let Some(p) = platform() {
+                super::hook::on_post(&p, wp.0, lp.0);
+            }
+            Some(0)
+        }
         RUN => {
             let job = unsafe { Box::from_raw(lp.0 as *mut Job) };
             job();
@@ -380,6 +394,9 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         WM_POWERBROADCAST => {
             with(|p, _| {
                 let e = wp.0 as u32;
+                if e == PBT_APMRESUMEAUTOMATIC || e == PBT_APMRESUMESUSPEND {
+                    super::hook::clear_marks();
+                }
                 if e == PBT_POWERSETTINGCHANGE {
                     p.send_power();
                 } else if let Some(ev) = power::broadcast(Some(e), None) {
@@ -389,6 +406,9 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             Some(1)
         }
         WM_WTSSESSION_CHANGE => {
+            if wp.0 as u32 == WTS_SESSION_UNLOCK {
+                super::hook::clear_marks();
+            }
             with(|p, _| {
                 if let Some(ev) = power::broadcast(None, Some(wp.0 as u32)) {
                     p.send(ev);

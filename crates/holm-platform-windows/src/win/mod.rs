@@ -14,6 +14,7 @@ mod eject;
 mod env;
 mod front;
 mod grab;
+mod hook;
 mod net;
 pub mod procs;
 mod sqlite;
@@ -37,7 +38,7 @@ use crate::pure::dialogs::Pick;
 use crate::pure::front::{Last, Names};
 use crate::pure::screens::Screen;
 use crate::pure::sqlite::{Cell, ForeignError};
-use crate::pure::{audio as pa, autostart, caps::CapTable, power, proxy::ProxyAnswer, shell};
+use crate::pure::{audio as pa, autostart, caps::CapTable, keys, power, proxy::ProxyAnswer, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
 pub struct WindowsPlatform {
@@ -367,6 +368,11 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.bluetooth = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            // Nothing is sent until the key is pressed (D).
+            Topic::CapsLock => {
+                hook::set(self, keys::T_CAPS, if on { keys::T_CAPS } else { 0 });
+                Ok(Some(WorkerId::Keyboard))
+            }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
             _ => Err(Unsupported),
@@ -394,6 +400,20 @@ impl Keyboard for WindowsPlatform {
     fn unregister_hot_key(&self) -> Done {
         self.ask(|w| w.hot = sys::HotAsk::Unregister);
         Ok(Some(WorkerId::SystemEvents))
+    }
+    fn grab_escape(&self, on: bool) -> Done {
+        hook::set(self, keys::T_ESCAPE, if on { keys::T_ESCAPE } else { 0 });
+        Ok(Some(WorkerId::Keyboard))
+    }
+    fn watch_clicks(&self, on: bool) -> Done {
+        hook::set(self, keys::T_MOUSE, if on { keys::T_MOUSE } else { 0 });
+        Ok(Some(WorkerId::Keyboard))
+    }
+    /// Which keys is `media.md` K1; a press already begun keeps the mark of its first down.
+    fn take_keys(&self, set: KeySet) -> Done {
+        let all = keys::with_keys(0, KeySet(0x7F));
+        hook::set(self, all, keys::with_keys(0, set));
+        Ok(Some(WorkerId::Keyboard))
     }
 }
 
@@ -713,6 +733,9 @@ pub const BUILT: &[Cap] = &[
     Cap::ScreenPicture,
     Cap::Online,
     Cap::FileChooser,
+    Cap::CapsLock,
+    Cap::MediaKeys,
+    Cap::ClickWatch,
 ];
 
 fn first_caps() -> Capabilities {

@@ -950,3 +950,91 @@ fn locale_and_clock() {
     std::thread::sleep(Duration::from_millis(30));
     assert!(p.mono_now() > a);
 }
+
+/// C.4 (T14, T16 real part): a taken play/pause press gives one event and its repeat one with `repeat`; Escape while
+/// grabbed gives `EscapePressed`; Caps Lock is read on the system events thread after the press; with no cause left
+/// the hook thread ends. Injected keys count like physical ones (rule 3); Caps Lock is pressed twice, so it ends as
+/// it was. An untaken media key is never injected (it would reach the desktop's player).
+#[test]
+fn c4_hooks() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    fn key(vk: u16, up: bool) {
+        let i = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+    }
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (p, seen) = platform("HolmTestHooks");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    p.take_keys(KeySet::default().with(MediaKey::PlayPause))
+        .unwrap();
+    p.grab_escape(true).unwrap();
+    until(&|| super::hook::running());
+    std::thread::sleep(Duration::from_millis(200));
+    key(0xB3, false);
+    key(0xB3, false);
+    key(0xB3, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaKey(MediaKey::PlayPause, true)
+    });
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::MediaKey(..)))
+            .count(),
+        2
+    );
+    key(0x1B, false);
+    key(0x1B, true);
+    wait(&seen, |e| *e == PlatformEvent::EscapePressed);
+    p.want(Topic::CapsLock, true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut states = Vec::new();
+    for _ in 0..2 {
+        let before = seen.lock().unwrap().len();
+        key(0x14, false);
+        key(0x14, true);
+        let t = Instant::now();
+        loop {
+            let got = seen.lock().unwrap()[before..].iter().find_map(|e| match e {
+                PlatformEvent::CapsLock(on) => Some(*on),
+                _ => None,
+            });
+            if let Some(on) = got {
+                states.push(on);
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "no CapsLock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // Each press toggles, so the two states read after them differ.
+    assert_ne!(states[0], states[1], "the state read after the press");
+    p.want(Topic::CapsLock, false).unwrap();
+    p.grab_escape(false).unwrap();
+    p.take_keys(KeySet::default()).unwrap();
+    until(&|| !super::hook::running());
+}
