@@ -84,6 +84,9 @@ Can start with 0.3; each trait is done on its own, one recorded answer each (`pl
 | 2.11 | Notifications: messages, counts, downloads, network and battery notices | `notifications.md` (logic) | `holm-core`, `holm-tools` | 1.1 | M | Builder | no |
 | 2.12 | Media logic: player choice, volume, devices, sleep timer, lyrics | `media.md` (logic) | `holm-media`, `holm-core` | 1.1 | L | Builder | no |
 
+Note (package 2.1): `holm-wire` needed three text helpers the O1 table keeps it from taking from a library, so
+package 2.1 added `clusters`, `is_letter` and `is_decimal_digit` to `holm-base` (`text.rs`); see `docs/findings-pkg-2-1.md`.
+
 ### Wave 3: the window (painter)
 
 Starts when part D of `prototype.md` has chosen a painter, or is built on the `Painter` trait with
