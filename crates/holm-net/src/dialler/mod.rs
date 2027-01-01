@@ -19,8 +19,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub use addr::{check_server, is_local, is_public, is_public_name, read_relay_setting};
-use addr::{loose_host_port, norm_host, server_host_port};
+pub use addr::{
+    check_server, is_local, is_public, is_public_name, read_relay_setting, server_host_port,
+};
+use addr::{loose_host_port, norm_host};
 pub use proxy::{Proxy, ProxyAnswer, env_proxy, no_proxy_matches, parse_proxy_value};
 use rustls::{
     ClientConfig, ClientConnection, StreamOwned, pki_types::CertificateDer, pki_types::ServerName,

@@ -58,11 +58,6 @@ impl LinuxPlatform {
         self
     }
 
-    /// D.4: the adapter list, also handed to `holm-net` for the nearby broadcast.
-    pub fn adapters(&self) -> Vec<Adapter> {
-        crate::devices::adapters()
-    }
-
     fn autostart_write(&self, on: bool) -> Result<(), ()> {
         let dir = self.autostart_file.parent().ok_or(())?;
         let name = c_name(self.autostart_file.file_name().ok_or(())?)?;
@@ -214,8 +209,6 @@ unsupported!(
     Connectivity,
     Location,
     Notifications,
-    Capture,
-    Drives,
     Shell
 );
 
@@ -228,6 +221,29 @@ impl Power for LinuxPlatform {
             charging: p.charging,
             on_mains: p.on_mains,
         });
+        Ok(None)
+    }
+}
+
+// Eject and text recognition run on the calling thread, as autostart does (gap 5 of docs/findings-pkg-1-3-g3.md).
+impl Drives for LinuxPlatform {
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        let r = crate::drives::eject(&crate::drives::Helpers::from_env(), &drive);
+        (self.send)(PlatformEvent::Ejected(
+            op,
+            r.map_err(|e| crate::drives::static_reason(&e)),
+        ));
+        Ok(None)
+    }
+}
+
+impl Capture for LinuxPlatform {
+    fn read_text(&self, op: OpId, file: PathBuf) -> Done {
+        let e = match crate::drives::read_text(&crate::drives::Helpers::from_env(), &file) {
+            Ok(lines) => PlatformEvent::TextRead(op, lines),
+            Err(f) => PlatformEvent::TextFailed(op, f),
+        };
+        (self.send)(e);
         Ok(None)
     }
 }
@@ -245,6 +261,10 @@ impl Autostart for LinuxPlatform {
 }
 
 impl Plain for LinuxPlatform {
+    /// D.4: the adapter list, also handed to `holm-net` for the nearby broadcast.
+    fn adapters(&self) -> Vec<Adapter> {
+        crate::devices::adapters()
+    }
     // seal, open_sealed, open_foreign: the defaults answer NoSystemSeal (F.7); holm-data seals with secret.key.
     fn user_name(&self) -> Option<String> {
         passwd().map(|(login, gecos)| sys::user_name(&gecos, &login))
@@ -287,6 +307,7 @@ impl Platform for LinuxPlatform {
             },
         );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
     fn clear(&self, _: WorkerId) {}

@@ -214,7 +214,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `windows` | 0.101.0 | 2026-11-30 | net (windows) | off | Win32_Networking_WinSock | `WSAPoll` for the relay loop (architecture 3.6) |
 | `windows-core` | not read | not read | platform-windows (windows) | on | — | the COM callbacks (`IMMNotificationClient` and others) are written with its `implement` macro |
 | `x11rb` | 0.14.0 | 2026-07-16 | platform-linux (linux) | off | shape, xfixes, xkb, shm, randr, composite, xinput | `xinput`: click watch (LNX-010) |
-| `zbus` | 5.19.0 | 2026-08-09 | platform-linux (linux) | on | — | its own executor, no `tokio` |
+| `zbus` | 6.12.0 | not read | platform-linux (linux) | on | — | its own executor, no `tokio`; 5.x is refused by `cargo deny` (RUSTSEC-2026-0370 to 0372 unmaintained `zvariant` 5, 0724, 0740, 0752), builder 1.3b |
 | `rustix` | 1.1.7 | 2026-12-22 | platform-linux (linux) | on | fs, event, net, process, mm, time | `mm`: shared memory pictures; `time`: `timerfd` |
 | `rustix` | 1.1.7 | 2026-12-22 | net (linux) | on | event, net | `poll` for the relay loop |
 | `libc` | 0.2 | not read | platform-linux (linux) | on | — | `localtime_r`, `tzset`, `getpwuid_r`, `gethostname`, `getifaddrs`, `sigaction`, `newlocale`, `nl_langinfo_l`, `freelocale` |
@@ -314,7 +314,8 @@ crate by a path without `fontique`, is `forbidden in tree`. The other rows are e
 | `windows-core` | fontique | part of the `windows` family |
 | `windows-result` | fontique | part of the `windows` family |
 | `windows-strings` | fontique | part of the `windows` family |
-| `windows-sys` | winit | older than other crates ask for |
+| `windows-sys` | winit, socket2, rustls-platform-verifier, zbus | 0.61 through `socket2` and `rustls-platform-verifier`, 0.101 through `zbus` 6 (its Windows half, never built for Holm's Windows program; `cargo deny` checks every target) |
+| `windows-link` | windows-sys | `windows-sys` 0.61 (through `socket2` and `rustls-platform-verifier`) asks for 0.2; O1's `windows` 0.101 asks for 0.100. Kept over moving O1 to `windows` 0.62, which would undo the backends' API (planner, 2027-01-01); goes when `windows-sys` moves to the `windows-link` of O1's `windows` |
 | `x11rb` | winit | winit 0.30 asks for an older `x11rb` than O1 |
 | `x11rb-protocol` | winit | with `x11rb` |
 | `rustix` | winit | the same for `rustix` |

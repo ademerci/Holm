@@ -6,6 +6,8 @@
 
 #[cfg(target_os = "linux")]
 pub mod devices;
+#[cfg(target_os = "linux")]
+pub mod drives;
 pub mod pure;
 #[cfg(target_os = "linux")]
 pub mod system;
