@@ -165,7 +165,7 @@ struct State {
     last_changed: Option<Mono>,
 }
 
-fn look(p: &WindowsPlatform, dir: &Path, s: &mut State) {
+fn look(p: &WindowsPlatform, dir: &Path, s: &mut State) -> bool {
     let now = mono_now();
     let (changed, copy) = s.watch.compare(fingerprint(dir), now);
     if changed {
@@ -177,7 +177,7 @@ fn look(p: &WindowsPlatform, dir: &Path, s: &mut State) {
         }
     }
     if !copy {
-        return;
+        return changed;
     }
     match read(dir) {
         Some(rows) => {
@@ -194,6 +194,7 @@ fn look(p: &WindowsPlatform, dir: &Path, s: &mut State) {
             }
         }
     }
+    changed
 }
 
 fn run(p: Arc<WindowsPlatform>, dir: PathBuf, stop: HANDLE) {
@@ -214,6 +215,8 @@ fn run(p: Arc<WindowsPlatform>, dir: PathBuf, stop: HANDLE) {
     };
     // The first look reads and sends the whole set (start of the topic).
     look(&p, &dir, &mut s);
+    // diag.log: safety looks that found a change no folder event announced.
+    let mut unannounced: i64 = 0;
     let mut due: Vec<u64> = Vec::new();
     let mut safety = mono_now().0 + SAFETY_MS;
     loop {
@@ -236,8 +239,9 @@ fn run(p: Arc<WindowsPlatform>, dir: PathBuf, stop: HANDLE) {
         }
         let was_due = due.iter().any(|&t| t <= now);
         due.retain(|&t| t > now);
-        if was_due || now >= safety {
-            look(&p, &dir, &mut s);
+        if (was_due || now >= safety) && look(&p, &dir, &mut s) && !was_due {
+            unannounced += 1;
+            p.log("badges unannounced change", unannounced);
         }
         if now >= safety {
             safety = now + SAFETY_MS;

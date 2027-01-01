@@ -49,7 +49,7 @@ first 1.2 builder.)
    cached (`pure::logos`). Tests: T38 real part on a made-up database in a test folder (set at start, 2 to 3 within
    3 s, unknown structure), T39 unknown app once. Gaps: a `FindFirstChangeNotificationW` notice instead of
    `ReadDirectoryChangesW` names (marked `shortcut:`; the fingerprint filters other files); the read runs on the watch
-   thread, not the job pool; `diag.log` does not yet count safety looks that found an unannounced change; T38's proof
+   thread, not the job pool (`diag.log` now counts safety looks that found an unannounced change, a `Log` each); T38's proof
    of the file-time unit on a real badge is manual.
 3. **C.22 call devices, built in round 6** (`win/calldev.rs`, `pure/calldev.rs`, `holm_base::msg::CallQueues`):
    `OpenCallDevices(op, devices, queues)` now carries the call's queues (`traits.rs`, findings 6 of 1.2 closed).
