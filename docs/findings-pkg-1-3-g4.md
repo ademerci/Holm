@@ -19,31 +19,31 @@ sections S, B, W, K, P, M, D, F, N, C in order of appearance, split in four cons
 | C.4 (LNX-029) | `grab_frame`: `GetImage`, box average down to `stream_size` (1920 x 1080 to 1280 x 720), XFixes pointer at `max(scale, 12/32)`, skipped if broken, empty or above 256 x 256 | the same test; `x11::grab::tests::{shrink_averages_and_keeps_size, pointer_drawn_clipped_and_refused}` | X / R |
 | C.3 (LNX-028) | file rule with `lstat` (absolute, regular, no link, no control character, 4096), `tesseract <file> stdout`, 15 s, 1 MiB, lines trimmed | `sense::lnx_028_no_tesseract_and_bad_paths` (fake `tesseract` scripts: good, failing, hanging, too long, missing) | X on Linux |
 | F.7 (LNX-032) | a `secret.key` file holding L1 (0600 in a 0700 folder) opens the old S1 and T1 vectors and a new seal; a wider folder is set back to 0700 | `holm-data` `linux_key::lnx_032_key_file_opens_old_and_new`; refusals (31 bytes, 0644, link, missing) were already in `refused_keys_stay_unchanged`, S2/A3 in `s2_a2_a3_account_values_open` | R/X on Linux |
+| C.1 (LNX-026), wiring | `want(Privacy, true)` starts the watcher on its own thread and sends each list as `Camera`; `false` drops its stop pipe; `CameraMonitor` `Available` when `/dev` exists | `system::tests::lnx_026_privacy_topic_sends_camera_list` (only the first, empty list on CI) | X on Linux |
+| B (LNX-002) | the state table of one bus connection, every cell; retry pauses 0, 2, 4, 8, 16, 32, 60 s, from the front after 10 minutes open | `pure::bus::tests::{lnx_002_state_table_every_cell, lnx_002_retry_pauses}` | R |
+| N.1 / N.4 (LNX-023, LNX-024) | `Notifications` wanted starts a `zbus` worker: a private connection calls `BecomeMonitor` with the `Notify` rule (`NotificationTexts` `Available`, refused: `Limited`, lost: `Missing`, then the B pauses), each typed `(susssasa{sv}i)` body is one `Notification`; another signature or a refused app id is dropped; `app_icon` kept per app (newest 128); `LauncherEntry.Update` on a plain connection is `Badge`; unwanted clears icons, logos, badges. `AskNotificationAccess` answers true, `RefreshNotifications` nothing | `bus::tests::lnx_023_024_private_bus_monitor_and_badges` (own `dbus-daemon`, a Notify call, two bad ones, two badge signals, then the bus killed) | X on Linux |
+| N.5 (LNX-025), job | `AppLogo` on a job: the kept logo, else `LogoPlaces::find` with the kept `app_icon`, decoded by the `decode_png` that `holm` hands in (`LinuxPlatform::png`); 128 logos kept, oldest dropped, a new icon field drops that app's logo | the file rules by the LNX-025 tests above; the cache itself by review | R |
+| C.2 (LNX-027), Wayland | `grim -g` (area ÷ scale, 3 s), the portal (`interactive` false, 60 s, code 1 stops with refused, `file://` without host, read like a logo up to 32 MiB, deleted), `spectacle` (4 s), `gnome-screenshot` (4 s) into a new name in the private temp folder (0700, owned), the crop rule (keep / cut / next), PNG header limits before `decode_png`; then the X server with `x11_only` | `shot::tests::lnx_027_wayland_chain_by_helpers` (fake helpers), `shot::tests::lnx_027_portal_way_keep_refuse_and_links` (fake portal on an own `dbus-daemon`), `pure::capture::tests::lnx_027_cut_keeps_pixels_and_blacks_outside` | X on Linux |
+| C.5 (LNX-030) | `/dev/video0` to `63` read-write non-blocking, the first with capture and streaming and YUYV (else MJPEG); size by `camera_size`; `S_PARM` 15/s; 4 `mmap` buffers; newest frame at most every 66 ms to the handed-in sink (YUYV by `yuyv_to_bgra` with `bytesperline`, MJPEG by the handed-in `decode_jpeg`); errors in use / blocked / failed / missing; an unplugged camera sends `CallDevice(op, Camera, Missing)` | `cam::tests::lnx_030_struct_sizes_match_the_ioctl_numbers`, `cam::tests::lnx_030_no_camera_blocked_and_not_a_camera`; no streaming test (no device on CI, M) | X / M |
 
 The test had to go into `holm-data`: `crates.md` rule 2 forbids development edges, so `holm-platform-linux` cannot use
 `holm-data` in its tests.
 
 ## Not done
 
-- **N.1 monitor and N.4 badge signal** need a D-Bus client (`zbus`), not added to this crate yet (gap of
-  `findings-pkg-1-3.md`). The pure parts (toast, badges, app id rule) are built; the wiring to `NotifyAccess`,
-  `Notification`, `Badge` events and the LNX-023 private-bus test are not.
-- **N.5 `Logo` event**: `LogoPlaces::find` gives PNG bytes; the PNG decoder is handed in by `holm` (`crates.md` rule 5),
-  so the `AppLogo` job and its 128-entry cache are not wired.
-- **C.1 wiring** (round 5: done). `want(Privacy, true)` starts `sense::watch_camera` on its own thread (a plain thread,
-  marked `shortcut:`, until a `WorkerId` names it) and sends each list as `Camera`; `want(Privacy, false)` drops its
-  stop pipe. `CameraMonitor` is `Available` when `/dev` exists. Test: `system::tests::lnx_026_privacy_topic_sends_camera_list`.
-  No `v4l2loopback` test (M). The microphone half of `Privacy` (P.8) belongs to group 3.
-- **C.2 Wayland chain** (`grim`, portal, `spectacle`, `gnome-screenshot`): their pictures are PNG, and `decode_png` is
-  handed in by `holm` (`crates.md` rule 5); the portal also needs `zbus`. Under Wayland only the last way (X server,
-  `x11_only`) runs. MIT-SHM is not used yet (plain `GetImage`, marked `shortcut:` in `x11/grab.rs`).
-- **C.4 wanted area**: the trait's `grab_frame(screen)` carries no area, so the clamp of C.4 (pure `capture::clamp`) is
-  not reachable; the whole screen is grabbed. Sent to the design owner as gap 3 (not changed here: `holm-platform` is
-  shared by both backends and the capturer).
-- **C.5 V4L2 camera**: needs `rustix` (`ioctl`, `mm`) as a direct dependency and a device for any test beyond "none";
-  not built. Pure rules (camera size, YUYV) are built.
-- **NotInstalled handling in the core**: checked (round 5): no crate outside the two backends reads `TextFailed` yet, so
-  `tools-outside.md`'s sentence for `NotInstalled` is the Tools package's to build, not this one's.
+- **Threads**: the D-Bus worker, the logo and shot jobs and the call camera run on plain threads (each marked `shortcut:`)
+  until `WorkerId` names them and `Threads` offers the backend a job pool. `zbus::block_on` runs `zbus` on that thread;
+  `zbus` may still start its helper thread for work left outside `block_on` (not checked).
+- **One session connection per topic**: the state table is built and drives the `Notifications` worker; other topics
+  of the session bus (music, portal file dialogs) belong to other groups and do not share this connection yet.
+- **N.1 refusal** (`Limited`) is not tested: a session `dbus-daemon` allows monitoring to its own user.
+- **C.4 wanted area**: still gap 3.
+- **C.5 microphone and speakers** belong to group 3 (P); `open_call_devices` answers `Failed` for them here. The frames
+  go to `LinuxPlatform::camera_sink` until the `queues` argument of `streams-and-calls.md` exists (findings 6).
+- **Hand-ins not yet wired by `holm`**: `png`, `jpeg`, `camera_sink` are fields that `holm` sets; without them logos
+  and the Wayland ways answer none and the X server is used, MJPEG cameras give no frames.
+- **NotInstalled handling in the core**: the Tools package's (round 5).
+- **MIT-SHM** is still not used (`shortcut:` in `x11/grab.rs`).
 
 ## Gaps for the planner
 
@@ -55,6 +55,11 @@ The test had to go into `holm-data`: `crates.md` rule 2 forbids development edge
    `holm-platform` has no area, and `platform-windows.md` C.13 and `streams-and-calls.md` name none. Either the trait gets
    an `area: Option<Rect>` (then both backends and the capturer change) or the sentence leaves C.4. Until decided, Linux
    grabs the whole screen and `capture::clamp` stays tested but unused.
-4. **Still to build (builder work, not fixes):** N.1 monitor, N.4 badges and the B state table need `zbus` (allowed by
-   `crates.md` O1) and a private-bus test; N.5 `AppLogo` and C.2's Wayland ways need `decode_png` handed in by `holm`
-   (rule 5), for which no hand-in exists yet on `LinuxPlatform`; C.5 needs `rustix` (`ioctl`, `mm`).
+4. **Built in round 6:** N.1, N.4, B, N.5 job and cache, C.2 Wayland chain, C.5 (see *Done*).
+5. **`zbus` 6 instead of O1's 5.19** (needs the planner's word): `cargo deny` refuses zbus 5 because its `zvariant`,
+   `zvariant_derive` and `zbus_names` are unmaintained (RUSTSEC-2026-0370 to 0372, no safe upgrade). O1's row now
+   reads 6.12.0. zbus 6 asks for `windows-sys` 0.101, so 0.61 (through `socket2`, `errno`,
+   `rustls-platform-verifier`) becomes the second version: `deny.toml` skips `windows-sys@0.61.2` under the existing
+   D1 row `windows-sys`, whose *Pulled in by* still names only `winit`.
+6. **Hand-ins on `LinuxPlatform`**: `png` (`decode_png`), `jpeg` (`decode_jpeg`) and `camera_sink` are public fields
+   that `holm` sets after `start`; the design names no hand-in API for the backend.

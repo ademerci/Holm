@@ -44,7 +44,7 @@ impl Stop {
         self.on.lock().unwrap_or_else(|e| e.into_inner()).0
     }
     /// Sleeps `d`; true if stopped meanwhile.
-    fn sleep(&self, d: Duration) -> bool {
+    pub(crate) fn sleep(&self, d: Duration) -> bool {
         let g = self.on.lock().unwrap_or_else(|e| e.into_inner());
         let (g, _) = self
             .cv
@@ -53,7 +53,7 @@ impl Stop {
         g.0
     }
     /// Runs `f` until it ends or the worker is stopped (`None`).
-    async fn until<T>(&self, f: impl Future<Output = T>) -> Option<T> {
+    pub(crate) async fn until<T>(&self, f: impl Future<Output = T>) -> Option<T> {
         let mut f = pin!(f);
         std::future::poll_fn(|cx| {
             {
@@ -298,30 +298,30 @@ pub fn run(
 }
 
 #[cfg(test)]
+/// A private session bus of `dbus-daemon` (LNX-023: no real session bus is touched).
+pub(crate) fn private_bus(dir: &std::path::Path) -> (std::process::Child, String) {
+    use std::io::BufRead;
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).unwrap();
+    let mut c = std::process::Command::new("dbus-daemon")
+        .args(["--session", "--nofork", "--print-address=1"])
+        .arg(format!("--address=unix:path={}/bus", dir.display()))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("dbus-daemon is needed for the private-bus test");
+    let mut line = String::new();
+    std::io::BufReader::new(c.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    (c, line.trim().to_string())
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{BufRead, BufReader};
-    use std::process::{Command, Stdio};
     use zbus::Message;
     use zbus::message::Flags;
     use zbus::wire::Variant;
-
-    /// A private session bus of `dbus-daemon` (LNX-023: no real session bus is touched).
-    fn private_bus(dir: &std::path::Path) -> (std::process::Child, String) {
-        let _ = std::fs::remove_dir_all(dir);
-        std::fs::create_dir_all(dir).unwrap();
-        let mut c = Command::new("dbus-daemon")
-            .args(["--session", "--nofork", "--print-address=1"])
-            .arg(format!("--address=unix:path={}/bus", dir.display()))
-            .stdout(Stdio::piped())
-            .spawn()
-            .expect("dbus-daemon is needed for the private-bus test");
-        let mut line = String::new();
-        BufReader::new(c.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
-        (c, line.trim().to_string())
-    }
 
     fn wait_for(got: &Mutex<Vec<PlatformEvent>>, f: impl Fn(&PlatformEvent) -> bool) -> bool {
         for _ in 0..100 {
