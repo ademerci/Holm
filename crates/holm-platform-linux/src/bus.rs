@@ -143,7 +143,7 @@ fn toast(m: &zbus::Message, kept: &Shared, now_ticks: i64) -> Option<holm_platfo
         return None;
     }
     let body = m.body();
-    if body.signature().to_string() != "susssasa{sv}i" {
+    if *body.signature() != "susssasa{sv}i" {
         return None;
     }
     let (app_name, replaces, app_icon, summary, text, _, hints, _): Notify =
@@ -171,7 +171,7 @@ fn toast(m: &zbus::Message, kept: &Shared, now_ticks: i64) -> Option<holm_platfo
 /// One `LauncherEntry.Update` as `Badge` (N.4).
 fn badge(m: &zbus::Message, badges: &mut files::Badges) -> Option<(String, u32)> {
     if m.header().member().map(|i| i.as_str()) != Some("Update")
-        || m.body().signature().to_string() != "sa{sv}"
+        || *m.body().signature() != "sa{sv}"
     {
         return None;
     }
