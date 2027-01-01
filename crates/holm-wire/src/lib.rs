@@ -9,6 +9,9 @@ pub mod note;
 pub mod relay;
 pub mod transfer;
 
+/// For `holm-social`, which reaches `holm-crypto` only through this crate (`crates.md` conflict 2).
+pub use holm_crypto::{KeyText, sha256};
+
 use holm_base::text::clusters;
 
 /// Length in UTF-16 units, as old Holm counts "units".

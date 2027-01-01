@@ -1,0 +1,14 @@
+//! The `friends` area of `friends.md`: the pure parts of the Book, Presence, Profile and Devices. The event
+//! handler around them (facts, timers, disk) is wired by the core's `friends` area.
+
+mod book;
+mod devices;
+mod face;
+mod presence;
+
+pub use book::{
+    InRequest, Incoming, Invite, OutRequest, OutState, proof_time_ok, same_name, shown_code,
+};
+pub use devices::{Device, Devices};
+pub use face::{COLOURS, default_face, profile_hash, short_key};
+pub use presence::{Limiter, Presence, is_sign_of_life};

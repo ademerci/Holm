@@ -26,7 +26,9 @@ unused-allowed-license = "allow"
 multiple-versions = "deny"
 wildcards = "allow"
 # A D1 row gets an entry here only when Cargo.lock holds its second version: { crate = "name@x.y.z", reason = "…" }.
-skip = []
+skip = [
+    { crate = "windows-link@0.2.1", reason = "D1: windows-sys 0.61 via socket2 and rustls-platform-verifier" },
+]
 
 [advisories]
 unmaintained = "all"
