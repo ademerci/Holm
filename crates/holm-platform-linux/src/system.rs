@@ -45,6 +45,8 @@ pub struct LinuxPlatform {
     pub jpeg: Option<crate::cam::DecodeJpeg>,
     /// `decode_png` handed in by `holm` (`crates.md` rule 5); without it logos and Wayland pictures are none.
     pub png: Option<DecodePng>,
+    /// W.9: the reduced-motion watch was started.
+    motion: std::sync::atomic::AtomicBool,
 }
 
 impl LinuxPlatform {
@@ -77,6 +79,7 @@ impl LinuxPlatform {
             kept: Default::default(),
             bus_addr: None,
             png: None,
+            motion: Default::default(),
             camera: std::sync::Mutex::new(None),
             camera_sink: None,
             jpeg: None,
@@ -259,6 +262,43 @@ impl LinuxPlatform {
                     .exists()
                     .then(|| format!("unix:path={d}/bus"))
             })
+    }
+
+    /// K.11: one portal dialog on its own thread (it waits for the user); no portal answers with no path.
+    fn pick(&self, op: OpId, which: crate::portal::Pick) -> Done {
+        let addr = self.session_bus().ok_or(Unsupported)?;
+        let parent = self
+            .x
+            .as_ref()
+            .and_then(|x| x.window_xid(WindowId::Notch))
+            .map_or(String::new(), |w| format!("x11:{w:x}"));
+        let send = self.send.clone();
+        let token = format!("holm{}", op.0);
+        // shortcut: a plain thread per dialog until `WorkerId` names the D-Bus thread.
+        std::thread::Builder::new()
+            .name("holm-portal".into())
+            .spawn(move || {
+                let paths = crate::portal::pick(Some(&addr), which, &parent, &token);
+                send(crate::portal::answer(op, which, paths));
+            })
+            .map_err(|_| Unsupported)?;
+        Ok(None)
+    }
+
+    /// W.9: the first `Want(Front, true)` starts the reduced-motion watch once.
+    fn start_motion(&self) {
+        use std::sync::atomic::Ordering;
+        let Some(addr) = self.session_bus() else {
+            return;
+        };
+        if self.motion.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let send = self.send.clone();
+        // shortcut: a plain thread for the run until `WorkerId` names the D-Bus thread.
+        let _ = std::thread::Builder::new()
+            .name("holm-motion".into())
+            .spawn(move || crate::portal::reduced_motion(Some(addr), send));
     }
 
     fn on_x(&self, cap: Cap, job: impl FnOnce(&X) + Send + 'static) -> Done {
@@ -464,15 +504,36 @@ macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
 unsupported!(
-    DragDrop,
     MediaControl,
     AudioControl,
     Power,
     Bluetooth,
     Connectivity,
-    Location,
-    Shell
+    Location
 );
+
+/// K.10: on the system events thread until the drag ends.
+impl DragDrop for LinuxPlatform {
+    fn start_drag(&self, paths: Vec<PathBuf>) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.start_drag(paths))
+    }
+}
+
+/// K.11: the file dialogs; the other shell effects are group 3's (F) and answer `Unsupported` until built.
+impl Shell for LinuxPlatform {
+    fn pick_files(&self, op: OpId) -> Done {
+        self.pick(op, crate::portal::Pick::Files)
+    }
+    fn pick_program(&self, op: OpId) -> Done {
+        self.pick(op, crate::portal::Pick::Program)
+    }
+    fn pick_design_file(&self, op: OpId) -> Done {
+        self.pick(op, crate::portal::Pick::Design)
+    }
+    fn pick_code_file(&self, op: OpId) -> Done {
+        self.pick(op, crate::portal::Pick::Code)
+    }
+}
 
 /// K.7, K.8: on the system events thread, through Holm's hidden window.
 impl Clipboard for LinuxPlatform {
@@ -565,7 +626,12 @@ impl Drives for LinuxPlatform {
 impl Topics for LinuxPlatform {
     fn want(&self, topic: Topic, on: bool) -> Done {
         match topic {
-            Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
+            Topic::Front => {
+                if on {
+                    self.start_motion();
+                }
+                self.on_x(Cap::Screens, move |x| x.want_front(on))
+            }
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
             Topic::Privacy => self.want_camera(on),
@@ -835,6 +901,15 @@ impl Platform for LinuxPlatform {
             },
         );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        // K.11: the portal is asked only when a dialog opens; a session bus is the cheap check (S.3).
+        c.set(
+            Cap::FileChooser,
+            if self.session_bus().is_some() {
+                Capability::Available
+            } else {
+                Capability::Missing("no file chooser portal")
+            },
+        );
         // N: badges and logos need the session bus; texts follow the monitor's last answer (N.1).
         let bus = if self.session_bus().is_some() {
             Capability::Available

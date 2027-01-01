@@ -88,7 +88,7 @@ pub(super) fn sending(out: &[Out], w: Window, prop: Atom) -> bool {
 
 /// What one conversion gave.
 #[derive(Debug, PartialEq)]
-enum Got {
+pub(super) enum Got {
     Data(Atom, Vec<u8>),
     Refused,
     TooLarge,
@@ -97,7 +97,11 @@ enum Got {
 
 impl X {
     /// Waits until `f` takes an event or `until` has passed; every other event is handled as usual.
-    fn wait_for<T>(&self, until: Instant, mut f: impl FnMut(&Event) -> Option<T>) -> Option<T> {
+    pub(super) fn wait_for<T>(
+        &self,
+        until: Instant,
+        mut f: impl FnMut(&Event) -> Option<T>,
+    ) -> Option<T> {
         let fd = self.conn.stream().as_raw_fd();
         loop {
             let _ = self.conn.flush();
@@ -134,23 +138,24 @@ impl X {
 
     /// One conversion of `CLIPBOARD` to `target` into the hidden window, `INCR` included, at most `limit` bytes.
     fn convert(&self, target: Atom, limit: usize) -> Got {
+        self.convert_sel(self.atoms.clipboard, target, limit)
+    }
+
+    /// The same for any selection (`XdndSelection` of K.9).
+    pub(super) fn convert_sel(&self, sel: Atom, target: Atom, limit: usize) -> Got {
         let (c, a, w) = (&self.conn, &self.clip, self.hidden);
         let all = Instant::now() + ALL;
         // A piece of Holm's own answer left from a read that stopped must not land in this one.
         self.state.lock().unwrap().out.retain(|o| o.window != w);
         let _ = c.delete_property(w, a.prop);
-        if c.convert_selection(w, self.atoms.clipboard, target, a.prop, x11rb::CURRENT_TIME)
+        if c.convert_selection(w, sel, target, a.prop, x11rb::CURRENT_TIME)
             .is_err()
         {
             return Got::Refused;
         }
         let step = (Instant::now() + STEP).min(all);
         let Some(prop) = self.wait_for(step, |e| match e {
-            Event::SelectionNotify(n)
-                if n.requestor == w && n.selection == self.atoms.clipboard =>
-            {
-                Some(n.property)
-            }
+            Event::SelectionNotify(n) if n.requestor == w && n.selection == sel => Some(n.property),
             _ => None,
         }) else {
             self.log("clipboard-silent", -1);
@@ -298,7 +303,7 @@ impl X {
     }
 
     /// The server time now, from a `PropertyNotify` on the hidden window (ICCCM).
-    fn server_time(&self) -> Option<u32> {
+    pub(super) fn server_time(&self) -> Option<u32> {
         let (w, p) = (self.hidden, self.clip.time);
         self.conn
             .change_property8(PropMode::APPEND, w, p, AtomEnum::STRING, &[])
