@@ -1,16 +1,27 @@
 //! The Windows half: the system calls of `platform-windows.md`. Every raw answer goes through `crate::pure`.
 //! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
 //! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
-//! the system events thread (power, session, hot key, clipboard, USB drives).
+//! the system events thread (power, session, hot key, clipboard, USB drives), the Bluetooth list, screen pictures,
+//! connectivity and adapters, eject.
 
+mod bt;
 mod calldev;
 mod calls;
 mod clipboard;
+mod dialogs;
 mod eject;
+mod env;
+mod grab;
 mod handy;
+mod net;
 mod privacy;
+pub mod procs;
+mod sqlite;
 mod sys;
+mod watch;
 mod winrt;
+
+pub use env::Locale;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -23,7 +34,9 @@ use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
-use crate::pure::{autostart, caps::CapTable, power, shell};
+use crate::pure::dialogs::Pick;
+use crate::pure::sqlite::{Cell, ForeignError};
+use crate::pure::{autostart, caps::CapTable, power, proxy::ProxyAnswer, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
 pub struct WindowsPlatform {
@@ -38,6 +51,7 @@ pub struct WindowsPlatform {
     wants: Mutex<sys::Wants>,
     /// Window *H* of the system events thread; 0 until it is up.
     h: AtomicIsize,
+    bt_reading: Mutex<crate::pure::bluetooth::OneReading>,
     me: std::sync::Weak<WindowsPlatform>,
     /// The `ConsentStore` key the privacy watch reads; tests use their own.
     consent_root: String,
@@ -47,6 +61,8 @@ pub struct WindowsPlatform {
     notifications_busy: Arc<Mutex<()>>,
     /// The stop flag of each open call device (C.22).
     call_stops: Mutex<std::collections::HashMap<CallDevice, calldev::Stop>>,
+    #[cfg(test)]
+    test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
 }
 
 impl WindowsPlatform {
@@ -81,11 +97,14 @@ impl WindowsPlatform {
             run_value: run_value.to_string(),
             wants: Mutex::default(),
             h: AtomicIsize::new(0),
+            bt_reading: Mutex::default(),
             me: me.clone(),
             consent_root: consent_root.to_string(),
             privacy_stop: AtomicIsize::new(0),
             notifications_busy: Arc::default(),
             call_stops: Mutex::default(),
+            #[cfg(test)]
+            test_folders: Mutex::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -165,6 +184,89 @@ impl WindowsPlatform {
     }
 }
 
+/// Plain functions of C.24, C.28 and C.29 that `Plain` of `holm-platform` does not name yet (findings 1).
+impl WindowsPlatform {
+    pub fn foreign_rows(
+        &self,
+        file: &std::path::Path,
+        query: &str,
+        key: Option<&str>,
+    ) -> Result<Vec<Vec<Cell>>, ForeignError> {
+        sqlite::foreign_rows(file, query, key)
+    }
+    pub fn proxy_lookup(&self, url: &str) -> ProxyAnswer {
+        env::lookup(url)
+    }
+    pub fn locale(&self) -> Locale {
+        env::locale()
+    }
+    pub fn offset_at(&self, wall: holm_base::msg::Wall) -> i32 {
+        env::offset_at(wall)
+    }
+    pub fn mono_now(&self) -> holm_base::msg::Mono {
+        env::mono_now()
+    }
+    pub fn process_info(&self, pid: u32) -> Option<procs::ProcessInfo> {
+        procs::info(pid)
+    }
+    pub fn run_process(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        folder: &std::path::Path,
+        time_limit: std::time::Duration,
+        output_limit: usize,
+    ) -> procs::RunOutput {
+        procs::run(program, args, folder, time_limit, output_limit)
+    }
+
+    /// A file dialog on a thread of its own, so no other thread waits for it.
+    fn dialog(
+        &self,
+        pick: Pick,
+        answer: impl FnOnce(Vec<PathBuf>) -> PlatformEvent + Send + 'static,
+    ) -> Done {
+        let events = self.events.clone();
+        // shortcut: counted as a job thread, as `WorkerId` has no dialog name (findings 7).
+        self.threads.spawn(
+            WorkerId::Job,
+            256 * 1024,
+            Box::new(move || events(answer(dialogs::pick(pick)))),
+        );
+        Ok(Some(WorkerId::Job))
+    }
+}
+
+/// `ReadFileFacts` for one path: links are not followed; `head` is empty for a folder or a link and absent if the
+/// content could not be read.
+fn file_facts(p: &std::path::Path) -> Option<FileFacts> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(p).ok()?;
+    let link = m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0;
+    let folder = m.is_dir();
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    let head = if link || folder {
+        Some(Vec::new())
+    } else {
+        std::fs::File::open(p).ok().and_then(|f| {
+            let mut b = Vec::with_capacity(256);
+            f.take(256).read_to_end(&mut b).ok().map(|_| b)
+        })
+    };
+    Some(FileFacts {
+        size: m.len(),
+        modified: holm_base::msg::Wall(modified),
+        head,
+        link,
+        folder,
+    })
+}
+
 impl Platform for WindowsPlatform {
     fn capabilities(&self) -> Capabilities {
         self.caps.lock().unwrap().get()
@@ -199,6 +301,16 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.clipboard = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Screenshots => {
+                if matches!(
+                    self.capabilities().get(Cap::ScreenPicture),
+                    Capability::Missing(_)
+                ) {
+                    return Err(Unsupported);
+                }
+                self.ask(|w| w.shots = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             Topic::Drives => {
                 self.ask(|w| w.drives = on);
                 Ok(Some(WorkerId::SystemEvents))
@@ -222,6 +334,15 @@ impl Topics for WindowsPlatform {
             }
             Topic::Dictation => {
                 self.ask(|w| w.dictation = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Connectivity => {
+                self.ask(|w| w.connectivity = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            // Only `DBT_DEVNODES_CHANGED` so far (findings-pkg-1-2-g2, radio and Core Audio notices not built).
+            Topic::Bluetooth => {
+                self.ask(|w| w.bluetooth = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
@@ -286,6 +407,8 @@ impl Clipboard for WindowsPlatform {
         })
     }
 }
+// shortcut: `RegisterDragDrop` and `StartDrag` wait for the notch window of C.2 and COM objects (findings 4); the
+// rules are `pure::drag`.
 impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
@@ -315,8 +438,6 @@ impl AudioStreams for WindowsPlatform {
         Ok(None)
     }
 }
-impl Bluetooth for WindowsPlatform {}
-impl Connectivity for WindowsPlatform {}
 impl Location for WindowsPlatform {
     fn ask_position(&self, op: OpId) -> Done {
         self.job(Some(op), move || match winrt::position() {
@@ -354,7 +475,42 @@ impl Notifications for WindowsPlatform {
         })
     }
 }
-impl Capture for WindowsPlatform {}
+impl Bluetooth for WindowsPlatform {
+    /// Never twice at once: a second request while one runs gets the same answer (C.10, T22).
+    fn read_bluetooth(&self, op: OpId) -> Done {
+        if !self.bt_reading.lock().unwrap().ask(op) {
+            return Ok(Some(WorkerId::Job));
+        }
+        let me = self.me.clone();
+        self.pool.submit(
+            Some(op),
+            Box::new(move |_| {
+                // shortcut: no sound filters yet (Core Audio, C.6), so `can_connect` is false; upgrade with C.6.
+                let list = bt::entries().map(|e| crate::pure::bluetooth::build_list(&e, &[]));
+                if let Some(p) = me.upgrade() {
+                    let ops = p.bt_reading.lock().unwrap().done();
+                    for o in ops.into_iter().filter(|&o| o != op) {
+                        p.send(PlatformEvent::BluetoothList(o, list.clone()));
+                    }
+                }
+                PlatformEvent::BluetoothList(op, list)
+            }),
+        );
+        Ok(Some(WorkerId::Job))
+    }
+}
+impl Connectivity for WindowsPlatform {}
+impl Capture for WindowsPlatform {
+    fn grab_screen(&self, op: OpId, screen: ScreenId) -> Done {
+        self.job(Some(op), move || {
+            let got = grab::screens()
+                .into_iter()
+                .find(|s| s.0 == screen.0)
+                .and_then(|(_, r, scale)| grab::grab(r, false).map(|pic| (pic, r, scale, false)));
+            PlatformEvent::ScreenGrabbed(op, got)
+        })
+    }
+}
 
 impl Power for WindowsPlatform {
     fn read_power(&self) -> Done {
@@ -364,11 +520,6 @@ impl Power for WindowsPlatform {
 }
 
 impl Drives for WindowsPlatform {
-    fn eject(&self, op: OpId, drive: String) -> Done {
-        self.job(Some(op), move || {
-            PlatformEvent::Ejected(op, eject::eject(&drive))
-        })
-    }
     fn free_space(&self, op: OpId, folder: PathBuf) -> Done {
         self.job(Some(op), move || {
             PlatformEvent::FreeSpace(op, calls::disk_space(&folder).map(|(free, _)| free))
@@ -382,6 +533,22 @@ impl Drives for WindowsPlatform {
     }
     fn open_storage(&self, op: OpId) -> Done {
         self.open(op, "ms-settings:storagesense".into())
+    }
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::Ejected(op, crate::pure::eject::answer(eject::eject(&drive)))
+        })
+    }
+    fn read_file_facts(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::FileFacts(op, paths.iter().map(|p| file_facts(p)).collect())
+        })
+    }
+    fn watch_folder(&self, folder: WatchedFolder, on: bool) -> Done {
+        match folder {
+            WatchedFolder::Downloads => self.ask(|w| w.downloads = on),
+        }
+        Ok(Some(WorkerId::SystemEvents))
     }
     fn check_paths(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
         self.job(Some(op), move || {
@@ -446,6 +613,26 @@ impl Shell for WindowsPlatform {
                     number: calls::last_error(),
                 }
             }
+        })
+    }
+    fn pick_files(&self, op: OpId) -> Done {
+        self.dialog(Pick::Files, move |p| PlatformEvent::Picked(op, p))
+    }
+    fn pick_design_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Design, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_code_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Code, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_program(&self, op: OpId) -> Done {
+        self.dialog(Pick::Program, move |p| {
+            PlatformEvent::ProgramPicked(op, p.into_iter().next())
         })
     }
     fn play(&self, sound: Sound) -> Done {
@@ -540,6 +727,9 @@ pub const BUILT: &[Cap] = &[
     Cap::Calls,
     Cap::CallSound,
     Cap::Camera,
+    Cap::ScreenPicture,
+    Cap::Online,
+    Cap::FileChooser,
 ];
 
 fn first_caps() -> Capabilities {
@@ -592,6 +782,13 @@ impl Plain for WindowsPlatform {
     }
     fn pointer_x(&self) -> Option<i32> {
         calls::pointer_x()
+    }
+    fn grab_frame(&self, screen: &ScreenId) -> Option<Picture> {
+        let (_, r, _) = grab::screens().into_iter().find(|s| s.0 == screen.0)?;
+        grab::grab(r, true)
+    }
+    fn adapters(&self) -> Vec<Adapter> {
+        net::adapters()
     }
 }
 
