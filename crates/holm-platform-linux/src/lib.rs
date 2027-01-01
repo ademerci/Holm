@@ -5,6 +5,8 @@
 //! is listed in `docs/findings-pkg-1-3.md`.
 
 #[cfg(target_os = "linux")]
+pub mod bus;
+#[cfg(target_os = "linux")]
 pub mod drives;
 pub mod pure;
 #[cfg(target_os = "linux")]

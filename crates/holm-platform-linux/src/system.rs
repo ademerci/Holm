@@ -17,6 +17,9 @@ use std::sync::Arc;
 use crate::pure::{autostart, caps, sys};
 use crate::x11::X;
 
+/// `decode_png` of `holm` (`crates.md` rule 5).
+pub type DecodePng = fn(&[u8]) -> Option<Picture>;
+
 const NOT_BUILT: Capability = Capability::Missing("not built yet");
 
 pub struct LinuxPlatform {
@@ -29,6 +32,13 @@ pub struct LinuxPlatform {
     command: Option<String>,
     /// C.1: the write end of the camera watcher's stop pipe while `Privacy` is wanted; dropping it ends the watcher.
     camera_stop: std::sync::Mutex<Option<std::os::fd::OwnedFd>>,
+    /// N: the worker of the `Notifications` topic while wanted, and what it keeps per app.
+    notify_stop: std::sync::Mutex<Option<Arc<crate::bus::Stop>>>,
+    kept: crate::bus::Shared,
+    /// For tests: another session bus address than the environment's.
+    pub bus_addr: Option<String>,
+    /// `decode_png` handed in by `holm` (`crates.md` rule 5); without it logos and Wayland pictures are none.
+    pub png: Option<DecodePng>,
 }
 
 impl LinuxPlatform {
@@ -57,6 +67,10 @@ impl LinuxPlatform {
             autostart_file,
             command,
             camera_stop: std::sync::Mutex::new(None),
+            notify_stop: std::sync::Mutex::new(None),
+            kept: Default::default(),
+            bus_addr: None,
+            png: None,
         }
     }
 
@@ -134,6 +148,54 @@ impl LinuxPlatform {
             .map_err(|_| Unsupported)?;
         *stop = Some(w);
         Ok(None)
+    }
+
+    /// N.1, N.4: `Notifications` wanted starts the bus worker; unwanted stops it and clears badges, logos and icons (N.3).
+    fn want_notifications(&self, on: bool) -> Done {
+        let mut stop = self.notify_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            if let Some(s) = stop.take() {
+                s.stop();
+            }
+            *self.kept.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            return Ok(None);
+        }
+        if self.session_bus().is_none() {
+            return Err(Unsupported);
+        }
+        if stop.is_some() {
+            return Ok(None);
+        }
+        let s = Arc::new(crate::bus::Stop::default());
+        let (addr, send, kept, st) = (
+            self.bus_addr.clone(),
+            self.send.clone(),
+            self.kept.clone(),
+            s.clone(),
+        );
+        // shortcut: a plain thread until `WorkerId` names the D-Bus thread; it ends when `Stop` is set.
+        std::thread::Builder::new()
+            .name("holm-dbus".into())
+            .spawn(move || {
+                crate::bus::run(addr, send, kept, st, Arc::new(|| net_ticks(wall_now())))
+            })
+            .map_err(|_| Unsupported)?;
+        *stop = Some(s);
+        Ok(None)
+    }
+
+    /// The session bus address: the handed-in one, `DBUS_SESSION_BUS_ADDRESS`, or `$XDG_RUNTIME_DIR/bus`.
+    fn session_bus(&self) -> Option<String> {
+        self.bus_addr
+            .clone()
+            .or_else(|| std::env::var("DBUS_SESSION_BUS_ADDRESS").ok())
+            .or_else(|| {
+                let d = std::env::var("XDG_RUNTIME_DIR").ok()?;
+                Path::new(&d)
+                    .join("bus")
+                    .exists()
+                    .then(|| format!("unix:path={d}/bus"))
+            })
     }
 
     fn on_x(&self, cap: Cap, job: impl FnOnce(&X) + Send + 'static) -> Done {
@@ -256,6 +318,11 @@ fn wall_now() -> holm_base::msg::Wall {
     )
 }
 
+/// A program clock value as .NET UTC ticks (N.2 `ticks`).
+fn net_ticks(w: holm_base::msg::Wall) -> i64 {
+    w.0 * 10_000 + holm_base::time::UNIX_TICKS
+}
+
 /// 48 bits for a helper name; not a secret, the name only has to be new (`O_EXCL` refuses a clash).
 fn random48() -> u64 {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -307,7 +374,6 @@ unsupported!(
     Bluetooth,
     Connectivity,
     Location,
-    Notifications,
     Shell
 );
 
@@ -387,6 +453,7 @@ impl Topics for LinuxPlatform {
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
             Topic::Privacy => self.want_camera(on),
+            Topic::Notifications => self.want_notifications(on),
             _ => Ok(None),
         }
     }
@@ -407,6 +474,41 @@ impl Keyboard for LinuxPlatform {
     }
     fn take_keys(&self, keys: KeySet) -> Done {
         self.on_x(Cap::MediaKeys, move |x| x.take_keys(keys))
+    }
+}
+
+impl Notifications for LinuxPlatform {
+    /// N.1: answered at once; monitoring needs no permission.
+    fn ask_notification_access(&self, op: OpId) -> Done {
+        (self.send)(PlatformEvent::NotificationAccess(op, true));
+        Ok(None)
+    }
+    /// N.1: ignored, no answer (the monitor sends each notification as it comes).
+    fn refresh_notifications(&self, _: OpId) -> Done {
+        Ok(None)
+    }
+    /// N.5 on a job: the kept logo, else found by `LogoPlaces` and decoded by the handed-in `decode_png`.
+    fn app_logo(&self, op: OpId, app: String) -> Done {
+        let (send, kept, png) = (self.send.clone(), self.kept.clone(), self.png);
+        let job = move || {
+            let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
+            let known = lock().logo(&app);
+            let logo = known.unwrap_or_else(|| {
+                let icon = lock().icon(&app);
+                let p = crate::sense::LogoPlaces::system(&home())
+                    .find(&app, icon.as_deref())
+                    .and_then(|b| png.and_then(|d| d(&b)));
+                lock().keep_logo(&app, p.clone());
+                p
+            });
+            send(PlatformEvent::Logo(op, logo));
+        };
+        // shortcut: a plain thread per logo until `Threads` offers a job pool to the backend.
+        std::thread::Builder::new()
+            .name("holm-logo".into())
+            .spawn(job)
+            .map_err(|_| Unsupported)?;
+        Ok(None)
     }
 }
 
@@ -532,6 +634,20 @@ impl Platform for LinuxPlatform {
             },
         );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        // N: badges and logos need the session bus; texts follow the monitor's last answer (N.1).
+        let bus = if self.session_bus().is_some() {
+            Capability::Available
+        } else {
+            Capability::Missing("no session bus")
+        };
+        let texts = self.kept.lock().unwrap_or_else(|e| e.into_inner()).access;
+        c.set(Cap::Notifications, bus);
+        c.set(
+            Cap::NotificationTexts,
+            texts
+                .filter(|_| bus == Capability::Available)
+                .unwrap_or(bus),
+        );
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
