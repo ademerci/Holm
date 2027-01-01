@@ -6,6 +6,10 @@ use std::sync::Arc;
 
 pub mod fields;
 pub mod hub;
+pub mod motion;
+
+#[cfg(test)]
+mod motion_tests;
 
 #[cfg(test)]
 mod tests;
