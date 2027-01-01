@@ -315,6 +315,7 @@ crate by a path without `fontique`, is `forbidden in tree`. The other rows are e
 | `windows-result` | fontique | part of the `windows` family |
 | `windows-strings` | fontique | part of the `windows` family |
 | `windows-sys` | winit | older than other crates ask for |
+| `windows-link` | windows-sys | `windows-sys` 0.61 (through `socket2` and `rustls-platform-verifier`) asks for 0.2; O1's `windows` 0.101 asks for 0.100. Kept over moving O1 to `windows` 0.62, which would undo the backends' API (planner, 2027-01-01); goes when `windows-sys` moves to the `windows-link` of O1's `windows` |
 | `x11rb` | winit | winit 0.30 asks for an older `x11rb` than O1 |
 | `x11rb-protocol` | winit | with `x11rb` |
 | `rustix` | winit | the same for `rustix` |

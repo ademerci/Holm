@@ -1,2 +1,3 @@
-//! `holm-net`: network code of Holm. So far the dialler (`docs/design/dialler.md`, package 0.6).
+//! `holm-net`: network code of Holm. The dialler (`dialler.md`, package 0.6) and the relay client (`relay.md`, package 2.2).
 pub mod dialler;
+pub mod relay;
