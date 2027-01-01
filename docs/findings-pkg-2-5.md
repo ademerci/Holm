@@ -16,13 +16,16 @@ Builder, 2027-01-01. Branch `feature/rust-pkg-2-5`. Sources: `transfer.md`, `for
 The channel, the nearby key exchange and the Beam code were already in `holm-crypto`; `holm-wire::transfer`
 re-exports them (channel 2).
 
+| Send later: the waiting list and state table *Waiting send* (L.1 to L.10), asking and notes, 30 s spacing, `here` answers (L.9) | `holm-social` `beam::Later`, `answer_here` | every cell as an event list on fake time with a restart through `write_queue`/`read_queue` between steps (`tests/beam.rs`) |
+| Meeter wait loop (M.4 to M.6, M.10): 3 s retries, `Nudge` cuts the pause, `NobodyCame { reached_relay }`, used secret dials nothing, refused address not retried | `holm-net` `beam::meet_within` | loopback: dropped first connection then met, closed port, unpaired relay, used secret, refused address, nudges |
+
 ## Not built (left for a follow-up package)
 
-- The Desk (`holm-social` area `beam`): slot, share view, question, cards, automatic noes, missed lines, repeats,
-  `used` secrets, the waiting-send state machine (L.1 to L.10) and every card text. None of the event-list tests of
-  *Tests* that need the Desk exist yet.
-- The meeter's wait loop (retry every 3 s, waits per path, `Nudge`, `NobodyCame { reached_relay }`, M.7 receiver retry)
-  and its use of `Dialler::dial(Transit | OwnTransit)`; `meet` is one try over a given stream.
+- The rest of the Desk: slot, share view, question, cards, automatic noes, missed lines, repeats, the `used` set
+  itself (`meet_within` only takes its answer), and the card texts of L.5/L.6 beyond the row lines. Event-list tests
+  for the Slot and Share view tables do not exist yet.
+- Meeter: M.7 (receiver's 10 s first-message retry), a `Nudge` during an open try (it only cuts the pause; shutting the
+  open connection needs the dialler's `closer`), and the wiring of `Dialler::dial(Transit | OwnTransit)` as `connect`.
 - The nearby threads (UDP socket, TCP listener with the gate of 2.6, key exchange within 8 s / 20 s), the Packer (ZIP,
   dangerous-file check, beamed text file), the phone link (H), and the switch (O).
 - Progress events, the 30 s / 10 s timeouts (left to the caller's socket timeouts), `Partial` in `holm3.json`.
@@ -41,3 +44,8 @@ re-exports them (channel 2).
    built on both systems, not only Linux.
 5. **Zone mark of the renamed file.** R.6 writes `:Zone.Identifier` on the helper at creation; a hard link shares the
    stream, a rename keeps it. Not tested on a drive without streams.
+
+6. **Expiry check while a try runs (L.7 / table).** Built as the table says: 7 days passing during *Running* removes the
+   entry when the try ends, whatever its result (also after *Sent*, where it is removed anyway).
+7. **`AskedUtc` missing.** An entry without `AskedUtc` is pinged 15 minutes after the oldest `QueuedUtc`. L.2 always
+   writes both, so only hand-edited or 2.10.1 data meets this.

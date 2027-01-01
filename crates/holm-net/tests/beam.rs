@@ -300,3 +300,182 @@ fn kill_during_receive_cleans_only_token_files() {
     left.sort();
     assert_eq!(left, ["0-a.txt.ffffffffffff.tmp", "keep.tmp"]);
 }
+
+fn relay_connect(port: u16) -> impl FnMut(std::time::Instant) -> std::io::Result<TcpStream> {
+    move |end| {
+        let s = TcpStream::connect(("127.0.0.1", port))?;
+        s.set_read_timeout(Some(
+            end.saturating_duration_since(std::time::Instant::now())
+                .max(Duration::from_millis(10)),
+        ))?;
+        Ok(s)
+    }
+}
+
+#[test]
+fn wait_loop_meets_after_a_dropped_first_connection() {
+    use holm_net::beam::meet_within;
+    use std::sync::atomic::AtomicBool;
+    // Drops the first connection, then pairs like the test relay.
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let relay = test_relay();
+    thread::spawn(move || {
+        let mut first = true;
+        for s in l.incoming().flatten() {
+            if std::mem::take(&mut first) {
+                drop(s);
+                continue;
+            }
+            let mut r = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+            let (mut a, mut b) = (s.try_clone().unwrap(), r.try_clone().unwrap());
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut a, &mut b);
+            });
+            let mut s2 = s;
+            thread::spawn(move || {
+                let _ = std::io::copy(&mut r, &mut s2);
+            });
+        }
+    });
+    let other = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+        thread::sleep(Duration::from_millis(500));
+        assert!(meet(&mut s, &[7; 32], &[2; 8]));
+    });
+    let (n, c) = (AtomicBool::new(false), AtomicBool::new(false));
+    let t = std::time::Instant::now();
+    let r = meet_within(
+        &mut relay_connect(port),
+        &[7; 32],
+        &[1; 8],
+        Duration::from_secs(10),
+        false,
+        &n,
+        &c,
+    );
+    assert!(r.is_ok());
+    assert!(
+        t.elapsed() >= Duration::from_millis(2900),
+        "retry waits 3 s"
+    );
+    other.join().unwrap();
+}
+
+#[test]
+fn wait_loop_ends_as_nobody_came() {
+    use holm_net::beam::{NotMet, meet_within};
+    use std::sync::atomic::AtomicBool;
+    let (n, c) = (AtomicBool::new(false), AtomicBool::new(false));
+    // Port closed: never reached the relay.
+    let closed = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let r = meet_within(
+        &mut relay_connect(closed),
+        &[1; 32],
+        &[1; 8],
+        Duration::from_secs(1),
+        false,
+        &n,
+        &c,
+    );
+    assert_eq!(
+        r.err(),
+        Some(NotMet::NobodyCame {
+            reached_relay: false
+        })
+    );
+    // Relay answers but nobody pairs: reached.
+    let relay = test_relay();
+    let r = meet_within(
+        &mut relay_connect(relay),
+        &[2; 32],
+        &[1; 8],
+        Duration::from_secs(1),
+        false,
+        &n,
+        &c,
+    );
+    assert_eq!(
+        r.err(),
+        Some(NotMet::NobodyCame {
+            reached_relay: true
+        })
+    );
+    // M.10: a used secret dials nothing.
+    let mut dialled = false;
+    let mut connect = |_| -> std::io::Result<TcpStream> {
+        dialled = true;
+        Err(std::io::ErrorKind::Other.into())
+    };
+    let r = meet_within(
+        &mut connect,
+        &[3; 32],
+        &[1; 8],
+        Duration::from_secs(1),
+        true,
+        &n,
+        &c,
+    );
+    assert_eq!(
+        r.err(),
+        Some(NotMet::NobodyCame {
+            reached_relay: true
+        })
+    );
+    assert!(!dialled);
+    // M.1: a refused address is not retried.
+    let mut tries = 0;
+    let mut connect = |_| -> std::io::Result<TcpStream> {
+        tries += 1;
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    };
+    let r = meet_within(
+        &mut connect,
+        &[4; 32],
+        &[1; 8],
+        Duration::from_secs(10),
+        false,
+        &n,
+        &c,
+    );
+    assert_eq!(r.err(), Some(NotMet::NotAllowed));
+    assert_eq!(tries, 1);
+}
+
+#[test]
+fn wait_loop_nudge_tries_again_at_once() {
+    use holm_net::beam::meet_within;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (n, c) = (Arc::new(AtomicBool::new(false)), AtomicBool::new(false));
+    let mut tries = 0;
+    let n2 = n.clone();
+    let mut connect = |_| -> std::io::Result<TcpStream> {
+        tries += 1;
+        let n3 = n2.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(200));
+            n3.store(true, Ordering::SeqCst);
+        });
+        Err(std::io::ErrorKind::Other.into())
+    };
+    let t = std::time::Instant::now();
+    let _ = meet_within(
+        &mut connect,
+        &[5; 32],
+        &[1; 8],
+        Duration::from_millis(1500),
+        false,
+        &n,
+        &c,
+    );
+    assert!(
+        tries >= 3,
+        "nudges cut the 3 s pause: {tries} tries in {:?}",
+        t.elapsed()
+    );
+}

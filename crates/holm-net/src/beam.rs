@@ -280,3 +280,70 @@ pub fn clean_partial(folder: &Path, token: &str) {
         }
     }
 }
+
+/// How the wait loop of M.4 to M.6 ended without a meeting.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotMet {
+    /// M.6: the wait passed. `reached_relay`: some try got a TCP connection to the relay.
+    NobodyCame {
+        reached_relay: bool,
+    },
+    /// M.1: the dialler refused the address (`PermissionDenied`); not retried.
+    NotAllowed,
+    Cancelled,
+}
+
+/// M.4: pause after a failed try.
+pub const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// M.4 to M.6, M.10: tries `meet` over fresh connections, 3 s apart, until `ok` or the wait is over. `connect`
+/// makes one connection (the dialler's `Transit` or `OwnTransit`, with read timeouts no later than the deadline it
+/// gets). `used` is true when the secret is in the Desk's `used` set: nothing is dialled. A `nudge` (M.5) cuts the
+/// pause short; `cancel` ends the loop between tries.
+pub fn meet_within<S: Read + Write>(
+    connect: &mut dyn FnMut(std::time::Instant) -> io::Result<S>,
+    token: &[u8; 32],
+    side: &[u8; 8],
+    wait: std::time::Duration,
+    used: bool,
+    nudge: &std::sync::atomic::AtomicBool,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<S, NotMet> {
+    use std::sync::atomic::Ordering::SeqCst;
+    use std::time::{Duration, Instant};
+    if used {
+        return Err(NotMet::NobodyCame {
+            reached_relay: true,
+        });
+    }
+    let end = Instant::now() + wait;
+    let mut reached_relay = false;
+    loop {
+        if cancel.load(SeqCst) {
+            return Err(NotMet::Cancelled);
+        }
+        nudge.store(false, SeqCst);
+        match connect(end) {
+            Ok(mut s) => {
+                reached_relay = true;
+                if meet(&mut s, token, side) {
+                    return Ok(s);
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::PermissionDenied => {
+                return Err(NotMet::NotAllowed);
+            }
+            Err(_) => {}
+        }
+        let resume = Instant::now() + RETRY;
+        while Instant::now() < resume && !nudge.load(SeqCst) && !cancel.load(SeqCst) {
+            if Instant::now() >= end {
+                return Err(NotMet::NobodyCame { reached_relay });
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if Instant::now() >= end {
+            return Err(NotMet::NobodyCame { reached_relay });
+        }
+    }
+}
