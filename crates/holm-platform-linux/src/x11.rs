@@ -3161,6 +3161,8 @@ mod tests {
 
     #[test]
     fn k9_drop_in_through_the_proxy() {
+        // Xvfb has one `XdndSelection`: one XDND test at a time (with the pointer tests).
+        let _k = keys_lock();
         let _d = watchdog("k9_drop_in_through_the_proxy");
         let (p, rx) = start();
         let (c, root, _) = client();
