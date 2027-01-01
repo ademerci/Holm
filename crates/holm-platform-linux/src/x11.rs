@@ -1853,21 +1853,21 @@ mod tests {
         // Layout change: the shortcut is grabbed again at the new keycode of its keysym.
         let x = X::open(Some(&display()), Arc::new(|_| {})).unwrap();
         let us_f = x.keycode(0x66).unwrap();
-        run("setxkbmap", &["dvorak"]);
+        run("setxkbmap", &["-layout", "us", "-variant", "dvorak"]);
         assert_eq!(x.keycode(0x75), Some(us_f), "dvorak u is on the us f key");
         run("xdotool", &["key", "ctrl+alt+u"]);
         wait(&rx, |e| *e == PlatformEvent::HotKeyPressed);
         // Back to us; another client takes the dvorak place of u, so the next change loses the shortcut.
-        run("setxkbmap", &["us"]);
+        run("setxkbmap", &["-layout", "us"]);
         let (c, root, _) = client();
         let mods = ModMask::from(keys::CTRL | keys::ALT);
         c.grab_key(false, root, mods, us_f, GrabMode::ASYNC, GrabMode::ASYNC)
             .unwrap()
             .check()
             .unwrap();
-        run("setxkbmap", &["dvorak"]);
+        run("setxkbmap", &["-layout", "us", "-variant", "dvorak"]);
         wait(&rx, |e| *e == PlatformEvent::HotKeyLost);
-        run("setxkbmap", &["us"]);
+        run("setxkbmap", &["-layout", "us"]);
     }
 
     #[test]

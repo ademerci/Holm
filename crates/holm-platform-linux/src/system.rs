@@ -427,6 +427,11 @@ impl Platform for LinuxPlatform {
                 Cap::ClickWatch,
                 Cap::HotKey,
                 Cap::MediaKeys,
+                Cap::Screens,
+                Cap::FrontWindow,
+                Cap::CapsLock,
+                // K.6 only: reading and writing (K.7, K.8) still answer `Unsupported`.
+                Cap::Clipboard,
             ] {
                 c.set(k, all.get(k));
             }
