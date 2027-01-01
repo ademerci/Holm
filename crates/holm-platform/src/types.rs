@@ -244,6 +244,28 @@ pub struct Rect {
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct ScreenId(pub String);
 
+/// `overlay-window.md` *State*: one screen; place and size in device pixels.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Screen {
+    pub id: ScreenId,
+    pub name: Option<String>,
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub work: Rect,
+    pub scaling: f64,
+    pub refresh_mhz: Option<u32>,
+    pub primary: bool,
+}
+
+/// The button of a `PointerPressed`: left or right, never the middle one or the wheel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Button {
+    Left,
+    Right,
+}
+
 /// `crates.md`: the shortcut; `key` is one of A to Z, 0 to 9, F1 to F12, Space.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct HotKeyCombo {

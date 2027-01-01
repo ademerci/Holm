@@ -10,7 +10,9 @@ use std::sync::atomic::Ordering;
 
 use holm_base::msg::OpId;
 use holm_platform::{Adapter, HotKeyCombo, PlatformEvent};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -26,6 +28,7 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::SystemServices::{
     GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
 };
+use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
@@ -58,6 +61,9 @@ pub struct Wants {
     pub drives: bool,
     pub connectivity: bool,
     pub bluetooth: bool,
+    /// Folder watches (C.26).
+    pub downloads: bool,
+    pub shots: bool,
     pub hot: HotAsk,
     /// The registered shortcut, registered again by a restarted thread.
     pub hot_current: Option<(u32, u32)>,
@@ -133,10 +139,33 @@ pub fn run(p: Arc<WindowsPlatform>) {
         with(|_, a| a.adapters = Some(net::adapters()));
         p.h.store(h.0 as isize, Ordering::Release);
         sync(h);
+        // Messages and the folder watches' handles in one wait.
         let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&m);
-            DispatchMessageW(&m);
+        loop {
+            let hs = super::watch::handles();
+            let r =
+                MsgWaitForMultipleObjectsEx(Some(&hs), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if i < hs.len() {
+                super::watch::fired(&p, i);
+                continue;
+            }
+            if r == WAIT_FAILED {
+                p.log("system wait", calls::last_error());
+                if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                    return;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+                continue;
+            }
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
         }
     }
 }
@@ -180,6 +209,7 @@ fn sync(h: HWND) {
                 p.log("clipboard listener", calls::last_error());
             }
         }
+        super::watch::sync(p, w.downloads, w.shots);
         // Drives: those already there are listed once at each start of the topic.
         if w.drives && a.drives.is_none() {
             let mut seen = BTreeSet::new();

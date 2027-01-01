@@ -602,3 +602,233 @@ fn group_2_capabilities_complete() {
         assert!(matches!(caps.get(c), Capability::Missing(_)), "{c:?}");
     }
 }
+
+fn temp(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("holm-g4-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+/// T51: a key with SQL text returns exactly its row; a missing file is not created; no file appears beside an opened
+/// database; links are refused; a value over 64 KiB is refused. T52: the library comes from System32.
+#[test]
+fn t51_t52_foreign_rows() {
+    use crate::pure::sqlite::{Cell, ForeignError};
+    let d = temp("db");
+    let f = d.join("live.db");
+    super::sqlite::make(
+        &f,
+        "CREATE TABLE t(k TEXT, v INTEGER, b BLOB, n);\
+         INSERT INTO t VALUES('a', 1, x'0102', NULL);\
+         INSERT INTO t VALUES('x'' OR ''1''=''1', 2, x'', NULL);\
+         CREATE TABLE big(v BLOB); INSERT INTO big VALUES(zeroblob(70000));",
+    );
+    let before: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    let (p, _) = platform("HolmTestT51");
+    let q = "SELECT k, v, b, n FROM t WHERE k = ?1";
+    assert_eq!(
+        p.foreign_rows(&f, q, Some("a")),
+        Ok(vec![vec![
+            Cell::Text("a".into()),
+            Cell::Integer(1),
+            Cell::Bytes(vec![1, 2]),
+            Cell::Null
+        ]])
+    );
+    let evil = "x' OR '1'='1";
+    let rows = p.foreign_rows(&f, q, Some(evil)).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0][1], Cell::Integer(2));
+    assert_eq!(
+        p.foreign_rows(&f, "SELECT v FROM big", None),
+        Err(ForeignError::TooLarge)
+    );
+    assert_eq!(
+        p.foreign_rows(&f, "NOT SQL", None),
+        Err(ForeignError::Query)
+    );
+    let after: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(before, after);
+    let missing = d.join("missing.db");
+    assert_eq!(
+        p.foreign_rows(&missing, q, None),
+        Err(ForeignError::Unavailable)
+    );
+    assert!(!missing.exists());
+    if std::os::windows::fs::symlink_file(&f, d.join("link.db")).is_ok() {
+        assert_eq!(
+            p.foreign_rows(&d.join("link.db"), q, Some("a")),
+            Err(ForeignError::Unavailable)
+        );
+    }
+    // T52: the loaded module is System32's.
+    let m = unsafe {
+        windows::Win32::System::LibraryLoader::GetModuleHandleW(windows::core::w!("winsqlite3.dll"))
+    }
+    .unwrap();
+    let mut buf = [0u16; 512];
+    let n = unsafe { windows::Win32::System::LibraryLoader::GetModuleFileNameW(Some(m), &mut buf) };
+    let path = String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+    assert!(path.contains("\\system32\\"), "{path}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// T54: a program that starts a child and overruns the time limit leaves neither running; output is capped; `info`
+/// names this test program.
+#[test]
+fn t54_processes() {
+    let (p, _) = platform("HolmTestT54");
+    let me = p.process_info(std::process::id()).unwrap();
+    assert_eq!(
+        me.program.canonicalize().unwrap(),
+        std::env::current_exe().unwrap().canonicalize().unwrap()
+    );
+    let cmd = std::path::PathBuf::from(std::env::var("ComSpec").unwrap());
+    let d = temp("proc");
+    let a = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let out = p.run_process(
+        &cmd,
+        &a(&["/c", "echo hello"]),
+        &d,
+        Duration::from_secs(20),
+        3,
+    );
+    assert_eq!(out.exit, Some(0));
+    assert_eq!(out.output, b"hel");
+    // A child holding a file open, and the parent overrunning; both end at the limit.
+    let held = d.join("held.txt");
+    // `start /b` inherits the redirected output, so the child ping holds the file.
+    let line = a(&[
+        "/c",
+        "start",
+        "/b",
+        "ping",
+        "-n",
+        "30",
+        "127.0.0.1",
+        ">",
+        &held.display().to_string(),
+        "&",
+        "ping",
+        "-n",
+        "30",
+        "127.0.0.1",
+    ]);
+    let t = Instant::now();
+    let out = p.run_process(&cmd, &line, &d, Duration::from_secs(2), 1 << 20);
+    assert_eq!(out.exit, None);
+    assert!(t.elapsed() < Duration::from_secs(15));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(held.exists(), "the child did not start");
+    std::fs::remove_file(&held).expect("the child still holds its file");
+    let none = p.run_process(&d.join("missing.exe"), &[], &d, Duration::from_secs(1), 10);
+    assert_eq!(none.exit, None);
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// C.26 (T48's real part): a missing Downloads folder lists empty, then each file of the folder appears; renames,
+/// deletes and Screenshots PNGs follow. Works in temp folders, never the user's.
+#[test]
+fn folder_watches() {
+    let d = temp("watch");
+    let dl = d.join("Downloads");
+    let shots = d.join("Shots");
+    std::fs::create_dir(&shots).unwrap();
+    let (p, seen) = platform("HolmTestWatch");
+    *p.test_folders.lock().unwrap() = vec![
+        (KnownFolder::Downloads, dl.clone()),
+        (KnownFolder::Screenshots, shots.clone()),
+    ];
+    p.watch_folder(WatchedFolder::Downloads, true).unwrap();
+    wait(&seen, |e| *e == PlatformEvent::FolderListing(vec![]));
+    let _ = std::fs::create_dir(&dl);
+    // The folder may be seen before the file is written: either way a `FileAppeared` follows.
+    std::fs::write(dl.join("a.zip"), b"x").unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::FileAppeared(dl.join("a.zip"))
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    std::fs::rename(dl.join("a.zip"), dl.join("b.zip")).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::FileRenamed(dl.join("a.zip"), dl.join("b.zip"))
+    });
+    std::fs::remove_file(dl.join("b.zip")).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::FileDeleted(dl.join("b.zip"))
+    });
+    // Without `ScreenPicture` the topic is refused; with it (built now) it is taken.
+    let on = p.capabilities();
+    assert_eq!(on.get(Cap::ScreenPicture), Capability::Available);
+    let mut off = on.clone();
+    off.set(Cap::ScreenPicture, Capability::Missing(Default::default()));
+    *p.caps.lock().unwrap() = crate::pure::caps::CapTable::new(off);
+    assert_eq!(p.want(Topic::Screenshots, true), Err(Unsupported));
+    *p.caps.lock().unwrap() = crate::pure::caps::CapTable::new(on);
+    p.want(Topic::Screenshots, true).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::ShotFolderChanged {
+            path: shots.clone(),
+            named_only: false,
+        }
+    });
+    std::fs::write(shots.join("s.txt"), b"x").unwrap();
+    std::fs::write(shots.join("s.png"), b"x").unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::ShotFile(shots.join("s.png"))
+    });
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .contains(&PlatformEvent::ShotFile(shots.join("s.txt")))
+    );
+    p.watch_folder(WatchedFolder::Downloads, false).unwrap();
+    p.want(Topic::Screenshots, false).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// `ReadFileFacts`: size, head of at most 256 bytes, folders with an empty head, a missing path none.
+#[test]
+fn file_facts() {
+    let d = temp("facts");
+    std::fs::write(d.join("f"), vec![7u8; 300]).unwrap();
+    let (p, seen) = platform("HolmTestFacts");
+    p.read_file_facts(OpId(9), vec![d.join("f"), d.clone(), d.join("none")])
+        .unwrap();
+    let PlatformEvent::FileFacts(_, f) =
+        wait(&seen, |e| matches!(e, PlatformEvent::FileFacts(OpId(9), _)))
+    else {
+        unreachable!()
+    };
+    let file = f[0].as_ref().unwrap();
+    assert_eq!(
+        (file.size, file.head.as_ref().unwrap().len(), file.folder),
+        (300, 256, false)
+    );
+    let dir = f[1].as_ref().unwrap();
+    assert_eq!((dir.folder, dir.head.as_deref()), (true, Some(&[][..])));
+    assert!(f[2].is_none());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// C.28: locale names are read, the offset is whole minutes within a day, the clock goes forward.
+#[test]
+fn locale_and_clock() {
+    let (p, _) = platform("HolmTestClock");
+    let l = p.locale();
+    assert!(!l.format.is_empty() && !l.decimal.is_empty(), "{l:?}");
+    assert!(p.offset_at(holm_base::msg::Wall(1_700_000_000_000)).abs() <= 14 * 60);
+    let a = p.mono_now();
+    std::thread::sleep(Duration::from_millis(30));
+    assert!(p.mono_now() > a);
+}

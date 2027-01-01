@@ -21,6 +21,7 @@ pub enum PlatformEvent {
     Woken,
     // Overlay
     ReducedMotion(bool),
+    ScreensChanged(Vec<Screen>),
     WindowCreated(OpId, WindowId, Result<(), &'static str>),
     WindowLost(WindowId),
     WindowState {
@@ -29,10 +30,17 @@ pub enum PlatformEvent {
         maximized: bool,
     },
     WindowBounds(WindowId, Option<Rect>),
-    HitAreaSet(WindowId),
-    KeyboardGranted(WindowId),
+    /// The input shape or region was applied (`true`) or refused, the old one kept (`false`).
+    HitAreaSet(WindowId, bool),
+    /// The keyboard came (`true`), or did not within 500 ms (`false`).
+    KeyboardGranted(WindowId, bool),
     KeyboardGone(WindowId),
-    PointerPressed,
+    PointerPressed {
+        button: Button,
+        x: i32,
+        y: i32,
+        in_holm: bool,
+    },
     EscapePressed,
     HotKeyPressed,
     HotKeyResult(OpId, bool),

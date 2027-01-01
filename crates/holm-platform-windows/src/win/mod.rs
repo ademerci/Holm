@@ -7,10 +7,17 @@
 mod bt;
 mod calls;
 mod clipboard;
+mod dialogs;
 mod eject;
+mod env;
 mod grab;
 mod net;
+pub mod procs;
+mod sqlite;
 mod sys;
+mod watch;
+
+pub use env::Locale;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -23,7 +30,9 @@ use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
-use crate::pure::{autostart, caps::CapTable, power, shell};
+use crate::pure::dialogs::Pick;
+use crate::pure::sqlite::{Cell, ForeignError};
+use crate::pure::{autostart, caps::CapTable, power, proxy::ProxyAnswer, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
 pub struct WindowsPlatform {
@@ -40,6 +49,8 @@ pub struct WindowsPlatform {
     h: AtomicIsize,
     bt_reading: Mutex<crate::pure::bluetooth::OneReading>,
     me: std::sync::Weak<WindowsPlatform>,
+    #[cfg(test)]
+    test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
 }
 
 impl WindowsPlatform {
@@ -66,6 +77,8 @@ impl WindowsPlatform {
             h: AtomicIsize::new(0),
             bt_reading: Mutex::default(),
             me: me.clone(),
+            #[cfg(test)]
+            test_folders: Mutex::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -145,6 +158,89 @@ impl WindowsPlatform {
     }
 }
 
+/// Plain functions of C.24, C.28 and C.29 that `Plain` of `holm-platform` does not name yet (findings 1).
+impl WindowsPlatform {
+    pub fn foreign_rows(
+        &self,
+        file: &std::path::Path,
+        query: &str,
+        key: Option<&str>,
+    ) -> Result<Vec<Vec<Cell>>, ForeignError> {
+        sqlite::foreign_rows(file, query, key)
+    }
+    pub fn proxy_lookup(&self, url: &str) -> ProxyAnswer {
+        env::lookup(url)
+    }
+    pub fn locale(&self) -> Locale {
+        env::locale()
+    }
+    pub fn offset_at(&self, wall: holm_base::msg::Wall) -> i32 {
+        env::offset_at(wall)
+    }
+    pub fn mono_now(&self) -> holm_base::msg::Mono {
+        env::mono_now()
+    }
+    pub fn process_info(&self, pid: u32) -> Option<procs::ProcessInfo> {
+        procs::info(pid)
+    }
+    pub fn run_process(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        folder: &std::path::Path,
+        time_limit: std::time::Duration,
+        output_limit: usize,
+    ) -> procs::RunOutput {
+        procs::run(program, args, folder, time_limit, output_limit)
+    }
+
+    /// A file dialog on a thread of its own, so no other thread waits for it.
+    fn dialog(
+        &self,
+        pick: Pick,
+        answer: impl FnOnce(Vec<PathBuf>) -> PlatformEvent + Send + 'static,
+    ) -> Done {
+        let events = self.events.clone();
+        // shortcut: counted as a job thread, as `WorkerId` has no dialog name (findings 7).
+        self.threads.spawn(
+            WorkerId::Job,
+            256 * 1024,
+            Box::new(move || events(answer(dialogs::pick(pick)))),
+        );
+        Ok(Some(WorkerId::Job))
+    }
+}
+
+/// `ReadFileFacts` for one path: links are not followed; `head` is empty for a folder or a link and absent if the
+/// content could not be read.
+fn file_facts(p: &std::path::Path) -> Option<FileFacts> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(p).ok()?;
+    let link = m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0;
+    let folder = m.is_dir();
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    let head = if link || folder {
+        Some(Vec::new())
+    } else {
+        std::fs::File::open(p).ok().and_then(|f| {
+            let mut b = Vec::with_capacity(256);
+            f.take(256).read_to_end(&mut b).ok().map(|_| b)
+        })
+    };
+    Some(FileFacts {
+        size: m.len(),
+        modified: holm_base::msg::Wall(modified),
+        head,
+        link,
+        folder,
+    })
+}
+
 impl Platform for WindowsPlatform {
     fn capabilities(&self) -> Capabilities {
         self.caps.lock().unwrap().get()
@@ -177,6 +273,16 @@ impl Topics for WindowsPlatform {
             }
             Topic::Clipboard => {
                 self.ask(|w| w.clipboard = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Screenshots => {
+                if matches!(
+                    self.capabilities().get(Cap::ScreenPicture),
+                    Capability::Missing(_)
+                ) {
+                    return Err(Unsupported);
+                }
+                self.ask(|w| w.shots = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
             Topic::Drives => {
@@ -254,6 +360,8 @@ impl Clipboard for WindowsPlatform {
         })
     }
 }
+// shortcut: `RegisterDragDrop` and `StartDrag` wait for the notch window of C.2 and COM objects (findings 4); the
+// rules are `pure::drag`.
 impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
@@ -324,6 +432,17 @@ impl Drives for WindowsPlatform {
             PlatformEvent::Ejected(op, crate::pure::eject::answer(eject::eject(&drive)))
         })
     }
+    fn read_file_facts(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::FileFacts(op, paths.iter().map(|p| file_facts(p)).collect())
+        })
+    }
+    fn watch_folder(&self, folder: WatchedFolder, on: bool) -> Done {
+        match folder {
+            WatchedFolder::Downloads => self.ask(|w| w.downloads = on),
+        }
+        Ok(Some(WorkerId::SystemEvents))
+    }
     fn check_paths(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
         self.job(Some(op), move || {
             PlatformEvent::PathExists(
@@ -389,6 +508,26 @@ impl Shell for WindowsPlatform {
             }
         })
     }
+    fn pick_files(&self, op: OpId) -> Done {
+        self.dialog(Pick::Files, move |p| PlatformEvent::Picked(op, p))
+    }
+    fn pick_design_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Design, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_code_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Code, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_program(&self, op: OpId) -> Done {
+        self.dialog(Pick::Program, move |p| {
+            PlatformEvent::ProgramPicked(op, p.into_iter().next())
+        })
+    }
     fn play(&self, sound: Sound) -> Done {
         match sound {
             Sound::Alarm => calls::play_alarm(),
@@ -446,6 +585,7 @@ pub const BUILT: &[Cap] = &[
     Cap::DiskEject,
     Cap::ScreenPicture,
     Cap::Online,
+    Cap::FileChooser,
 ];
 
 fn first_caps() -> Capabilities {
