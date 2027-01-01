@@ -72,6 +72,21 @@ impl LinuxPlatform {
         p
     }
 
+    /// W.8 `present(buffer, offset, changed rectangles)` of a window, on the main thread: `buffer` is premultiplied
+    /// BGRA of `area`'s size, `area` its place in the box, `changed` relative to the buffer.
+    pub fn present(
+        &self,
+        window: WindowId,
+        buffer: &[u8],
+        area: Rect,
+        changed: &[Rect],
+    ) -> crate::x11::Presented {
+        match &self.x {
+            Some(x) => x.present(window, buffer, area, changed),
+            None => crate::x11::Presented::Failed,
+        }
+    }
+
     /// `decode_png` of `start` (`crates.md` rule 5), for clipboard pictures (K.7).
     pub fn set_decode_png(&self, d: crate::x11::DecodePng) {
         if let Some(x) = &self.x {
@@ -282,6 +297,9 @@ impl OverlayWindow for LinuxPlatform {
         self.on_x(Cap::Overlay, X::reassert_all)
     }
     fn place(&self, window: WindowId, rect: Rect) -> Done {
+        if let Some(x) = &self.x {
+            x.note_place(window, rect);
+        }
         self.on_x(Cap::Overlay, move |x| x.place(window, rect))
     }
     fn set_hit_rect(&self, window: WindowId, rect: Rect) -> Done {

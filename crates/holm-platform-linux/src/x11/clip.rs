@@ -27,8 +27,8 @@ const PICTURE_LIMIT: usize = 32 * 1024 * 1024;
 /// *Limits*: 2 s a step, 10 s all.
 const STEP: Duration = Duration::from_secs(2);
 const ALL: Duration = Duration::from_secs(10);
-/// K.8: content larger than this goes by `INCR` (the usual piece of other toolkits).
-const PIECE: usize = 256 * 1024;
+/// K.8: content larger than this goes by `INCR`; a piece fits one request without BIG-REQUESTS.
+const PIECE: usize = 64 * 1024;
 
 pub(super) struct Atoms {
     pub targets: Atom,

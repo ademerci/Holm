@@ -344,6 +344,7 @@ dependencies = [
  "holm-platform",
  "libc",
  "libloading",
+ "rustix",
  "x11rb",
 ]
 

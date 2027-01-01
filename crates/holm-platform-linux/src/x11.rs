@@ -23,7 +23,9 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::pure::{keys, screen};
 
 mod clip;
+mod present;
 pub use clip::DecodePng;
+pub use present::Presented;
 
 /// S.1: the X server cannot be reached, or `libX11.so.6` (which `winit` needs) is missing.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub struct Found {
     pub xkb: bool,
     pub xinput2: bool,
     pub shm: bool,
+    /// MIT-SHM 1.2: `ShmAttachFd` (W.8).
+    pub shm_fd: bool,
     pub randr: bool,
     pub composite: bool,
     pub compositor: bool,
@@ -123,6 +127,8 @@ struct State {
     own: Option<clip::Own>,
     own_notice: Option<u64>,
     out: Vec<clip::Out>,
+    /// W.8: each Holm window's size from its last `ConfigureNotify`.
+    sizes: HashMap<Window, (u16, u16)>,
     /// W.5: `Want(Front)`, the watched front window and the last value sent.
     front_on: bool,
     watched: Option<Window>,
@@ -152,6 +158,10 @@ pub struct X {
     hidden: Window,
     clip: clip::Atoms,
     decode_png: Mutex<Option<DecodePng>>,
+    /// W.8: one presenter per window; used by the main thread.
+    pres: Mutex<HashMap<WindowId, present::Pres>>,
+    /// Tests: present with `PutImage` as without MIT-SHM.
+    pub(crate) shm_off: AtomicBool,
 }
 
 fn atom(c: &RustConnection, name: &str) -> Option<Atom> {
@@ -198,6 +208,12 @@ impl X {
                 .ok()
                 .and_then(|r| r.reply().ok())
                 .is_some_and(|r| r.supported);
+        }
+        if f.shm {
+            f.shm_fd = x11rb::protocol::shm::query_version(&conn)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .is_some_and(|r| (r.major_version, r.minor_version) >= (1, 2));
         }
         if f.randr {
             f.monitors = randr::query_version(&conn, 1, 5)
@@ -299,6 +315,8 @@ impl X {
             hidden,
             clip,
             decode_png: Mutex::new(None),
+            pres: Mutex::new(HashMap::new()),
+            shm_off: AtomicBool::new(false),
         }))
     }
 
@@ -464,6 +482,9 @@ impl X {
             }
             Event::ConfigureNotify(c) => {
                 let holm = s.windows.get(&c.window).map(|v| v.0);
+                if holm.is_some() {
+                    s.sizes.insert(c.window, (c.width, c.height));
+                }
                 if let Some(id) = holm
                     && id != WindowId::Notch
                 {
@@ -709,7 +730,12 @@ impl X {
                 .and_then(|r| r.reply().ok())
                 .is_some();
         if ok {
-            self.state.lock().unwrap().windows.insert(xid, (id, kind));
+            let size = c.get_geometry(xid).ok().and_then(|r| r.reply().ok());
+            let mut s = self.state.lock().unwrap();
+            s.windows.insert(xid, (id, kind));
+            if let Some(g) = size {
+                s.sizes.insert(xid, (g.width, g.height));
+            }
         }
         if let Some(op) = op {
             let r = if ok { Ok(()) } else { Err("x error") };
@@ -738,8 +764,11 @@ impl X {
             .map(|(x, v)| (*x, *v))
         {
             s.windows.remove(&x);
+            s.sizes.remove(&x);
             s.expected.insert(x);
         }
+        drop(s);
+        self.drop_presenter(id);
     }
 
     /// W.2: four `_NET_WM_STATE` add messages to the root window.
@@ -767,16 +796,33 @@ impl X {
         ids.into_iter().for_each(|id| self.assert_kinds(id));
     }
 
-    /// `Show`: the kinds, then the map. shortcut: maps at once; W.8 maps inside the first present, which comes with the
-    /// presenter.
+    /// `Show`: the kinds, then the map; a notch window without a successful present yet is mapped inside its first
+    /// present (W.8).
     pub fn show(&self, id: WindowId) {
         self.assert_kinds(id);
-        if let Some((x, _)) = self.xid(id) {
+        if let Some((x, kind)) = self.xid(id) {
+            if matches!(kind, WindowKind::Overlay | WindowKind::Badge) {
+                let mut all = self.pres.lock().unwrap();
+                let p = all.entry(id).or_default();
+                if !p.done_once {
+                    p.show_pending = true;
+                    return;
+                }
+            }
             let _ = self.conn.map_window(x);
         }
     }
 
+    /// W.8: the box size of a `Place`, kept at once so the present that follows compares with it.
+    pub fn note_place(&self, id: WindowId, r: Rect) {
+        let size = (r.width.max(1) as u16, r.height.max(1) as u16);
+        self.pres.lock().unwrap().entry(id).or_default().placed = Some(size);
+    }
+
     pub fn hide(&self, id: WindowId) {
+        if let Some(p) = self.pres.lock().unwrap().get_mut(&id) {
+            p.show_pending = false;
+        }
         if let Some((x, _)) = self.xid(id) {
             self.state.lock().unwrap().expected.insert(x);
             let _ = self.conn.unmap_window(x);
@@ -2383,7 +2429,7 @@ mod tests {
     fn clipboard_incr_both_ways() {
         let _one = clip_lock();
         let (p, rx) = start();
-        // Over one 256 KiB piece: Holm answers by INCR and reads the pieces back.
+        // Over one 64 KiB piece: Holm answers by INCR and reads the pieces back.
         let big: String = (0..700_000)
             .map(|i| char::from(b'a' + (i % 26) as u8))
             .collect();
@@ -2633,6 +2679,203 @@ mod tests {
                 return e;
             }
         }
+    }
+
+    /// A 32-bit window as `winit` makes it (see-through), 40 × 20 at (5, 5), not mapped.
+    fn argb_window(c: &RustConnection, root: Window) -> Window {
+        let s = &c.setup().roots[0];
+        let visual = s
+            .allowed_depths
+            .iter()
+            .find(|d| d.depth == 32)
+            .and_then(|d| d.visuals.first())
+            .expect("Xvfb offers a 32-bit visual")
+            .visual_id;
+        let cmap = c.generate_id().unwrap();
+        c.create_colormap(ColormapAlloc::NONE, cmap, root, visual)
+            .unwrap();
+        let w = c.generate_id().unwrap();
+        let aux = CreateWindowAux::new()
+            .border_pixel(0)
+            .colormap(cmap)
+            .override_redirect(1);
+        c.create_window(
+            32,
+            w,
+            root,
+            5,
+            5,
+            40,
+            20,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            visual,
+            &aux,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        w
+    }
+
+    fn pixel(c: &RustConnection, w: Window, x: i16, y: i16) -> [u8; 4] {
+        let r = c
+            .get_image(ImageFormat::Z_PIXMAP, w, x, y, 1, 1, !0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        [r.data[0], r.data[1], r.data[2], r.data[3]]
+    }
+
+    fn presenter(shm: bool) {
+        let (p, rx) = start();
+        let x = p.x.as_ref().unwrap();
+        x.shm_off.store(!shm, Ordering::Relaxed);
+        let (c, root, _) = client();
+        let w = argb_window(&c, root);
+        p.create(op(1), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(w, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        let mapped = || {
+            c.get_window_attributes(w)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .map_state
+                == MapState::VIEWABLE
+        };
+        // Show is kept until the first successful present.
+        p.show(WindowId::Notch).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!mapped(), "not mapped before the first present");
+        // A buffer of 10 × 4 at (8, 6) in the 40 × 20 box; pixels blue first, premultiplied.
+        let area = Rect {
+            x: 8,
+            y: 6,
+            width: 10,
+            height: 4,
+        };
+        let buf: Vec<u8> = [10u8, 20, 30, 255].repeat(40);
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 4,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf, area, &[whole]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(mapped(), "mapped inside the first present");
+        assert_eq!(pixel(&c, w, 8, 6), [10, 20, 30, 255]);
+        assert_eq!(pixel(&c, w, 17, 9), [10, 20, 30, 255]);
+        assert_eq!(
+            pixel(&c, w, 7, 6),
+            [0, 0, 0, 0],
+            "outside the buffer see-through"
+        );
+        assert_eq!(pixel(&c, w, 18, 9), [0, 0, 0, 0]);
+        // Only the changed rectangle is taken.
+        let mut buf2 = [1u8, 2, 3, 128].repeat(40);
+        buf2[..4].copy_from_slice(&[9, 9, 9, 9]);
+        let one = Rect {
+            x: 1,
+            y: 1,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 9, 7), [1, 2, 3, 128]);
+        assert_eq!(
+            pixel(&c, w, 8, 6),
+            [10, 20, 30, 255],
+            "unchanged rectangle kept"
+        );
+        // A new buffer rectangle: the whole buffer is taken and the old area cleared.
+        let area2 = Rect {
+            x: 20,
+            y: 0,
+            width: 10,
+            height: 4,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 20, 0), [9, 9, 9, 9]);
+        assert_eq!(pixel(&c, w, 29, 3), [1, 2, 3, 128]);
+        assert_eq!(
+            pixel(&c, w, 9, 7),
+            [0, 0, 0, 0],
+            "the last buffer's area cleared"
+        );
+        // A size not yet applied: another client resizes the window, the box stays 40 × 20.
+        p.place(
+            WindowId::Notch,
+            Rect {
+                x: 5,
+                y: 5,
+                width: 40,
+                height: 20,
+            },
+        )
+        .unwrap();
+        c.configure_window(w, &ConfigureWindowAux::new().width(60))
+            .unwrap();
+        c.sync().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::NotYet
+        );
+        // A buffer of the wrong length fails.
+        p.place(
+            WindowId::Notch,
+            Rect {
+                x: 5,
+                y: 5,
+                width: 60,
+                height: 20,
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2[4..], area2, &[one]),
+            Presented::Failed
+        );
+        // The new size makes a new segment and takes the whole buffer.
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 29, 3), [1, 2, 3, 128]);
+        assert_eq!(pixel(&c, w, 59, 19), [0, 0, 0, 0]);
+        p.destroy(WindowId::Notch).unwrap();
+    }
+
+    #[test]
+    fn presenter_with_mit_shm() {
+        let (p, _rx) = start();
+        assert!(
+            p.x.as_ref().unwrap().found.shm_fd,
+            "Xvfb offers MIT-SHM 1.2"
+        );
+        drop(p);
+        presenter(true);
+    }
+
+    #[test]
+    fn presenter_without_mit_shm() {
+        presenter(false);
     }
 
     #[test]
