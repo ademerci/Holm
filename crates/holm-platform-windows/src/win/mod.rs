@@ -1,10 +1,15 @@
 //! The Windows half: the system calls of `platform-windows.md`. Every raw answer goes through `crate::pure`.
 //! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
 //! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
-//! the system events thread (power, session, hot key, clipboard, USB drives).
+//! the system events thread (power, session, hot key, clipboard, USB drives), the Bluetooth list, screen pictures,
+//! connectivity and adapters, eject.
 
+mod bt;
 mod calls;
 mod clipboard;
+mod eject;
+mod grab;
+mod net;
 mod sys;
 
 use std::path::PathBuf;
@@ -33,6 +38,7 @@ pub struct WindowsPlatform {
     wants: Mutex<sys::Wants>,
     /// Window *H* of the system events thread; 0 until it is up.
     h: AtomicIsize,
+    bt_reading: Mutex<crate::pure::bluetooth::OneReading>,
     me: std::sync::Weak<WindowsPlatform>,
 }
 
@@ -58,6 +64,7 @@ impl WindowsPlatform {
             run_value: run_value.to_string(),
             wants: Mutex::default(),
             h: AtomicIsize::new(0),
+            bt_reading: Mutex::default(),
             me: me.clone(),
         });
         for (cap, value) in p.capabilities().iter() {
@@ -176,6 +183,15 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.drives = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Connectivity => {
+                self.ask(|w| w.connectivity = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            // Only `DBT_DEVNODES_CHANGED` so far (findings-pkg-1-2-g2, radio and Core Audio notices not built).
+            Topic::Bluetooth => {
+                self.ask(|w| w.bluetooth = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
             _ => Err(Unsupported),
@@ -242,11 +258,44 @@ impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
 impl AudioStreams for WindowsPlatform {}
-impl Bluetooth for WindowsPlatform {}
+impl Bluetooth for WindowsPlatform {
+    /// Never twice at once: a second request while one runs gets the same answer (C.10, T22).
+    fn read_bluetooth(&self, op: OpId) -> Done {
+        if !self.bt_reading.lock().unwrap().ask(op) {
+            return Ok(Some(WorkerId::Job));
+        }
+        let me = self.me.clone();
+        self.pool.submit(
+            Some(op),
+            Box::new(move |_| {
+                // shortcut: no sound filters yet (Core Audio, C.6), so `can_connect` is false; upgrade with C.6.
+                let list = bt::entries().map(|e| crate::pure::bluetooth::build_list(&e, &[]));
+                if let Some(p) = me.upgrade() {
+                    let ops = p.bt_reading.lock().unwrap().done();
+                    for o in ops.into_iter().filter(|&o| o != op) {
+                        p.send(PlatformEvent::BluetoothList(o, list.clone()));
+                    }
+                }
+                PlatformEvent::BluetoothList(op, list)
+            }),
+        );
+        Ok(Some(WorkerId::Job))
+    }
+}
 impl Connectivity for WindowsPlatform {}
 impl Location for WindowsPlatform {}
 impl Notifications for WindowsPlatform {}
-impl Capture for WindowsPlatform {}
+impl Capture for WindowsPlatform {
+    fn grab_screen(&self, op: OpId, screen: ScreenId) -> Done {
+        self.job(Some(op), move || {
+            let got = grab::screens()
+                .into_iter()
+                .find(|s| s.0 == screen.0)
+                .and_then(|(_, r, scale)| grab::grab(r, false).map(|pic| (pic, r, scale, false)));
+            PlatformEvent::ScreenGrabbed(op, got)
+        })
+    }
+}
 
 impl Power for WindowsPlatform {
     fn read_power(&self) -> Done {
@@ -269,6 +318,11 @@ impl Drives for WindowsPlatform {
     }
     fn open_storage(&self, op: OpId) -> Done {
         self.open(op, "ms-settings:storagesense".into())
+    }
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::Ejected(op, crate::pure::eject::answer(eject::eject(&drive)))
+        })
     }
     fn check_paths(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
         self.job(Some(op), move || {
@@ -389,6 +443,9 @@ pub const BUILT: &[Cap] = &[
     Cap::ProgramThatCopied,
     Cap::Sleep,
     Cap::Sticks,
+    Cap::DiskEject,
+    Cap::ScreenPicture,
+    Cap::Online,
 ];
 
 fn first_caps() -> Capabilities {
@@ -432,6 +489,13 @@ impl Plain for WindowsPlatform {
     }
     fn pointer_x(&self) -> Option<i32> {
         calls::pointer_x()
+    }
+    fn grab_frame(&self, screen: &ScreenId) -> Option<Picture> {
+        let (_, r, _) = grab::screens().into_iter().find(|s| s.0 == screen.0)?;
+        grab::grab(r, true)
+    }
+    fn adapters(&self) -> Vec<Adapter> {
+        net::adapters()
     }
 }
 

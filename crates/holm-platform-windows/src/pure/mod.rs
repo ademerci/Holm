@@ -6,6 +6,7 @@ pub mod badges;
 pub mod bluetooth;
 pub mod caps;
 pub mod clip;
+pub mod eject;
 pub mod front;
 pub mod keys;
 pub mod logos;
