@@ -2,15 +2,19 @@
 //!
 //! The state machines S1 (pointer), S2 (focus) and S3 (composition), the widget rules that take numbers from the
 //! design (switch knob, battery, equaliser, slider), the password field, the UI deadlines, the language choice of
-//! step 1 and the drawing of the widgets with `vello_cpu`. Windows, `accesskit` and `parley` are not wired yet
+//! step 1, the drawing of the widgets with `vello_cpu`, the reader tree as `accesskit` data, menus and text field logic.
+//! `winit`, `accesskit_winit` and `parley` are not wired yet
 //! (`docs/findings-pkg-3-3.md`).
 
+pub mod a11y;
 pub mod compose;
 pub mod focus;
 pub mod lang;
+pub mod menu;
 pub mod paint;
 pub mod password;
 pub mod pointer;
+pub mod text;
 pub mod widgets;
 
 use std::time::{Duration, Instant};

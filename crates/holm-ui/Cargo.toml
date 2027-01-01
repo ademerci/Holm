@@ -9,3 +9,4 @@ publish = false
 holm-base = { path = "../holm-base" }
 holm-view = { path = "../holm-view" }
 vello_cpu = { version = "0.5.0", features = ["png"] }
+accesskit = "0.25.2"

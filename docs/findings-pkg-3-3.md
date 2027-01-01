@@ -11,6 +11,9 @@ Builder, wave 3. Source: `docs/design/widgets-and-text.md` only. Painter: `vello
 | S2 focus, question card, ring visibility | `focus.rs` | T4 (every cell of S2), T10 as data (Tab reaches every stop) |
 | S3 composition, commit-then-Enter in one turn | `compose.rs` | T4 (every cell of S3) |
 | Password field 8.7 | `password.rs` (`Zeroizing` buffer) | T16 password part |
+| Reader names (6.2 to 6.4), the `accesskit` tree as data, reader actions (6.6), Space/Enter act (7.2) | `a11y.rs` (`accesskit` 0.25.2) | T5 (English and a test German catalogue), T6, T13 as data |
+| Menus: `Popups` trait, key walk, `close_menus` | `menu.rs` | T16 menu part |
+| Text field logic: undo 100 states, one-line rule, clipboard path (8.6), composition kept out of the draft | `text.rs` | T15 data part, T16 paste part |
 | Switch knob, accent text, initials, battery, speaker, volume text, slider fill, tool bar gaps and scale | `widgets.rs` | T7, T8, T9 (symbol, "Muted"), T11 (colour rule) |
 | UI deadlines (tooltip, submenu, caret) | `lib.rs` `Deadlines::next_deadline` | none at rest |
 | Drawing with `vello_cpu`, headless | `paint.rs` | T8 and T11 on pixels, T9 two identical frames |
@@ -30,10 +33,18 @@ Row 5: equaliser with animations off. Row 6: main button, and under the pointer 
 1. **Catalogue lives in `holm-view`** (`set_catalogue`, `t`, `fill`, `with_catalogue`, the day and month table, the five
    JSON files copied from tag `v2.10.1`). `holm-view` is not this package's crate in `waves.md`, so it was not touched.
    T2, T3 and the translated names of T5 wait for it. Needs a note in `waves.md` naming who writes it.
-2. **`parley`, `accesskit`, `accesskit_winit`, `winit` not wired.** Text fields (8.1 `PlainEditor`, undo 100 states,
-   line-break rule), fonts (step 5, needs the font files of `v2.10.1` in `assets/fonts/`), the reader tree (step 6),
-   menus and the `Popups` trait, `add_window` and IME cursor area are not built. T5, T6 (tree part), T12, T13, T14, T15
-   and the menu part of T16 are open. The logic they drive (S1, S2, S3, slider reports, reader steps) is done and tested.
+2. **`parley`, `winit`, `accesskit_winit` cannot enter the tree yet: table D1 lacks rows.** With them `cargo deny
+   check bans` fails on duplicates that D1 does not list, and D1 gets a row "only with the planner's word", so they were
+   not added (no skip written). `parley` 0.14.0 alone adds: `libloading` (0.8.9 via `dlib`/fontconfig), `syn` (2.0.119
+   via `windows-implement`), `windows-collections`, `windows-future`, `windows-numerics` (the `windows` 0.62 family of
+   `fontique`). `winit` 0.30.13 and `accesskit_winit` 0.34.3 add `thiserror` and `thiserror-impl` 1.0.69 (via
+   `calloop`), `zbus` and `zbus_macros` (an older `zbus` via `accesskit_unix`), besides the D1 rows already there
+   (`windows*`, `windows-sys`, `x11rb*`, `rustix`, `linux-raw-sys`). Planner: add these nine rows to D1 (or choose
+   other versions); then this package wires them. Still open until then: `PlainEditor` (selection, word moves, caret,
+   drawing; `text.rs` carries the logic with a `shortcut:` stand-in), fonts (step 5; the files are ready: Plex, Spectral
+   and Holm Icons from tag `v2.10.1`, Inter from the `v3.19` release), `add_window` and the adapter (6.1), the
+   `Popups::window` method (needs `winit` types), `ime_cursor_area`, T12, T14 (by hand), the real-system parts of T15
+   (Arabic drawn right to left, real input methods). `accesskit` alone passes `cargo deny` and is in.
 3. **Battery bolt path**: "path in the chapter" is not in `docs/`; a plain bolt stands in (marked `shortcut:` in
    `paint.rs`). The picture comparison of 4.1 will show the difference.
 4. **T7 for "all built-in designs and the eight accent dots"**: the toggle colours of the designs and the dot colours are
