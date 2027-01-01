@@ -8,3 +8,4 @@ publish = false
 [dependencies]
 holm-base = { path = "../holm-base" }
 holm-data = { path = "../holm-data" }
+unicode-segmentation = "1.14.0"
