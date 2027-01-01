@@ -38,10 +38,28 @@ order; part 1 of 4 = **W** and **K**.
 `gates.yml` installs `xdotool` and `x11-xkb-utils` (`setxkbmap`) on Linux, as the *Tests* table of `platform-linux.md`
 names them. Key tests share one lock (one Xvfb keyboard).
 
+## Built in round 5
+
+| Step | What | Test |
+| --- | --- | --- |
+| K.7 | `ReadClipboardFormats` (`TARGETS` names, `can_include` none; no owner: empty list; refused or silent: `Unreadable`), `ReadClipboard` (hint: `Nothing` for `TextOrPicture`, read for `PasteText`; `Picture` never on Linux; `UTF8_STRING`, `text/plain;charset=utf-8`, `STRING` as Latin-1, then `image/png` checked on its header and decoded by `decode_png`); `INCR` in; 2 s a step, 10 s all: `Busy`; text 1 MiB, picture 32 MiB | `clipboard_foreign_text_latin1_silent_owner_and_no_owner`, `clipboard_write_private_mark_read_by_second_client`, `clipboard_picture_file_and_limits` |
+| K.8 | `WriteClipboard` (text or PNG file; server time from a `PropertyNotify` on the hidden window; `GetSelectionOwner` check, 3 tries 30 ms apart; `Ok(seq)`), answers `TARGETS`, `TIMESTAMP`, `MULTIPLE`, text or `image/png`, `x-kde-passwordManagerHint` = `secret` with `Private`; `INCR` out in 64 KiB pieces; `SelectionClear` drops the content and raises `seq`; the own write's XFixes notice carries its `seq` without raising it; `ClearClipboard` only while `seq` is unchanged | `clipboard_incr_both_ways`, `clipboard_clear_only_if_unchanged`, `clipboard_own_write_notice_carries_its_seq` |
+| W.8 | `LinuxPlatform::present(window, buffer, area, changed)` -> `Presented { Done, NotYet, Failed }` on the main thread: one `memfd` segment per window (`rustix` `memfd_create`/`mmap`, MIT-SHM 1.2 `ShmAttachFd`), new segment on a new size, whole box after a new size or buffer rectangle (the last buffer's area cleared), else only the changed rectangles; without MIT-SHM `PutImage` cut to the largest request; waits for the round trip sent after the last put; `NotYet` while the last `ConfigureNotify` differs from the last `Place`; a notch `Show` is kept and the window mapped inside the first `Done`; `Destroy` frees the segment | `presenter_with_mit_shm`, `presenter_without_mit_shm` |
+| start | `LinuxPlatform::set_decode_png(f)`: the `decode_png` of `start` (`crates.md` rule 5) | picture test |
+
+Dependency: `rustix` 1.1.7 on `holm-platform-linux` (linux) with the O1 features (`fs, event, net, process, mm, time`), as
+`crates.md` lists it; it was already in `Cargo.lock` through `winit`.
+
 ## Not built (gaps)
 
-1. W.8 presenter (MIT-SHM) and so `Show` still maps at once; W.9 reduced motion (needs `zbus`, portal); K.7, K.8
-   clipboard read and write (so no own-write `seq` and no `SelectionClear`); K.9, K.10 XDND; K.11 file dialogs (`zbus`).
+1. W.9 reduced motion and K.11 file dialogs need `zbus` and the D-Bus thread of B (`LNX-002`), which is another group's;
+   not built here. K.9, K.10 XDND (drop in through the proxy, drag out) not built yet.
+7. `Presented` is a type of `holm-platform-linux`, not of `holm-platform`: `overlay-window.md` puts `present` on the
+   window handle, which `holm-platform` does not have yet. Planner: move it when the Windows presenter comes.
+8. W.8: an X error of a `ShmPutImage`/`PutImage` is not seen by the present that sent it (it is not checked, to keep the
+   frame free of round trips); only a failed send or allocation answers `Failed`. `Expose` needs the program (`winit`).
+9. `INCR` both ways is tested with Holm reading its own content (its writer and reader); a foreign `INCR` writer is not
+   scripted. The foreign-owner tests use a second client in the test.
 2. LNX-006 is "not built" by design (R9); nothing to do unless a measurement asks.
 3. `ScreensChanged` after `Resumed`: `Resumed` comes from the logind half (another group); it must call the screens
    again. Auto-repeat of a real held key is not pressed in a test (`xdotool` sends no repeats); `pure::keys::is_repeat` pins the rule.

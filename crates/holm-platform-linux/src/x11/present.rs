@@ -171,6 +171,11 @@ impl X {
                 g
             }
         };
+        // A kept `Show` maps the window inside this present, before the picture: pixels put into an unmapped window
+        // without backing store are lost.
+        if std::mem::take(&mut p.show_pending) && c.map_window(xid).is_err() {
+            return Presented::Failed;
+        }
         let (w, h) = (usize::from(bw), usize::from(bh));
         let fresh = !matches!(&p.pixels, Some((pw, ph, _)) if (*pw, *ph) == (bw, bh));
         if fresh {
@@ -292,10 +297,6 @@ impl X {
         p.sync = Some(seq);
         p.last = Some((bw, bh, area));
         p.done_once = true;
-        if std::mem::take(&mut p.show_pending) {
-            drop(all);
-            let _ = c.map_window(xid);
-        }
         if c.flush().is_err() {
             return Presented::Failed;
         }

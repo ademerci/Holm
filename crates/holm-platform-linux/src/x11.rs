@@ -1,6 +1,7 @@
 //! The X half of `platform-linux.md`: S.1 and S.2 (display check, extensions), T (the system events thread with its queue
 //! and wake-up socket), W.1 to W.5 and W.7 (kinds, input shape, keyboard, front window, screens) and K.1 to K.6 (shortcut
-//! with re-grab, Escape, media keys, Caps Lock, click watch, clipboard notice). What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
+//! with re-grab, Escape, media keys, Caps Lock, click watch, clipboard notice), K.7 and K.8 (`clip`) and W.8 (`present`).
+//! What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -2476,10 +2477,20 @@ mod tests {
             ClipboardMark::None,
         )
         .unwrap();
-        assert_eq!(
-            read(&p, &rx, 2, ClipboardAsk::TextOrPicture),
-            ClipboardRead::Text(big)
-        );
+        p.read_clipboard(op(2), ClipboardAsk::TextOrPicture)
+            .unwrap();
+        let mut logs = Vec::new();
+        let got = loop {
+            match rx.recv_timeout(Duration::from_secs(15)).expect("an answer") {
+                PlatformEvent::ClipboardRead(o, r) if o == op(2) => break r,
+                e @ PlatformEvent::Log { .. } => logs.push(e),
+                _ => {}
+            }
+        };
+        match &got {
+            ClipboardRead::Text(t) => assert!(*t == big, "text of {} bytes, {logs:?}", t.len()),
+            other => panic!("{other:?}, {logs:?}"),
+        }
         // Over the 1 MiB text limit: nothing.
         let huge = "x".repeat(1024 * 1024 + 1);
         written(

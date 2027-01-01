@@ -111,6 +111,8 @@ impl X {
                     Err(_) => return None,
                 }
             }
+            // Handling an event may have queued requests (an `INCR` piece): they go out before the wait.
+            let _ = self.conn.flush();
             let left = until.checked_duration_since(Instant::now())?;
             if left.is_zero() {
                 return None;
@@ -151,6 +153,7 @@ impl X {
             }
             _ => None,
         }) else {
+            self.log("clipboard-silent", -1);
             return Got::Silent;
         };
         if prop == x11rb::NONE {
@@ -184,6 +187,7 @@ impl X {
                 _ => None,
             });
             if got.is_none() {
+                self.log("clipboard-silent", out.len() as i64);
                 let _ = c.delete_property(w, a.prop);
                 return Got::Silent;
             }
