@@ -92,6 +92,12 @@ pub fn clusters(s: &str) -> impl DoubleEndedIterator<Item = &str> {
     s.graphemes(true)
 }
 
+/// Small letter, per UTF-16 unit: general category Ll; a surrogate is never one.
+pub fn is_small_letter_unit(unit: u16) -> bool {
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    char::from_u32(unit as u32).is_some_and(|c| get_general_category(c) == G::LowercaseLetter)
+}
+
 /// Units removed by 7.2 rules 3, 4 and 6 (Cf of .NET 10, carried as a table).
 const UNSAFE: &[(u16, u16)] = &[
     (0x00AD, 0x00AD),

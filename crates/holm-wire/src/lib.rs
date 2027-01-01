@@ -4,6 +4,7 @@
 //! (`formats-transfer.md`, the greeting of `formats-channel.md` 5).
 
 pub mod code;
+pub mod focumon;
 pub mod group;
 pub mod note;
 pub mod relay;

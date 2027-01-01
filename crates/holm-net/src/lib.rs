@@ -2,4 +2,5 @@
 //! and the Beam Session (`transfer.md`, package 2.5).
 pub mod beam;
 pub mod dialler;
+pub mod focumon;
 pub mod relay;
