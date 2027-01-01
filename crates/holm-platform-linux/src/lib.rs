@@ -14,6 +14,8 @@ pub mod devices;
 pub mod drives;
 pub mod pure;
 #[cfg(target_os = "linux")]
+pub mod sense;
+#[cfg(target_os = "linux")]
 pub mod sound;
 #[cfg(all(test, target_os = "linux"))]
 mod sound_tests;

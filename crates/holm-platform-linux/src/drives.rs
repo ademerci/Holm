@@ -230,7 +230,7 @@ pub fn read_text(h: &Helpers, file: &Path) -> Result<Vec<String>, TextFailure> {
         RunEnd::Exited { ok: true, out, .. } => {
             Ok(files::text_lines(&String::from_utf8_lossy(&out)))
         }
-        // No NotInstalled in TextFailure yet (gap 4).
+        RunEnd::NotFound | RunEnd::NotStarted => Err(TextFailure::NotInstalled),
         _ => Err(TextFailure::Unreadable),
     }
 }
@@ -372,7 +372,7 @@ mod tests {
         std::fs::write(&pic, b"png").unwrap();
         assert_eq!(
             read_text(&h, &pic),
-            Err(TextFailure::Unreadable),
+            Err(TextFailure::NotInstalled),
             "no tesseract"
         );
         tool(
