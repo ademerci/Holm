@@ -2,8 +2,10 @@
 //! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
 //! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
 //! the system events thread (power, session, hot key, clipboard, USB drives), the Bluetooth list, screen pictures,
-//! connectivity and adapters, eject.
+//! connectivity and adapters, eject; group 1: screens, front window and reduced motion (C.3), volume, outputs and
+//! microphone mute (C.6).
 
+mod audio;
 mod badges;
 mod bt;
 mod calldev;
@@ -13,8 +15,12 @@ mod com;
 mod dialogs;
 mod eject;
 mod env;
+mod front;
 mod grab;
 mod handy;
+mod hook;
+mod loopback;
+mod media;
 mod net;
 mod privacy;
 pub mod procs;
@@ -38,8 +44,10 @@ use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
 use crate::pure::dialogs::Pick;
+use crate::pure::front::{Last, Names};
+use crate::pure::screens::Screen;
 use crate::pure::sqlite::{Cell, ForeignError};
-use crate::pure::{autostart, caps::CapTable, power, proxy::ProxyAnswer, shell};
+use crate::pure::{audio as pa, autostart, caps::CapTable, keys, power, proxy::ProxyAnswer, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
 pub struct WindowsPlatform {
@@ -56,6 +64,10 @@ pub struct WindowsPlatform {
     h: AtomicIsize,
     bt_reading: Mutex<crate::pure::bluetooth::OneReading>,
     me: std::sync::Weak<WindowsPlatform>,
+    names: Mutex<Names>,
+    last_front: Mutex<Last<PlatformEvent>>,
+    last_motion: Mutex<Last<bool>>,
+    last_screens: Mutex<Last<PlatformEvent>>,
     /// The `ConsentStore` key the privacy watch reads; tests use their own.
     consent_root: String,
     /// The stop event of the privacy watch; 0 while it does not run.
@@ -109,6 +121,10 @@ impl WindowsPlatform {
             h: AtomicIsize::new(0),
             bt_reading: Mutex::default(),
             me: me.clone(),
+            names: Mutex::default(),
+            last_front: Mutex::default(),
+            last_motion: Mutex::default(),
+            last_screens: Mutex::default(),
             consent_root: consent_root.to_string(),
             privacy_stop: AtomicIsize::new(0),
             badges_stop: AtomicIsize::new(0),
@@ -157,6 +173,18 @@ impl WindowsPlatform {
         }
     }
 
+    /// Runs `job` on the system events thread (B.1); false, and `job` dropped, while the thread is not up.
+    #[cfg_attr(not(test), allow(dead_code))] // shortcut: only the B.1 test uses it until C.6 notices and C.17/C.18 land
+    fn on_system(&self, job: sys::Job) -> bool {
+        let Some(h) = self.hwnd() else { return false };
+        let raw = Box::into_raw(Box::new(job));
+        if unsafe { PostMessageW(Some(h), sys::RUN, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+            drop(unsafe { Box::from_raw(raw) });
+            return false;
+        }
+        true
+    }
+
     fn send(&self, e: PlatformEvent) {
         (self.events)(e);
     }
@@ -188,6 +216,36 @@ impl WindowsPlatform {
         }
         if let Some(e) = self.last_power.lock().unwrap().changed(e) {
             self.send(e);
+        }
+    }
+
+    /// The monitors of C.3, sent as `ScreensChanged` at `Want(Front)` and on each display change while wanted.
+    pub fn screens(&self) -> Vec<Screen> {
+        front::screens()
+    }
+
+    fn send_front(&self) {
+        let e = front::front_window(None, &mut self.names.lock().unwrap());
+        if let Some(e) = self.last_front.lock().unwrap().changed(e) {
+            self.send(e);
+        }
+    }
+
+    /// `ReducedMotion(!animations)` the first time and when the value changed.
+    fn send_motion(&self) {
+        if let Some(on) = front::animations_on()
+            && let Some(on) = self.last_motion.lock().unwrap().changed(on)
+        {
+            self.send(PlatformEvent::ReducedMotion(!on));
+        }
+    }
+
+    fn volume_event() -> PlatformEvent {
+        let v = audio::volume();
+        PlatformEvent::Volume {
+            level: v.map(|v| v.0),
+            muted: v.is_some_and(|v| v.1),
+            cause: VolumeCause::Read,
         }
     }
 
@@ -329,6 +387,27 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.drives = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Front => {
+                self.ask(|w| w.front = on);
+                if on {
+                    let e = crate::pure::screens::event(self.screens());
+                    *self.last_screens.lock().unwrap() = Last::default();
+                    if let Some(e) = self.last_screens.lock().unwrap().changed(e) {
+                        self.send(e);
+                    }
+                    self.send_motion();
+                    self.send_front();
+                }
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Volume => {
+                self.ask(|w| w.volume = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::AppVolume => {
+                self.ask(|w| w.apps = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             // A thread of its own while wanted (C.17).
             Topic::Privacy => {
                 if on {
@@ -381,14 +460,32 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.bluetooth = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Media => {
+                media::want(self, on);
+                Ok(Some(WorkerId::Media))
+            }
+            // Nothing is sent until sound is read (D).
+            Topic::Loudness => {
+                loopback::want(self, on);
+                Ok(Some(WorkerId::Loopback))
+            }
+            // Nothing is sent until the key is pressed (D).
+            Topic::CapsLock => {
+                hook::set(self, keys::T_CAPS, if on { keys::T_CAPS } else { 0 });
+                Ok(Some(WorkerId::Keyboard))
+            }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
-            _ => Err(Unsupported),
         }
     }
 }
 
 impl OverlayWindow for WindowsPlatform {
+    /// C.3: computed at once, sent only if a field changed.
+    fn check_front(&self) -> Done {
+        self.send_front();
+        Ok(None)
+    }
     /// Accepted, does nothing (rule R9, C.25).
     fn high_res_timer(&self, _: bool) -> Done {
         Ok(None)
@@ -403,6 +500,20 @@ impl Keyboard for WindowsPlatform {
     fn unregister_hot_key(&self) -> Done {
         self.ask(|w| w.hot = sys::HotAsk::Unregister);
         Ok(Some(WorkerId::SystemEvents))
+    }
+    fn grab_escape(&self, on: bool) -> Done {
+        hook::set(self, keys::T_ESCAPE, if on { keys::T_ESCAPE } else { 0 });
+        Ok(Some(WorkerId::Keyboard))
+    }
+    fn watch_clicks(&self, on: bool) -> Done {
+        hook::set(self, keys::T_MOUSE, if on { keys::T_MOUSE } else { 0 });
+        Ok(Some(WorkerId::Keyboard))
+    }
+    /// Which keys is `media.md` K1; a press already begun keeps the mark of its first down.
+    fn take_keys(&self, set: KeySet) -> Done {
+        let all = keys::with_keys(0, KeySet(0x7F));
+        hook::set(self, all, keys::with_keys(0, set));
+        Ok(Some(WorkerId::Keyboard))
     }
 }
 
@@ -446,8 +557,119 @@ impl Clipboard for WindowsPlatform {
 // shortcut: `RegisterDragDrop` and `StartDrag` wait for the notch window of C.2 and COM objects (findings 4); the
 // rules are `pure::drag`.
 impl DragDrop for WindowsPlatform {}
-impl MediaControl for WindowsPlatform {}
-impl AudioControl for WindowsPlatform {}
+impl MediaControl for WindowsPlatform {
+    fn media_command(&self, op: OpId, player: String, command: MediaCommand) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::MediaCommandDone(op, media::command(&player, command))
+        })
+    }
+    fn read_cover(&self, op: OpId, player: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::Cover(op, media::cover(&player))
+        })
+    }
+    fn raise_player(&self, op: OpId, player: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::PlayerRaised(op, media::raise(&player))
+        })
+    }
+}
+impl AudioControl for WindowsPlatform {
+    fn set_volume(&self, level: f32) -> Done {
+        let level = pa::level(level);
+        let events = self.events.clone();
+        self.job(None, move || {
+            if audio::set_volume(level) {
+                Self::volume_event()
+            } else {
+                failed(&events, "set volume")
+            }
+        })
+    }
+    fn set_mute(&self, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(None, move || {
+            if audio::set_mute(on) {
+                Self::volume_event()
+            } else {
+                failed(&events, "set mute")
+            }
+        })
+    }
+    fn read_outputs(&self) -> Done {
+        self.job(None, || {
+            let (raw, current) = audio::outputs();
+            PlatformEvent::OutputsChanged(pa::outputs(raw, current.as_deref()))
+        })
+    }
+    /// The rows are read again at once, so the core sees what Windows took.
+    fn set_app_volume(&self, app: String, level: f32) -> Done {
+        let level = pa::level(level);
+        let events = self.events.clone();
+        self.job(None, move || {
+            if !audio::set_app_volume(&app, level) {
+                log(&events, "set app volume");
+            }
+            PlatformEvent::AppVolumes(audio::app_rows())
+        })
+    }
+    fn set_app_mute(&self, app: String, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(None, move || {
+            if !audio::set_app_mute(&app, on) {
+                log(&events, "set app mute");
+            }
+            PlatformEvent::AppVolumes(audio::app_rows())
+        })
+    }
+    /// All three defaults or none (WIN-017); an interface that cannot be made turns the capability off.
+    fn choose_output(&self, op: OpId, id: String) -> Done {
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let ok = audio::choose_output(&id);
+            if let Some(p) = me.upgrade() {
+                if ok.is_none() {
+                    p.set_cap(Cap::ChooseOutput, Capability::Missing("system refuses"));
+                }
+                let (raw, current) = audio::outputs();
+                p.send(PlatformEvent::OutputsChanged(pa::outputs(
+                    raw,
+                    current.as_deref(),
+                )));
+            }
+            PlatformEvent::OutputChosen(op, ok == Some(true))
+        })
+    }
+    fn mute_mic(&self, op: OpId, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(Some(op), move || {
+            let (console, comms) = audio::mic_mute(on);
+            events(PlatformEvent::MicMuteDone {
+                op,
+                result: pa::mic_mute_result(console, comms),
+            });
+            PlatformEvent::MicMuted(audio::mic_muted())
+        })
+    }
+}
+
+fn log(events: &EventSender, what: &'static str) {
+    events(PlatformEvent::Log {
+        area: "win",
+        what,
+        number: calls::last_error(),
+    });
+}
+
+/// A refused audio call: the state is read again so the core shows the truth; the error goes to the log first.
+fn failed(events: &EventSender, what: &'static str) -> PlatformEvent {
+    events(PlatformEvent::Log {
+        area: "win",
+        what,
+        number: calls::last_error(),
+    });
+    WindowsPlatform::volume_event()
+}
 impl AudioStreams for WindowsPlatform {
     /// One thread for each named device; a device already open is closed and opened again.
     fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, queues: CallQueues) -> Done {
@@ -774,6 +996,10 @@ pub const BUILT: &[Cap] = &[
     Cap::ProgramThatCopied,
     Cap::Sleep,
     Cap::Sticks,
+    Cap::Screens,
+    Cap::FrontWindow,
+    Cap::Volume,
+    Cap::MicMute,
     Cap::DiskEject,
     Cap::CameraMonitor,
     Cap::Dictation,
@@ -785,6 +1011,13 @@ pub const BUILT: &[Cap] = &[
     Cap::ScreenPicture,
     Cap::Online,
     Cap::FileChooser,
+    Cap::CapsLock,
+    Cap::MediaKeys,
+    Cap::ClickWatch,
+    Cap::Loudness,
+    Cap::Music,
+    Cap::AppVolume,
+    Cap::ChooseOutput,
     Cap::Notifications,
     Cap::BadgeCounts,
 ];
