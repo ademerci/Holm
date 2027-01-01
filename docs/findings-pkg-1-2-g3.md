@@ -33,14 +33,19 @@ first 1.2 builder.)
 2. **C.18 database watch, badges and logos**: need `winsqlite3` (C.24, group 4's reader) and `BitmapDecoder`.
    `Notifications` and `BadgeCounts` stay `Missing("not built yet")`, so `Want(Notifications)` and `AppLogo` answer
    `Unsupported`. `RefreshNotifications` works without the topic.
-3. **C.22 call devices** not built (WASAPI communications streams, `MediaCapture`, device switching). Its tests (T45) are
-   manual; `Calls` stays `Missing("not built yet")`, against T1's "Calls Available on Windows" until built.
+3. **C.22 call devices, partly built** (round 4, `win/calldev.rs`, `pure/calldev.rs`): `OpenCallDevices` starts one
+   `Session` thread per device and answers each on its own; `CloseCallDevices` stops and releases them. Microphone and
+   speakers: default *communications* endpoint, `IAudioClient2` category Communications, shared, 16 kHz mono 16-bit
+   with `AUTOCONVERTPCM`, render buffer 500 ms, read every 10 ms. Camera: `MediaCapture`, front panel first, exclusive
+   else `SharedReadOnly`. Error codes to `Blocked` / `Missing` / `InUse` / `Failed` and the vanished-device retry waits
+   (0.3 s doubling to 3 s, speakers 1 s) are pure and tested; T45's automatic part checks one answer per device. Caps
+   `Calls`, `CallSound`, `Camera` are Available. **Not built:** the queues (`traits.rs` has no `queues` argument yet,
+   findings 6 of 1.2), so microphone blocks are read and dropped, the speakers play nothing and the camera has no frame
+   reader and no WIN-046 format pick; the `IMMNotificationClient` switch to a new *communications* default and
+   `CallDeviceSwitched` (needs the `windows` `implement` feature). T45's manual part is not done.
 4. **`StartHandy` has no answer event** in `PlatformEvent`; the backend sends a `Log` line.
 5. **`NotificationAccess` when the listener type is missing**: the doc names no answer; the backend sends `false`.
-6. **`cargo deny` fails on `windows-link` twice** (needs the planner). `windows` 0.101 (O1) brings `windows-link` 0.101;
-   `socket2` and `rustls-platform-verifier` (through `holm-net`, merged into `feature/rust-app` after 1.2 began) bring
-   `windows-sys` 0.61 with `windows-link` 0.2.1. D1 has no `windows-link` row, so `deny.toml` may not skip it. Left
-   failing rather than weakened; a D1 row `windows-link` (pulled in by socket2, rustls-platform-verifier) and its
-   `skip` entry fix it. Any branch on `feature/rust-app` that builds this crate hits the same failure.
+6. **`cargo deny` and `windows-link`**: fixed by the planner's D1 row (round 3) and the `skip` in `deny.toml`, merged in
+   from `feature/rust-app`; `cargo deny check` passes here.
 7. **Cargo.lock after the merge**: the merge of `feature/rust-app` had dropped `windows` from `holm-platform-windows`
    in the lock; it is back.

@@ -4,6 +4,7 @@ pub mod apps;
 pub mod autostart;
 pub mod badges;
 pub mod bluetooth;
+pub mod calldev;
 pub mod caps;
 pub mod clip;
 pub mod eject;

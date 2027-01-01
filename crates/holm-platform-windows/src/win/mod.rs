@@ -3,6 +3,7 @@
 //! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
 //! the system events thread (power, session, hot key, clipboard, USB drives).
 
+mod calldev;
 mod calls;
 mod clipboard;
 mod eject;
@@ -44,6 +45,8 @@ pub struct WindowsPlatform {
     privacy_stop: AtomicIsize,
     /// `RefreshNotifications` never runs twice at once.
     notifications_busy: Arc<Mutex<()>>,
+    /// The stop flag of each open call device (C.22).
+    call_stops: Mutex<std::collections::HashMap<CallDevice, calldev::Stop>>,
 }
 
 impl WindowsPlatform {
@@ -82,6 +85,7 @@ impl WindowsPlatform {
             consent_root: consent_root.to_string(),
             privacy_stop: AtomicIsize::new(0),
             notifications_busy: Arc::default(),
+            call_stops: Mutex::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -285,7 +289,32 @@ impl Clipboard for WindowsPlatform {
 impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
 impl AudioControl for WindowsPlatform {}
-impl AudioStreams for WindowsPlatform {}
+impl AudioStreams for WindowsPlatform {
+    /// One thread for each named device; a device already open is closed and opened again.
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>) -> Done {
+        for d in devices {
+            let stop = calldev::Stop::default();
+            if let Some(old) = self.call_stops.lock().unwrap().insert(d, stop.clone()) {
+                old.store(true, Ordering::Release);
+            }
+            let events = self.events.clone();
+            self.threads.spawn(
+                WorkerId::Session,
+                256 * 1024,
+                Box::new(move || calldev::run(d, op, stop, events)),
+            );
+        }
+        Ok(Some(WorkerId::Session))
+    }
+    fn close_call_devices(&self, devices: Vec<CallDevice>) -> Done {
+        for d in devices {
+            if let Some(s) = self.call_stops.lock().unwrap().remove(&d) {
+                s.store(true, Ordering::Release);
+            }
+        }
+        Ok(None)
+    }
+}
 impl Bluetooth for WindowsPlatform {}
 impl Connectivity for WindowsPlatform {}
 impl Location for WindowsPlatform {
@@ -508,6 +537,9 @@ pub const BUILT: &[Cap] = &[
     Cap::Dictation,
     Cap::Location,
     Cap::NotificationTexts,
+    Cap::Calls,
+    Cap::CallSound,
+    Cap::Camera,
 ];
 
 fn first_caps() -> Capabilities {

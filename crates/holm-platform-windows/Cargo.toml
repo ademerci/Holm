@@ -12,6 +12,8 @@ holm-platform = { path = "../holm-platform" }
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", default-features = false, features = [
     "ApplicationModel",
+    "Devices_Enumeration",
+    "Media_Capture",
     "Devices_Geolocation",
     "Foundation",
     "Foundation_Collections",
@@ -36,6 +38,8 @@ windows = { version = "0.101.0", default-features = false, features = [
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
     "Win32_System_Diagnostics_Debug",
     "Win32_System_Power",
     "Win32_System_Registry",

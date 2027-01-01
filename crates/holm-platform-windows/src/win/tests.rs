@@ -580,3 +580,33 @@ fn notifications_answered() {
         );
     }
 }
+
+/// C.22 (T45's automatic part): each named device is answered on its own, whatever the machine has; closing ends it.
+/// Only the default devices are opened; nothing is recorded or played.
+#[test]
+fn t45_call_devices_answer_each() {
+    let (p, seen) = platform("HolmTestT45");
+    let all = vec![
+        CallDevice::Microphone,
+        CallDevice::Speakers,
+        CallDevice::Camera,
+    ];
+    assert_eq!(
+        p.open_call_devices(OpId(45), all.clone()),
+        Ok(Some(WorkerId::Session))
+    );
+    for d in &all {
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::CallDevice(OpId(45), x, _) if x == d),
+        );
+    }
+    assert_eq!(p.close_call_devices(all), Ok(None));
+    let n = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::CallDevice(..)))
+        .count();
+    assert_eq!(n, 3, "one answer each");
+}
