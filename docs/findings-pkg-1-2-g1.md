@@ -24,6 +24,12 @@ split 8, 8, 7, 7). It continues `docs/findings-pkg-1-2.md`; the findings there s
    notifications, a loopback thread and WinRT media sessions (C.6 to C.8); not built this round, capabilities stay
    `Missing("not built yet")`.
 
+6. **Blocker: `cargo deny` refuses two `windows-link` versions.** After merging `feature/rust-app`, `windows` 0.101.0 (O1,
+   this crate) brings `windows-link` 0.101.0, while `windows-sys` 0.61.2 (through `socket2` and
+   `rustls-platform-verifier` of `holm-net`) brings `windows-link` 0.2.1. This already happens with the branch of package 1.2
+   as it was, before any change of this group. D1 has no `windows-link` row, and a row (with its `skip` in `deny.toml`)
+   needs the planner's word, so neither was added. Build, clippy and tests pass on both systems; only the deny job fails.
+
 ## Done
 
 - C.3: `Want(Front)` sends `ReducedMotion` (first time and on change) and `FrontWindow`; `CheckFront` computes the front
