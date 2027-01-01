@@ -784,3 +784,41 @@ fn long_code_yes_within_25_s_and_failed_post() {
     assert!(!typed_lines(&e)[0].1);
     assert!(h.s.snapshot().unwrap().0.outgoing.is_empty());
 }
+
+#[test]
+fn blocked_long_code_asks_before_sending() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::Block(K[STRANGER].into()));
+    let [Effect::Question { id, .. }] = e[..] else {
+        panic!("{e:?}")
+    };
+    h.ui(Intent::Answer {
+        question: id,
+        yes: true,
+    });
+    // B4: a question, nothing sent.
+    let e = h.ui(Intent::AddCode(long_code(STRANGER, "Max")));
+    let [Effect::Question { id, ref title, .. }] = e[..] else {
+        panic!("{e:?}")
+    };
+    assert_eq!(title, "Max is blocked. Unblock and send a request?");
+    // *Cancel*: still blocked, nothing sent.
+    assert!(
+        H::posts(&h.ui(Intent::Answer {
+            question: id,
+            yes: false
+        }))
+        .is_empty()
+    );
+    assert_eq!(h.s.snapshot().unwrap().0.blocked.len(), 1);
+    let e = h.ui(Intent::AddCode(long_code(STRANGER, "Max")));
+    let [Effect::Question { id, .. }] = e[..] else {
+        panic!("{e:?}")
+    };
+    let e = h.ui(Intent::Answer {
+        question: id,
+        yes: true,
+    });
+    assert!(h.s.snapshot().unwrap().0.blocked.is_empty());
+    assert_eq!(H::posts(&e).len(), 1);
+}

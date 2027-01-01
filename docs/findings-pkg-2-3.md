@@ -84,3 +84,12 @@ tests in `holm-core/src/friends/tests.rs`.
     timer, B4 question for a typed blocked long code, R9, F1 to F3, F5 view, F6, V1, V5, V6, O2, O5 to O7, S1 to S8,
     K1, N1, N3, N4, `FriendsView`, P1 to P5 in the handler, and FRD-001 to FRD-003, FRD-007 to FRD-011, FRD-014 to
     FRD-016, FRD-018, FRD-020, FRD-021, FRD-024, FRD-026 to FRD-031 end to end.
+
+## Round 5
+
+Built: B4's question for a typed long code of a blocked key ("{name} is blocked. Unblock and send a request?",
+*text wanted*): nothing is sent before *Unblock*; *Unblock* removes the block, clears the gate and sends the request
+(test `blocked_long_code_asks_before_sending`). Still not built, as item 11: identity I1 to I3, invite codes C1 to C4,
+C6, R9, F1 to F3, F5, F6, V1, V5, V6, O2, O5 to O7, S1 to S8, K1, N1, N3, N4, `FriendsView`, P1 to P5 in the handler,
+and the FRD tests that need them. This round was too short for the rest; the planner should split it into
+smaller packages (identity and codes; servers S1 to S8; pace P1 to P5; views and cards).

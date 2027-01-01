@@ -237,6 +237,8 @@ enum Post {
 enum Ask {
     Remove(String),
     Block(String),
+    /// B4: unblock, then send the request of this long code.
+    Unblock(Box<FriendCard>),
 }
 
 #[derive(Debug, Default)]
@@ -911,6 +913,10 @@ impl State {
             Intent::Answer { question, yes } => match self.questions.remove(&question) {
                 Some(Ask::Remove(k)) if yes => self.remove(c, k),
                 Some(Ask::Block(k)) if yes => self.block(c, k),
+                Some(Ask::Unblock(card)) if yes => {
+                    self.intent(c, Intent::Unblock(card.key.as_str().to_owned()));
+                    self.send_request(c, *card);
+                }
                 _ => {}
             },
             Intent::Wave(key) => {
@@ -955,9 +961,15 @@ impl State {
         if let Some(text) = kind.line() {
             return c.emit(Effect::Typed { text, taken: false });
         }
-        // B4 question for a blocked long code, and C6 invite codes: `docs/findings-pkg-2-3.md`.
-        if let Typed::Long(card) = kind {
-            self.send_request(c, card);
+        // C6 invite codes: `docs/findings-pkg-2-3.md`.
+        match kind {
+            Typed::Long(card) => self.send_request(c, card),
+            Typed::Blocked(card) => {
+                // B4 (*text wanted*): nothing is sent before *Unblock*.
+                let title = format!("{} is blocked. Unblock and send a request?", card.name);
+                self.ask(c, Ask::Unblock(Box::new(card)), title, String::new());
+            }
+            _ => {}
         }
     }
 
