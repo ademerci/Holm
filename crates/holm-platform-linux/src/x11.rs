@@ -24,6 +24,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::pure::{keys, screen};
 
 mod clip;
+mod grab;
 mod present;
 pub use clip::DecodePng;
 pub use present::Presented;
@@ -2953,5 +2954,63 @@ mod tests {
         wait(&rx, |e| {
             *e == PlatformEvent::Capability(Cap::ClickThrough, Capability::Available)
         });
+    }
+
+    #[test]
+    fn lnx_027_029_grab_screen_and_frame() {
+        let (p, rx) = start();
+        let (c, n) = RustConnection::connect(Some(&display())).unwrap();
+        let root = c.setup().roots[n].root;
+        // A red window (no window manager, no compositor on Xvfb) at (100, 100).
+        let w = c.generate_id().unwrap();
+        c.create_window(
+            0,
+            w,
+            root,
+            100,
+            100,
+            64,
+            64,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &CreateWindowAux::new()
+                .background_pixel(0xff0000)
+                .override_redirect(1),
+        )
+        .unwrap();
+        c.map_window(w).unwrap();
+        c.sync().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let id = p.x.as_ref().unwrap().screens()[0].id.clone();
+        p.grab_screen(op(27), id.clone()).unwrap();
+        let PlatformEvent::ScreenGrabbed(o, Some((pic, r, scale, x11_only))) =
+            wait(&rx, |e| matches!(e, PlatformEvent::ScreenGrabbed(..)))
+        else {
+            panic!("the X11 grab gives a picture")
+        };
+        assert_eq!(o, op(27));
+        assert_eq!((pic.width, pic.height), (1920, 1080));
+        assert_eq!((r.x, r.y, r.width, r.height), (0, 0, 1920, 1080));
+        assert_eq!((scale, x11_only), (1.0, false));
+        let at = |x: usize, y: usize| pic.bgra[(y * 1920 + x) * 4..][..4].to_vec();
+        assert_eq!(at(130, 130), vec![0, 0, 255, 255], "red, blue first");
+        p.grab_screen(op(28), ScreenId("no such screen".into()))
+            .unwrap();
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::ScreenGrabbed(..))),
+            PlatformEvent::ScreenGrabbed(op(28), None)
+        );
+        // C.4: 1920 x 1080 streams at 1280 x 720; the red square lands at 2/3 of its place.
+        let f = p.grab_frame(&id).expect("a stream picture");
+        assert_eq!(
+            (f.width, f.height, f.bgra.len()),
+            (1280, 720, 1280 * 720 * 4)
+        );
+        let i = (90 * 1280 + 90) * 4;
+        assert_eq!(&f.bgra[i..i + 4], &[0, 0, 255, 255]);
+        assert_eq!(p.grab_frame(&ScreenId("none".into())), None);
+        c.destroy_window(w).unwrap();
+        c.sync().unwrap();
     }
 }

@@ -17,6 +17,7 @@ type Db = *mut c_void;
 type Stmt = *mut c_void;
 
 const OPEN_READONLY: c_int = 0x01;
+const OPEN_READWRITE: c_int = 0x02;
 const OPEN_URI: c_int = 0x40;
 const ROW: c_int = 100;
 const DONE: c_int = 101;
@@ -106,6 +107,29 @@ pub fn foreign_rows(
     query: &str,
     key: Option<&str>,
 ) -> Result<Vec<Vec<Cell>>, ForeignError> {
+    rows(
+        file,
+        &read_only_uri(file),
+        OPEN_READONLY | OPEN_URI,
+        query,
+        key,
+    )
+}
+
+/// The badge query of C.18 on Holm's own private copy: opened for reading and writing so SQLite can take in the log,
+/// never created.
+pub fn copy_rows(file: &Path, query: &str) -> Result<Vec<Vec<Cell>>, ForeignError> {
+    let name = file.to_str().ok_or(ForeignError::Open)?;
+    rows(file, name, OPEN_READWRITE, query, None)
+}
+
+fn rows(
+    file: &Path,
+    name: &str,
+    flags: c_int,
+    query: &str,
+    key: Option<&str>,
+) -> Result<Vec<Vec<Cell>>, ForeignError> {
     let api = api().ok_or(ForeignError::Unavailable)?;
     // Links refused before opening; a missing file is never created.
     let meta = std::fs::symlink_metadata(file).map_err(|_| ForeignError::Unavailable)?;
@@ -115,7 +139,7 @@ pub fn foreign_rows(
     {
         return Err(ForeignError::Unavailable);
     }
-    let uri = CString::new(read_only_uri(file)).map_err(|_| ForeignError::Open)?;
+    let uri = CString::new(name).map_err(|_| ForeignError::Open)?;
     let q = CString::new(query).map_err(|_| ForeignError::Query)?;
     let key = key
         .map(CString::new)
@@ -123,12 +147,7 @@ pub fn foreign_rows(
         .map_err(|_| ForeignError::Query)?;
     unsafe {
         let mut db: Db = std::ptr::null_mut();
-        let rc = (api.open)(
-            uri.as_ptr(),
-            &mut db,
-            OPEN_READONLY | OPEN_URI,
-            std::ptr::null(),
-        );
+        let rc = (api.open)(uri.as_ptr(), &mut db, flags, std::ptr::null());
         let conn = Conn(api, db);
         if rc != 0 || db.is_null() {
             return Err(ForeignError::Open);

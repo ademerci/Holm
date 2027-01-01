@@ -183,6 +183,13 @@ impl LinuxPlatform {
     }
 }
 
+fn is_wayland() -> bool {
+    caps::is_wayland(
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+        std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+    )
+}
+
 fn home() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -384,6 +391,15 @@ impl Keyboard for LinuxPlatform {
 }
 
 impl Capture for LinuxPlatform {
+    /// C.2: the X11 way only; under Wayland this is the last way of the chain and carries "X11 windows only".
+    fn grab_screen(&self, op: OpId, screen: ScreenId) -> Done {
+        let send = self.send.clone();
+        let wayland = is_wayland();
+        self.on_x(Cap::ScreenPicture, move |x| {
+            let r = x.grab_screen(&screen).map(|(p, r, s)| (p, r, s, wayland));
+            send(PlatformEvent::ScreenGrabbed(op, r));
+        })
+    }
     fn read_text(&self, op: OpId, file: PathBuf) -> Done {
         let e = match crate::drives::read_text(&crate::drives::Helpers::from_env(), &file) {
             Ok(lines) => PlatformEvent::TextRead(op, lines),
@@ -422,6 +438,16 @@ impl Plain for LinuxPlatform {
     fn pointer_x(&self) -> Option<i32> {
         self.x.as_ref()?.pointer_x()
     }
+    /// C.4, on the capturer's thread.
+    fn grab_frame(&self, screen: &ScreenId) -> Option<Picture> {
+        if matches!(
+            self.capabilities().get(Cap::ScreenShare),
+            Capability::Missing(_)
+        ) {
+            return None;
+        }
+        self.x.as_ref()?.grab_frame(screen)
+    }
     fn known_folder(&self, which: KnownFolder) -> Option<PathBuf> {
         let home = home();
         let config = std::env::var("XDG_CONFIG_HOME")
@@ -446,10 +472,7 @@ impl Platform for LinuxPlatform {
         if let Some(x) = &self.x {
             let f = x.found;
             let probe = caps::Probe {
-                wayland: caps::is_wayland(
-                    std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
-                    std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
-                ),
+                wayland: is_wayland(),
                 compositor: f.compositor,
                 shape: f.shape,
                 xinput2: f.xinput2,
@@ -471,6 +494,9 @@ impl Platform for LinuxPlatform {
                 Cap::FrontWindow,
                 Cap::CapsLock,
                 Cap::Clipboard,
+                // C.2 by X11 only (the Wayland helpers and the portal are not built), C.4.
+                Cap::ScreenPicture,
+                Cap::ScreenShare,
             ] {
                 c.set(k, all.get(k));
             }
