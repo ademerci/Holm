@@ -30,9 +30,18 @@ first 1.2 builder.)
    `MFCreateSensorActivityMonitor` are not built. C.17's own fallback holds: the records are the list for both, and
    `CameraMonitor` is `Limited("registry only")`. The file description of a program is not read (known name, else the
    file name; marked `shortcut:`).
-2. **C.18 database watch, badges and logos**: need `winsqlite3` (C.24, group 4's reader) and `BitmapDecoder`.
-   `Notifications` and `BadgeCounts` stay `Missing("not built yet")`, so `Want(Notifications)` and `AppLogo` answer
-   `Unsupported`. `RefreshNotifications` works without the topic.
+2. **C.18 database watch, badges and logos, built in round 5** (`win/badges.rs`, `winrt::logo`): a thread while
+   `Notifications` is wanted; fingerprint 0.7 s and 2.5 s after a folder notice and every 60 s; `NotificationsChanged`
+   at every changed fingerprint (at most once a minute while reads fail); the database and `-wal` copied with full
+   sharing into `%TEMP%\Holm\Badges\<pid>-<n>` (links refused), opened read-write without create
+   (`sqlite::copy_rows`), queried and deleted at once; leftovers removed at start; `Badges` at the start of the topic
+   and after each read; another structure gives `BadgeCounts` `Limited("no numbers")`, one `Log`, no copy for 60 s.
+   `AppLogo`: `AppInfo::GetFromAppUserModelId`, `GetLogo` 64 px, 1 MiB and 5 s, `BitmapDecoder` to premultiplied BGRA,
+   cached (`pure::logos`). Tests: T38 real part on a made-up database in a test folder (set at start, 2 to 3 within
+   3 s, unknown structure), T39 unknown app once. Gaps: a `FindFirstChangeNotificationW` notice instead of
+   `ReadDirectoryChangesW` names (marked `shortcut:`; the fingerprint filters other files); the read runs on the watch
+   thread, not the job pool; `diag.log` does not yet count safety looks that found an unannounced change; T38's proof
+   of the file-time unit on a real badge is manual.
 3. **C.22 call devices, partly built** (round 4, `win/calldev.rs`, `pure/calldev.rs`): `OpenCallDevices` starts one
    `Session` thread per device and answers each on its own; `CloseCallDevices` stops and releases them. Microphone and
    speakers: default *communications* endpoint, `IAudioClient2` category Communications, shared, 16 kHz mono 16-bit
@@ -47,5 +56,7 @@ first 1.2 builder.)
 5. **`NotificationAccess` when the listener type is missing**: the doc names no answer; the backend sends `false`.
 6. **`cargo deny` and `windows-link`**: fixed by the planner's D1 row (round 3) and the `skip` in `deny.toml`, merged in
    from `feature/rust-app`; `cargo deny check` passes here.
-7. **Cargo.lock after the merge**: the merge of `feature/rust-app` had dropped `windows` from `holm-platform-windows`
+7. **Round 5 merge**: group 2 had built eject too (C.16 overlap); its `win/eject.rs` and T32 are kept, this
+   branch's copy and test dropped. Handy's window message moved to `WM_APP + 3` (group 2 took `+ 2`).
+8. **Cargo.lock after the merge**: the merge of `feature/rust-app` had dropped `windows` from `holm-platform-windows`
    in the lock; it is back.

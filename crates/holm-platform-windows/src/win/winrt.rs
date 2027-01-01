@@ -174,3 +174,56 @@ pub fn notifications() -> Result<Vec<SystemToast>, NotificationsFailure> {
         .filter_map(|t| toast(&t).ok())
         .collect())
 }
+
+/// WIN-039: the app's logo at 64 px, at most 1 MiB and 5 s, decoded to premultiplied BGRA; none on any failure.
+pub fn logo(app: &str) -> Option<holm_platform::Picture> {
+    use windows::ApplicationModel::AppInfo;
+    use windows::Foundation::Size;
+    use windows::Graphics::Imaging::{
+        BitmapAlphaMode, BitmapDecoder, BitmapPixelFormat, BitmapTransform, ColorManagementMode,
+        ExifOrientationMode,
+    };
+    mta();
+    let t = Instant::now();
+    let left = || Duration::from_secs(5).saturating_sub(t.elapsed());
+    fn done<T>(w: Waited<T>) -> Option<T> {
+        match w {
+            Waited::Done(v) => Some(v),
+            _ => None,
+        }
+    }
+    let info = AppInfo::GetFromAppUserModelId(&windows::core::HSTRING::from(app)).ok()?;
+    let r = info
+        .DisplayInfo()
+        .ok()?
+        .GetLogo(Size {
+            Width: 64.0,
+            Height: 64.0,
+        })
+        .ok()?;
+    let stream = done(wait(&r.OpenReadAsync().ok()?, left()))?;
+    if stream.Size().ok()? > 1024 * 1024 {
+        return None;
+    }
+    let dec = done(wait(&BitmapDecoder::CreateAsync(&stream).ok()?, left()))?;
+    let (width, height) = (dec.PixelWidth().ok()?, dec.PixelHeight().ok()?);
+    // A logo larger than 1 MiB of pixels is refused as well.
+    if width == 0 || height == 0 || (width as u64) * (height as u64) * 4 > 1024 * 1024 {
+        return None;
+    }
+    let px = dec
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Premultiplied,
+            &BitmapTransform::new().ok()?,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::DoNotColorManage,
+        )
+        .ok()?;
+    let bgra = done(wait(&px, left()))?.DetachPixelData().ok()?.to_vec();
+    (bgra.len() == (width * height * 4) as usize).then_some(holm_platform::Picture {
+        width,
+        height,
+        bgra,
+    })
+}

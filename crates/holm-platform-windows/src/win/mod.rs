@@ -4,6 +4,7 @@
 //! the system events thread (power, session, hot key, clipboard, USB drives), the Bluetooth list, screen pictures,
 //! connectivity and adapters, eject.
 
+mod badges;
 mod bt;
 mod calldev;
 mod calls;
@@ -57,6 +58,13 @@ pub struct WindowsPlatform {
     consent_root: String,
     /// The stop event of the privacy watch; 0 while it does not run.
     privacy_stop: AtomicIsize,
+    /// The stop event of the notification database watch; 0 while it does not run.
+    badges_stop: AtomicIsize,
+    /// App logos asked for notifications (WIN-039).
+    logos: Arc<Mutex<crate::pure::logos::Logos>>,
+    /// The notification folder tests watch instead of the real one.
+    #[cfg(test)]
+    test_notif_dir: Mutex<Option<PathBuf>>,
     /// `RefreshNotifications` never runs twice at once.
     notifications_busy: Arc<Mutex<()>>,
     /// The stop flag of each open call device (C.22).
@@ -101,6 +109,10 @@ impl WindowsPlatform {
             me: me.clone(),
             consent_root: consent_root.to_string(),
             privacy_stop: AtomicIsize::new(0),
+            badges_stop: AtomicIsize::new(0),
+            logos: Arc::default(),
+            #[cfg(test)]
+            test_notif_dir: Mutex::default(),
             notifications_busy: Arc::default(),
             call_stops: Mutex::default(),
             #[cfg(test)]
@@ -332,6 +344,28 @@ impl Topics for WindowsPlatform {
                 }
                 Ok(None)
             }
+            // The database watch on a thread of its own while wanted (C.18).
+            Topic::Notifications => {
+                if on {
+                    #[cfg(test)]
+                    let dir = self.test_notif_dir.lock().unwrap().clone();
+                    #[cfg(not(test))]
+                    let dir = badges::folder();
+                    if self.badges_stop.load(Ordering::Acquire) == 0
+                        && let Some(me) = self.me.upgrade()
+                        && let Some(dir) = dir
+                        && let Some(stop) = badges::start(&me, dir)
+                    {
+                        self.badges_stop.store(stop, Ordering::Release);
+                    }
+                } else {
+                    let stop = self.badges_stop.swap(0, Ordering::AcqRel);
+                    if stop != 0 {
+                        privacy::stop(stop);
+                    }
+                }
+                Ok(None)
+            }
             Topic::Dictation => {
                 self.ask(|w| w.dictation = on);
                 Ok(Some(WorkerId::SystemEvents))
@@ -472,6 +506,24 @@ impl Notifications for WindowsPlatform {
                 }
             }
             PlatformEvent::Notifications(op, r)
+        })
+    }
+    /// Asked once per app: the cache answers again (WIN-039, T39).
+    fn app_logo(&self, op: OpId, app: String) -> Done {
+        use crate::pure::logos::Cached;
+        let logos = self.logos.clone();
+        self.job(Some(op), move || {
+            let cached = logos.lock().unwrap().get(&app);
+            let logo = match cached {
+                Cached::Logo(p) => Some(p),
+                Cached::NoLogo => None,
+                Cached::Ask => {
+                    let l = winrt::logo(&app);
+                    logos.lock().unwrap().put(&app, l.clone());
+                    l
+                }
+            };
+            PlatformEvent::Logo(op, logo)
         })
     }
 }
@@ -730,6 +782,8 @@ pub const BUILT: &[Cap] = &[
     Cap::ScreenPicture,
     Cap::Online,
     Cap::FileChooser,
+    Cap::Notifications,
+    Cap::BadgeCounts,
 ];
 
 fn first_caps() -> Capabilities {
@@ -745,6 +799,10 @@ fn first_caps() -> Capabilities {
             cap,
             Capability::Limited("devices open, no media queues yet"),
         );
+    }
+    // Counts need the database; the watch sets the value after each read.
+    if !badges::folder().is_some_and(|d| d.join("wpndatabase.db").is_file()) {
+        c.set(Cap::BadgeCounts, Capability::Limited("no numbers"));
     }
     c
 }

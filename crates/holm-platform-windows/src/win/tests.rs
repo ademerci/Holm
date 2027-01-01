@@ -833,7 +833,6 @@ fn locale_and_clock() {
     assert!(p.mono_now() > a);
 }
 
-
 fn set_qword(key: &str, name: &str, v: u64) {
     use windows::Win32::System::Registry::*;
     let (k, n) = (super::calls::wide(key), super::calls::wide(name));
@@ -1035,4 +1034,98 @@ fn t45_call_devices_answer_each() {
         .filter(|e| matches!(e, PlatformEvent::CallDevice(..)))
         .count();
     assert_eq!(n, 3, "one answer each");
+}
+
+/// T38 (real part): a made-up database in a test folder, never the real one. The set is sent at the start of the
+/// topic; a badge 2 to 3 shows within 3 s with `NotificationsChanged`; an unknown structure gives no counts.
+#[test]
+fn t38_badges_from_database() {
+    let d = temp("badges");
+    let db = d.join("wpndatabase.db");
+    let ft = |ms: i64| (ms + 11_644_473_600_000) * 10_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    super::sqlite::make(
+        &db,
+        &format!(
+            "create table NotificationHandler(RecordId integer, PrimaryId text);
+             create table Notification(Id integer, HandlerId integer, Type text, Payload blob, ArrivalTime integer);
+             insert into NotificationHandler values(1, 'Holm.Test.App');
+             insert into Notification values(1, 1, 'badge', cast('<badge value=\"2\"/>' as blob), {});
+             insert into Notification values(2, 1, 'toast', cast('<toast/>' as blob), {});",
+            ft(now - 1000),
+            ft(now)
+        ),
+    );
+    let (p, seen) = platform("HolmTestT38");
+    *p.test_notif_dir.lock().unwrap() = Some(d.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].0.as_str(), b[0].1), ("Holm.Test.App", Some(2)));
+    assert!((b[0].2.0 - (now - 1000)).abs() < 5);
+    seen.lock().unwrap().clear();
+    let t = Instant::now();
+    super::sqlite::make(
+        &db,
+        &format!(
+            "insert into Notification values(3, 1, 'badge', cast('<badge value=\"3\"/>' as blob), {});",
+            ft(now + 1)
+        ),
+    );
+    wait(&seen, |e| *e == PlatformEvent::NotificationsChanged);
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(b[0].1, Some(3));
+    p.want(Topic::Notifications, false).unwrap();
+    // No copy is left behind.
+    let left = std::env::temp_dir().join(r"Holm\Badges");
+    assert!(
+        std::fs::read_dir(&left)
+            .map(|r| r.flatten().all(|e| !e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{}-", std::process::id()))))
+            .unwrap_or(true)
+    );
+
+    // Another structure: no counts.
+    let d2 = temp("badges-other");
+    super::sqlite::make(&d2.join("wpndatabase.db"), "create table Other(x integer);");
+    let (p, seen) = platform("HolmTestT38b");
+    *p.test_notif_dir.lock().unwrap() = Some(d2.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::Capability(Cap::BadgeCounts, Capability::Limited("no numbers"))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Badges(_)))
+    );
+    p.want(Topic::Notifications, false).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+/// T39 (real part): an app id that does not exist has no logo, and the second ask is answered from the cache.
+#[test]
+fn t39_logo_of_unknown_app() {
+    let (p, seen) = platform("HolmTestT39");
+    p.app_logo(OpId(1), "Holm.Test.NoSuchApp".into()).unwrap();
+    wait(&seen, |e| *e == PlatformEvent::Logo(OpId(1), None));
+    assert!(matches!(
+        p.logos.lock().unwrap().get("Holm.Test.NoSuchApp"),
+        crate::pure::logos::Cached::NoLogo
+    ));
 }
