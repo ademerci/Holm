@@ -319,7 +319,7 @@ parsed in its own guard: an error in one tool's file gives that tool no new data
 - **Codex tokens:** shown only on a card without limits: the sum of the session totals of the logs written in the last
   5 hours (9.4).
 - **Codex limits (AI-006):** the newest report over all logs replaces the whole set; names by window length
-  (10080 "Weekly limit", 1440 "Daily limit", whole hours "5-hour limit", other "90-minute limit", unknown "Reported
+  (10080 "Weekly limit", 1440 "Daily limit", whole hours "<hours>-hour limit" (60 "1-hour limit", 300 "5-hour limit"), other "<minutes>-minute limit" (90 "90-minute limit"), unknown "Reported
   limit"); stale after 15 minutes or once a reset passed, the percentage kept.
 - **Tokens of 24 hours (AI-009):** Gemini CLI, Antigravity, Copilot, Pi; each key once; events in the future ignored.
   Entries older than 24 hours are dropped at every pass.
