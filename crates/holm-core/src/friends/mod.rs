@@ -9,11 +9,12 @@ mod tests;
 use crate::common::{Answer, Ctx, Input, Mono, OpId};
 use crate::scheduler::Due;
 use holm_social::friends::{
-    Devices, InRequest, Incoming, Limiter, OutRequest, OutState, Presence, is_sign_of_life,
-    same_name,
+    Devices, InRequest, Incoming, Limiter, OutRequest, OutState, Outcome, Presence, Typed,
+    is_sign_of_life, long_result, same_name, typed,
 };
 use holm_social::inbox::{Door, Known, NoteIn, door, fresh};
 use holm_social::pacing::{From, Gate, Proof};
+use holm_wire::code::FriendCard;
 use holm_wire::note::{Body, Kind, age};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -77,8 +78,13 @@ pub enum Intent {
     Remove(String),
     Block(String),
     Unblock(String),
-    Answer { question: u32, yes: bool },
+    Answer {
+        question: u32,
+        yes: bool,
+    },
     Wave(String),
+    /// C5: *Add friend* or Enter with the typed text.
+    AddCode(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,8 +130,15 @@ pub enum Effect {
         kind: Kind,
         request: Option<String>,
         accepted: Option<bool>,
+        /// R1: the other person's card, for a receiver who is not a friend yet.
+        card: Option<Box<FriendCard>>,
     },
     SaveSettings,
+    /// C5, C10: the result under the code field; `taken` empties the field (the view's `taken`).
+    Typed {
+        text: String,
+        taken: bool,
+    },
     NoteForArea {
         area: Area,
         ticket: u64,
@@ -171,6 +184,8 @@ pub enum TimerKey {
     GateRelease,
     ExpireLists,
     DeviceEnd,
+    /// C10: 25 s after the typed request's `Posted`.
+    RequestTimeout,
 }
 
 impl Event {
@@ -202,10 +217,19 @@ type C<'a> = Ctx<'a, Effect, TimerKey>;
 /// What a post was for, so its `PostAnswer` can finish it.
 #[derive(Clone, Debug)]
 enum Post {
-    Answer { id: String, yes: bool },
+    Answer {
+        id: String,
+        yes: bool,
+    },
     Withdraw(String),
     Removed(String),
     Wave(String, String),
+    /// R1: request `id` to `key`; `new` when this try made the entry.
+    Request {
+        id: String,
+        name: String,
+        new: bool,
+    },
     Plain,
 }
 
@@ -235,6 +259,8 @@ pub struct State {
     after_write: Vec<u64>,
     can_show: bool,
     device_answered: Option<i64>,
+    /// C10: the typed request whose result the field waits for (id, name), and whether its 25 s run.
+    typed: Option<(String, String, bool)>,
 }
 
 fn secs(c: &C) -> i64 {
@@ -361,6 +387,7 @@ impl State {
             kind,
             request,
             accepted,
+            card: None,
         });
     }
 
@@ -700,6 +727,16 @@ impl State {
                 });
             }
             b.offers.retain(|o| o.key != n.sender);
+        }
+        if let Some((_, tname, true)) = self.typed.take_if(|(id, _, _)| id == r) {
+            // C10: within the 25 s the result stands under the field, not as a line.
+            c.disarm(TimerKey::RequestTimeout);
+            let o = if yes { Outcome::Yes } else { Outcome::No };
+            c.emit(Effect::Typed {
+                text: long_result(&tname, o),
+                taken: yes,
+            });
+        } else if yes {
             line(c, format!("You and {name} are now friends"), Tone::Good);
         } else {
             line(c, format!("{name} declined your request"), Tone::Bad);
@@ -810,6 +847,7 @@ impl State {
 
     fn intent(&mut self, c: &mut C, i: Intent) {
         match i {
+            Intent::AddCode(text) => self.add_code(c, &text),
             Intent::Accept(id) => self.answer(c, id, true),
             Intent::Decline(id) => self.answer(c, id, false),
             Intent::Withdraw(id) => {
@@ -897,6 +935,78 @@ impl State {
                 }
             }
         }
+    }
+
+    /// C5 and C10. shortcut: the server check is S2's `trusted`, stricter than 6.4 (which lives in `holm-net`, not
+    /// reachable from the core); move to 6.4 when `check_server` is in `holm-base` as the doc places it.
+    fn add_code(&mut self, c: &mut C, text: &str) {
+        if self.typed.is_some() {
+            return; // C5: no second add while one runs.
+        }
+        let b = self.b();
+        let kind = typed(
+            text,
+            &b.own_key,
+            &[],
+            &|s| self.trusted(Some(s)),
+            &|k| b.blocked.iter().any(|(x, _)| x == k),
+            &|k| b.friends.iter().any(|f| f.key == k),
+        );
+        if let Some(text) = kind.line() {
+            return c.emit(Effect::Typed { text, taken: false });
+        }
+        // B4 question for a blocked long code, and C6 invite codes: `docs/findings-pkg-2-3.md`.
+        if let Typed::Long(card) = kind {
+            self.send_request(c, card);
+        }
+    }
+
+    /// R1: the entry is saved before the note is handed on; the same person's open entry keeps its id.
+    fn send_request(&mut self, c: &mut C, card: FriendCard) {
+        let now = secs(c);
+        let key = card.key.as_str().to_owned();
+        let fresh_id: String = c.seed.0[..16].iter().map(|b| format!("{b:02x}")).collect();
+        let b = self.bm();
+        let (id, new) = match b
+            .outgoing
+            .iter_mut()
+            .find(|o| o.key == key && o.state != OutState::Withdrawing)
+        {
+            Some(o) => {
+                o.sent = now;
+                (o.id.clone(), false)
+            }
+            None => {
+                b.outgoing.push(OutRequest {
+                    id: fresh_id.clone(),
+                    key: key.clone(),
+                    sent: now,
+                    by_invite: false,
+                    state: OutState::Posting,
+                });
+                (fresh_id, true)
+            }
+        };
+        self.save(c, None);
+        let name = card.name.clone();
+        self.typed = Some((id.clone(), name.clone(), false));
+        let post = c.next_op();
+        self.posts.insert(
+            post,
+            Post::Request {
+                id: id.clone(),
+                name,
+                new,
+            },
+        );
+        c.emit(Effect::SendNote {
+            post,
+            to: key,
+            kind: Kind::Request,
+            request: Some(id),
+            accepted: None,
+            card: Some(Box::new(card)),
+        });
     }
 
     fn ask(&mut self, c: &mut C, a: Ask, title: String, text: String) {
@@ -1054,6 +1164,29 @@ impl State {
                     tool: true,
                 });
             }
+            Post::Request { id, name, new } => {
+                let b = self.bm();
+                if ok {
+                    if let Some(o) = b.outgoing.iter_mut().find(|o| o.id == id) {
+                        o.state = OutState::Sent;
+                    }
+                    if let Some(t) = self.typed.as_mut().filter(|t| t.0 == id) {
+                        t.2 = true;
+                        c.arm(TimerKey::RequestTimeout, at_secs(c, secs(c) + 25));
+                    }
+                } else {
+                    if new {
+                        b.outgoing.retain(|o| o.id != id);
+                        self.save(c, None);
+                    }
+                    self.typed = None;
+                    // shortcut: the reason words of *Reasons* (after S8) are not built; one general reason.
+                    c.emit(Effect::Typed {
+                        text: format!("Couldn't send the request to {name}. Check your connection and try again."),
+                        taken: false,
+                    });
+                }
+            }
             Post::Removed(_) | Post::Plain => {}
         }
     }
@@ -1078,6 +1211,14 @@ impl State {
             TimerKey::DeviceEnd => {
                 for id in self.devices.expire(now) {
                     c.emit(Effect::DeviceGone(id));
+                }
+            }
+            TimerKey::RequestTimeout => {
+                if let Some((_, name, true)) = self.typed.take() {
+                    c.emit(Effect::Typed {
+                        text: long_result(&name, Outcome::Waiting),
+                        taken: true,
+                    });
                 }
             }
         }

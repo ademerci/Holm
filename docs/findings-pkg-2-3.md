@@ -60,3 +60,27 @@ V2 to V4, G3 input (`OfferDeclined`).
 13. **Tests not written** (need the items of 11 or the reference side): FRD-001 to FRD-004, FRD-007 to FRD-011, FRD-014
     to FRD-016, FRD-018, FRD-020, FRD-021, FRD-024, FRD-026 to FRD-031 as end to end; CRY-023 at the handler level
     rests on the gate tests of round 3.
+
+## Round 5: codes typed and the long code
+
+Built: C9 writing (`holm-wire` `code::write`, 6.2, vector F1 and the name rules), C5 in `holm-social`
+(`friends::typed`: long code first, refused server, own long or invite code, blocked, friend, else long or invite,
+with the 2.10.1 lines and `can_add`), C3 texts (`invite_message`, `Copied`, `FEEDBACK_SECS`), and in the core
+handler `Intent::AddCode` with R1 (entry saved before the note, same id for the same person, entry made by the try
+removed on a failed post, `Posting` to `Sent`) and C10 (25 s `RequestTimeout` from `Posted`; a "yes" or "no" within
+it stands under the field, not as a line). `SendNote` carries the other's card (`card`) for a receiver who is not a
+friend. Tests: `friend_code_written_f1` (holm-wire), `typed_codes_in_the_order_of_c5` (holm-social), three handler
+tests in `holm-core/src/friends/tests.rs`.
+
+14. **6.4 `check_server` lives in `holm-net`**, not in `holm-base` as `formats-identity.md` 6.4 places it, and the core
+    has no `holm-net` edge. The handler checks a typed card's server with S2's `trusted` (stricter: a valid but
+    untrusted server reads "That code isn't valid."). Moving `check_server` to `holm-base` fixes it (a `shortcut:`
+    comment marks the place).
+15. **`FriendInvites` is not in the core's `Book`**, so a typed own invite code is not yet recognised in the handler
+    (the pure `typed` takes the list); C1, C2, C4, C6, C7 in the handler wait for it and for `crypto.md` F jobs.
+16. **Failed request post:** the *Reasons* words (after S8) are not built; the field reads one general line
+    "Couldn't send the request to {name}. Check your connection and try again." (*text wanted*).
+17. **Still not built:** identity I1 to I3, codes C1, C2, C4, C6, C3 as clipboard effects and the `FeedbackBack`
+    timer, B4 question for a typed blocked long code, R9, F1 to F3, F5 view, F6, V1, V5, V6, O2, O5 to O7, S1 to S8,
+    K1, N1, N3, N4, `FriendsView`, P1 to P5 in the handler, and FRD-001 to FRD-003, FRD-007 to FRD-011, FRD-014 to
+    FRD-016, FRD-018, FRD-020, FRD-021, FRD-024, FRD-026 to FRD-031 end to end.

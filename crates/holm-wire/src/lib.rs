@@ -10,7 +10,7 @@ pub mod relay;
 pub mod transfer;
 
 /// For `holm-social`, which reaches `holm-crypto` only through this crate (`crates.md` conflict 2).
-pub use holm_crypto::{KeyText, sha256};
+pub use holm_crypto::{KeyText, find_invite_code, sha256};
 
 use holm_base::text::clusters;
 
