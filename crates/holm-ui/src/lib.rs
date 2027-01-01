@@ -3,11 +3,12 @@
 //! The state machines S1 (pointer), S2 (focus) and S3 (composition), the widget rules that take numbers from the
 //! design (switch knob, battery, equaliser, slider), the password field, the UI deadlines, the language choice of
 //! step 1 and the drawing of the widgets with `vello_cpu`. Windows, `accesskit` and `parley` are not wired yet
-//! (`docs/findings-pkg-3-3.md`).
+//! (`docs/findings-pkg-3-3.md`). `motion` holds the animations the UI runs itself (`motion.md` M7.4, M10).
 
 pub mod compose;
 pub mod focus;
 pub mod lang;
+pub mod motion;
 pub mod paint;
 pub mod password;
 pub mod pointer;
