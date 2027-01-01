@@ -8,14 +8,18 @@ use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use holm_base::msg::{OpId, WorkerId};
+use holm_base::msg::{CallQueues, OpId, WorkerId};
 use holm_platform::*;
 
 use std::sync::Arc;
 
 use crate::pure::{autostart, caps, sys};
 use crate::x11::X;
+
+/// `decode_png` of `holm` (`crates.md` rule 5).
+pub type DecodePng = fn(&[u8]) -> Option<Picture>;
 
 const NOT_BUILT: Capability = Capability::Missing("not built yet");
 
@@ -27,6 +31,20 @@ pub struct LinuxPlatform {
     autostart_file: PathBuf,
     /// `<command>` of this running program; `None` when its path has CR, LF, NUL or is not UTF-8.
     command: Option<String>,
+    /// C.1: the write end of the camera watcher's stop pipe while `Privacy` is wanted; dropping it ends the watcher.
+    camera_stop: std::sync::Mutex<Option<std::os::fd::OwnedFd>>,
+    /// N: the worker of the `Notifications` topic while wanted, and what it keeps per app.
+    notify_stop: std::sync::Mutex<Option<Arc<crate::bus::Stop>>>,
+    kept: crate::bus::Shared,
+    /// For tests: another session bus address than the environment's.
+    pub bus_addr: Option<String>,
+    /// C.5: the camera session of the call while open, where its frames go (the call's `queues`, made by `holm`),
+    /// and the `decode_jpeg` for MJPEG cameras.
+    camera: std::sync::Mutex<Option<crate::cam::Session>>,
+    pub camera_sink: Option<Arc<dyn Fn(Picture) + Send + Sync>>,
+    pub jpeg: Option<crate::cam::DecodeJpeg>,
+    /// `decode_png` handed in by `holm` (`crates.md` rule 5); without it logos and Wayland pictures are none.
+    pub png: Option<DecodePng>,
 }
 
 impl LinuxPlatform {
@@ -54,6 +72,14 @@ impl LinuxPlatform {
             threads: None,
             autostart_file,
             command,
+            camera_stop: std::sync::Mutex::new(None),
+            notify_stop: std::sync::Mutex::new(None),
+            kept: Default::default(),
+            bus_addr: None,
+            png: None,
+            camera: std::sync::Mutex::new(None),
+            camera_sink: None,
+            jpeg: None,
         }
     }
 
@@ -106,6 +132,133 @@ impl LinuxPlatform {
         if let Some(x) = &self.x {
             let _ = x.push(move |x| x.forget(window));
         }
+    }
+
+    /// C.1: `Privacy` wanted starts the `inotify` watcher of `/dev` on its own thread; unwanted drops its stop pipe.
+    fn want_camera(&self, on: bool) -> Done {
+        let mut stop = self.camera_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            *stop = None;
+            return Ok(None);
+        }
+        if !matches!(
+            self.capabilities().get(Cap::CameraMonitor),
+            Capability::Available
+        ) {
+            return Err(Unsupported);
+        }
+        if stop.is_some() {
+            return Ok(None);
+        }
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(Unsupported);
+        }
+        let (r, w) = unsafe {
+            (
+                std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+                std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+            )
+        };
+        let send = self.send.clone();
+        let body = move || {
+            let at = crate::sense::CameraPlaces {
+                dev: "/dev".into(),
+                proc_root: "/proc".into(),
+                own_pid: std::process::id(),
+                uid: unsafe { libc::getuid() },
+            };
+            let _ = crate::sense::watch_camera(&at, std::os::fd::AsFd::as_fd(&r), wall_now, |l| {
+                send(PlatformEvent::Camera(l))
+            });
+        };
+        // shortcut: a plain thread until `WorkerId` names a camera watcher; it ends when the pipe closes.
+        std::thread::Builder::new()
+            .name("holm-camera".into())
+            .spawn(body)
+            .map_err(|_| Unsupported)?;
+        *stop = Some(w);
+        Ok(None)
+    }
+
+    /// N.1, N.4: `Notifications` wanted starts the bus worker; unwanted stops it and clears badges, logos and icons (N.3).
+    fn want_notifications(&self, on: bool) -> Done {
+        let mut stop = self.notify_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            if let Some(s) = stop.take() {
+                s.stop();
+            }
+            *self.kept.lock().unwrap_or_else(|e| e.into_inner()) = Default::default();
+            return Ok(None);
+        }
+        if self.session_bus().is_none() {
+            return Err(Unsupported);
+        }
+        if stop.is_some() {
+            return Ok(None);
+        }
+        let s = Arc::new(crate::bus::Stop::default());
+        let (addr, send, kept, st) = (
+            self.bus_addr.clone(),
+            self.send.clone(),
+            self.kept.clone(),
+            s.clone(),
+        );
+        // shortcut: a plain thread until `WorkerId` names the D-Bus thread; it ends when `Stop` is set.
+        std::thread::Builder::new()
+            .name("holm-dbus".into())
+            .spawn(move || {
+                crate::bus::run(addr, send, kept, st, Arc::new(|| net_ticks(wall_now())))
+            })
+            .map_err(|_| Unsupported)?;
+        *stop = Some(s);
+        Ok(None)
+    }
+
+    /// C.5: opens the first camera and starts its session thread; an unplugged camera later sends `Missing`.
+    fn open_camera(&self, op: OpId) -> CallDeviceResult {
+        let mut slot = self.camera.lock().unwrap_or_else(|e| e.into_inner());
+        *slot = None;
+        let cam = match crate::cam::open(Path::new("/dev")) {
+            Ok(c) => c,
+            Err(r) => return r,
+        };
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (st, send, jpeg) = (stop.clone(), self.send.clone(), self.jpeg);
+        let sink = self.camera_sink.clone().unwrap_or_else(|| Arc::new(|_| {}));
+        let body = move || {
+            if crate::cam::stream(cam, &st, jpeg, &*sink).is_err() {
+                send(PlatformEvent::CallDevice(
+                    op,
+                    CallDevice::Camera,
+                    CallDeviceResult::Missing,
+                ));
+            }
+        };
+        // shortcut: a plain thread until `WorkerId` names the call's device sessions.
+        if std::thread::Builder::new()
+            .name("holm-camera-call".into())
+            .spawn(body)
+            .is_err()
+        {
+            return CallDeviceResult::Failed;
+        }
+        *slot = Some(crate::cam::Session { stop });
+        CallDeviceResult::Opened
+    }
+
+    /// The session bus address: the handed-in one, `DBUS_SESSION_BUS_ADDRESS`, or `$XDG_RUNTIME_DIR/bus`.
+    fn session_bus(&self) -> Option<String> {
+        self.bus_addr
+            .clone()
+            .or_else(|| std::env::var("DBUS_SESSION_BUS_ADDRESS").ok())
+            .or_else(|| {
+                let d = std::env::var("XDG_RUNTIME_DIR").ok()?;
+                Path::new(&d)
+                    .join("bus")
+                    .exists()
+                    .then(|| format!("unix:path={d}/bus"))
+            })
     }
 
     fn on_x(&self, cap: Cap, job: impl FnOnce(&X) + Send + 'static) -> Done {
@@ -219,6 +372,56 @@ fn lstat_at(dir: &File, name: &CStr) -> Option<libc::mode_t> {
     (r == 0).then_some(st.st_mode & libc::S_IFMT)
 }
 
+/// `Wall`: milliseconds since 1970 UTC.
+fn wall_now() -> holm_base::msg::Wall {
+    holm_base::msg::Wall(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+    )
+}
+
+/// The box around all screens in device pixels (C.2).
+fn desktop_box(all: &[Screen]) -> crate::pure::capture::Box2 {
+    let x0 = all.iter().map(|s| s.x).min().unwrap_or(0);
+    let y0 = all.iter().map(|s| s.y).min().unwrap_or(0);
+    let x1 = all.iter().map(|s| s.x + s.width).max().unwrap_or(0);
+    let y1 = all.iter().map(|s| s.y + s.height).max().unwrap_or(0);
+    crate::pure::capture::Box2 {
+        x: x0,
+        y: y0,
+        w: x1 - x0,
+        h: y1 - y0,
+    }
+}
+
+/// Holm's private temp folder (C.2): `$XDG_RUNTIME_DIR/holm`, else `/tmp/holm-<uid>`, made 0700 and owned by us.
+fn private_temp() -> PathBuf {
+    let uid = unsafe { libc::getuid() };
+    let d = std::env::var("XDG_RUNTIME_DIR")
+        .ok()
+        .filter(|d| d.starts_with('/'))
+        .map_or_else(
+            || PathBuf::from(format!("/tmp/holm-{uid}")),
+            |d| Path::new(&d).join("holm"),
+        );
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+    // A folder someone else made, or a link, is not used: the tools then write nowhere and the chain goes on.
+    match std::fs::symlink_metadata(&d) {
+        Ok(m) if m.is_dir() && std::os::unix::fs::MetadataExt::uid(&m) == uid => {
+            let _ =
+                std::fs::set_permissions(&d, std::os::unix::fs::PermissionsExt::from_mode(0o700));
+            d
+        }
+        _ => PathBuf::from("/nonexistent/holm"),
+    }
+}
+
+/// A program clock value as .NET UTC ticks (N.2 `ticks`).
+fn net_ticks(w: holm_base::msg::Wall) -> i64 {
+    w.0 * 10_000 + holm_base::time::UNIX_TICKS
+}
+
 /// 48 bits for a helper name; not a secret, the name only has to be new (`O_EXCL` refuses a clash).
 fn random48() -> u64 {
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
@@ -264,12 +467,10 @@ unsupported!(
     DragDrop,
     MediaControl,
     AudioControl,
-    AudioStreams,
     Power,
     Bluetooth,
     Connectivity,
     Location,
-    Notifications,
     Shell
 );
 
@@ -367,6 +568,8 @@ impl Topics for LinuxPlatform {
             Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
+            Topic::Privacy => self.want_camera(on),
+            Topic::Notifications => self.want_notifications(on),
             _ => Ok(None),
         }
     }
@@ -390,14 +593,114 @@ impl Keyboard for LinuxPlatform {
     }
 }
 
+/// C.5: the camera of `OpenCallDevices`; microphone and speakers are group 3's (P) and answer `Failed` here.
+impl AudioStreams for LinuxPlatform {
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, _queues: CallQueues) -> Done {
+        for d in devices {
+            if d != CallDevice::Camera {
+                (self.send)(PlatformEvent::CallDevice(op, d, CallDeviceResult::Failed));
+                continue;
+            }
+            let r = self.open_camera(op);
+            (self.send)(PlatformEvent::CallDevice(op, d, r));
+        }
+        Ok(None)
+    }
+    fn close_call_devices(&self, devices: Vec<CallDevice>) -> Done {
+        if devices.contains(&CallDevice::Camera) {
+            *self.camera.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        Ok(None)
+    }
+}
+
+impl Notifications for LinuxPlatform {
+    /// N.1: answered at once; monitoring needs no permission.
+    fn ask_notification_access(&self, op: OpId) -> Done {
+        (self.send)(PlatformEvent::NotificationAccess(op, true));
+        Ok(None)
+    }
+    /// N.1: ignored, no answer (the monitor sends each notification as it comes).
+    fn refresh_notifications(&self, _: OpId) -> Done {
+        Ok(None)
+    }
+    /// N.5 on a job: the kept logo, else found by `LogoPlaces` and decoded by the handed-in `decode_png`.
+    fn app_logo(&self, op: OpId, app: String) -> Done {
+        let (send, kept, png) = (self.send.clone(), self.kept.clone(), self.png);
+        let job = move || {
+            let lock = || kept.lock().unwrap_or_else(|e| e.into_inner());
+            let known = lock().logo(&app);
+            let logo = known.unwrap_or_else(|| {
+                let icon = lock().icon(&app);
+                let p = crate::sense::LogoPlaces::system(&home())
+                    .find(&app, icon.as_deref())
+                    .and_then(|b| png.and_then(|d| d(&b)));
+                lock().keep_logo(&app, p.clone());
+                p
+            });
+            send(PlatformEvent::Logo(op, logo));
+        };
+        // shortcut: a plain thread per logo until `Threads` offers a job pool to the backend.
+        std::thread::Builder::new()
+            .name("holm-logo".into())
+            .spawn(job)
+            .map_err(|_| Unsupported)?;
+        Ok(None)
+    }
+}
+
 impl Capture for LinuxPlatform {
-    /// C.2: the X11 way only; under Wayland this is the last way of the chain and carries "X11 windows only".
+    /// C.2: on X11 the X server; under Wayland the chain of `shot` on its own thread, the X server last ("X11 windows
+    /// only"). Without a handed-in `decode_png` only the X server is asked.
     fn grab_screen(&self, op: OpId, screen: ScreenId) -> Done {
         let send = self.send.clone();
         let wayland = is_wayland();
+        let chain = self.png.filter(|_| wayland).map(|png| crate::shot::Ways {
+            path: std::env::var("PATH").unwrap_or_default(),
+            bus: self.bus_addr.clone(),
+            temp: private_temp(),
+            png,
+            portal_wait: Duration::from_secs(60),
+        });
+        let xa = self.x.clone();
         self.on_x(Cap::ScreenPicture, move |x| {
-            let r = x.grab_screen(&screen).map(|(p, r, s)| (p, r, s, wayland));
-            send(PlatformEvent::ScreenGrabbed(op, r));
+            let (id, s2) = (screen.clone(), send.clone());
+            let from_x = move |x: &X| {
+                let r = x.grab_screen(&id).map(|(p, r, s)| (p, r, s, wayland));
+                s2(PlatformEvent::ScreenGrabbed(op, r));
+            };
+            let (Some(ways), Some(xa)) = (chain, xa) else {
+                return from_x(x);
+            };
+            let all = x.screens();
+            let Some(s) = all.iter().find(|s| s.id == screen).cloned() else {
+                return from_x(x);
+            };
+            let desktop = desktop_box(&all);
+            let job = move || {
+                let token = format!("holm-shot-{:012x}", random48());
+                let r = Rect {
+                    x: s.x,
+                    y: s.y,
+                    width: s.width,
+                    height: s.height,
+                };
+                match crate::shot::wayland(&ways, &s, desktop, &token) {
+                    crate::shot::Shot::Got(p) => {
+                        let scale =
+                            crate::pure::capture::picture_scale(p.width, s.width, s.scaling) as f32;
+                        send(PlatformEvent::ScreenGrabbed(op, Some((p, r, scale, false))));
+                    }
+                    crate::shot::Shot::Refused => send(PlatformEvent::ScreenGrabbed(op, None)),
+                    crate::shot::Shot::Fallback => {
+                        let _ = xa.push(from_x);
+                    }
+                }
+            };
+            // shortcut: a plain thread per grab until `Threads` offers a job pool to the backend.
+            let _ = std::thread::Builder::new()
+                .name("holm-shot".into())
+                .spawn(job);
         })
     }
     fn read_text(&self, op: OpId, file: PathBuf) -> Done {
@@ -479,6 +782,14 @@ impl Platform for LinuxPlatform {
                 xfixes: f.xfixes,
                 xkb: f.xkb,
                 active_window: f.active_window,
+                // C.2's Wayland ways need the handed-in decoder.
+                wayland_shot_tool: self.png.is_some() && {
+                    let path = std::env::var("PATH").unwrap_or_default();
+                    ["grim", "spectacle", "gnome-screenshot"]
+                        .iter()
+                        .any(|t| sys::find_helper(&path, t).is_some())
+                },
+                session_bus: self.png.is_some() && self.session_bus().is_some(),
                 ..caps::Probe::default()
             };
             let all = caps::capabilities(&probe);
@@ -494,14 +805,50 @@ impl Platform for LinuxPlatform {
                 Cap::FrontWindow,
                 Cap::CapsLock,
                 Cap::Clipboard,
-                // C.2 by X11 only (the Wayland helpers and the portal are not built), C.4.
+                // C.2 (X11, and under Wayland the helpers and the portal), C.4.
                 Cap::ScreenPicture,
                 Cap::ScreenShare,
             ] {
                 c.set(k, all.get(k));
             }
         }
+        // C.5: a `/dev/video*` present; whether it streams is answered by `OpenCallDevices`.
+        let video = std::fs::read_dir("/dev").is_ok_and(|d| {
+            d.flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with("video"))
+        });
+        c.set(
+            Cap::Camera,
+            if video {
+                Capability::Available
+            } else {
+                Capability::Missing("no camera")
+            },
+        );
+        // C.1 watches `/dev` even while no camera is plugged in.
+        c.set(
+            Cap::CameraMonitor,
+            if Path::new("/dev").is_dir() {
+                Capability::Available
+            } else {
+                Capability::Missing("no camera")
+            },
+        );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        // N: badges and logos need the session bus; texts follow the monitor's last answer (N.1).
+        let bus = if self.session_bus().is_some() {
+            Capability::Available
+        } else {
+            Capability::Missing("no session bus")
+        };
+        let texts = self.kept.lock().unwrap_or_else(|e| e.into_inner()).access;
+        c.set(Cap::Notifications, bus);
+        c.set(
+            Cap::NotificationTexts,
+            texts
+                .filter(|_| bus == Capability::Available)
+                .unwrap_or(bus),
+        );
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
@@ -533,6 +880,28 @@ mod tests {
 
     fn op(n: u64) -> OpId {
         OpId(n)
+    }
+
+    /// C.1 wiring: `Privacy` wanted sends one `Camera` list at once (empty or not); unwanted stops the watcher.
+    #[test]
+    fn lnx_026_privacy_topic_sends_camera_list() {
+        let (p, got) = platform(sys::temp("cam").join("x.desktop"), "/bin/holm");
+        assert_eq!(p.want(Topic::Privacy, true), Ok(None));
+        assert_eq!(
+            p.want(Topic::Privacy, true),
+            Ok(None),
+            "a second want starts no second watcher"
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while got.lock().unwrap().is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(p.want(Topic::Privacy, false), Ok(None));
+        assert!(p.camera_stop.lock().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let g = got.lock().unwrap();
+        assert_eq!(g.len(), 1, "one list, from one watcher");
+        assert!(matches!(g[0], PlatformEvent::Camera(_)));
     }
 
     #[test]

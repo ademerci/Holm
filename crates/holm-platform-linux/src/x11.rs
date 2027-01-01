@@ -1335,7 +1335,7 @@ impl X {
     }
 
     /// W.7: the screens by RandR monitors, or one screen of the root window's size.
-    fn screens(&self) -> Vec<Screen> {
+    pub(crate) fn screens(&self) -> Vec<Screen> {
         let c = &self.conn;
         let rm: Vec<u8> = c
             .get_property(

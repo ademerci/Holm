@@ -28,6 +28,7 @@ wildcards = "allow"
 # A D1 row gets an entry here only when Cargo.lock holds its second version: { crate = "name@x.y.z", reason = "…" }.
 skip = [
     { crate = "windows-link@0.2.1", reason = "D1: windows-sys 0.61 via socket2 and rustls-platform-verifier" },
+    { crate = "windows-sys@0.61.2", reason = "D1: windows-sys 0.61 via socket2, errno and rustls-platform-verifier next to zbus's 0.101" },
 ]
 
 [advisories]
