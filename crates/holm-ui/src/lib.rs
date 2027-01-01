@@ -4,13 +4,14 @@
 //! design (switch knob, battery, equaliser, slider), the password field, the UI deadlines, the language choice of
 //! step 1, the drawing of the widgets with `vello_cpu`, the reader tree as `accesskit` data, menus and text field logic.
 //! `winit`, `accesskit_winit` and `parley` are not wired yet
-//! (`docs/findings-pkg-3-3.md`).
+//! (`docs/findings-pkg-3-3.md`). `motion` holds the animations the UI runs itself (`motion.md` M7.4, M10).
 
 pub mod a11y;
 pub mod compose;
 pub mod focus;
 pub mod lang;
 pub mod menu;
+pub mod motion;
 pub mod paint;
 pub mod password;
 pub mod pointer;
