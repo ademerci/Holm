@@ -550,3 +550,34 @@ fn deny_toml_problems_are_found() {
     );
     assert_eq!(deny::problems(&loose, &l1, &d1, today).len(), 1);
 }
+
+#[test]
+fn optional_dependency_only_when_switched_on() {
+    use crate::edges::optional_on;
+    let table: std::collections::BTreeMap<String, Vec<String>> = [
+        ("alloc", vec!["ring?/alloc"]),
+        ("ring", vec!["dep:ring"]),
+        ("full", vec!["serde/std"]),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_string(), v.into_iter().map(String::from).collect()))
+    .collect();
+    let on = |e: &[&str], d| {
+        optional_on(
+            &table,
+            &e.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            d,
+        )
+    };
+    assert!(
+        !on(&["alloc"], "ring"),
+        "a weak feature does not build ring"
+    );
+    assert!(on(&["alloc", "ring"], "ring"));
+    assert!(on(&["full"], "serde"));
+    assert!(
+        on(&["log"], "log"),
+        "implicit feature of an optional dependency"
+    );
+    assert!(!on(&[], "serde"));
+}

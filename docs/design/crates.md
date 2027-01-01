@@ -186,7 +186,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | --- | --- | --- | --- | --- | --- | --- |
 | `thiserror` | 2.0.21 | 2026-09-23 | * | on | — |  |
 | `zeroize` | 1.9.2 | 2026-11-17 | base, crypto, data, account | on | — | `base`: re-exported as `holm_base::Zeroizing`; no `derive` (it pulls a second `syn`, which D1 does not allow): types implement `Zeroize`/`ZeroizeOnDrop` by hand, calling `zeroize` on each field (no wiping code of its own) |
-| `aws-lc-rs` | 1.20.0 | 2026-12-12 | crypto | on | prebuilt-nasm | the feature matters on Windows only |
+| `aws-lc-rs` | 1.20.0 | 2026-12-12 | crypto | off | alloc, aws-lc-sys, prebuilt-nasm | `prebuilt-nasm` matters on Windows only; default off because its `ring-io` and `ring-sig-verify` pull a second `untrusted` (0.7) |
 | `serde` | 1.0.230 | 2026-12-08 | wire, data, account, update, tools, view, net, platform-linux (linux) | on | derive | `net`: relay frame; `platform-linux`: D-Bus types |
 | `serde` | 1.0.230 | 2026-12-08 | base | on | — | the visitor that keeps every member and its raw text, `formats-basics.md` |
 | `serde_json` | 1.0.157 | 2026-12-07 | wire, data, account, update, tools, view, net, holm (dev) | on | — | the exact output is our own formatter, architecture 7.3 |

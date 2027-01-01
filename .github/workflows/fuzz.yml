@@ -1,0 +1,31 @@
+# ci.md table J, job fuzz: nightly, Linux, no gate. crypto.md CRY-035: 10 minutes per target.
+# Nothing is uploaded and the fuzzer's output goes nowhere: logs of this repository are public.
+name: Fuzz
+
+on:
+  schedule:
+    - cron: "0 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Tools
+        working-directory: fuzz
+        run: |
+          rustup toolchain install --profile minimal
+          cargo install cargo-fuzz --locked
+      - name: Run every target
+        working-directory: fuzz
+        run: |
+          failed=0
+          for t in $(cargo fuzz list); do
+            cargo fuzz run "$t" -- -max_total_time=600 >/dev/null 2>&1 || failed=1
+          done
+          if [ "$failed" = 1 ]; then echo "a fuzz target failed"; exit 1; fi
