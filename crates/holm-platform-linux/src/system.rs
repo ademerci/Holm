@@ -232,7 +232,6 @@ macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
 unsupported!(
-    Topics,
     Clipboard,
     DragDrop,
     MediaControl,
@@ -311,6 +310,18 @@ impl Drives for LinuxPlatform {
             r.map_err(|e| crate::drives::static_reason(&e)),
         ));
         Ok(None)
+    }
+}
+
+// A.4: a topic is always accepted; those of other groups are not built yet (docs/findings-pkg-1-3-g1.md).
+impl Topics for LinuxPlatform {
+    fn want(&self, topic: Topic, on: bool) -> Done {
+        match topic {
+            Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
+            Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
+            Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
+            _ => Ok(None),
+        }
     }
 }
 

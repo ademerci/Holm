@@ -8,5 +8,6 @@ pub mod files;
 pub mod keys;
 pub mod media;
 pub mod net;
+pub mod screen;
 pub mod sound;
 pub mod sys;

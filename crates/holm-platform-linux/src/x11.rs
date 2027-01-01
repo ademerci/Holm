@@ -1,25 +1,26 @@
 //! The X half of `platform-linux.md`: S.1 and S.2 (display check, extensions), T (the system events thread with its queue
-//! and wake-up socket), W.1 to W.4 (kinds, input shape, keyboard) and K.1 to K.3 and K.5 (shortcut, Escape, media keys,
-//! click watch). What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
+//! and wake-up socket), W.1 to W.5 and W.7 (kinds, input shape, keyboard, front window, screens) and K.1 to K.6 (shortcut
+//! with re-grab, Escape, media keys, Caps Lock, click watch, clipboard notice). What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
+use holm_platform::{Button, Screen};
 use x11rb::connection::Connection;
 use x11rb::errors::ReplyError;
 use x11rb::protocol::xproto::*;
-use x11rb::protocol::{Event, shape, xinput, xkb};
+use x11rb::protocol::{Event, randr, shape, xfixes, xinput, xkb};
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
 
-use crate::pure::keys;
+use crate::pure::{keys, screen};
 
 /// S.1: the X server cannot be reached, or `libX11.so.6` (which `winit` needs) is missing.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub struct Found {
     pub composite: bool,
     pub compositor: bool,
     pub active_window: bool,
+    /// RandR 1.5: monitors (W.7).
+    pub monitors: bool,
 }
 
 struct Atoms {
@@ -66,12 +69,23 @@ struct Atoms {
     dock: Atom,
     user_time: Atom,
     active: Atom,
+    clipboard: Atom,
+    workarea: Atom,
+    desktop: Atom,
+    pid: Atom,
+    max_h: Atom,
+    max_v: Atom,
+    hidden: Atom,
+    type_desktop: Atom,
+    caps_lock: Atom,
 }
 
 #[derive(Default)]
 struct Grab {
     code: u8,
     mods: u16,
+    /// K.2: the keysym, so a layout change grabs it again at its new keycode.
+    sym: u32,
 }
 
 #[derive(Default)]
@@ -90,6 +104,25 @@ struct State {
     earlier: Option<Window>,
     held: Option<Window>,
     clicks: bool,
+    /// W.4: the window waiting for `FocusIn` and the end of its 500 ms.
+    grant: Option<(Window, Instant)>,
+    /// W.3: the notch's last input rectangle, window-relative (K.5 `in_holm`).
+    hit: Option<(Window, Rect)>,
+    /// K.3: the set last taken, grabbed again after a layout change.
+    media_set: KeySet,
+    /// K.2: the active XKB group last seen.
+    group: u8,
+    /// K.4: while the topic is wanted, the indicator's bit and last state.
+    caps: Option<(u8, bool)>,
+    /// K.6: `Want(Clipboard)`.
+    clip_watch: bool,
+    /// W.5: `Want(Front)`, the watched front window and the last value sent.
+    front_on: bool,
+    watched: Option<Window>,
+    front_last: Option<PlatformEvent>,
+    /// W.7: screens were asked for once (the first `Want(Front, true)`); the last list.
+    screens_on: bool,
+    screens: Vec<Screen>,
 }
 
 type Job = Box<dyn FnOnce(&X) + Send>;
@@ -106,6 +139,8 @@ pub struct X {
     wake_w: UnixStream,
     wake_r: Mutex<Option<UnixStream>>,
     ended: AtomicBool,
+    /// K.6: the clipboard counter; it belongs to the backend value, so a restarted thread goes on from it.
+    pub seq: AtomicU64,
 }
 
 fn atom(c: &RustConnection, name: &str) -> Option<Atom> {
@@ -153,6 +188,33 @@ impl X {
                 .and_then(|r| r.reply().ok())
                 .is_some_and(|r| r.supported);
         }
+        if f.randr {
+            f.monitors = randr::query_version(&conn, 1, 5)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .is_some_and(|r| (r.major_version, r.minor_version) >= (1, 5));
+        }
+        // K.2 and K.4: the group part of StateNotify and IndicatorStateNotify, the two XKB events selected.
+        if f.xkb {
+            let aux = xkb::SelectEventsAux::new()
+                .state_notify(xkb::SelectEventsAuxStateNotify {
+                    affect_state: xkb::StatePart::GROUP_STATE,
+                    state_details: xkb::StatePart::GROUP_STATE,
+                })
+                .indicator_state_notify(xkb::SelectEventsAuxIndicatorStateNotify {
+                    affect_indicator_state: u32::MAX,
+                    indicator_state_details: u32::MAX,
+                });
+            let _ = xkb::select_events(
+                &conn,
+                xkb::ID::USE_CORE_KBD.into(),
+                xkb::EventType::from(0u16),
+                xkb::EventType::from(0u16),
+                xkb::MapPart::from(0u16),
+                xkb::MapPart::from(0u16),
+                &aux,
+            );
+        }
         let cm = atom(&conn, &format!("_NET_WM_CM_S{screen}"))?;
         f.compositor = conn
             .get_selection_owner(cm)
@@ -170,6 +232,15 @@ impl X {
             dock: atom(&conn, "_NET_WM_WINDOW_TYPE_DOCK")?,
             user_time: atom(&conn, "_NET_WM_USER_TIME")?,
             active: atom(&conn, "_NET_ACTIVE_WINDOW")?,
+            clipboard: atom(&conn, "CLIPBOARD")?,
+            workarea: atom(&conn, "_NET_WORKAREA")?,
+            desktop: atom(&conn, "_NET_CURRENT_DESKTOP")?,
+            pid: atom(&conn, "_NET_WM_PID")?,
+            max_h: atom(&conn, "_NET_WM_STATE_MAXIMIZED_HORZ")?,
+            max_v: atom(&conn, "_NET_WM_STATE_MAXIMIZED_VERT")?,
+            hidden: atom(&conn, "_NET_WM_STATE_HIDDEN")?,
+            type_desktop: atom(&conn, "_NET_WM_WINDOW_TYPE_DESKTOP")?,
+            caps_lock: atom(&conn, "Caps Lock")?,
         };
         let supported = atom(&conn, "_NET_SUPPORTED")?;
         f.active_window = conn
@@ -191,6 +262,7 @@ impl X {
             wake_w,
             wake_r: Mutex::new(Some(wake_r)),
             ended: AtomicBool::new(false),
+            seq: AtomicU64::new(0),
         }))
     }
 
@@ -283,8 +355,13 @@ impl X {
                     revents: 0,
                 },
             ];
-            // No timer: the thread sleeps until X or a request wakes it (0 wake-ups at rest).
-            unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+            // No timer at rest: the thread sleeps until X or a request wakes it (0 wake-ups at rest); only a
+            // `TakeKeyboard` waiting for its `FocusIn` bounds the sleep (W.4).
+            let t = self
+                .grant_timeout()
+                .map_or(-1, |d| d.as_millis() as i32 + 1);
+            unsafe { libc::poll(fds.as_mut_ptr(), 2, t) };
+            self.grant_timeout();
             let mut buf = [0u8; 64];
             while matches!((&*wake).read(&mut buf), Ok(n) if n > 0) {}
         }
@@ -310,9 +387,12 @@ impl X {
             }
             Event::FocusIn(f) => {
                 if s.held == Some(f.event)
+                    && s.grant.is_some_and(|(w, _)| w == f.event)
                     && let Some((id, _)) = s.windows.get(&f.event)
                 {
-                    send(PlatformEvent::KeyboardGranted(*id));
+                    let id = *id;
+                    s.grant = None;
+                    send(PlatformEvent::KeyboardGranted(id, true));
                 }
             }
             Event::FocusOut(f) => {
@@ -337,6 +417,9 @@ impl X {
             }
             Event::DestroyNotify(d) => {
                 let expected = s.expected.remove(&d.window);
+                if s.watched == Some(d.window) {
+                    s.watched = None;
+                }
                 if let Some((id, _)) = s.windows.remove(&d.window)
                     && !expected
                 {
@@ -344,8 +427,9 @@ impl X {
                 }
             }
             Event::ConfigureNotify(c) => {
-                if let Some((id, _)) = s.windows.get(&c.window)
-                    && *id != WindowId::Notch
+                let holm = s.windows.get(&c.window).map(|v| v.0);
+                if let Some(id) = holm
+                    && id != WindowId::Notch
                 {
                     let r = Rect {
                         x: c.x.into(),
@@ -353,17 +437,133 @@ impl X {
                         width: c.width.into(),
                         height: c.height.into(),
                     };
-                    send(PlatformEvent::WindowBounds(*id, Some(r)));
+                    send(PlatformEvent::WindowBounds(id, Some(r)));
                 }
+                // W.5: the front window changed size or place, or the notch moved.
+                if s.front_on && (s.watched == Some(c.window) || holm == Some(WindowId::Notch)) {
+                    drop(s);
+                    self.front();
+                }
+            }
+            Event::PropertyNotify(pn) => {
+                let a = &self.atoms;
+                if pn.window == self.root {
+                    if pn.atom == a.active && s.front_on {
+                        drop(s);
+                        self.follow_active();
+                    } else if s.screens_on
+                        && (pn.atom == u32::from(AtomEnum::RESOURCE_MANAGER)
+                            || pn.atom == a.workarea)
+                    {
+                        drop(s);
+                        self.screens_changed();
+                    }
+                } else if pn.atom == a.state
+                    && let Some(&(id, WindowKind::Normal)) = s.windows.get(&pn.window)
+                {
+                    // W.1: minimized and maximized of a `Normal` window.
+                    drop(s);
+                    let st = self.prop32(pn.window, a.state, AtomEnum::ATOM, 32);
+                    send(PlatformEvent::WindowState {
+                        window: id,
+                        minimized: st.contains(&a.hidden),
+                        maximized: st.contains(&a.max_h) && st.contains(&a.max_v),
+                    });
+                } else if s.front_on && s.watched == Some(pn.window) && pn.atom == a.state {
+                    drop(s);
+                    self.front();
+                }
+            }
+            Event::RandrScreenChangeNotify(_) | Event::RandrNotify(_) if s.screens_on => {
+                drop(s);
+                self.screens_changed();
+            }
+            Event::MappingNotify(m) if m.request == Mapping::KEYBOARD => {
+                drop(s);
+                self.layout_changed();
+            }
+            Event::XkbStateNotify(n) => {
+                let g = u8::from(n.group);
+                if g != s.group {
+                    s.group = g;
+                    drop(s);
+                    self.layout_changed();
+                }
+            }
+            Event::XkbIndicatorStateNotify(n) => {
+                // K.4: only a change of the Caps Lock bit; Num Lock and others send nothing.
+                if let Some((bit, last)) = s.caps {
+                    let on = n.state >> bit & 1 == 1;
+                    if on != last {
+                        s.caps = Some((bit, on));
+                        send(PlatformEvent::CapsLock(on));
+                    }
+                }
+            }
+            Event::XfixesSelectionNotify(n)
+                if n.selection == self.atoms.clipboard && s.clip_watch =>
+            {
+                let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+                send(PlatformEvent::ClipboardChanged { seq, owner: None });
             }
             Event::XinputRawButtonPress(b) if s.clicks => {
                 // K.5: only buttons 1 and 3; the wheel and the middle button do not count.
-                if matches!(b.detail, 1 | 3) {
-                    send(PlatformEvent::PointerPressed);
+                let button = match b.detail {
+                    1 => Button::Left,
+                    3 => Button::Right,
+                    _ => return,
+                };
+                drop(s);
+                if let Some(e) = self.press(button) {
+                    send(e);
                 }
             }
             _ => {}
         }
+    }
+
+    /// K.5: the pointer place and whether a Holm window is under it, followed from the root down.
+    fn press(&self, button: Button) -> Option<PlatformEvent> {
+        let c = &self.conn;
+        let top = c.query_pointer(self.root).ok()?.reply().ok()?;
+        let (x, y) = (i32::from(top.root_x), i32::from(top.root_y));
+        let (windows, hit) = {
+            let s = self.state.lock().unwrap();
+            (s.windows.keys().copied().collect::<HashSet<_>>(), s.hit)
+        };
+        let mut in_holm = false;
+        let mut w = top.child;
+        while w != x11rb::NONE && !in_holm {
+            in_holm = windows.contains(&w);
+            w = c.query_pointer(w).ok()?.reply().ok()?.child;
+        }
+        if !in_holm && let Some((notch, r)) = hit {
+            let p = c.query_pointer(notch).ok()?.reply().ok()?;
+            let (px, py) = (i32::from(p.win_x), i32::from(p.win_y));
+            in_holm = px >= r.x && px < r.x + r.width && py >= r.y && py < r.y + r.height;
+        }
+        Some(PlatformEvent::PointerPressed {
+            button,
+            x,
+            y,
+            in_holm,
+        })
+    }
+
+    /// W.4: no `FocusIn` within 500 ms answers `KeyboardGranted(false)`. Returns the time left to wait, if any.
+    fn grant_timeout(&self) -> Option<Duration> {
+        let mut s = self.state.lock().unwrap();
+        let (w, end) = s.grant?;
+        let left = end.saturating_duration_since(Instant::now());
+        if !left.is_zero() {
+            return Some(left);
+        }
+        s.grant = None;
+        s.held = None;
+        if let Some((id, _)) = s.windows.get(&w) {
+            (self.send)(PlatformEvent::KeyboardGranted(*id, false));
+        }
+        None
     }
 
     // --- W.1 to W.4 ---
@@ -534,9 +734,9 @@ impl X {
     /// W.3: one input rectangle in device pixels. An empty one is refused and the old shape stays.
     pub fn set_hit_rect(&self, id: WindowId, r: Rect) {
         let Some((x, _)) = self.xid(id) else { return };
+        let refuse = || (self.send)(PlatformEvent::HitAreaSet(id, false));
         if r.width <= 0 || r.height <= 0 || !self.found.shape {
-            self.log("hit area refused", 0);
-            return;
+            return refuse();
         }
         let (Ok(w), Ok(h), Ok(rx), Ok(ry)) = (
             u16::try_from(r.width),
@@ -544,8 +744,7 @@ impl X {
             i16::try_from(r.x),
             i16::try_from(r.y),
         ) else {
-            self.log("hit area refused", 0);
-            return;
+            return refuse();
         };
         let rect = Rectangle {
             x: rx,
@@ -566,9 +765,12 @@ impl X {
         .ok()
         .and_then(|c| c.check().ok());
         if done.is_some() {
-            (self.send)(PlatformEvent::HitAreaSet(id));
+            if id == WindowId::Notch {
+                self.state.lock().unwrap().hit = Some((x, r));
+            }
+            (self.send)(PlatformEvent::HitAreaSet(id, true));
         } else {
-            self.log("hit area refused", 1);
+            refuse();
         }
     }
 
@@ -585,6 +787,7 @@ impl X {
             let mut s = self.state.lock().unwrap();
             s.earlier = earlier.filter(|&w| w != x && w > 1);
             s.held = Some(x);
+            s.grant = Some((x, Instant::now() + Duration::from_millis(500)));
         }
         let ev = ClientMessageEvent::new(32, x, self.atoms.active, [2, 0, 0, 0, 0]);
         let mask = EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY;
@@ -722,7 +925,7 @@ impl X {
 
     fn grab_sym(&self, mods: u16, sym: u32) -> Option<Grab> {
         let code = self.keycode(sym)?;
-        self.grab4(code, mods).then_some(Grab { code, mods })
+        self.grab4(code, mods).then_some(Grab { code, mods, sym })
     }
 
     /// K.1: releases a held shortcut, then grabs the new one; answers `HotKeyResult`.
@@ -758,7 +961,11 @@ impl X {
 
     /// K.3 `TakeKeys(set)`: each key on its own, all four lock states or none; sends `MediaKeysHeld(n)`.
     pub fn take_keys(&self, set: KeySet) {
-        let old = std::mem::take(&mut self.state.lock().unwrap().media);
+        let old = {
+            let mut s = self.state.lock().unwrap();
+            s.media_set = set;
+            std::mem::take(&mut s.media)
+        };
         for (_, g) in old {
             self.ungrab4(g.code, g.mods);
         }
@@ -793,6 +1000,342 @@ impl X {
         let _ = xinput::xi_select_events(&self.conn, self.root, &[m]);
     }
 
+    /// K.2: after `MappingNotify` or a change of the active group, the shortcut, Escape and the media keys are released
+    /// and grabbed again at the new keycodes of their keysyms. A shortcut whose new place is taken sends `HotKeyLost`.
+    fn layout_changed(&self) {
+        let (hot, esc, set) = {
+            let mut s = self.state.lock().unwrap();
+            (s.hot_key.take(), s.escape.take(), s.media_set)
+        };
+        if let Some(g) = hot {
+            self.ungrab4(g.code, g.mods);
+            let new = self.grab_sym(g.mods, g.sym);
+            if new.is_none() {
+                (self.send)(PlatformEvent::HotKeyLost);
+            }
+            self.state.lock().unwrap().hot_key = new;
+        }
+        if let Some(g) = esc {
+            self.ungrab4(g.code, g.mods);
+            self.grab_escape(true);
+        }
+        if set.0 != 0 {
+            self.take_keys(set);
+        }
+    }
+
+    /// K.4 `Want(CapsLock)`: reads the indicator named `Caps Lock` without sending it; later changes of its bit send.
+    pub fn want_caps(&self, on: bool) {
+        let now = on
+            .then(|| {
+                let r = xkb::get_named_indicator(
+                    &self.conn,
+                    xkb::ID::USE_CORE_KBD.into(),
+                    xkb::LedClass::DFLT_XI_CLASS,
+                    xkb::ID::DFLT_XI_ID,
+                    self.atoms.caps_lock,
+                )
+                .ok()?
+                .reply()
+                .ok()?;
+                (r.found && r.ndx < 32).then_some((r.ndx, r.on))
+            })
+            .flatten();
+        self.state.lock().unwrap().caps = now;
+    }
+
+    /// K.6 `Want(Clipboard)`: one XFixes selection for `CLIPBOARD` with set-owner; off removes it.
+    pub fn watch_clipboard(&self, on: bool) {
+        self.state.lock().unwrap().clip_watch = on;
+        let mask = if on {
+            xfixes::SelectionEventMask::SET_SELECTION_OWNER
+        } else {
+            xfixes::SelectionEventMask::from(0u8)
+        };
+        let _ = xfixes::query_version(&self.conn, 5, 0).map(|c| c.reply());
+        let _ = xfixes::select_selection_input(&self.conn, self.root, self.atoms.clipboard, mask);
+    }
+
+    /// W.5 and W.7 `Want(Front)`: the first time also the screens and their events; the front window once.
+    pub fn want_front(&self, on: bool) {
+        let first = {
+            let mut s = self.state.lock().unwrap();
+            s.front_on = on;
+            let first = on && !s.screens_on;
+            s.screens_on |= on;
+            first
+        };
+        if first {
+            let mask = EventMask::PROPERTY_CHANGE;
+            let _ = self.conn.change_window_attributes(
+                self.root,
+                &ChangeWindowAttributesAux::new().event_mask(mask),
+            );
+            if self.found.randr {
+                let m = randr::NotifyMask::SCREEN_CHANGE | randr::NotifyMask::CRTC_CHANGE;
+                let _ = randr::select_input(&self.conn, self.root, m);
+            }
+            self.screens_changed();
+        }
+        if on {
+            self.follow_active();
+        } else {
+            let old = {
+                let mut s = self.state.lock().unwrap();
+                s.front_last = None;
+                s.watched.take()
+            };
+            if let Some(w) = old {
+                let _ = self.conn.change_window_attributes(
+                    w,
+                    &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
+                );
+            }
+        }
+    }
+
+    fn prop32(&self, w: Window, prop: Atom, ty: impl Into<Atom>, len: u32) -> Vec<u32> {
+        self.conn
+            .get_property(false, w, prop, ty, 0, len)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().map(|v| v.collect()))
+            .unwrap_or_default()
+    }
+
+    /// W.5: moves the watch from the old to the new front window, then computes once.
+    fn follow_active(&self) {
+        let active = self
+            .prop32(self.root, self.atoms.active, AtomEnum::WINDOW, 1)
+            .first()
+            .copied()
+            .filter(|&w| w != x11rb::NONE);
+        let (old, holm) = {
+            let s = self.state.lock().unwrap();
+            (
+                s.watched,
+                active.is_some_and(|w| s.windows.contains_key(&w)),
+            )
+        };
+        // A Holm window in front: the mask is not moved and the last value stays.
+        if holm || old == active {
+            if !holm {
+                self.front();
+            }
+            return;
+        }
+        let aux = |m| ChangeWindowAttributesAux::new().event_mask(m);
+        if let Some(w) = old {
+            let _ = self
+                .conn
+                .change_window_attributes(w, &aux(EventMask::NO_EVENT));
+        }
+        if let Some(w) = active {
+            let m = EventMask::PROPERTY_CHANGE | EventMask::STRUCTURE_NOTIFY;
+            let _ = self.conn.change_window_attributes(w, &aux(m));
+        }
+        self.state.lock().unwrap().watched = active;
+        self.front();
+    }
+
+    fn root_rect(&self, w: Window) -> Option<Rect> {
+        let g = self.conn.get_geometry(w).ok()?.reply().ok()?;
+        let t = self
+            .conn
+            .translate_coordinates(w, self.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        Some(Rect {
+            x: t.dst_x.into(),
+            y: t.dst_y.into(),
+            width: g.width.into(),
+            height: g.height.into(),
+        })
+    }
+
+    /// W.5: computes the front window's value and sends it only when it changed.
+    fn front(&self) {
+        let a = &self.atoms;
+        let (watched, notch, screens) = {
+            let s = self.state.lock().unwrap();
+            let notch = s
+                .windows
+                .iter()
+                .find(|(_, v)| v.0 == WindowId::Notch)
+                .map(|(x, _)| *x);
+            let rects: Vec<Rect> = s
+                .screens
+                .iter()
+                .map(|m| Rect {
+                    x: m.x,
+                    y: m.y,
+                    width: m.width,
+                    height: m.height,
+                })
+                .collect();
+            (s.watched, notch, rects)
+        };
+        let nothing = PlatformEvent::FrontWindow {
+            fullscreen: false,
+            covers_notch: false,
+            program: String::new(),
+            maximized: false,
+            on_notch_display: false,
+        };
+        let value = (|| {
+            let w = watched?;
+            let ty = self.prop32(w, a.window_type, AtomEnum::ATOM, 16);
+            if ty.iter().any(|&t| t == a.dock || t == a.type_desktop) {
+                return None;
+            }
+            let win = self.root_rect(w)?;
+            let n = self.root_rect(notch?)?;
+            let state = self.prop32(w, a.state, AtomEnum::ATOM, 32);
+            let (fullscreen, maximized, on) =
+                screen::front(&screens, n, win, state.contains(&a.fullscreen));
+            if !on {
+                return None;
+            }
+            let program = self
+                .prop32(w, a.pid, AtomEnum::CARDINAL, 1)
+                .first()
+                .map_or_else(String::new, |pid| comm(*pid));
+            Some(PlatformEvent::FrontWindow {
+                fullscreen,
+                covers_notch: false,
+                program,
+                maximized,
+                on_notch_display: true,
+            })
+        })()
+        .unwrap_or(nothing);
+        let mut s = self.state.lock().unwrap();
+        if s.front_last.as_ref() != Some(&value) {
+            s.front_last = Some(value.clone());
+            drop(s);
+            (self.send)(value);
+        }
+    }
+
+    /// W.7: the screens by RandR monitors, or one screen of the root window's size.
+    fn screens(&self) -> Vec<Screen> {
+        let c = &self.conn;
+        let rm: Vec<u8> = c
+            .get_property(
+                false,
+                self.root,
+                AtomEnum::RESOURCE_MANAGER,
+                AtomEnum::STRING,
+                0,
+                1 << 16,
+            )
+            .ok()
+            .and_then(|r| r.reply().ok())
+            .map(|r| r.value)
+            .unwrap_or_default();
+        let scaling = screen::scale(&String::from_utf8_lossy(&rm));
+        let desk = self
+            .prop32(self.root, self.atoms.desktop, AtomEnum::CARDINAL, 1)
+            .first()
+            .copied()
+            .unwrap_or(0) as usize;
+        let wa = self.prop32(self.root, self.atoms.workarea, AtomEnum::CARDINAL, 1024);
+        let workarea = wa.get(desk * 4..desk * 4 + 4).map(|v| Rect {
+            x: v[0] as i32,
+            y: v[1] as i32,
+            width: v[2] as i32,
+            height: v[3] as i32,
+        });
+        let make = |id: String, name: Option<String>, r: Rect, primary, refresh_mhz| Screen {
+            id: ScreenId(id),
+            name,
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+            work: screen::work(workarea, r),
+            scaling,
+            refresh_mhz,
+            primary,
+        };
+        let monitors = self
+            .found
+            .monitors
+            .then(|| randr::get_monitors(c, self.root, true).ok()?.reply().ok())
+            .flatten()
+            .map(|r| r.monitors)
+            .unwrap_or_default();
+        let modes = (!monitors.is_empty())
+            .then(|| {
+                randr::get_screen_resources_current(c, self.root)
+                    .ok()?
+                    .reply()
+                    .ok()
+            })
+            .flatten()
+            .map(|r| r.modes)
+            .unwrap_or_default();
+        let list: Vec<Screen> = monitors
+            .iter()
+            .map(|m| {
+                let name = c
+                    .get_atom_name(m.name)
+                    .ok()
+                    .and_then(|r| r.reply().ok())
+                    .map(|r| String::from_utf8_lossy(&r.name).into_owned())
+                    .unwrap_or_default();
+                let refresh = (|| {
+                    let out = randr::get_output_info(c, *m.outputs.first()?, 0)
+                        .ok()?
+                        .reply()
+                        .ok()?;
+                    let crtc = randr::get_crtc_info(c, out.crtc, 0).ok()?.reply().ok()?;
+                    let mode = modes.iter().find(|md| md.id == crtc.mode)?;
+                    screen::refresh_mhz(mode.dot_clock, mode.htotal, mode.vtotal)
+                })();
+                let r = Rect {
+                    x: m.x.into(),
+                    y: m.y.into(),
+                    width: m.width.into(),
+                    height: m.height.into(),
+                };
+                make(name.clone(), Some(name), r, m.primary, refresh)
+            })
+            .collect();
+        if !list.is_empty() {
+            return list;
+        }
+        let root = &c.setup().roots;
+        let s = root.iter().find(|s| s.root == self.root);
+        let r = Rect {
+            x: 0,
+            y: 0,
+            width: s.map_or(0, |s| s.width_in_pixels.into()),
+            height: s.map_or(0, |s| s.height_in_pixels.into()),
+        };
+        vec![make(
+            "default".into(),
+            Some("default".into()),
+            r,
+            true,
+            None,
+        )]
+    }
+
+    fn screens_changed(&self) {
+        let list = self.screens();
+        let front_on = {
+            let mut s = self.state.lock().unwrap();
+            s.screens = list.clone();
+            s.front_on
+        };
+        (self.send)(PlatformEvent::ScreensChanged(list));
+        if front_on {
+            self.front();
+        }
+    }
+
     fn release_all(&self) {
         self.unregister_hot_key();
         self.grab_escape(false);
@@ -821,7 +1364,25 @@ impl X {
         if clicks {
             self.watch_clicks(true);
         }
+        let (clip, caps) = {
+            let s = self.state.lock().unwrap();
+            (s.clip_watch, s.caps.is_some())
+        };
+        if clip {
+            self.watch_clipboard(true);
+        }
+        if caps {
+            self.want_caps(true);
+        }
     }
+}
+
+/// W.5: `/proc/<pid>/comm`, read with a limit of 64 bytes.
+fn comm(pid: u32) -> String {
+    let mut buf = Vec::new();
+    let _ = std::fs::File::open(format!("/proc/{pid}/comm"))
+        .and_then(|f| f.take(64).read_to_end(&mut buf));
+    String::from_utf8_lossy(&buf).trim_end().to_owned()
 }
 
 /// Kind-X tests: they run under `xvfb-run` in the Linux CI job (`gates.yml`), which sets `DISPLAY`.
@@ -900,6 +1461,58 @@ mod tests {
         OpId(n)
     }
 
+    /// Tests that grab keys, press them or change the layout share the one Xvfb keyboard: one at a time.
+    static KEYS: Mutex<()> = Mutex::new(());
+    fn keys_lock() -> std::sync::MutexGuard<'static, ()> {
+        KEYS.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Runs `xdotool` or `setxkbmap` (installed by `gates.yml`, as the *Tests* table asks) on the test display.
+    fn run(cmd: &str, args: &[&str]) {
+        let ok = std::process::Command::new(cmd)
+            .args(args)
+            .env("DISPLAY", display())
+            .status()
+            .unwrap_or_else(|e| panic!("{cmd} runs (gates.yml installs it): {e}"))
+            .success();
+        assert!(ok, "{cmd} {args:?}");
+        std::thread::sleep(Duration::from_millis(300));
+    }
+
+    /// No event matching `f` arrives within `d`.
+    fn none_within(
+        rx: &mpsc::Receiver<PlatformEvent>,
+        d: Duration,
+        f: impl Fn(&PlatformEvent) -> bool,
+    ) {
+        let end = Instant::now() + d;
+        while let Ok(e) = rx.recv_timeout(end.saturating_duration_since(Instant::now())) {
+            assert!(!f(&e), "unexpected {e:?}");
+        }
+    }
+
+    /// A second client's window at a place, with `_NET_WM_PID`.
+    fn window_at(c: &RustConnection, root: Window, r: (i16, i16, u16, u16)) -> Window {
+        let w = c.generate_id().unwrap();
+        c.create_window(
+            0,
+            w,
+            root,
+            r.0,
+            r.1,
+            r.2,
+            r.3,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            0,
+            &Default::default(),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        w
+    }
+
     #[test]
     fn lnx_001_check_display() {
         assert_eq!(check_display(Some(&display())), Ok(()));
@@ -975,7 +1588,9 @@ mod tests {
             height: 30,
         };
         p.set_hit_rect(WindowId::Notch, r).unwrap();
-        wait(&rx, |e| *e == PlatformEvent::HitAreaSet(WindowId::Notch));
+        wait(&rx, |e| {
+            *e == PlatformEvent::HitAreaSet(WindowId::Notch, true)
+        });
         let read = || {
             shape::get_rectangles(&c, w, shape::SK::INPUT)
                 .unwrap()
@@ -1000,13 +1615,7 @@ mod tests {
         )
         .unwrap();
         wait(&rx, |e| {
-            matches!(
-                e,
-                PlatformEvent::Log {
-                    what: "hit area refused",
-                    ..
-                }
-            )
+            *e == PlatformEvent::HitAreaSet(WindowId::Notch, false)
         });
         assert_eq!(read(), want);
     }
@@ -1042,7 +1651,7 @@ mod tests {
         wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
         p.take_keyboard(WindowId::Notch).unwrap();
         wait(&rx, |e| {
-            *e == PlatformEvent::KeyboardGranted(WindowId::Notch)
+            *e == PlatformEvent::KeyboardGranted(WindowId::Notch, true)
         });
         p.give_keyboard(WindowId::Notch).unwrap();
         let end = Instant::now() + Duration::from_secs(5);
@@ -1062,6 +1671,7 @@ mod tests {
 
     #[test]
     fn lnx_008_registered_then_taken_by_another_client() {
+        let _k = keys_lock();
         let (p, rx) = start();
         let combo = |k: &str| HotKeyCombo {
             ctrl: true,
@@ -1123,6 +1733,7 @@ mod tests {
 
     #[test]
     fn lnx_033_media_keys_one_held_elsewhere() {
+        let _k = keys_lock();
         let (p, rx) = start();
         let x = X::open(Some(&display()), Arc::new(|_| {})).unwrap();
         let mut all = KeySet(0);
@@ -1176,6 +1787,7 @@ mod tests {
 
     #[test]
     fn lnx_010_click_watch_on_and_off() {
+        let _k = keys_lock();
         let (p, rx) = start();
         assert!(p.watch_clicks(true).is_ok() || !p.x.as_ref().unwrap().found.xinput2);
         let _ = p.watch_clicks(false);
@@ -1191,6 +1803,291 @@ mod tests {
         .unwrap();
         wait(&rx, |e| matches!(e, PlatformEvent::HotKeyResult(..)));
         assert!(p.pointer_x().is_some());
+    }
+
+    #[test]
+    fn lnx_005_no_focus_within_500_ms_answers_false() {
+        let (p, rx) = start();
+        let (_c, _, w) = client();
+        p.create(op(20), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(w, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        // An unmapped window cannot take the focus: no FocusIn comes.
+        let t = Instant::now();
+        p.take_keyboard(WindowId::Notch).unwrap();
+        wait(&rx, |e| {
+            *e == PlatformEvent::KeyboardGranted(WindowId::Notch, false)
+        });
+        assert!(t.elapsed() >= Duration::from_millis(500));
+    }
+
+    #[test]
+    fn lnx_008_presses_repeat_layout_change_and_lost() {
+        let _k = keys_lock();
+        let (p, rx) = start();
+        let combo = HotKeyCombo {
+            ctrl: true,
+            alt: true,
+            key: "U".into(),
+            ..Default::default()
+        };
+        p.register_hot_key(op(21), combo).unwrap();
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::HotKeyResult(..))),
+            PlatformEvent::HotKeyResult(op(21), true)
+        );
+        run("xdotool", &["key", "ctrl+alt+u"]);
+        wait(&rx, |e| *e == PlatformEvent::HotKeyPressed);
+        // With Caps Lock on the grab still holds (the four lock states).
+        run("xdotool", &["key", "Caps_Lock"]);
+        run("xdotool", &["key", "ctrl+alt+u"]);
+        wait(&rx, |e| *e == PlatformEvent::HotKeyPressed);
+        run("xdotool", &["key", "Caps_Lock"]);
+        // Escape while grabbed.
+        p.grab_escape(true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        run("xdotool", &["key", "Escape"]);
+        wait(&rx, |e| *e == PlatformEvent::EscapePressed);
+        p.grab_escape(false).unwrap();
+        // Layout change: the shortcut is grabbed again at the new keycode of its keysym.
+        let x = X::open(Some(&display()), Arc::new(|_| {})).unwrap();
+        let us_f = x.keycode(0x66).unwrap();
+        run("setxkbmap", &["dvorak"]);
+        assert_eq!(x.keycode(0x75), Some(us_f), "dvorak u is on the us f key");
+        run("xdotool", &["key", "ctrl+alt+u"]);
+        wait(&rx, |e| *e == PlatformEvent::HotKeyPressed);
+        // Back to us; another client takes the dvorak place of u, so the next change loses the shortcut.
+        run("setxkbmap", &["us"]);
+        let (c, root, _) = client();
+        let mods = ModMask::from(keys::CTRL | keys::ALT);
+        c.grab_key(false, root, mods, us_f, GrabMode::ASYNC, GrabMode::ASYNC)
+            .unwrap()
+            .check()
+            .unwrap();
+        run("setxkbmap", &["dvorak"]);
+        wait(&rx, |e| *e == PlatformEvent::HotKeyLost);
+        run("setxkbmap", &["us"]);
+    }
+
+    #[test]
+    fn lnx_009_one_notice_none_for_num_lock() {
+        let _k = keys_lock();
+        let (p, rx) = start();
+        p.want(Topic::CapsLock, true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        run("xdotool", &["key", "Num_Lock"]);
+        run("xdotool", &["key", "Num_Lock"]);
+        run("xdotool", &["key", "Caps_Lock"]);
+        run("xdotool", &["key", "Caps_Lock"]);
+        let caps: Vec<bool> = rx
+            .try_iter()
+            .filter_map(|e| match e {
+                PlatformEvent::CapsLock(on) => Some(on),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            caps,
+            vec![true, false],
+            "one notice per change, none at switch-on or for Num Lock"
+        );
+        // Off: nothing more.
+        p.want(Topic::CapsLock, false).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        run("xdotool", &["key", "Caps_Lock"]);
+        run("xdotool", &["key", "Caps_Lock"]);
+        none_within(&rx, Duration::from_millis(300), |e| {
+            matches!(e, PlatformEvent::CapsLock(_))
+        });
+    }
+
+    #[test]
+    fn lnx_010_left_and_right_count_middle_and_wheel_do_not() {
+        let _k = keys_lock();
+        let (p, rx) = start();
+        let (c, root, _) = client();
+        let notch = window_at(&c, root, (300, 0, 200, 40));
+        c.map_window(notch).unwrap();
+        c.sync().unwrap();
+        p.create(op(22), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(notch, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        // Not armed: no event.
+        run("xdotool", &["mousemove", "350", "20", "click", "1"]);
+        none_within(&rx, Duration::from_millis(300), |e| {
+            matches!(e, PlatformEvent::PointerPressed { .. })
+        });
+        p.watch_clicks(true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        run("xdotool", &["mousemove", "350", "20", "click", "1"]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::PointerPressed { .. })),
+            PlatformEvent::PointerPressed {
+                button: Button::Left,
+                x: 350,
+                y: 20,
+                in_holm: true
+            }
+        );
+        run(
+            "xdotool",
+            &[
+                "mousemove",
+                "1000",
+                "700",
+                "click",
+                "2",
+                "click",
+                "4",
+                "click",
+                "5",
+            ],
+        );
+        run("xdotool", &["click", "3"]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::PointerPressed { .. })),
+            PlatformEvent::PointerPressed {
+                button: Button::Right,
+                x: 1000,
+                y: 700,
+                in_holm: false
+            }
+        );
+        // Off: nothing reaches Holm.
+        p.watch_clicks(false).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        run("xdotool", &["click", "1"]);
+        none_within(&rx, Duration::from_millis(300), |e| {
+            matches!(e, PlatformEvent::PointerPressed { .. })
+        });
+    }
+
+    #[test]
+    fn lnx_011_one_notice_per_owner_change_and_off() {
+        let (p, rx) = start();
+        let (c, _, w) = client();
+        let clip = atom(&c, "CLIPBOARD").unwrap();
+        let take = || {
+            c.set_selection_owner(w, clip, x11rb::CURRENT_TIME).unwrap();
+            c.sync().unwrap();
+        };
+        let changed = |e: &PlatformEvent| matches!(e, PlatformEvent::ClipboardChanged { .. });
+        // On twice still leaves one selection: one notice per change.
+        p.want(Topic::Clipboard, true).unwrap();
+        p.want(Topic::Clipboard, true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        take();
+        assert_eq!(
+            wait(&rx, changed),
+            PlatformEvent::ClipboardChanged {
+                seq: 1,
+                owner: None
+            }
+        );
+        none_within(&rx, Duration::from_millis(300), changed);
+        take();
+        assert_eq!(
+            wait(&rx, changed),
+            PlatformEvent::ClipboardChanged {
+                seq: 2,
+                owner: None
+            }
+        );
+        p.want(Topic::Clipboard, false).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        take();
+        none_within(&rx, Duration::from_millis(300), changed);
+    }
+
+    #[test]
+    fn lnx_007_front_window_and_screens() {
+        let (p, rx) = start();
+        let (c, root, _) = client();
+        let notch = window_at(&c, root, (800, 0, 300, 40));
+        let w = window_at(&c, root, (10, 100, 200, 40));
+        let a = |n: &str| atom(&c, n).unwrap();
+        c.change_property32(
+            PropMode::REPLACE,
+            w,
+            a("_NET_WM_PID"),
+            AtomEnum::CARDINAL,
+            &[std::process::id()],
+        )
+        .unwrap();
+        c.sync().unwrap();
+        p.create(op(23), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(notch, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        p.want(Topic::Front, true).unwrap();
+        let PlatformEvent::ScreensChanged(list) =
+            wait(&rx, |e| matches!(e, PlatformEvent::ScreensChanged(_)))
+        else {
+            unreachable!()
+        };
+        assert!(!list.is_empty());
+        let s = &list[0];
+        assert_eq!(
+            (s.x, s.y, s.width, s.height),
+            (0, 0, 1920, 1080),
+            "{list:?}"
+        );
+        assert!(list.iter().any(|s| s.primary) && !s.id.0.is_empty() && s.scaling == 1.0);
+        let front = |e: &PlatformEvent| matches!(e, PlatformEvent::FrontWindow { .. });
+        let set_active = |v: Window| {
+            c.change_property32(
+                PropMode::REPLACE,
+                root,
+                a("_NET_ACTIVE_WINDOW"),
+                AtomEnum::WINDOW,
+                &[v],
+            )
+            .unwrap();
+            c.sync().unwrap();
+        };
+        set_active(w);
+        let program = comm(std::process::id());
+        let mut want = PlatformEvent::FrontWindow {
+            fullscreen: false,
+            covers_notch: false,
+            program: program.clone(),
+            maximized: false,
+            on_notch_display: true,
+        };
+        assert_eq!(wait(&rx, |e| *e == want), want);
+        assert!(!program.is_empty());
+        // A fake client sets fullscreen: seen within 1.5 s.
+        let t = Instant::now();
+        c.change_property32(
+            PropMode::REPLACE,
+            w,
+            a("_NET_WM_STATE"),
+            AtomEnum::ATOM,
+            &[a("_NET_WM_STATE_FULLSCREEN")],
+        )
+        .unwrap();
+        c.sync().unwrap();
+        if let PlatformEvent::FrontWindow { fullscreen, .. } = &mut want {
+            *fullscreen = true;
+        }
+        assert_eq!(wait(&rx, |e| *e == want), want);
+        assert!(t.elapsed() < Duration::from_millis(1500));
+        // A Holm window in front keeps the last value; the same state again sends nothing.
+        set_active(notch);
+        none_within(&rx, Duration::from_millis(300), front);
+        // No active window: nothing in front.
+        set_active(0);
+        let nothing = PlatformEvent::FrontWindow {
+            fullscreen: false,
+            covers_notch: false,
+            program: String::new(),
+            maximized: false,
+            on_notch_display: false,
+        };
+        assert_eq!(wait(&rx, front), nothing);
+        p.want(Topic::Front, false).unwrap();
     }
 
     #[test]

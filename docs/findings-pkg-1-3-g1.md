@@ -19,14 +19,34 @@ order; part 1 of 4 = **W** and **K**.
 | K.3 | Escape grab; media keys each on its own, `MediaKeysHeld(n)`, `MediaKey(key, repeat)` | `lnx_033_media_keys_one_held_elsewhere` |
 | K.5 | XInput 2 raw presses on root, buttons 1 and 3 only | `lnx_010_click_watch_on_and_off` (selection only) |
 
+## Built in round 4
+
+| Step | What | Test |
+| --- | --- | --- |
+| W.1 | `WindowState` of a `Normal` window from `_NET_WM_STATE` (`_HIDDEN`, both `_MAXIMIZED_`) | (needs a window manager: M) |
+| W.3 | refusal answers `HitAreaSet(id, false)`; success `true` | `lnx_004_input_shape_read_back` |
+| W.4 | no `FocusIn` within 500 ms answers `KeyboardGranted(id, false)`; the poll sleeps only while one waits | `lnx_005_no_focus_within_500_ms_answers_false` |
+| W.5 | `Want(Front)`: root `PropertyNotify`, watch moved to the active window, `_NET_WM_STATE`/geometry/notch move recompute, Holm window keeps the last value, desktop/dock/none is "nothing", `/proc/<pid>/comm` 64 bytes, sent only on change | `lnx_007_front_window_and_screens`, `pure::screen::tests::lnx_007_front_rules` |
+| W.7 | RandR 1.5 monitors (name = id), primary, `Xft.dpi` scale, `refresh_mhz` from the mode, `_NET_WORKAREA` of the current desktop cut to the monitor; fallback one `default` screen; `ScreensChanged` at the first `Want(Front, true)`, on RandR screen/CRTC change and `RESOURCE_MANAGER`/`_NET_WORKAREA` changes | `lnx_007_front_window_and_screens`, `pure::screen::tests` |
+| K.2 | re-grab on `MappingNotify` and on a group change (XKB `StateNotify` group part only); `HotKeyLost` when the new place is taken; Escape and media keys taken again (`MediaKeysHeld` again) | `lnx_008_presses_repeat_layout_change_and_lost` (`setxkbmap dvorak`) |
+| K.1, K.3 presses | hot key (also with Caps Lock on), Escape | same test (`xdotool`) |
+| K.4 | `Want(CapsLock)`: indicator `Caps Lock` read at switch-on without sending; only its bit changes send | `lnx_009_one_notice_none_for_num_lock` |
+| K.5 | `PointerPressed { button, x, y, in_holm }`: `QueryPointer` from the root down, or inside the notch's hit rectangle; middle and wheel dropped; nothing when off | `lnx_010_left_and_right_count_middle_and_wheel_do_not` |
+| K.6 | `Want(Clipboard)`: XFixes set-owner on `CLIPBOARD`, `seq` in the backend value (goes on after a thread restart), `owner` none | `lnx_011_one_notice_per_owner_change_and_off` |
+| types | `holm-platform`: `HitAreaSet(WindowId, bool)`, `KeyboardGranted(WindowId, bool)`, `PointerPressed { button, x, y, in_holm }`, `Button`, `Screen`, `ScreensChanged(Vec<Screen>)` | compile |
+
+`gates.yml` installs `xdotool` and `x11-xkb-utils` (`setxkbmap`) on Linux, as the *Tests* table of `platform-linux.md`
+names them. Key tests share one lock (one Xvfb keyboard).
+
 ## Not built (gaps)
 
-1. W.5 front window, W.7 screens, W.8 presenter (MIT-SHM), W.9 reduced motion; K.2 re-grab on `MappingNotify`/group
-   change (`HotKeyLost`); K.4 Caps Lock; K.6 to K.8 clipboard; K.9, K.10 XDND; K.11 file dialogs (needs `zbus`).
-2. `Show` maps at once (W.8 maps inside the first present; comes with the presenter).
-3. Press tests (hot key, Escape, click, repeat) need XTEST or `xdotool`; `x11rb`'s `xtest` feature is not in O1 and
-   `xdotool` is not installed by `gates.yml`. Planner: allow one of them.
-4. Type gaps in `holm-platform`: `Create` has no raw window handle (handled by `adopt_window`); `HitAreaSet`,
-   `KeyboardGranted` carry no `bool`, so a refusal sends only a `Log` and the 500 ms "no focus" answer is not sent;
-   `PointerPressed` has no button, place or `in_holm`; no `ScreensChanged`/screen type exists.
-5. `Topics::want` still answers `Unsupported` (A.4 says always accepted); left to the group that builds the topics.
+1. W.8 presenter (MIT-SHM) and so `Show` still maps at once; W.9 reduced motion (needs `zbus`, portal); K.7, K.8
+   clipboard read and write (so no own-write `seq` and no `SelectionClear`); K.9, K.10 XDND; K.11 file dialogs (`zbus`).
+2. LNX-006 is "not built" by design (R9); nothing to do unless a measurement asks.
+3. `ScreensChanged` after `Resumed`: `Resumed` comes from the logind half (another group); it must call the screens
+   again. Auto-repeat of a real held key is not pressed in a test (`xdotool` sends no repeats); `pure::keys::is_repeat` pins the rule.
+4. LNX-007 "other screen" and "0 wake-ups over 10 minutes" need two screens and `perf`/`strace`: only the pure rule
+   and the poll without timeout are tested. Under XWayland a scaled screen is not tested (as the doc says).
+5. Effects `SetHitRect` and `TakeKeyboard` carry no `OpId` in `holm-platform`, so `HitAreaSet`/`KeyboardGranted` carry
+   the `WindowId`; `overlay-window.md` writes `(OpId, ok)`. Planner: keep `WindowId` or add `OpId` to both effects.
+6. `Topics::want` accepts every other topic with `Ok(None)` (A.4) until the groups that own them build them.
