@@ -1419,6 +1419,7 @@ mod tests {
         )
     }
 
+    #[track_caller]
     fn wait(
         rx: &mpsc::Receiver<PlatformEvent>,
         f: impl Fn(&PlatformEvent) -> bool,
@@ -2034,7 +2035,10 @@ mod tests {
             (0, 0, 1920, 1080),
             "{list:?}"
         );
-        assert!(list.iter().any(|s| s.primary) && !s.id.0.is_empty() && s.scaling == 1.0);
+        // Xvfb marks no monitor primary; the id is the monitor's name.
+        assert!(
+            !s.id.0.is_empty() && s.name.as_deref() == Some(s.id.0.as_str()) && s.scaling == 1.0
+        );
         let front = |e: &PlatformEvent| matches!(e, PlatformEvent::FrontWindow { .. });
         let set_active = |v: Window| {
             c.change_property32(
