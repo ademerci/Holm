@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 use holm_platform::{CallDeviceResult, Picture};
 use rustix::io::Errno;
-use rustix::ioctl::{Opcode, Updater, ioctl, opcode};
+use rustix::ioctl::{Opcode, Updater, ioctl};
 
 use crate::pure::capture;
 
@@ -421,6 +421,7 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rustix::ioctl::opcode;
     use std::os::unix::fs::PermissionsExt;
 
     #[test]
