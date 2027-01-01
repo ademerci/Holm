@@ -562,6 +562,41 @@ mod linux_key {
         assert!(matches!(seal::load_key(&d), seal::KeyFile::Refused));
     }
 
+    /// LNX-032 on Linux: a `secret.key` file holding L1 (0600, 0700 folder) opens the old S1 and T1 vectors, a new seal
+    /// opens again, and a wider folder is set back.
+    #[test]
+    fn lnx_032_key_file_opens_old_and_new() {
+        use holm_crypto::Purpose;
+        let d = temp("keyl1");
+        private(&d);
+        let k = d.join("secret.key");
+        write(&k, &L1);
+        std::fs::set_permissions(&k, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let seal::KeyFile::Accepted(key) = seal::load_key(&d) else {
+            panic!("L1 refused")
+        };
+        let s = seal::KeyFileSeal(key);
+        let s1 = "ASAhIiMkJSYnKCkqKwhjQIR2sjJvhoVAJGmhetECF8QB5emfLLfgVUG3BA30QG5F/8VjxwWbHc9XPfqX58fcVEMTGMOO06bxstvy54YbulxooyXYdGIerGdTdMTuzoYzqTTQq2+uSk+QJju3Z/fwJMTdypbI7x+c7aTVYK1c2Azl4XD+An92y9V+kmVZtJ1NgK1WijLso/vODXnmMMTiZdkPOTnCdDc=";
+        assert_eq!(
+            seal::open_text(&s, Purpose::FriendsKey, s1)
+                .unwrap()
+                .expose()
+                .len(),
+            138
+        );
+        let t1 = "HOLMTOTP1.AUBBQkNERUZHSElKS20hmbL6Jf3WV9TOJOSQVqh2PUn+faPCylrfT81GYi9hchR28Jrds3T549TEoyJ6H8V3MWC+JWolSt8CWPyjRwc7shBaKoOy4aHb1QR00mCt13zSawTtpBZwOU91ht5kS3Fbz6FSxaHpuFo/IRKUMcEyIzS4o86HV0wD0Br48lgk6NcelgBpGiDfFjOjz94jj8fbXwJa1vVpuw9DsJFk/+4LT0/fwfTFWNsDq/iIZ+Zy";
+        assert!(seal::open_totp_file(&s, t1.as_bytes()).is_ok());
+        let new = s.seal(Purpose::Account, b"hello").unwrap();
+        assert_eq!(s.open(Purpose::Account, &new).unwrap().expose(), b"hello");
+        // a folder wider than 0700 is set back to 0700 at the next start (storage.md S1 step 5)
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(seal::folder_ok(&d));
+        assert_eq!(
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+
     #[test]
     fn sixteen_at_once_make_one_key() {
         let d = temp("key16");
