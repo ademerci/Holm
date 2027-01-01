@@ -457,6 +457,8 @@ fn c3_front_window_and_screens() {
 /// Every set call writes the value just read, so a developer's machine keeps its state.
 #[test]
 fn c6_volume_outputs_and_mic() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
     let (p, seen) = platform("HolmTestC6");
     p.want(Topic::Volume, true).unwrap();
     let PlatformEvent::Volume {
@@ -530,6 +532,77 @@ fn c6_volume_outputs_and_mic() {
     super::audio::notify_as_outside(0.5, false);
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(outside(&seen), 0);
+}
+
+/// C.6, WIN-017 and WIN-019: rows at the start, a burst of session notices read once, a row written back, nothing after
+/// the topic goes; `ChooseOutput` of the current default takes all three roles, an unknown id changes none.
+#[test]
+fn c6_app_volume_and_choose_output() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC6Apps");
+    let count = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::AppVolumes(_)))
+            .count()
+    };
+    p.want(Topic::AppVolume, true).unwrap();
+    let PlatformEvent::AppVolumes(first) =
+        wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(_)))
+    else {
+        unreachable!()
+    };
+    if let Some(rows) = &first {
+        assert!(rows.len() <= 6);
+        let me = super::procs::info(std::process::id()).map(|i| i.program);
+        assert!(
+            rows.iter()
+                .all(|r| Some(std::path::PathBuf::from(&r.app)) != me)
+        );
+        seen.lock().unwrap().clear();
+        for _ in 0..5 {
+            super::audio::session_notice();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(count(&seen), 1, "a burst is read once");
+        if let Some(r) = rows.first() {
+            seen.lock().unwrap().clear();
+            p.set_app_volume(r.app.clone(), r.level).unwrap();
+            wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(Some(_))));
+        }
+    }
+    p.want(Topic::AppVolume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::session_notice();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(&seen), 0);
+
+    let (_, current) = super::audio::outputs();
+    if let Some(id) = current {
+        p.choose_output(OpId(21), id).unwrap();
+        let e = wait(&seen, |e| {
+            matches!(e, PlatformEvent::OutputChosen(OpId(21), _))
+        });
+        let refused = matches!(
+            p.capabilities().get(Cap::ChooseOutput),
+            Capability::Missing(_)
+        );
+        assert!(refused || e == PlatformEvent::OutputChosen(OpId(21), true));
+    }
+    let before = super::audio::outputs().1;
+    p.choose_output(OpId(22), "{not-a-device}".into()).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::OutputChosen(OpId(22), _)
+        )),
+        PlatformEvent::OutputChosen(OpId(22), false)
+    );
+    assert_eq!(super::audio::outputs().1, before);
 }
 
 /// B.1: the system events thread wakes for a signalled handle and for a due time, and still dispatches messages.

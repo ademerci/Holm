@@ -69,6 +69,8 @@ pub struct Wants {
     pub connectivity: bool,
     pub bluetooth: bool,
     pub volume: bool,
+    /// `AppVolume` (C.6, per-app volume).
+    pub apps: bool,
     pub front: bool,
     /// Folder watches (C.26).
     pub downloads: bool,
@@ -99,6 +101,9 @@ struct Applied {
     adapters: Option<Vec<Adapter>>,
     audio: Option<super::audio::Watch>,
     outputs: Option<Vec<holm_platform::Output>>,
+    apps: Option<super::audio::Sessions>,
+    /// Counts session notices; a read runs 150 ms after the last (`media.md` X1).
+    apps_gen: u64,
 }
 
 type Handler = Box<dyn FnMut()>;
@@ -282,6 +287,24 @@ fn send_outputs(p: &WindowsPlatform, a: &mut Applied, force: bool) {
     }
 }
 
+/// A burst of session changes is read once, 150 ms after the last (`media.md` X1).
+fn settle_apps(a: &mut Applied) {
+    if a.apps.is_none() {
+        return;
+    }
+    a.apps_gen += 1;
+    let n = a.apps_gen;
+    after(Duration::from_millis(150), move || {
+        with(|p, a| {
+            if a.apps_gen == n
+                && let Some(s) = a.apps.as_mut()
+            {
+                p.send(PlatformEvent::AppVolumes(Some(s.read())));
+            }
+        });
+    });
+}
+
 /// The backend value, on this thread only.
 pub fn platform() -> Option<Arc<WindowsPlatform>> {
     with(|p, _| p.clone())
@@ -323,6 +346,18 @@ fn sync(h: HWND) {
         } else if !w.volume {
             a.audio = None;
             a.outputs = None;
+        }
+        // Per-app volume (C.6): the rows at the start (D); no sound service is `AppVolumes(None)`.
+        if w.apps && a.apps.is_none() {
+            match super::audio::Sessions::start(h) {
+                Some(mut s) => {
+                    p.send(PlatformEvent::AppVolumes(Some(s.read())));
+                    a.apps = Some(s);
+                }
+                None => p.send(PlatformEvent::AppVolumes(None)),
+            }
+        } else if !w.apps {
+            a.apps = None;
         }
         // Clipboard listener.
         if w.clipboard != a.clipboard {
@@ -410,8 +445,20 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         }
         super::audio::NOTICE => {
             with(|p, a| {
-                if a.audio.is_none() {
-                    return;
+                match wp.0 {
+                    super::audio::APPS_DEFAULT => {
+                        if let Some(s) = a.apps.as_mut() {
+                            s.follow_default();
+                        }
+                        settle_apps(a);
+                        return;
+                    }
+                    super::audio::APPS => {
+                        settle_apps(a);
+                        return;
+                    }
+                    _ if a.audio.is_none() => return,
+                    _ => {}
                 }
                 match wp.0 {
                     super::audio::OUTSIDE => {

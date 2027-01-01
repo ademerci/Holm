@@ -60,6 +60,22 @@ pub fn mic_mute_result(
     console.and(communications)
 }
 
+/// `ChooseOutput` (WIN-017, T18): `set(role, id)` for console, multimedia, communications (roles 0, 1, 2) in that order;
+/// if one fails, those already changed are set back to `old` (the defaults read first). True when all three took.
+pub fn choose(id: &str, old: [Option<String>; 3], mut set: impl FnMut(u32, &str) -> bool) -> bool {
+    for role in 0..3u32 {
+        if !set(role, id) {
+            for back in 0..role {
+                if let Some(o) = &old[back as usize] {
+                    set(back, o);
+                }
+            }
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +126,26 @@ mod tests {
         assert_eq!(mic_mute_result(Ok(()), Ok(())), Ok(()));
         assert_eq!(mic_mute_result(Err(5), Ok(())), Err(5));
         assert_eq!(mic_mute_result(Ok(()), Err(7)), Err(7));
+    }
+
+    #[test]
+    fn t18_second_default_refused_sets_the_first_back() {
+        let mut calls = Vec::new();
+        let old = [Some("a".into()), Some("b".into()), Some("c".into())];
+        let ok = choose("new", old, |role, id| {
+            calls.push((role, id.to_string()));
+            !(role == 1 && id == "new")
+        });
+        assert!(!ok);
+        assert_eq!(
+            calls,
+            [(0, "new".into()), (1, "new".into()), (0, "a".into())]
+        );
+        let mut n = 0;
+        assert!(choose("x", [None, None, None], |_, _| {
+            n += 1;
+            true
+        }));
+        assert_eq!(n, 3);
     }
 }

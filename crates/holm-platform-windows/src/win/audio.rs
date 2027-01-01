@@ -334,3 +334,458 @@ pub fn notify_as_outside(level: f32, muted: bool) {
     d.guidEventContext = CONTEXT;
     let _ = unsafe { on_notify(std::ptr::null_mut(), &mut d) };
 }
+
+// --- ChooseOutput (WIN-017): the undocumented policy configuration interface, declared here ---
+
+const POLICY_CLASS: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
+const POLICY_IID: GUID = GUID::from_u128(0xf8679f50_850a_41cf_9c72_430f290290c8);
+
+/// `SetDefaultEndpoint(PCWSTR id, ERole role)`: the eleventh method after the three of `IUnknown`.
+type SetDefault = unsafe extern "system" fn(*mut c_void, PCWSTR, ERole) -> HRESULT;
+
+struct Policy(*mut c_void);
+impl Drop for Policy {
+    fn drop(&mut self) {
+        // SAFETY: the pointer came from `query` with one reference, given back here.
+        drop(unsafe { IUnknown::from_raw(self.0) });
+    }
+}
+
+fn policy() -> Option<Policy> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let u: IUnknown = CoCreateInstance(&POLICY_CLASS, None, CLSCTX_ALL).ok()?;
+        let mut p = std::ptr::null_mut();
+        u.query(&POLICY_IID, &mut p).ok().ok()?;
+        (!p.is_null()).then_some(Policy(p))
+    }
+}
+
+impl Policy {
+    fn set(&self, id: &str, role: ERole) -> bool {
+        let w: Vec<u16> = id.encode_utf16().chain([0]).collect();
+        unsafe {
+            let table = *(self.0 as *const *const usize);
+            let f: SetDefault = std::mem::transmute(*table.add(3 + 10));
+            f(self.0, PCWSTR(w.as_ptr()), role).is_ok()
+        }
+    }
+}
+
+/// `ChooseOutput`: `None` when the interface cannot be created (capability `Missing`), else whether all three took.
+pub fn choose_output(id: &str) -> Option<bool> {
+    let p = policy()?;
+    let roles = [eConsole, eMultimedia, eCommunications];
+    let old = roles.map(|r| default(eRender, r).and_then(|d| self::id(&d)));
+    Some(crate::pure::audio::choose(id, old, |i, id| {
+        p.set(id, roles[i as usize])
+    }))
+}
+
+// --- Per-app volume (WIN-019) ---
+
+use crate::pure::apps::{RawSession, SessionState};
+use windows::Win32::Media::Audio::{
+    AudioSessionDisconnectReason, AudioSessionState, AudioSessionStateActive,
+    AudioSessionStateExpired, IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents,
+    IAudioSessionEvents_Vtbl, IAudioSessionManager2, IAudioSessionNotification,
+    IAudioSessionNotification_Vtbl, ISimpleAudioVolume,
+};
+
+/// Posted to *H* as the kind of `NOTICE`: a session was made or changed; the default render device moved.
+pub const APPS: usize = 4;
+pub const APPS_DEFAULT: usize = 5;
+
+fn file_description(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    let w: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    unsafe {
+        let n = GetFileVersionInfoSizeW(PCWSTR(w.as_ptr()), None);
+        if n == 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; n as usize];
+        GetFileVersionInfoW(PCWSTR(w.as_ptr()), None, n, buf.as_mut_ptr().cast()).ok()?;
+        let (mut p, mut len) = (std::ptr::null_mut(), 0u32);
+        let t: Vec<u16> = "\\VarFileInfo\\Translation"
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        if !VerQueryValueW(buf.as_ptr().cast(), PCWSTR(t.as_ptr()), &mut p, &mut len).as_bool()
+            || len < 4
+        {
+            return None;
+        }
+        let lang = *(p as *const u16);
+        let cp = *(p as *const u16).add(1);
+        let q: Vec<u16> = format!("\\StringFileInfo\\{lang:04x}{cp:04x}\\FileDescription")
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        if !VerQueryValueW(buf.as_ptr().cast(), PCWSTR(q.as_ptr()), &mut p, &mut len).as_bool()
+            || len == 0
+        {
+            return None;
+        }
+        let s = std::slice::from_raw_parts(p as *const u16, len as usize);
+        Some(
+            String::from_utf16_lossy(s)
+                .trim_end_matches('\0')
+                .to_string(),
+        )
+    }
+}
+
+/// The program file's icon at 32 px (*proposal* size), as BGRA.
+fn icon(path: &str) -> Option<holm_platform::Picture> {
+    use windows::Win32::Graphics::Gdi::{
+        BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, ReleaseDC,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DestroyIcon, GetIconInfo, HICON, ICONINFO, PrivateExtractIconsW,
+    };
+    let mut name = [0u16; 260];
+    let w: Vec<u16> = path.encode_utf16().collect();
+    if w.len() >= name.len() {
+        return None;
+    }
+    name[..w.len()].copy_from_slice(&w);
+    let mut h = [HICON::default()];
+    unsafe {
+        if PrivateExtractIconsW(&name, 0, 32, 32, Some(&mut h), None, 0) == 0 || h[0].is_invalid() {
+            return None;
+        }
+        let mut info = ICONINFO::default();
+        let got = GetIconInfo(h[0], &mut info).is_ok();
+        let _ = DestroyIcon(h[0]);
+        if !got {
+            return None;
+        }
+        let mut bi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: 32,
+                biHeight: -32,
+                biPlanes: 1,
+                biBitCount: 32,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bgra = vec![0u8; 32 * 32 * 4];
+        let dc = GetDC(None);
+        let lines = GetDIBits(
+            dc,
+            info.hbmColor,
+            0,
+            32,
+            Some(bgra.as_mut_ptr().cast()),
+            &mut bi,
+            DIB_RGB_COLORS,
+        );
+        ReleaseDC(None, dc);
+        let _ = DeleteObject(info.hbmColor.into());
+        let _ = DeleteObject(info.hbmMask.into());
+        (lines == 32).then_some(holm_platform::Picture {
+            width: 32,
+            height: 32,
+            bgra,
+        })
+    }
+}
+
+/// Every session of `m` with its raw facts.
+fn list(m: &IAudioSessionManager2) -> Vec<(IAudioSessionControl, RawSession)> {
+    let mut out = Vec::new();
+    unsafe {
+        let Ok(e) = m.GetSessionEnumerator() else {
+            return out;
+        };
+        for i in 0..e.GetCount().unwrap_or(0) {
+            let Ok(c) = e.GetSession(i) else { continue };
+            let Ok(c2) = c.cast::<IAudioSessionControl2>() else {
+                continue;
+            };
+            let Ok(v) = c.cast::<ISimpleAudioVolume>() else {
+                continue;
+            };
+            let pid = c2.GetProcessId().unwrap_or(0);
+            let path = super::procs::info(pid).map(|i| i.program.to_string_lossy().into_owned());
+            let display_name = c.GetDisplayName().ok().map_or(String::new(), |p| {
+                let s = p.to_string().unwrap_or_default();
+                CoTaskMemFree(Some(p.0 as _));
+                s
+            });
+            let state = match c.GetState() {
+                Ok(s) if s == AudioSessionStateActive => SessionState::Active,
+                Ok(s) if s == AudioSessionStateExpired => SessionState::Expired,
+                _ => SessionState::Inactive,
+            };
+            let raw = RawSession {
+                app: path.clone().unwrap_or_else(|| format!("pid:{pid}")),
+                pid,
+                display_name,
+                file_description: path.as_deref().and_then(file_description),
+                level: v.GetMasterVolume().unwrap_or(0.0),
+                muted: v.GetMute().is_ok_and(|b| b.as_bool()),
+                state,
+                system_sounds: c2.IsSystemSoundsSession() == S_OK,
+            };
+            out.push((c, raw));
+        }
+    }
+    out
+}
+
+fn manager() -> Option<IAudioSessionManager2> {
+    unsafe {
+        default(eRender, eMultimedia)?
+            .Activate(CLSCTX_ALL, None)
+            .ok()
+    }
+}
+
+/// The rows of `AppVolumes` with their icons; `None` when the sound service cannot be reached.
+fn rows_of(raw: &[RawSession]) -> Vec<holm_platform::AppRow> {
+    let mut rows = crate::pure::apps::rows(raw, std::process::id());
+    for r in &mut rows {
+        if !r.app.starts_with("pid:") {
+            r.icon = icon(&r.app);
+        }
+    }
+    rows
+}
+
+/// `AppVolumes` read at once (after `SetAppVolume`): no device is an empty list, no sound service `None`.
+pub fn app_rows() -> Option<Vec<holm_platform::AppRow>> {
+    enumerator()?;
+    let raw: Vec<_> = manager()
+        .map(|m| list(&m))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
+    Some(rows_of(&raw))
+}
+
+/// `SetAppVolume` / `SetAppMute`: every session of the row, with Holm's event context.
+pub fn set_app(app: &str, f: impl Fn(&ISimpleAudioVolume) -> bool) -> bool {
+    let Some(m) = manager() else { return false };
+    let mut all = true;
+    for (c, raw) in list(&m) {
+        if raw.app == app {
+            all &= c.cast::<ISimpleAudioVolume>().is_ok_and(|v| f(&v));
+        }
+    }
+    all
+}
+
+pub fn set_app_volume(app: &str, level: f32) -> bool {
+    set_app(app, |v| unsafe {
+        v.SetMasterVolume(level, &CONTEXT).is_ok()
+    })
+}
+pub fn set_app_mute(app: &str, on: bool) -> bool {
+    set_app(app, |v| unsafe { v.SetMute(on, &CONTEXT).is_ok() })
+}
+
+unsafe extern "system" fn qi_created(
+    t: *mut c_void,
+    i: *const GUID,
+    o: *mut *mut c_void,
+) -> HRESULT {
+    unsafe { qi(t, i, o, IAudioSessionNotification::IID) }
+}
+unsafe extern "system" fn created(_: *mut c_void, _: *mut c_void) -> HRESULT {
+    post(APPS, 0);
+    S_OK
+}
+unsafe extern "system" fn qi_events(
+    t: *mut c_void,
+    i: *const GUID,
+    o: *mut *mut c_void,
+) -> HRESULT {
+    unsafe { qi(t, i, o, IAudioSessionEvents::IID) }
+}
+unsafe extern "system" fn e_text(_: *mut c_void, _: PCWSTR, _: *const GUID) -> HRESULT {
+    post(APPS, 0);
+    S_OK
+}
+unsafe extern "system" fn e_volume(
+    _: *mut c_void,
+    _: f32,
+    _: windows::core::BOOL,
+    _: *const GUID,
+) -> HRESULT {
+    post(APPS, 0);
+    S_OK
+}
+unsafe extern "system" fn e_channel(
+    _: *mut c_void,
+    _: u32,
+    _: *const f32,
+    _: u32,
+    _: *const GUID,
+) -> HRESULT {
+    S_OK
+}
+unsafe extern "system" fn e_group(_: *mut c_void, _: *const GUID, _: *const GUID) -> HRESULT {
+    S_OK
+}
+unsafe extern "system" fn e_state(_: *mut c_void, _: AudioSessionState) -> HRESULT {
+    post(APPS, 0);
+    S_OK
+}
+unsafe extern "system" fn e_gone(_: *mut c_void, _: AudioSessionDisconnectReason) -> HRESULT {
+    post(APPS, 0);
+    S_OK
+}
+unsafe extern "system" fn apps_default_changed(
+    _: *mut c_void,
+    flow: EDataFlow,
+    role: ERole,
+    _: PCWSTR,
+) -> HRESULT {
+    if flow == eRender && role == eMultimedia {
+        post(APPS_DEFAULT, 0);
+    }
+    S_OK
+}
+unsafe extern "system" fn ignore_state(_: *mut c_void, _: PCWSTR, _: DEVICE_STATE) -> HRESULT {
+    S_OK
+}
+unsafe extern "system" fn ignore_device(_: *mut c_void, _: PCWSTR) -> HRESULT {
+    S_OK
+}
+
+static CREATED_VTBL: IAudioSessionNotification_Vtbl = IAudioSessionNotification_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: qi_created,
+        AddRef: add_ref,
+        Release: release,
+    },
+    OnSessionCreated: created,
+};
+static CREATED: Obj<IAudioSessionNotification_Vtbl> = Obj {
+    vtbl: &CREATED_VTBL,
+};
+static EVENTS_VTBL: IAudioSessionEvents_Vtbl = IAudioSessionEvents_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: qi_events,
+        AddRef: add_ref,
+        Release: release,
+    },
+    OnDisplayNameChanged: e_text,
+    OnIconPathChanged: e_text,
+    OnSimpleVolumeChanged: e_volume,
+    OnChannelVolumeChanged: e_channel,
+    OnGroupingParamChanged: e_group,
+    OnStateChanged: e_state,
+    OnSessionDisconnected: e_gone,
+};
+static EVENTS: Obj<IAudioSessionEvents_Vtbl> = Obj { vtbl: &EVENTS_VTBL };
+static APPS_CLIENT_VTBL: IMMNotificationClient_Vtbl = IMMNotificationClient_Vtbl {
+    base__: IUnknown_Vtbl {
+        QueryInterface: qi_client,
+        AddRef: add_ref,
+        Release: release,
+    },
+    OnDeviceStateChanged: ignore_state,
+    OnDeviceAdded: ignore_device,
+    OnDeviceRemoved: ignore_device,
+    OnDefaultDeviceChanged: apps_default_changed,
+    OnPropertyValueChanged: property_changed,
+};
+static APPS_CLIENT: Obj<IMMNotificationClient_Vtbl> = Obj {
+    vtbl: &APPS_CLIENT_VTBL,
+};
+
+fn created_callback() -> IAudioSessionNotification {
+    // SAFETY: as `client`.
+    unsafe { IAudioSessionNotification::from_raw(&CREATED as *const _ as *mut c_void) }
+}
+fn events_callback() -> IAudioSessionEvents {
+    // SAFETY: as `client`.
+    unsafe { IAudioSessionEvents::from_raw(&EVENTS as *const _ as *mut c_void) }
+}
+fn apps_client() -> IMMNotificationClient {
+    // SAFETY: as `client`.
+    unsafe { IMMNotificationClient::from_raw(&APPS_CLIENT as *const _ as *mut c_void) }
+}
+
+/// The registrations of the `AppVolume` topic, held by the system events thread.
+pub struct Sessions {
+    e: IMMDeviceEnumerator,
+    m: Option<IAudioSessionManager2>,
+    controls: Vec<IAudioSessionControl>,
+}
+
+impl Sessions {
+    /// Default-device notice, then the session notice on the default render device for *multimedia*.
+    pub fn start(h: HWND) -> Option<Sessions> {
+        H.store(h.0 as isize, Ordering::Release);
+        let e = enumerator()?;
+        unsafe { e.RegisterEndpointNotificationCallback(&apps_client()) }.ok()?;
+        let mut s = Sessions {
+            e,
+            m: None,
+            controls: Vec::new(),
+        };
+        s.follow_default();
+        Some(s)
+    }
+
+    fn detach(&mut self) {
+        for c in self.controls.drain(..) {
+            let _ = unsafe { c.UnregisterAudioSessionNotification(&events_callback()) };
+        }
+        if let Some(m) = self.m.take() {
+            let _ = unsafe { m.UnregisterSessionNotification(&created_callback()) };
+        }
+    }
+
+    /// A default device change re-registers on the new device (MED-016).
+    pub fn follow_default(&mut self) {
+        self.detach();
+        self.m = unsafe {
+            self.e
+                .GetDefaultAudioEndpoint(eRender, eMultimedia)
+                .ok()
+                .and_then(|d| d.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None).ok())
+                .filter(|m| m.RegisterSessionNotification(&created_callback()).is_ok())
+        };
+    }
+
+    /// One listing (Windows reports new sessions only after one), each session's notice registered anew.
+    pub fn read(&mut self) -> Vec<holm_platform::AppRow> {
+        for c in self.controls.drain(..) {
+            let _ = unsafe { c.UnregisterAudioSessionNotification(&events_callback()) };
+        }
+        let Some(m) = &self.m else { return Vec::new() };
+        let mut raw = Vec::new();
+        for (c, r) in list(m) {
+            if unsafe { c.RegisterAudioSessionNotification(&events_callback()) }.is_ok() {
+                self.controls.push(c);
+            }
+            raw.push(r);
+        }
+        rows_of(&raw)
+    }
+}
+
+impl Drop for Sessions {
+    fn drop(&mut self) {
+        self.detach();
+        let _ = unsafe {
+            self.e
+                .UnregisterEndpointNotificationCallback(&apps_client())
+        };
+    }
+}
+
+#[cfg(test)]
+pub fn session_notice() {
+    let _ = unsafe { created(std::ptr::null_mut(), std::ptr::null_mut()) };
+}

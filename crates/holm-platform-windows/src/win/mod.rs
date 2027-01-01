@@ -364,6 +364,10 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.volume = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::AppVolume => {
+                self.ask(|w| w.apps = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             Topic::Connectivity => {
                 self.ask(|w| w.connectivity = on);
                 Ok(Some(WorkerId::SystemEvents))
@@ -516,6 +520,44 @@ impl AudioControl for WindowsPlatform {
             PlatformEvent::OutputsChanged(pa::outputs(raw, current.as_deref()))
         })
     }
+    /// The rows are read again at once, so the core sees what Windows took.
+    fn set_app_volume(&self, app: String, level: f32) -> Done {
+        let level = pa::level(level);
+        let events = self.events.clone();
+        self.job(None, move || {
+            if !audio::set_app_volume(&app, level) {
+                log(&events, "set app volume");
+            }
+            PlatformEvent::AppVolumes(audio::app_rows())
+        })
+    }
+    fn set_app_mute(&self, app: String, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(None, move || {
+            if !audio::set_app_mute(&app, on) {
+                log(&events, "set app mute");
+            }
+            PlatformEvent::AppVolumes(audio::app_rows())
+        })
+    }
+    /// All three defaults or none (WIN-017); an interface that cannot be made turns the capability off.
+    fn choose_output(&self, op: OpId, id: String) -> Done {
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let ok = audio::choose_output(&id);
+            if let Some(p) = me.upgrade() {
+                if ok.is_none() {
+                    p.set_cap(Cap::ChooseOutput, Capability::Missing("system refuses"));
+                }
+                let (raw, current) = audio::outputs();
+                p.send(PlatformEvent::OutputsChanged(pa::outputs(
+                    raw,
+                    current.as_deref(),
+                )));
+            }
+            PlatformEvent::OutputChosen(op, ok == Some(true))
+        })
+    }
     fn mute_mic(&self, op: OpId, on: bool) -> Done {
         let events = self.events.clone();
         self.job(Some(op), move || {
@@ -527,6 +569,14 @@ impl AudioControl for WindowsPlatform {
             PlatformEvent::MicMuted(audio::mic_muted())
         })
     }
+}
+
+fn log(events: &EventSender, what: &'static str) {
+    events(PlatformEvent::Log {
+        area: "win",
+        what,
+        number: calls::last_error(),
+    });
 }
 
 /// A refused audio call: the state is read again so the core shows the truth; the error goes to the log first.
@@ -768,6 +818,8 @@ pub const BUILT: &[Cap] = &[
     Cap::ClickWatch,
     Cap::Loudness,
     Cap::Music,
+    Cap::AppVolume,
+    Cap::ChooseOutput,
 ];
 
 fn first_caps() -> Capabilities {

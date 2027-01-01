@@ -21,8 +21,14 @@ split 8, 8, 7, 7). It continues `docs/findings-pkg-1-2.md`; the findings there s
    `attach(WindowId, WindowKind, handle, owner)`; `OverlayWindow` of 1.1 has `create`, no `attach`. Without a notch handle
    `CheckFront` uses the primary monitor for the notch's and reports `covers_notch = true` (C.3: a notch rectangle that
    cannot be read is covered). `Raise` stays `Missing`, so the core does not call `CheckFront` yet.
-5. **`ChooseOutput` and per-app volume** (C.6) need the undocumented policy interface and session notifications; not
-   built, `ChooseOutput` and `AppVolume` stay `Missing("not built yet")`. Loudness (C.7) and players (C.8) are built.
+5. **Solved (round 6): `ChooseOutput` and per-app volume** (C.6). `ChooseOutput` declares the policy interface with a
+   raw table (slot 3 + 10 is `SetDefaultEndpoint`), reads the three old defaults, sets console, multimedia, communications
+   and sets back the ones already changed when one fails (`pure::audio::choose`, T18 as a pure test with scripted
+   answers); an interface that cannot be made turns the capability to `Missing("system refuses")`. Per-app volume:
+   `IAudioSessionManager2` of the default render device for *multimedia*, the session notice, one listing, a notice per
+   session; a burst is read once 150 ms after the last; a new default re-registers (MED-016); `SetAppVolume`/`SetAppMute`
+   set every session of the row with Holm's context and answer the rows read again. Icon: the program file's icon at
+   32 px (`PrivateExtractIconsW`). Real test `c6_app_volume_and_choose_output`; T19's "all move" stays manual.
 
 6. **Solved (round 4): `cargo deny` refused two `windows-link` versions.** After merging `feature/rust-app`, `windows` 0.101.0 (O1,
    this crate) brings `windows-link` 0.101.0, while `windows-sys` 0.61.2 (through `socket2` and
@@ -84,9 +90,10 @@ split 8, 8, 7, 7). It continues `docs/findings-pkg-1-2.md`; the findings there s
   retries, timeline, window match). Real test `c8_players` (never commands a real player).
 - Round 5, C.3: `ScreensChanged` (finding 2), real test `c3_front_window_and_screens` extended.
 - Capabilities `CapsLock`, `MediaKeys`, `ClickWatch`, `Loudness`, `Music` moved to `BUILT`.
+- Round 6, C.6: `ChooseOutput` and per-app volume (finding 5); `AppVolume` and `ChooseOutput` moved to `BUILT`.
 - Merging `feature/rust-app`: the folder watches (C.26) now share the B.1 wait of the system events thread.
 
 ## Not done (group 1)
 
-C.1 (finding 1) and C.2 (finding 4) still wait for the traits of 1.1; no planner answer this round. `ChooseOutput` and
-per-app volume (finding 5), the outside `MicMuted` notice (finding 3, `Privacy`), Store app activation (finding 12).
+C.1 (finding 1) and C.2 (finding 4) still wait for the traits of 1.1 (planner decision). The outside `MicMuted` notice
+(finding 3, `Privacy`, another group), Store app activation (finding 12), the loudness queue of 4 (finding 11).
