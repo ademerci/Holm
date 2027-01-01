@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 pub const PORT: u16 = 47631;
 const MAX_CONNECTIONS: usize = 8;
 const LIMIT: Duration = Duration::from_secs(5);
+const POLL: Duration = Duration::from_millis(250);
 
 /// The port is taken by someone else (`ListenerBusy`).
 #[derive(Debug, PartialEq, Eq)]
@@ -41,6 +42,7 @@ impl Listener {
         let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
         sock.bind(&addr.into()).map_err(|_| Busy)?;
         sock.listen(MAX_CONNECTIONS as i32).map_err(|_| Busy)?;
+        sock.set_nonblocking(true).map_err(|_| Busy)?;
         let listener: TcpListener = sock.into();
         let addr = listener.local_addr().map_err(|_| Busy)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -65,8 +67,6 @@ impl Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::SeqCst);
-        // Wake the blocking accept; its connection is dropped unanswered.
-        let _ = TcpStream::connect_timeout(&self.addr, Duration::from_secs(1));
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -79,11 +79,20 @@ fn accept_loop<F: Fn(Status) + Send + Sync + 'static>(
     f: Arc<F>,
 ) {
     let open = Arc::new(AtomicUsize::new(0));
-    for conn in l.incoming() {
-        if stop.load(Ordering::SeqCst) {
-            break;
+    while !stop.load(Ordering::SeqCst) {
+        let conn = match l.accept() {
+            Ok((c, _)) => c,
+            // shortcut: the accept is polled every 250 ms so a stop needs no connect (only the dialler connects);
+            // a per-OS wake-up would save these idle wake-ups.
+            Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(POLL);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        if conn.set_nonblocking(false).is_err() {
+            continue;
         }
-        let Ok(conn) = conn else { continue };
         if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
             // A 9th is closed at once without an answer.
             open.fetch_sub(1, Ordering::SeqCst);
