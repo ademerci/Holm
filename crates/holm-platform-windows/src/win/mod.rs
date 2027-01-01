@@ -1,10 +1,13 @@
 //! The Windows half: the system calls of `platform-windows.md`. Every raw answer goes through `crate::pure`.
 //! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
 //! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
-//! the system events thread (power, session, hot key, clipboard, USB drives).
+//! the system events thread (power, session, hot key, clipboard, USB drives); group 1: screens, front window and
+//! reduced motion (C.3), volume, outputs and microphone mute (C.6).
 
+mod audio;
 mod calls;
 mod clipboard;
+mod front;
 mod sys;
 
 use std::path::PathBuf;
@@ -18,7 +21,9 @@ use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
-use crate::pure::{autostart, caps::CapTable, power, shell};
+use crate::pure::front::{Last, Names};
+use crate::pure::screens::Screen;
+use crate::pure::{audio as pa, autostart, caps::CapTable, power, shell};
 
 /// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
 pub struct WindowsPlatform {
@@ -34,6 +39,9 @@ pub struct WindowsPlatform {
     /// Window *H* of the system events thread; 0 until it is up.
     h: AtomicIsize,
     me: std::sync::Weak<WindowsPlatform>,
+    names: Mutex<Names>,
+    last_front: Mutex<Last<PlatformEvent>>,
+    last_motion: Mutex<Last<bool>>,
 }
 
 impl WindowsPlatform {
@@ -59,6 +67,9 @@ impl WindowsPlatform {
             wants: Mutex::default(),
             h: AtomicIsize::new(0),
             me: me.clone(),
+            names: Mutex::default(),
+            last_front: Mutex::default(),
+            last_motion: Mutex::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -131,6 +142,37 @@ impl WindowsPlatform {
         }
     }
 
+    /// The monitors of C.3. shortcut: there is no `ScreensChanged` event yet (docs/findings-pkg-1-2-g1.md 2), so the
+    /// list is read on demand; send it from the notch's subclass when the event and `attach` exist.
+    pub fn screens(&self) -> Vec<Screen> {
+        front::screens()
+    }
+
+    fn send_front(&self) {
+        let e = front::front_window(None, &mut self.names.lock().unwrap());
+        if let Some(e) = self.last_front.lock().unwrap().changed(e) {
+            self.send(e);
+        }
+    }
+
+    /// `ReducedMotion(!animations)` the first time and when the value changed.
+    fn send_motion(&self) {
+        if let Some(on) = front::animations_on()
+            && let Some(on) = self.last_motion.lock().unwrap().changed(on)
+        {
+            self.send(PlatformEvent::ReducedMotion(!on));
+        }
+    }
+
+    fn volume_event() -> PlatformEvent {
+        let v = audio::volume();
+        PlatformEvent::Volume {
+            level: v.map(|v| v.0),
+            muted: v.is_some_and(|v| v.1),
+            cause: VolumeCause::Read,
+        }
+    }
+
     fn exe() -> String {
         std::env::current_exe()
             .map(|p| p.display().to_string())
@@ -176,6 +218,21 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.drives = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Front => {
+                if on {
+                    self.send_motion();
+                    self.send_front();
+                }
+                Ok(None)
+            }
+            // shortcut: the current value only; outside changes are not heard yet (findings 3).
+            Topic::Volume => {
+                if on {
+                    self.job(None, Self::volume_event)
+                } else {
+                    Ok(None)
+                }
+            }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
             _ => Err(Unsupported),
@@ -184,6 +241,11 @@ impl Topics for WindowsPlatform {
 }
 
 impl OverlayWindow for WindowsPlatform {
+    /// C.3: computed at once, sent only if a field changed.
+    fn check_front(&self) -> Done {
+        self.send_front();
+        Ok(None)
+    }
     /// Accepted, does nothing (rule R9, C.25).
     fn high_res_timer(&self, _: bool) -> Done {
         Ok(None)
@@ -240,7 +302,56 @@ impl Clipboard for WindowsPlatform {
 }
 impl DragDrop for WindowsPlatform {}
 impl MediaControl for WindowsPlatform {}
-impl AudioControl for WindowsPlatform {}
+impl AudioControl for WindowsPlatform {
+    fn set_volume(&self, level: f32) -> Done {
+        let level = pa::level(level);
+        let events = self.events.clone();
+        self.job(None, move || {
+            if audio::set_volume(level) {
+                Self::volume_event()
+            } else {
+                failed(&events, "set volume")
+            }
+        })
+    }
+    fn set_mute(&self, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(None, move || {
+            if audio::set_mute(on) {
+                Self::volume_event()
+            } else {
+                failed(&events, "set mute")
+            }
+        })
+    }
+    fn read_outputs(&self) -> Done {
+        self.job(None, || {
+            let (raw, current) = audio::outputs();
+            PlatformEvent::OutputsChanged(pa::outputs(raw, current.as_deref()))
+        })
+    }
+    fn mute_mic(&self, op: OpId, on: bool) -> Done {
+        let events = self.events.clone();
+        self.job(Some(op), move || {
+            let (console, comms) = audio::mic_mute(on);
+            events(PlatformEvent::MicMuteDone {
+                op,
+                result: pa::mic_mute_result(console, comms),
+            });
+            PlatformEvent::MicMuted(audio::mic_muted())
+        })
+    }
+}
+
+/// A refused audio call: the state is read again so the core shows the truth; the error goes to the log first.
+fn failed(events: &EventSender, what: &'static str) -> PlatformEvent {
+    events(PlatformEvent::Log {
+        area: "win",
+        what,
+        number: calls::last_error(),
+    });
+    WindowsPlatform::volume_event()
+}
 impl AudioStreams for WindowsPlatform {}
 impl Bluetooth for WindowsPlatform {}
 impl Connectivity for WindowsPlatform {}
@@ -389,6 +500,10 @@ pub const BUILT: &[Cap] = &[
     Cap::ProgramThatCopied,
     Cap::Sleep,
     Cap::Sticks,
+    Cap::Screens,
+    Cap::FrontWindow,
+    Cap::Volume,
+    Cap::MicMute,
 ];
 
 fn first_caps() -> Capabilities {

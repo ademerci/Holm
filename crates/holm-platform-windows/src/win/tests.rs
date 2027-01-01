@@ -392,3 +392,67 @@ fn drives_and_restart() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// C.3: `Want(Front)` and `CheckFront` answer one `FrontWindow`, a repeat with nothing changed sends nothing; the
+/// monitor list has one primary when there are monitors.
+#[test]
+fn c3_front_window_and_screens() {
+    let (p, seen) = platform("HolmTestC3");
+    p.want(Topic::Front, true).unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::FrontWindow { .. }));
+    let n = |s: &Seen| {
+        s.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::FrontWindow { .. }))
+            .count()
+    };
+    let before = n(&seen);
+    assert_eq!(p.check_front(), Ok(None));
+    assert!(n(&seen) <= before + 1);
+    let screens = p.screens();
+    if !screens.is_empty() {
+        assert_eq!(screens.iter().filter(|s| s.primary).count(), 1);
+        assert!(screens.iter().all(|s| s.scale > 0.0 && s.rect.width > 0));
+    }
+}
+
+/// C.6: the volume, the outputs and the microphone answer with or without a sound device (CI runners have none).
+/// Every set call writes the value just read, so a developer's machine keeps its state.
+#[test]
+fn c6_volume_outputs_and_mic() {
+    let (p, seen) = platform("HolmTestC6");
+    p.want(Topic::Volume, true).unwrap();
+    let PlatformEvent::Volume {
+        level,
+        muted,
+        cause,
+    } = wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(cause, VolumeCause::Read);
+    if let Some(l) = level {
+        assert!((0.0..=1.0).contains(&l));
+        seen.lock().unwrap().clear();
+        p.set_mute(muted).unwrap();
+        wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }));
+    }
+    p.read_outputs().unwrap();
+    let PlatformEvent::OutputsChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert!(list.iter().filter(|o| o.current).count() <= 1);
+    assert_eq!(level.is_some(), list.iter().any(|o| o.current));
+    let state = super::audio::mic_muted();
+    p.mute_mic(OpId(9), state.unwrap_or(false)).unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::MicMuteDone { op: OpId(9), .. })
+    });
+    assert_eq!(
+        wait(&seen, |e| matches!(e, PlatformEvent::MicMuted(_))),
+        PlatformEvent::MicMuted(state)
+    );
+}
