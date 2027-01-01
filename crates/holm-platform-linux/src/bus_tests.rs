@@ -996,7 +996,11 @@ fn capabilities_follow_the_buses() {
     ] {
         assert_eq!(c.get(k), Capability::Available, "{k:?}");
     }
-    assert_eq!(p.want(Topic::Volume, true), Err(Unsupported));
+    assert_eq!(
+        p.want(Topic::Volume, true),
+        Ok(None),
+        "A.4: always accepted"
+    );
 }
 
 #[test]

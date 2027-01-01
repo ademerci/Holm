@@ -29,7 +29,7 @@ pub struct Known {
 }
 
 /// One opened note as the relay area hands it (`NoteToDoor`).
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NoteIn {
     pub sender: String,
     pub device: Option<String>,

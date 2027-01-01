@@ -1,0 +1,339 @@
+//! The system events thread and its hidden window *H* (B.1): suspend, resume, unlock, clock change and session end for
+//! the whole run (C.9), instant power notices while `Power` is wanted, the hot key (C.5), the clipboard listener (C.12)
+//! and USB drives (C.16). What was asked for lives in `Wants` in the backend value; one `SYNC` message makes the thread
+//! match it, so a restarted thread registers everything again by itself.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use holm_base::msg::OpId;
+use holm_platform::{HotKeyCombo, PlatformEvent};
+use windows::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
+use windows::Win32::System::DataExchange::{
+    AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
+};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Power::{
+    HPOWERNOTIFY, RegisterPowerSettingNotification, RegisterSuspendResumeNotification,
+    UnregisterPowerSettingNotification,
+};
+use windows::Win32::System::RemoteDesktop::{
+    NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+};
+use windows::Win32::System::SystemServices::{
+    GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
+};
+use windows::Win32::System::Threading::INFINITE;
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
+};
+use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::core::w;
+
+use super::WindowsPlatform;
+use super::calls;
+use crate::pure::{clip, keys, power};
+
+pub const SYNC: u32 = WM_APP + 1;
+const WM_CLIPBOARDUPDATE: u32 = 0x031D;
+const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
+const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
+const DBT_DEVICEARRIVAL: u32 = 0x8000;
+const DBT_DEVICEREMOVECOMPLETE: u32 = 0x8004;
+const DBT_DEVTYP_VOLUME: u32 = 2;
+const ERROR_HOTKEY_ALREADY_REGISTERED: i64 = 1409;
+
+/// What the core asked for, outside every thread (*State*).
+#[derive(Default)]
+pub struct Wants {
+    pub power: bool,
+    pub clipboard: bool,
+    pub drives: bool,
+    /// Folder watches (C.26).
+    pub downloads: bool,
+    pub shots: bool,
+    pub hot: HotAsk,
+    /// The registered shortcut, registered again by a restarted thread.
+    pub hot_current: Option<(u32, u32)>,
+}
+
+#[derive(Default)]
+pub enum HotAsk {
+    #[default]
+    Keep,
+    Register(OpId, HotKeyCombo),
+    Unregister,
+}
+
+/// What the thread has registered.
+#[derive(Default)]
+struct Applied {
+    power: Vec<HPOWERNOTIFY>,
+    clipboard: bool,
+    clip_seq: u32,
+    drives: Option<BTreeSet<String>>,
+    hot: bool,
+}
+
+thread_local! {
+    static CTX: RefCell<Option<(Arc<WindowsPlatform>, Applied)>> = const { RefCell::new(None) };
+}
+
+/// The body of the system events thread.
+pub fn run(p: Arc<WindowsPlatform>) {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let inst = GetModuleHandleW(None).unwrap_or_default();
+        let class = w!("HolmSystemEvents");
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc_),
+            hInstance: inst.into(),
+            lpszClassName: class,
+            ..Default::default()
+        };
+        RegisterClassW(&wc); // A second start finds the class already there; that is fine.
+        // Not message-only (WIN-032): device and power broadcasts reach only top-level windows.
+        let Ok(h) = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            class,
+            w!(""),
+            WS_OVERLAPPED,
+            0,
+            0,
+            0,
+            0,
+            None,
+            None,
+            Some(inst.into()),
+            None,
+        ) else {
+            p.log("system window", calls::last_error());
+            return;
+        };
+        CTX.with(|c| *c.borrow_mut() = Some((p.clone(), Applied::default())));
+        if RegisterSuspendResumeNotification(HANDLE(h.0), DEVICE_NOTIFY_WINDOW_HANDLE).is_err() {
+            p.log("suspend notice", calls::last_error());
+        }
+        if WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION).is_err() {
+            p.log("session notice", calls::last_error());
+        }
+        p.h.store(h.0 as isize, Ordering::Release);
+        sync(h);
+        // Messages and the folder watches' handles in one wait.
+        let mut m = MSG::default();
+        loop {
+            let hs = super::watch::handles();
+            let r =
+                MsgWaitForMultipleObjectsEx(Some(&hs), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if i < hs.len() {
+                super::watch::fired(&p, i);
+                continue;
+            }
+            if r == WAIT_FAILED {
+                p.log("system wait", calls::last_error());
+                if !GetMessageW(&mut m, None, 0, 0).as_bool() {
+                    return;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+                continue;
+            }
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                if m.message == WM_QUIT {
+                    return;
+                }
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+    }
+}
+
+fn with<R>(f: impl FnOnce(&Arc<WindowsPlatform>, &mut Applied) -> R) -> Option<R> {
+    CTX.with(|c| c.borrow_mut().as_mut().map(|(p, a)| f(p, a)))
+}
+
+/// Brings the registrations in line with `Wants`.
+fn sync(h: HWND) {
+    with(|p, a| {
+        let mut w = p.wants.lock().unwrap();
+        // Power notices.
+        if w.power && a.power.is_empty() {
+            for g in [&GUID_BATTERY_PERCENTAGE_REMAINING, &GUID_ACDC_POWER_SOURCE] {
+                match unsafe {
+                    RegisterPowerSettingNotification(HANDLE(h.0), g, DEVICE_NOTIFY_WINDOW_HANDLE)
+                } {
+                    Ok(n) => a.power.push(n),
+                    Err(_) => p.log("power notice", calls::last_error()),
+                }
+            }
+        } else if !w.power {
+            for n in a.power.drain(..) {
+                let _ = unsafe { UnregisterPowerSettingNotification(n) };
+            }
+        }
+        // Clipboard listener.
+        if w.clipboard != a.clipboard {
+            let ok = unsafe {
+                if w.clipboard {
+                    AddClipboardFormatListener(h).is_ok()
+                } else {
+                    RemoveClipboardFormatListener(h).is_ok()
+                }
+            };
+            if ok {
+                a.clipboard = w.clipboard;
+                a.clip_seq = unsafe { GetClipboardSequenceNumber() };
+            } else {
+                p.log("clipboard listener", calls::last_error());
+            }
+        }
+        super::watch::sync(p, w.downloads, w.shots);
+        // Drives: those already there are listed once at each start of the topic.
+        if w.drives && a.drives.is_none() {
+            let mut seen = BTreeSet::new();
+            for root in clip::roots(calls::logical_drives()) {
+                if let Some(d) = calls::drive(&root, true) {
+                    seen.insert(root);
+                    p.send(PlatformEvent::DriveArrived(d));
+                }
+            }
+            a.drives = Some(seen);
+        } else if !w.drives {
+            a.drives = None;
+        }
+        // Hot key: `UnregisterHotKey` before every new registration.
+        match std::mem::take(&mut w.hot) {
+            HotAsk::Keep => {
+                if let (Some((m, k)), false) = (w.hot_current, a.hot) {
+                    a.hot = unsafe { RegisterHotKey(Some(h), 1, HOT_KEY_MODIFIERS(m), k) }.is_ok();
+                }
+            }
+            HotAsk::Unregister => {
+                let _ = unsafe { UnregisterHotKey(Some(h), 1) };
+                a.hot = false;
+                w.hot_current = None;
+            }
+            HotAsk::Register(op, combo) => {
+                let _ = unsafe { UnregisterHotKey(Some(h), 1) };
+                a.hot = false;
+                w.hot_current = None;
+                let ok = match keys::hot_key(&combo) {
+                    Some((m, k)) => {
+                        let ok =
+                            unsafe { RegisterHotKey(Some(h), 1, HOT_KEY_MODIFIERS(m), k) }.is_ok();
+                        if ok {
+                            a.hot = true;
+                            w.hot_current = Some((m, k));
+                        } else {
+                            let e = calls::last_error();
+                            if e != ERROR_HOTKEY_ALREADY_REGISTERED {
+                                p.log("hot key", e);
+                            }
+                        }
+                        ok
+                    }
+                    None => false,
+                };
+                p.send(PlatformEvent::HotKeyResult(op, ok));
+            }
+        }
+    });
+}
+
+unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    let handled = match msg {
+        SYNC => {
+            sync(h);
+            Some(0)
+        }
+        WM_POWERBROADCAST => {
+            with(|p, _| {
+                let e = wp.0 as u32;
+                if e == PBT_POWERSETTINGCHANGE {
+                    p.send_power();
+                } else if let Some(ev) = power::broadcast(Some(e), None) {
+                    p.send(ev);
+                }
+            });
+            Some(1)
+        }
+        WM_WTSSESSION_CHANGE => {
+            with(|p, _| {
+                if let Some(ev) = power::broadcast(None, Some(wp.0 as u32)) {
+                    p.send(ev);
+                }
+            });
+            Some(0)
+        }
+        WM_TIMECHANGE => {
+            with(|p, _| p.send(PlatformEvent::ClockChanged));
+            Some(0)
+        }
+        // Another program may still cancel the end; answer yes and do nothing else.
+        WM_QUERYENDSESSION => Some(1),
+        WM_ENDSESSION => {
+            if wp.0 != 0 {
+                with(|p, _| p.send(PlatformEvent::SessionEnding));
+            }
+            Some(0)
+        }
+        WM_HOTKEY => {
+            with(|p, _| p.send(PlatformEvent::HotKeyPressed));
+            Some(0)
+        }
+        WM_CLIPBOARDUPDATE => {
+            with(|p, a| {
+                let seq = unsafe { GetClipboardSequenceNumber() };
+                if seq != a.clip_seq {
+                    a.clip_seq = seq;
+                    p.send(PlatformEvent::ClipboardChanged {
+                        seq: seq as u64,
+                        owner: Some(calls::clipboard_owner().unwrap_or_default()),
+                    });
+                }
+            });
+            Some(0)
+        }
+        WM_DEVICECHANGE => {
+            let e = wp.0 as u32;
+            if (e == DBT_DEVICEARRIVAL || e == DBT_DEVICEREMOVECOMPLETE) && lp.0 != 0 {
+                // SAFETY: Windows hands a `DEV_BROADCAST_HDR` with these two events; a volume one is
+                // `DEV_BROADCAST_VOLUME` (size, type, reserved, unit mask, flags: five u32 values in a row).
+                let hdr = lp.0 as *const u32;
+                if unsafe { *hdr.add(1) } == DBT_DEVTYP_VOLUME {
+                    let mask = unsafe { *hdr.add(3) };
+                    with(|p, a| drives_changed(p, a, mask, e == DBT_DEVICEARRIVAL));
+                }
+            }
+            Some(1)
+        }
+        _ => None,
+    };
+    match handled {
+        Some(r) => LRESULT(r),
+        None => unsafe { DefWindowProcW(h, msg, wp, lp) },
+    }
+}
+
+fn drives_changed(p: &WindowsPlatform, a: &mut Applied, mask: u32, arrived: bool) {
+    let Some(seen) = a.drives.as_mut() else {
+        return;
+    };
+    for root in clip::roots(mask) {
+        if arrived {
+            if let Some(d) = calls::drive(&root, false) {
+                seen.insert(root);
+                p.send(PlatformEvent::DriveArrived(d));
+            }
+        } else if seen.remove(&root) {
+            p.send(PlatformEvent::DriveGone(root));
+        }
+    }
+}

@@ -73,5 +73,5 @@ is skipped, except with `CI` set, where that fails.
 7. **Bluetooth kind words.** `BtDevice.kind` is "the symbol word of MED-019 or other"; the features table says "anything
    else → Bluetooth". `other` is used; the words are `headphones`, `mouse`, `keyboard`, `controller`, `pen`, `phone`,
    `computer`.
-8. **`start_system_events`.** The platform has no start call (`start` of architecture 6.1 is not in `holm-platform`);
-   the program must call `LinuxPlatform::start_system_events` right after making the platform.
+8. **`start_system_events`.** Settled after the merge with group 1: `LinuxPlatform::start` calls it, so logind is on
+   the system bus for the whole run.

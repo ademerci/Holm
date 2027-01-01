@@ -13,3 +13,5 @@ holm-platform = { path = "../holm-platform" }
 libc = "0.2"
 zbus = "6.12.0"
 zruntime = { version = "0.3.1", default-features = false, features = ["runtime"] }
+x11rb = { version = "0.14.0", default-features = false, features = ["shape", "xfixes", "xkb", "shm", "randr", "composite", "xinput"] }
+libloading = "0.9.1"

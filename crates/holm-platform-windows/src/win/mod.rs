@@ -1,0 +1,579 @@
+//! The Windows half: the system calls of `platform-windows.md`. Every raw answer goes through `crate::pure`.
+//! Built so far (docs/findings-pkg-1-2.md, *Not done*): capabilities, power, Start with Windows, opening and showing,
+//! sounds, free space and path checks, sealed secrets, user and computer name, known folders, the pointer, the job pool,
+//! the system events thread (power, session, hot key, clipboard, USB drives).
+
+mod calls;
+mod clipboard;
+mod dialogs;
+mod env;
+pub mod procs;
+mod sqlite;
+mod sys;
+mod watch;
+
+pub use env::Locale;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
+
+use holm_base::msg::{OpId, WorkerId};
+use holm_platform::*;
+
+use crate::pool::{IDLE, Pool};
+use crate::pure::dialogs::Pick;
+use crate::pure::sqlite::{Cell, ForeignError};
+use crate::pure::{autostart, caps::CapTable, power, proxy::ProxyAnswer, shell};
+
+/// The backend value (A.3). It holds no app state, only what was asked for and the last raw answers.
+pub struct WindowsPlatform {
+    events: EventSender,
+    threads: Arc<dyn Threads>,
+    caps: Mutex<CapTable>,
+    last_power: Mutex<power::LastPower>,
+    chime: Mutex<Option<&'static [u8]>>,
+    /// The `Run` value name; tests use their own so they never touch a real Holm's entry.
+    run_value: String,
+    pool: Pool,
+    wants: Mutex<sys::Wants>,
+    /// Window *H* of the system events thread; 0 until it is up.
+    h: AtomicIsize,
+    me: std::sync::Weak<WindowsPlatform>,
+    #[cfg(test)]
+    test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
+}
+
+impl WindowsPlatform {
+    /// `start` of A.3. Returns at once; registrations report later as events. One `Capability` event per name follows.
+    pub fn start(events: EventSender, threads: Arc<dyn Threads>) -> Arc<Self> {
+        Self::start_with_run_value(events, threads, autostart::VALUE)
+    }
+
+    /// As `start`, with another `Run` value name (tests).
+    pub fn start_with_run_value(
+        events: EventSender,
+        threads: Arc<dyn Threads>,
+        run_value: &str,
+    ) -> Arc<Self> {
+        let p = Arc::new_cyclic(|me| WindowsPlatform {
+            pool: Pool::new(threads.clone(), events.clone(), IDLE),
+            events,
+            threads,
+            caps: Mutex::new(CapTable::new(first_caps())),
+            last_power: Mutex::new(power::LastPower::default()),
+            chime: Mutex::new(None),
+            run_value: run_value.to_string(),
+            wants: Mutex::default(),
+            h: AtomicIsize::new(0),
+            me: me.clone(),
+            #[cfg(test)]
+            test_folders: Mutex::default(),
+        });
+        for (cap, value) in p.capabilities().iter() {
+            (p.events)(PlatformEvent::Capability(cap, value));
+        }
+        p.spawn_system_events();
+        p
+    }
+
+    fn spawn_system_events(self: &Arc<Self>) {
+        let me = self.clone();
+        self.threads.spawn(
+            WorkerId::SystemEvents,
+            256 * 1024,
+            Box::new(move || sys::run(me)),
+        );
+    }
+
+    fn log(&self, what: &'static str, number: i64) {
+        self.send(PlatformEvent::Log {
+            area: "win",
+            what,
+            number,
+        });
+    }
+
+    fn hwnd(&self) -> Option<HWND> {
+        let h = self.h.load(Ordering::Acquire);
+        (h != 0).then_some(HWND(h as *mut _))
+    }
+
+    /// Changes what was asked for and lets the system events thread match it (or its start does).
+    fn ask(&self, f: impl FnOnce(&mut sys::Wants)) {
+        f(&mut self.wants.lock().unwrap());
+        if let Some(h) = self.hwnd() {
+            let _ = unsafe { PostMessageW(Some(h), sys::SYNC, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
+    fn send(&self, e: PlatformEvent) {
+        (self.events)(e);
+    }
+
+    fn set_cap(&self, cap: Cap, value: Capability) {
+        if self.caps.lock().unwrap().set(cap, value) {
+            self.send(PlatformEvent::Capability(cap, value));
+        }
+    }
+
+    /// Runs one call that can take time on the job pool (*State*).
+    fn job(&self, op: Option<OpId>, body: impl FnOnce() -> PlatformEvent + Send + 'static) -> Done {
+        self.pool.submit(op, Box::new(move |_| body()));
+        Ok(Some(WorkerId::Job))
+    }
+
+    fn send_power(&self) {
+        let Some(raw) = calls::power_status() else {
+            self.send(PlatformEvent::Log {
+                area: "win",
+                what: "power",
+                number: calls::last_error(),
+            });
+            return;
+        };
+        let (e, cap) = power::power(raw);
+        if let Some(c) = cap {
+            self.set_cap(Cap::Battery, c);
+        }
+        if let Some(e) = self.last_power.lock().unwrap().changed(e) {
+            self.send(e);
+        }
+    }
+
+    fn exe() -> String {
+        std::env::current_exe()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default()
+    }
+}
+
+/// Plain functions of C.24, C.28 and C.29 that `Plain` of `holm-platform` does not name yet (findings 1).
+impl WindowsPlatform {
+    pub fn foreign_rows(
+        &self,
+        file: &std::path::Path,
+        query: &str,
+        key: Option<&str>,
+    ) -> Result<Vec<Vec<Cell>>, ForeignError> {
+        sqlite::foreign_rows(file, query, key)
+    }
+    pub fn proxy_lookup(&self, url: &str) -> ProxyAnswer {
+        env::lookup(url)
+    }
+    pub fn locale(&self) -> Locale {
+        env::locale()
+    }
+    pub fn offset_at(&self, wall: holm_base::msg::Wall) -> i32 {
+        env::offset_at(wall)
+    }
+    pub fn mono_now(&self) -> holm_base::msg::Mono {
+        env::mono_now()
+    }
+    pub fn process_info(&self, pid: u32) -> Option<procs::ProcessInfo> {
+        procs::info(pid)
+    }
+    pub fn run_process(
+        &self,
+        program: &std::path::Path,
+        args: &[String],
+        folder: &std::path::Path,
+        time_limit: std::time::Duration,
+        output_limit: usize,
+    ) -> procs::RunOutput {
+        procs::run(program, args, folder, time_limit, output_limit)
+    }
+
+    /// A file dialog on a thread of its own, so no other thread waits for it.
+    fn dialog(
+        &self,
+        pick: Pick,
+        answer: impl FnOnce(Vec<PathBuf>) -> PlatformEvent + Send + 'static,
+    ) -> Done {
+        let events = self.events.clone();
+        // shortcut: counted as a job thread, as `WorkerId` has no dialog name (findings 7).
+        self.threads.spawn(
+            WorkerId::Job,
+            256 * 1024,
+            Box::new(move || events(answer(dialogs::pick(pick)))),
+        );
+        Ok(Some(WorkerId::Job))
+    }
+}
+
+/// `ReadFileFacts` for one path: links are not followed; `head` is empty for a folder or a link and absent if the
+/// content could not be read.
+fn file_facts(p: &std::path::Path) -> Option<FileFacts> {
+    use std::io::Read;
+    use std::os::windows::fs::MetadataExt;
+    let m = std::fs::symlink_metadata(p).ok()?;
+    let link = m.file_type().is_symlink() || m.file_attributes() & 0x400 != 0;
+    let folder = m.is_dir();
+    let modified = m
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i64);
+    let head = if link || folder {
+        Some(Vec::new())
+    } else {
+        std::fs::File::open(p).ok().and_then(|f| {
+            let mut b = Vec::with_capacity(256);
+            f.take(256).read_to_end(&mut b).ok().map(|_| b)
+        })
+    };
+    Some(FileFacts {
+        size: m.len(),
+        modified: holm_base::msg::Wall(modified),
+        head,
+        link,
+        folder,
+    })
+}
+
+impl Platform for WindowsPlatform {
+    fn capabilities(&self) -> Capabilities {
+        self.caps.lock().unwrap().get()
+    }
+    /// The system events thread keeps its asks in `wants`, so there is no queue to empty.
+    fn clear(&self, _: WorkerId) {}
+    fn restart(&self, worker: WorkerId) {
+        if worker == WorkerId::SystemEvents {
+            self.h.store(0, Ordering::Release);
+            if let Some(me) = self.me.upgrade() {
+                me.spawn_system_events();
+            }
+        }
+    }
+    fn cancel(&self, op: OpId) {
+        self.pool.cancel(op);
+    }
+}
+
+impl Topics for WindowsPlatform {
+    fn want(&self, topic: Topic, on: bool) -> Done {
+        match topic {
+            // Send current value (D); the instant power notices are not registered yet (findings, Not done).
+            Topic::Power => {
+                self.ask(|w| w.power = on);
+                if on {
+                    self.send_power();
+                }
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Clipboard => {
+                self.ask(|w| w.clipboard = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Screenshots => {
+                if matches!(
+                    self.capabilities().get(Cap::ScreenPicture),
+                    Capability::Missing(_)
+                ) {
+                    return Err(Unsupported);
+                }
+                self.ask(|w| w.shots = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            Topic::Drives => {
+                self.ask(|w| w.drives = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
+            // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
+            Topic::MediaKeys => Ok(None),
+            _ => Err(Unsupported),
+        }
+    }
+}
+
+impl OverlayWindow for WindowsPlatform {
+    /// Accepted, does nothing (rule R9, C.25).
+    fn high_res_timer(&self, _: bool) -> Done {
+        Ok(None)
+    }
+}
+
+impl Keyboard for WindowsPlatform {
+    fn register_hot_key(&self, op: OpId, combo: HotKeyCombo) -> Done {
+        self.ask(|w| w.hot = sys::HotAsk::Register(op, combo));
+        Ok(Some(WorkerId::SystemEvents))
+    }
+    fn unregister_hot_key(&self) -> Done {
+        self.ask(|w| w.hot = sys::HotAsk::Unregister);
+        Ok(Some(WorkerId::SystemEvents))
+    }
+}
+
+impl Clipboard for WindowsPlatform {
+    fn read_clipboard_formats(&self, op: OpId) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::ClipboardFormats(op, clipboard::formats())
+        })
+    }
+    fn read_clipboard(&self, op: OpId, ask: ClipboardAsk) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::ClipboardRead(op, clipboard::read(ask))
+        })
+    }
+    fn write_clipboard(&self, op: OpId, content: ClipboardContent, mark: ClipboardMark) -> Done {
+        let h = self.h.load(Ordering::Acquire);
+        self.job(Some(op), move || {
+            let seq = match (h, content) {
+                (0, _) => None,
+                (h, ClipboardContent::Text(t)) => {
+                    clipboard::write_text(HWND(h as *mut _), &t, mark)
+                }
+                // shortcut: pictures are not written yet (needs the WinRT decoder); answers `Busy`.
+                (_, ClipboardContent::PictureFile(_)) => None,
+            };
+            PlatformEvent::ClipboardWritten(op, seq)
+        })
+    }
+    fn clear_clipboard(&self, op: OpId, if_seq: u64) -> Done {
+        let h = self.h.load(Ordering::Acquire);
+        self.job(Some(op), move || {
+            let r = if h == 0 {
+                ClipboardCleared::Busy
+            } else {
+                clipboard::clear(HWND(h as *mut _), if_seq)
+            };
+            PlatformEvent::ClipboardCleared(op, r)
+        })
+    }
+}
+// shortcut: `RegisterDragDrop` and `StartDrag` wait for the notch window of C.2 and COM objects (findings 4); the
+// rules are `pure::drag`.
+impl DragDrop for WindowsPlatform {}
+impl MediaControl for WindowsPlatform {}
+impl AudioControl for WindowsPlatform {}
+impl AudioStreams for WindowsPlatform {}
+impl Bluetooth for WindowsPlatform {}
+impl Connectivity for WindowsPlatform {}
+impl Location for WindowsPlatform {}
+impl Notifications for WindowsPlatform {}
+impl Capture for WindowsPlatform {}
+
+impl Power for WindowsPlatform {
+    fn read_power(&self) -> Done {
+        self.send_power();
+        Ok(None)
+    }
+}
+
+impl Drives for WindowsPlatform {
+    fn free_space(&self, op: OpId, folder: PathBuf) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::FreeSpace(op, calls::disk_space(&folder).map(|(free, _)| free))
+        })
+    }
+    fn read_system_disk(&self, op: OpId) -> Done {
+        self.job(Some(op), move || {
+            let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+            PlatformEvent::SystemDisk(op, calls::disk_space(&PathBuf::from(format!("{drive}\\"))))
+        })
+    }
+    fn open_storage(&self, op: OpId) -> Done {
+        self.open(op, "ms-settings:storagesense".into())
+    }
+    fn read_file_facts(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::FileFacts(op, paths.iter().map(|p| file_facts(p)).collect())
+        })
+    }
+    fn watch_folder(&self, folder: WatchedFolder, on: bool) -> Done {
+        match folder {
+            WatchedFolder::Downloads => self.ask(|w| w.downloads = on),
+        }
+        Ok(Some(WorkerId::SystemEvents))
+    }
+    fn check_paths(&self, op: OpId, paths: Vec<PathBuf>) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::PathExists(
+                op,
+                paths
+                    .into_iter()
+                    .map(|p| {
+                        let s = calls::path_state(&p);
+                        (p, s)
+                    })
+                    .collect(),
+            )
+        })
+    }
+}
+
+impl Shell for WindowsPlatform {
+    fn open(&self, op: OpId, target: String) -> Done {
+        self.job(Some(op), move || {
+            let ok = shell::may_open(&target, calls::path_facts) && calls::shell_open(&target);
+            if ok {
+                PlatformEvent::Opened(op)
+            } else {
+                PlatformEvent::OpenFailed(op)
+            }
+        })
+    }
+    fn show_in_folder(&self, op: OpId, path: PathBuf) -> Done {
+        self.job(Some(op), move || {
+            let p = path.display().to_string();
+            let ok = shell::may_show(&p) && calls::explorer(&shell::explorer_args(&p));
+            if ok {
+                PlatformEvent::Opened(op)
+            } else {
+                PlatformEvent::OpenFailed(op)
+            }
+        })
+    }
+    fn open_target(&self, op: OpId, target: AiTarget) -> Done {
+        match target {
+            AiTarget::Site(url) => self.open(op, url),
+            AiTarget::Program(p) => self.open(op, p.display().to_string()),
+        }
+    }
+    fn open_settings(&self, page: SettingsPage) -> Done {
+        let target = match page {
+            SettingsPage::Bluetooth => "ms-settings:bluetooth",
+            SettingsPage::Sound => "ms-settings:sound",
+        };
+        self.job(None, move || {
+            if calls::shell_open(target) {
+                PlatformEvent::Log {
+                    area: "win",
+                    what: "settings opened",
+                    number: 0,
+                }
+            } else {
+                PlatformEvent::Log {
+                    area: "win",
+                    what: "settings",
+                    number: calls::last_error(),
+                }
+            }
+        })
+    }
+    fn pick_files(&self, op: OpId) -> Done {
+        self.dialog(Pick::Files, move |p| PlatformEvent::Picked(op, p))
+    }
+    fn pick_design_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Design, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_code_file(&self, op: OpId) -> Done {
+        self.dialog(Pick::Code, move |p| PlatformEvent::FilePicked {
+            op,
+            path: p.into_iter().next(),
+        })
+    }
+    fn pick_program(&self, op: OpId) -> Done {
+        self.dialog(Pick::Program, move |p| {
+            PlatformEvent::ProgramPicked(op, p.into_iter().next())
+        })
+    }
+    fn play(&self, sound: Sound) -> Done {
+        match sound {
+            Sound::Alarm => calls::play_alarm(),
+            Sound::Chime => calls::play_memory(*self.chime.lock().unwrap()),
+        }
+        Ok(None)
+    }
+    fn stop_sound(&self) -> Done {
+        calls::stop_sound();
+        Ok(None)
+    }
+    /// Accepted, does nothing (rule R9).
+    fn trim_memory(&self) -> Done {
+        Ok(None)
+    }
+}
+
+impl Autostart for WindowsPlatform {
+    fn autostart(&self, op: OpId, on: bool) -> Done {
+        let name = self.run_value.clone();
+        self.job(Some(op), move || {
+            let exe = Self::exe();
+            let wrote = if on {
+                calls::reg_set_string(autostart::RUN_KEY, &name, &autostart::run_value(&exe))
+            } else {
+                calls::reg_delete(autostart::RUN_KEY, &name)
+            };
+            let state = read_autostart(&name, &exe);
+            PlatformEvent::AutostartDone(op, if wrote { Ok(state) } else { Err(()) })
+        })
+    }
+    fn autostart_read(&self) -> Done {
+        let name = self.run_value.clone();
+        self.job(None, move || {
+            PlatformEvent::AutostartState(read_autostart(&name, &Self::exe()))
+        })
+    }
+}
+
+/// The capabilities this package builds; every other name is `Missing` until its trait group is built, so its switch
+/// hides instead of failing (A.4).
+pub const BUILT: &[Cap] = &[
+    Cap::Shell,
+    Cap::Autostart,
+    Cap::Secrets,
+    Cap::Sounds,
+    Cap::Open,
+    Cap::ShowInFolder,
+    Cap::Battery,
+    Cap::HotKey,
+    Cap::Clipboard,
+    Cap::ProgramThatCopied,
+    Cap::Sleep,
+    Cap::Sticks,
+    Cap::FileChooser,
+];
+
+fn first_caps() -> Capabilities {
+    let mut c = Capabilities::all(Capability::Missing("not built yet"));
+    for &b in BUILT {
+        c.set(b, Capability::Available);
+    }
+    c
+}
+
+fn read_autostart(name: &str, exe: &str) -> bool {
+    let run = calls::reg_get_string(autostart::RUN_KEY, name);
+    let approved = calls::reg_get_binary(autostart::APPROVED_KEY, name);
+    autostart::is_on(run.as_deref(), approved.as_deref(), exe)
+}
+
+impl Plain for WindowsPlatform {
+    fn seal(&self, purpose: &[u8], bytes: &[u8]) -> Result<Vec<u8>, SealError> {
+        calls::protect(bytes, purpose).ok_or(SealError::NotMine)
+    }
+    fn open_sealed(&self, purpose: &[u8], bytes: &[u8]) -> Result<Vec<u8>, SealError> {
+        calls::unprotect(bytes, Some(purpose)).ok_or(SealError::NotMine)
+    }
+    fn open_foreign(&self, bytes: &[u8]) -> Result<Vec<u8>, SealError> {
+        calls::unprotect(bytes, None).ok_or(SealError::NotMine)
+    }
+    fn user_name(&self) -> Option<String> {
+        crate::pure::text::user_name(
+            calls::display_name().as_deref(),
+            calls::logon_name().as_deref(),
+        )
+    }
+    fn computer_name(&self) -> Option<String> {
+        calls::computer_name()
+    }
+    fn known_folder(&self, which: KnownFolder) -> Option<PathBuf> {
+        calls::known_folder(which)
+    }
+    fn set_chime(&self, wav: &'static [u8]) {
+        *self.chime.lock().unwrap() = Some(wav);
+    }
+    fn pointer_x(&self) -> Option<i32> {
+        calls::pointer_x()
+    }
+}
+
+#[cfg(test)]
+mod tests;
