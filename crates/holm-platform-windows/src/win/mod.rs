@@ -17,10 +17,10 @@ mod eject;
 mod env;
 mod front;
 mod grab;
+mod handy;
 mod hook;
 mod loopback;
 mod media;
-mod handy;
 mod net;
 mod privacy;
 pub mod procs;
@@ -476,7 +476,6 @@ impl Topics for WindowsPlatform {
             }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
-            _ => Err(Unsupported),
         }
     }
 }
