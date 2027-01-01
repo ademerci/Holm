@@ -59,8 +59,11 @@ fn spawn_pulse(dir: &Path) -> Option<Pulse> {
         .env("XDG_RUNTIME_DIR", &run)
         .env("XDG_CONFIG_HOME", dir.join("config"))
         .env_remove("PULSE_SERVER")
+        // One server per session bus (org.PulseAudio1): each test's server stays off the bus.
+        .env("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
+        .stderr(std::fs::File::create(dir.join("log")).map_or(Stdio::null(), Stdio::from))
         .spawn();
     let Ok(child) = child else {
         assert!(
@@ -76,7 +79,11 @@ fn spawn_pulse(dir: &Path) -> Option<Pulse> {
     };
     let until = Instant::now() + Duration::from_secs(15);
     while !sock.exists() {
-        assert!(Instant::now() < until, "pulseaudio did not start");
+        assert!(
+            Instant::now() < until,
+            "pulseaudio did not start: {}",
+            std::fs::read_to_string(dir.join("log")).unwrap_or_default()
+        );
         std::thread::sleep(Duration::from_millis(50));
     }
     // A server answers once pactl does.

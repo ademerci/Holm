@@ -2117,7 +2117,10 @@ mod tests {
             c.get(Cap::Transparency),
             Capability::Limited("no compositor")
         );
-        assert_eq!(c.get(Cap::Volume), Capability::Missing("not built yet"));
+        assert_eq!(
+            c.get(Cap::CameraMonitor),
+            Capability::Missing("not built yet")
+        );
         // Reported once after start.
         wait(&rx, |e| {
             *e == PlatformEvent::Capability(Cap::ClickThrough, Capability::Available)
