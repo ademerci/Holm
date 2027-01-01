@@ -64,7 +64,7 @@ pub fn pointer_size(size: u32, frame_w: u32, screen_w: u32) -> u32 {
 
 /// A GDI grab leaves alpha 0; a picture is opaque.
 pub fn opaque(bgra: &mut [u8]) {
-    for px in bgra.chunks_exact_mut(4) {
+    for px in bgra.as_chunks_mut::<4>().0 {
         px[3] = 255;
     }
 }

@@ -45,3 +45,10 @@ reading and says so.
 8. **T26 on a locked desktop.** On a locked or disconnected session the grab returns the lock screen, so the red pixel
    part only holds on an unlocked desktop (the CI runner). Both it and `t12_clipboard` fail on a developer machine whose
    desktop is locked.
+9. **`cargo deny` fails: two `windows-link`.** Not caused by this group's code, but by the merge of
+   `feature/rust-app` into the Windows backend: `windows` 0.101 (O1, `holm-platform-windows`) needs `windows-link`
+   0.101, while `socket2` 0.6 and `rustls-platform-verifier` 0.7 (through `holm-net`) need `windows-sys` 0.61 and so
+   `windows-link` 0.2.1. No version of `windows-sys` that `socket2` accepts uses `windows-link` 0.101. `deny.toml` and
+   table D1 are unchanged (a D1 row needs the planner's word). Fix for the planner: a D1 row
+   `windows-link | socket2, rustls-platform-verifier` (and the `skip` entry), or a `windows` version in O1 that uses
+   `windows-link` 0.2. The same failure comes to `feature/rust-app` when any Windows backend branch is merged.
