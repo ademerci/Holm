@@ -53,6 +53,11 @@ impl Presence {
         was
     }
 
+    /// When the next online friend runs out, for the timer `PresenceEnd`.
+    pub fn next_end(&self) -> Option<i64> {
+        self.last.values().map(|t| t + ONLINE).min()
+    }
+
     /// `PresenceEnd`: friends whose 2 min ran out (`FriendOffline`).
     pub fn expire(&mut self, now: i64) -> Vec<String> {
         let gone: Vec<String> = self
