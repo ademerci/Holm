@@ -65,17 +65,31 @@ pub fn is_control(c: char) -> bool {
 
 /// Letter (7.4), per UTF-16 unit: general category Lu, Ll, Lt, Lm or Lo; a surrogate is never one.
 pub fn is_letter_unit(unit: u16) -> bool {
+    char::from_u32(unit as u32).is_some_and(is_letter)
+}
+
+/// Letter (7.4) of a whole character, for a contract that counts a surrogate pair as one character.
+pub fn is_letter(c: char) -> bool {
     use unicode_general_category::{GeneralCategory as G, get_general_category};
-    char::from_u32(unit as u32).is_some_and(|c| {
-        matches!(
-            get_general_category(c),
-            G::UppercaseLetter
-                | G::LowercaseLetter
-                | G::TitlecaseLetter
-                | G::ModifierLetter
-                | G::OtherLetter
-        )
-    })
+    matches!(
+        get_general_category(c),
+        G::UppercaseLetter
+            | G::LowercaseLetter
+            | G::TitlecaseLetter
+            | G::ModifierLetter
+            | G::OtherLetter
+    )
+}
+
+/// Decimal digit: general category Nd.
+pub fn is_decimal_digit(c: char) -> bool {
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    get_general_category(c) == G::DecimalNumber
+}
+
+/// The extended grapheme clusters of a text (7.1), for cutting between whole clusters.
+pub fn clusters(s: &str) -> impl DoubleEndedIterator<Item = &str> {
+    s.graphemes(true)
 }
 
 /// Units removed by 7.2 rules 3, 4 and 6 (Cf of .NET 10, carried as a table).
