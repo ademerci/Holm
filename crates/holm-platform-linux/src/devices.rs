@@ -181,6 +181,123 @@ pub fn read_cover_file_within(p: &Path, limit: std::time::Duration) -> Option<Ve
     rx.recv_timeout(limit).ok().flatten()
 }
 
+/// D.4: the netlink route socket with the link, address and route groups, or none.
+pub fn netlink_socket() -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let fd = unsafe {
+        libc::socket(
+            libc::AF_NETLINK,
+            libc::SOCK_RAW | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+            libc::NETLINK_ROUTE,
+        )
+    };
+    if fd < 0 {
+        return None;
+    }
+    // SAFETY: a new descriptor that nothing else owns.
+    let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+    let mut sa: libc::sockaddr_nl = unsafe { std::mem::zeroed() };
+    sa.nl_family = libc::AF_NETLINK as u16;
+    sa.nl_groups = (libc::RTMGRP_LINK
+        | libc::RTMGRP_IPV4_IFADDR
+        | libc::RTMGRP_IPV6_IFADDR
+        | libc::RTMGRP_IPV4_ROUTE
+        | libc::RTMGRP_IPV6_ROUTE) as u32;
+    let r = unsafe {
+        libc::bind(
+            fd,
+            &sa as *const libc::sockaddr_nl as *const libc::sockaddr,
+            std::mem::size_of::<libc::sockaddr_nl>() as u32,
+        )
+    };
+    (r == 0).then_some(owned)
+}
+
+/// D.4: watches a netlink socket for the whole run. On its messages the adapter list is read 1 s after the last one;
+/// when it differs from the last list, `changed` gets the new one. Sleeps in `poll` otherwise (no wake-ups at rest).
+/// Dropping it ends the thread.
+pub struct NetWatch {
+    _stop: std::os::fd::OwnedFd,
+}
+
+impl NetWatch {
+    pub fn start(
+        socket: Option<std::os::fd::OwnedFd>,
+        read: impl Fn() -> Vec<Adapter> + Send + 'static,
+        changed: impl Fn(&[Adapter]) + Send + 'static,
+    ) -> Option<NetWatch> {
+        use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+        let socket = socket?;
+        let mut p = [0; 2];
+        if unsafe { libc::pipe2(p.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return None;
+        }
+        // SAFETY: the two new pipe ends, owned once each.
+        let (stop_r, stop_w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+        std::thread::spawn(move || {
+            let mut last = read();
+            let mut due: Option<std::time::Instant> = None;
+            let mut buf = [0u8; 8192];
+            loop {
+                let timeout = due.map_or(-1, |d| {
+                    d.saturating_duration_since(std::time::Instant::now())
+                        .as_millis()
+                        .min(1000) as i32
+                });
+                let mut fds = [
+                    libc::pollfd {
+                        fd: socket.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                    libc::pollfd {
+                        fd: stop_r.as_raw_fd(),
+                        events: libc::POLLIN,
+                        revents: 0,
+                    },
+                ];
+                let n = unsafe { libc::poll(fds.as_mut_ptr(), 2, timeout) };
+                if n < 0
+                    && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted
+                {
+                    return;
+                }
+                if fds[1].revents != 0 {
+                    return; // the owner dropped the watch
+                }
+                if fds[0].revents & (libc::POLLERR | libc::POLLHUP | libc::POLLNVAL) != 0
+                    && fds[0].revents & libc::POLLIN == 0
+                {
+                    return;
+                }
+                if fds[0].revents & libc::POLLIN != 0 {
+                    // Drain; ENOBUFS (messages lost) is a change too.
+                    while unsafe {
+                        libc::recv(
+                            socket.as_raw_fd(),
+                            buf.as_mut_ptr().cast(),
+                            buf.len(),
+                            libc::MSG_DONTWAIT,
+                        )
+                    } > 0
+                    {}
+                    due = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));
+                    continue;
+                }
+                if due.is_some_and(|d| std::time::Instant::now() >= d) {
+                    due = None;
+                    let now = read();
+                    if now != last {
+                        last = now;
+                        changed(&last);
+                    }
+                }
+            }
+        });
+        Some(NetWatch { _stop: stop_w })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,5 +362,66 @@ mod tests {
     fn prefix_counts_mask_bits() {
         assert_eq!(prefix(&[255, 255, 255, 0]), 24);
         assert_eq!(prefix(&[0; 16]), 0);
+    }
+
+    #[test]
+    fn netlink_socket_opens() {
+        assert!(netlink_socket().is_some());
+    }
+
+    #[test]
+    fn lnx_021_net_watch_reads_after_a_second_and_sends_only_changes() {
+        use std::os::unix::net::UnixDatagram;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use std::sync::{Arc, Mutex};
+        use std::time::{Duration, Instant};
+        let (a, b) = UnixDatagram::pair().unwrap();
+        let reads = Arc::new(AtomicU32::new(0));
+        let version = Arc::new(AtomicU32::new(0));
+        let got = Arc::new(Mutex::new(Vec::<(Instant, Vec<Adapter>)>::new()));
+        let (r, v, g) = (reads.clone(), version.clone(), got.clone());
+        let w = NetWatch::start(
+            Some(std::os::fd::OwnedFd::from(b)),
+            move || {
+                r.fetch_add(1, Ordering::SeqCst);
+                vec![Adapter {
+                    name: format!("eth{}", v.load(Ordering::SeqCst)),
+                    ..Adapter::default()
+                }]
+            },
+            move |l| g.lock().unwrap().push((Instant::now(), l.to_vec())),
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            reads.load(Ordering::SeqCst),
+            1,
+            "the list read once at start"
+        );
+        // A message with the same list: read again after 1 s, nothing sent.
+        a.send(b"x").unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(reads.load(Ordering::SeqCst), 2);
+        assert!(got.lock().unwrap().is_empty());
+        // A burst with a new list: one read 1 s after the last message, one change.
+        version.store(1, Ordering::SeqCst);
+        let t0 = Instant::now();
+        for _ in 0..3 {
+            a.send(b"x").unwrap();
+            std::thread::sleep(Duration::from_millis(300));
+        }
+        let last = Instant::now();
+        std::thread::sleep(Duration::from_millis(1600));
+        let g = got.lock().unwrap().clone();
+        assert_eq!(g.len(), 1, "{g:?}");
+        assert_eq!(g[0].1[0].name, "eth1");
+        assert!(g[0].0 >= last + Duration::from_millis(400) && g[0].0 > t0);
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
+        // Dropped: the thread ends and reads nothing more.
+        drop(w);
+        std::thread::sleep(Duration::from_millis(100));
+        let _ = a.send(b"x");
+        std::thread::sleep(Duration::from_millis(1300));
+        assert_eq!(reads.load(Ordering::SeqCst), 3);
     }
 }

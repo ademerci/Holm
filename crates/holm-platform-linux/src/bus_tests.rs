@@ -603,6 +603,13 @@ fn lnx_021_online_follows_network_manager_and_fallback() {
     wait(&got, "adapters", |e| {
         matches!(e, PlatformEvent::Adapters(_))
     });
+    // A netlink change (D.4): the adapters go out again and the rule is read again.
+    got.lock().unwrap().clear();
+    p.net_changes
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    wait(&got, "adapters after a change", |e| {
+        matches!(e, PlatformEvent::Adapters(_))
+    });
     p.want(Topic::Connectivity, false).unwrap();
 
     let c = block_on(

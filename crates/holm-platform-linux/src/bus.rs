@@ -731,16 +731,19 @@ pub struct Online {
     pub send: EventSender,
     last: Option<OnlineState>,
     nm: bool,
-    fallback_at: Instant,
+    /// The netlink watch's change count (D.4) and the value last seen.
+    changes: Arc<std::sync::atomic::AtomicU64>,
+    seen: u64,
 }
 
 impl Online {
-    pub fn new(send: EventSender) -> Self {
+    pub fn new(send: EventSender, changes: Arc<std::sync::atomic::AtomicU64>) -> Self {
         Online {
             send,
             last: None,
             nm: false,
-            fallback_at: Instant::now(),
+            seen: changes.load(Ordering::SeqCst),
+            changes,
         }
     }
     fn put(&mut self, v: OnlineState) {
@@ -797,11 +800,14 @@ impl Handler for Online {
         }
     }
     fn tick(&mut self, _: &Connection) {
-        // Without NetworkManager: the adapter rule, read once a second (shortcut: the netlink socket of D.4 is not
-        // built; replace this poll when the system events thread exists).
-        if !self.nm && self.fallback_at.elapsed() >= Duration::from_secs(1) {
-            self.fallback_at = Instant::now();
-            self.fallback();
+        // D.4: after a netlink change the adapters go out, and without NetworkManager the adapter rule decides.
+        let n = self.changes.load(Ordering::SeqCst);
+        if n != self.seen {
+            self.seen = n;
+            (self.send)(PlatformEvent::Adapters(crate::devices::adapters()));
+            if !self.nm {
+                self.fallback();
+            }
         }
     }
     fn lost(&mut self) {

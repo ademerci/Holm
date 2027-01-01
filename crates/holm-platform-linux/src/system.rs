@@ -38,6 +38,13 @@ pub struct LinuxPlatform {
     /// logind for the whole run (D.2), from `start_system_events`.
     logind: Mutex<Option<bus::Running>>,
     badges: Arc<Mutex<files::Badges>>,
+    /// The sound client (P); `libpulse` is loaded at its first use.
+    sound: crate::sound::Sound,
+    /// S.3: whether `libpulse.so.0` loads, checked once.
+    libpulse: std::sync::OnceLock<bool>,
+    /// D.4: the netlink watch for the whole run, from `start_system_events`; its count goes up on every change.
+    net: Mutex<Option<crate::devices::NetWatch>>,
+    pub(crate) net_changes: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl LinuxPlatform {
@@ -60,7 +67,7 @@ impl LinuxPlatform {
         command: Option<String>,
     ) -> Self {
         LinuxPlatform {
-            send,
+            send: send.clone(),
             x: None,
             threads: None,
             autostart_file,
@@ -70,6 +77,10 @@ impl LinuxPlatform {
             topics: Mutex::new(HashMap::new()),
             logind: Mutex::new(None),
             badges: Arc::new(Mutex::new(files::Badges::default())),
+            sound: crate::sound::Sound::new(send.clone(), None),
+            libpulse: std::sync::OnceLock::new(),
+            net: Mutex::new(None),
+            net_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         }
     }
 
@@ -79,10 +90,46 @@ impl LinuxPlatform {
         self
     }
 
-    /// D.2: logind on the system bus for the whole run; the program calls this right after it makes the platform.
+    /// For tests: a private sound server (`unix:<path>`).
+    pub fn with_sound_server(mut self, server: &str) -> Self {
+        self.sound = crate::sound::Sound::new(self.send.clone(), Some(server.to_string()));
+        self
+    }
+
+    /// D.2: logind on the system bus for the whole run; D.4: the netlink socket for the whole run. The program calls
+    /// this right after it makes the platform.
     pub fn start_system_events(&self) {
         let h = bus::Logind::new(self.send.clone());
         *self.logind.lock().unwrap() = Some(bus::run(self.buses.clone(), true, h));
+        let (send, n) = (self.send.clone(), self.net_changes.clone());
+        *self.net.lock().unwrap() = crate::devices::NetWatch::start(
+            crate::devices::netlink_socket(),
+            crate::devices::adapters,
+            move |_| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                send(PlatformEvent::NetworkChanged);
+            },
+        );
+    }
+
+    fn has_libpulse(&self) -> bool {
+        *self
+            .libpulse
+            .get_or_init(|| crate::devices::library_loads("libpulse.so.0"))
+    }
+
+    /// A sound effect runs when its capability is not `Missing` (T).
+    fn on_sound(&self, cap: Cap, f: impl FnOnce(&crate::sound::Sound)) -> Done {
+        let mut c = Capabilities::all(Capability::Available);
+        if !self.has_libpulse() {
+            return Err(Unsupported);
+        }
+        self.sound.fix_capabilities(&mut c);
+        if matches!(c.get(cap), Capability::Missing(_)) {
+            return Err(Unsupported);
+        }
+        f(&self.sound);
+        Ok(None)
     }
 
     /// An effect that needs the bus runs on its own thread, so the caller never waits for D-Bus (B.5: 5 s a call).
@@ -273,7 +320,43 @@ fn passwd() -> Option<(String, String)> {
 macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
-unsupported!(Clipboard, DragDrop, AudioControl, AudioStreams, Shell);
+unsupported!(Clipboard, DragDrop, Shell);
+
+// P.3 to P.9: each effect is handed to the sound client, which answers on the library thread.
+impl AudioControl for LinuxPlatform {
+    fn set_volume(&self, level: f32) -> Done {
+        self.on_sound(Cap::Volume, |s| s.set_volume(level))
+    }
+    fn set_mute(&self, on: bool) -> Done {
+        self.on_sound(Cap::Volume, |s| s.set_mute(on))
+    }
+    fn set_app_volume(&self, app: String, level: f32) -> Done {
+        self.on_sound(Cap::AppVolume, |s| s.set_app_volume(app, level))
+    }
+    fn set_app_mute(&self, app: String, on: bool) -> Done {
+        self.on_sound(Cap::AppVolume, |s| s.set_app_mute(app, on))
+    }
+    /// Always carried out; without library or server the answer is an empty list (P.3).
+    fn read_outputs(&self) -> Done {
+        self.sound.read_outputs();
+        Ok(None)
+    }
+    fn choose_output(&self, op: OpId, id: String) -> Done {
+        self.on_sound(Cap::ChooseOutput, |s| s.choose_output(op, id))
+    }
+    fn mute_mic(&self, op: OpId, on: bool) -> Done {
+        self.on_sound(Cap::MicMute, |s| s.mute_mic(op, on))
+    }
+}
+
+impl AudioStreams for LinuxPlatform {
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>) -> Done {
+        self.on_sound(Cap::Calls, |s| s.open_calls(op, devices))
+    }
+    fn close_call_devices(&self, devices: Vec<CallDevice>) -> Done {
+        self.on_sound(Cap::Calls, |s| s.close_calls(devices))
+    }
+}
 
 impl Power for LinuxPlatform {
     /// D.1: read on every `ReadPower`, on the calling thread (a few small files).
@@ -363,6 +446,14 @@ impl Topics for LinuxPlatform {
             Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
+            Topic::Volume
+            | Topic::AppVolume
+            | Topic::Loudness
+            | Topic::Privacy
+            | Topic::Dictation => {
+                self.sound.want(topic, on);
+                Ok(None)
+            }
             _ => self.want_bus(topic, on),
         }
     }
@@ -412,7 +503,11 @@ impl LinuxPlatform {
         let started = match topic {
             Topic::Media => vec![bus::run(a, false, bus::Players::new(send))],
             Topic::Bluetooth => vec![bus::run(a, true, bus::Bluetooth::new(send))],
-            Topic::Connectivity => vec![bus::run(a, true, bus::Online::new(send))],
+            Topic::Connectivity => vec![bus::run(
+                a,
+                true,
+                bus::Online::new(send, self.net_changes.clone()),
+            )],
             Topic::Notifications => vec![
                 bus::run(a.clone(), false, bus::Monitor { send: send.clone() }),
                 bus::run(
@@ -611,6 +706,8 @@ impl Platform for LinuxPlatform {
                 system_bus,
                 Path::new("/sys/class/bluetooth"),
             ),
+            libpulse: self.has_libpulse(),
+            handy: crate::devices::handy(&env("PATH").unwrap_or_default()),
             ..Default::default()
         };
         let table = caps::capabilities(&probe);
@@ -624,9 +721,19 @@ impl Platform for LinuxPlatform {
             Cap::BluetoothRadio,
             Cap::Location,
             Cap::Online,
+            Cap::Volume,
+            Cap::AppVolume,
+            Cap::Loudness,
+            Cap::Outputs,
+            Cap::ChooseOutput,
+            Cap::MicMute,
+            Cap::Calls,
+            Cap::CallSound,
+            Cap::Dictation,
         ] {
             c.set(k, table.get(k));
         }
+        self.sound.fix_capabilities(&mut c);
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
@@ -791,10 +898,10 @@ mod tests {
     fn missing_capability_answers_unsupported() {
         let (p, _) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
         let c = p.capabilities();
-        assert_eq!(c.get(Cap::Volume), NOT_BUILT);
+        assert_eq!(c.get(Cap::CameraMonitor), NOT_BUILT);
         assert_eq!(c.get(Cap::Autostart), Capability::Available);
         assert_eq!(p.read_link(op(1)), Err(Unsupported));
-        assert_eq!(p.set_volume(0.5), Err(Unsupported));
+        assert_eq!(p.grab_screen(op(2), ScreenId::default()), Err(Unsupported));
     }
 
     #[test]
