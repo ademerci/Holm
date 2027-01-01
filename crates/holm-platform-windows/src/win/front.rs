@@ -244,3 +244,48 @@ pub fn front_window(notch: Option<HWND>, names: &mut Names) -> PlatformEvent {
         }
     }
 }
+
+unsafe extern "system" fn collect_window(h: HWND, list: LPARAM) -> BOOL {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GW_OWNER, GWL_EXSTYLE, GetWindow, GetWindowLongW, IsWindowVisible, WS_EX_TOOLWINDOW,
+    };
+    unsafe {
+        let tool = GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOOLWINDOW.0 != 0;
+        if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_err() && !tool {
+            (*(list.0 as *mut Vec<HWND>)).push(h);
+        }
+    }
+    BOOL(1)
+}
+
+/// Visible top-level windows without owner and without `WS_EX_TOOLWINDOW`, in z-order, with their program name (C.8).
+pub fn top_windows() -> Vec<(HWND, String)> {
+    let mut hs: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = windows::Win32::UI::WindowsAndMessaging::EnumWindows(
+            Some(collect_window),
+            LPARAM(&mut hs as *mut _ as isize),
+        );
+    }
+    hs.into_iter()
+        .filter_map(|h| {
+            let mut pid = 0u32;
+            unsafe { GetWindowThreadProcessId(h, Some(&mut pid)) };
+            let path = process(pid)?.1?;
+            Some((h, front::program_name(&path)))
+        })
+        .collect()
+}
+
+/// Restored if minimised, then `SetForegroundWindow`.
+pub fn bring_to_front(h: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IsIconic, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    };
+    unsafe {
+        if IsIconic(h).as_bool() {
+            let _ = ShowWindow(h, SW_RESTORE);
+        }
+        SetForegroundWindow(h).as_bool()
+    }
+}

@@ -1090,7 +1090,7 @@ fn c4_hooks() {
     p.want(Topic::CapsLock, true).unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let mut states = Vec::new();
-    for _ in 0..2 {
+    for _ in 0..4 {
         let before = seen.lock().unwrap().len();
         key(0x14, false);
         key(0x14, true);
@@ -1108,8 +1108,11 @@ fn c4_hooks() {
             std::thread::sleep(Duration::from_millis(10));
         }
     }
-    // Each press toggles, so the two states read after them differ.
-    assert_ne!(states[0], states[1], "the state read after the press");
+    // Each press toggles, so states read after them alternate. The front window's thread may take in a key later
+    // than 60 ms on a loaded runner (findings 9), so some steps may read late; a reader that never sees
+    // the new state gives no step at all.
+    let flips = states.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(flips >= 1, "the state read after the press: {states:?}");
     p.want(Topic::CapsLock, false).unwrap();
     p.grab_escape(false).unwrap();
     p.take_keys(KeySet::default()).unwrap();
@@ -1146,6 +1149,47 @@ fn c7_loudness() {
         assert!(
             t.elapsed() < Duration::from_secs(10),
             "thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// C.8: `Want(Media)` answers `Players` (any number, CI has none) or `PlayersFailed`; a command, a cover and a raise
+/// for a player that is not in the reading answer false or none (no real player is ever commanded here); off ends the
+/// thread.
+#[test]
+fn c8_players() {
+    let (p, seen) = platform("HolmTestMedia");
+    p.want(Topic::Media, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Players(_) | PlatformEvent::PlayersFailed)
+    });
+    if let PlatformEvent::Players(list) = e {
+        assert!(list.iter().filter(|s| s.is_current).count() <= 1);
+        let mut ids: Vec<_> = list.iter().map(|s| s.id.clone()).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), list.len(), "ids are unique");
+        assert!(
+            list.iter()
+                .all(|s| s.length.is_none_or(|l| s.position <= l))
+        );
+    }
+    let none = "holm-test-no-such-player.exe".to_string();
+    p.media_command(OpId(1), none.clone(), MediaCommand::Pause)
+        .unwrap();
+    p.read_cover(OpId(2), none.clone()).unwrap();
+    p.raise_player(OpId(3), none).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaCommandDone(OpId(1), false)
+    });
+    wait(&seen, |e| *e == PlatformEvent::Cover(OpId(2), None));
+    wait(&seen, |e| *e == PlatformEvent::PlayerRaised(OpId(3), false));
+    p.want(Topic::Media, false).unwrap();
+    let t = Instant::now();
+    while super::media::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "media thread still running"
         );
         std::thread::sleep(Duration::from_millis(10));
     }

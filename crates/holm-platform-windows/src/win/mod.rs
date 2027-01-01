@@ -16,6 +16,7 @@ mod front;
 mod grab;
 mod hook;
 mod loopback;
+mod media;
 mod net;
 pub mod procs;
 mod sqlite;
@@ -372,6 +373,10 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.bluetooth = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            Topic::Media => {
+                media::want(self, on);
+                Ok(Some(WorkerId::Media))
+            }
             // Nothing is sent until sound is read (D).
             Topic::Loudness => {
                 loopback::want(self, on);
@@ -466,7 +471,23 @@ impl Clipboard for WindowsPlatform {
 // shortcut: `RegisterDragDrop` and `StartDrag` wait for the notch window of C.2 and COM objects (findings 4); the
 // rules are `pure::drag`.
 impl DragDrop for WindowsPlatform {}
-impl MediaControl for WindowsPlatform {}
+impl MediaControl for WindowsPlatform {
+    fn media_command(&self, op: OpId, player: String, command: MediaCommand) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::MediaCommandDone(op, media::command(&player, command))
+        })
+    }
+    fn read_cover(&self, op: OpId, player: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::Cover(op, media::cover(&player))
+        })
+    }
+    fn raise_player(&self, op: OpId, player: String) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::PlayerRaised(op, media::raise(&player))
+        })
+    }
+}
 impl AudioControl for WindowsPlatform {
     fn set_volume(&self, level: f32) -> Done {
         let level = pa::level(level);
@@ -746,6 +767,7 @@ pub const BUILT: &[Cap] = &[
     Cap::MediaKeys,
     Cap::ClickWatch,
     Cap::Loudness,
+    Cap::Music,
 ];
 
 fn first_caps() -> Capabilities {

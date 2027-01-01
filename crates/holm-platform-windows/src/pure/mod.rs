@@ -15,6 +15,7 @@ pub mod keys;
 pub mod logos;
 pub mod loudness;
 pub mod net;
+pub mod players;
 pub mod power;
 pub mod privacy;
 pub mod procs;

@@ -11,6 +11,10 @@ holm-platform = { path = "../holm-platform" }
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.101.0", default-features = false, features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Media_Control",
+    "Storage_Streams",
     "Win32_Devices_Display",
     "Win32_Devices_FunctionDiscovery",
     "Win32_Devices_DeviceAndDriverInstallation",
