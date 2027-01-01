@@ -674,3 +674,113 @@ fn lists_expire_after_two_and_eleven_days() {
     h.timer(TimerKey::ExpireLists);
     assert!(h.s.snapshot().unwrap().0.outgoing.is_empty());
 }
+
+// ---- C5, C10, R1: codes typed into Add a friend (FRD-004, FRD-005)
+
+fn long_code(k: usize, name: &str) -> String {
+    let key = KeyText::parse(K[k]).unwrap();
+    holm_wire::code::write(name, "", "wnf-w5ldl65a5wszbikvrhuwqfsoly", &key, RELAY)
+}
+
+fn typed_lines(e: &[Effect]) -> Vec<(String, bool)> {
+    e.iter()
+        .filter_map(|x| match x {
+            Effect::Typed { text, taken } => Some((text.clone(), *taken)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn typed_codes_end_at_once_for_own_friend_and_no_code() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::AddCode("not a code at all".into()));
+    assert_eq!(
+        typed_lines(&e)[0].0,
+        "That isn't a Holm code. Codes look like HOLM-7KQ2-9XF4-M3NP-8VWZ."
+    );
+    let e = h.ui(Intent::AddCode(long_code(OWN, "Me")));
+    assert_eq!(typed_lines(&e)[0].0, "That's your own friend code.");
+    let e = h.ui(Intent::AddCode(long_code(FRIEND, "Lena")));
+    assert_eq!(typed_lines(&e)[0].0, "Lena is already your friend.");
+    assert!(H::posts(&e).is_empty());
+}
+
+#[test]
+fn long_code_sends_a_request_and_waits_25_s() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::AddCode(format!(
+        "here {} ",
+        long_code(STRANGER, "Max")
+    )));
+    let p = H::posts(&e);
+    assert_eq!(p.len(), 1);
+    assert_eq!(p[0].1, Kind::Request);
+    assert!(e.contains(&Effect::SaveSettings));
+    let out = h.s.snapshot().unwrap().0.outgoing.clone();
+    assert_eq!(
+        (out.len(), out[0].state, out[0].key.as_str()),
+        (1, OutState::Posting, K[STRANGER])
+    );
+    // A second add while one runs does nothing.
+    assert!(h.ui(Intent::AddCode(long_code(STRANGER, "Max"))).is_empty());
+    h.ev(Event::PostAnswer {
+        post: p[0].0,
+        answer: Posted::Posted,
+    });
+    assert_eq!(h.s.snapshot().unwrap().0.outgoing[0].state, OutState::Sent);
+    let e = h.at(25).timer(TimerKey::RequestTimeout);
+    assert_eq!(
+        typed_lines(&e),
+        vec![(
+            "Request sent to Max. You'll be friends once they accept it in their notch.".into(),
+            true
+        )]
+    );
+    // Asked again: the same id is sent again.
+    let id = out[0].id.clone();
+    let e = h.ui(Intent::AddCode(long_code(STRANGER, "Max")));
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::SendNote { request: Some(r), .. } if *r == id))
+    );
+    assert_eq!(h.s.snapshot().unwrap().0.outgoing.len(), 1);
+}
+
+#[test]
+fn long_code_yes_within_25_s_and_failed_post() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::AddCode(long_code(STRANGER, "Max")));
+    let post = H::posts(&e)[0].0;
+    let id = h.s.snapshot().unwrap().0.outgoing[0].id.clone();
+    h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Posted,
+    });
+    let (_, e) = h.at(5).note(
+        STRANGER,
+        Kind::Response,
+        Body {
+            card: Some(card(STRANGER, "Max", Some(RELAY))),
+            request: Some(id),
+            accepted: Some(true),
+            ..Body::default()
+        },
+    );
+    assert_eq!(
+        typed_lines(&e),
+        vec![("You and Max are now friends.".into(), true)]
+    );
+    assert!(lines(&e).is_empty());
+    assert!(h.friends().contains(&K[STRANGER].to_string()));
+    // A failed post removes the entry this try made.
+    let mut h = H::loaded();
+    let e = h.ui(Intent::AddCode(long_code(STRANGER, "Max")));
+    let post = H::posts(&e)[0].0;
+    let e = h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Failed,
+    });
+    assert!(!typed_lines(&e)[0].1);
+    assert!(h.s.snapshot().unwrap().0.outgoing.is_empty());
+}

@@ -2,12 +2,16 @@
 //! handler around them (facts, timers, disk) is wired by the core's `friends` area.
 
 mod book;
+mod codes;
 mod devices;
 mod face;
 mod presence;
 
 pub use book::{
     InRequest, Incoming, Invite, OutRequest, OutState, proof_time_ok, same_name, shown_code,
+};
+pub use codes::{
+    Copied, FEEDBACK_SECS, Outcome, Typed, can_add, invite_message, long_result, typed,
 };
 pub use devices::{Device, Devices};
 pub use face::{COLOURS, default_face, profile_hash, short_key};
