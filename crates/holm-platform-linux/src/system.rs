@@ -12,7 +12,11 @@ use std::path::{Path, PathBuf};
 use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
-use crate::pure::{autostart, sys};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use crate::bus;
+use crate::pure::{autostart, caps, files, media, sys};
 
 const NOT_BUILT: Capability = Capability::Missing("not built yet");
 
@@ -23,6 +27,13 @@ pub struct LinuxPlatform {
     command: Option<String>,
     /// `/sys/class/power_supply` (D.1); tests point it at a fixture folder.
     power_root: PathBuf,
+    /// Bus addresses (B); tests give private buses.
+    buses: bus::Addresses,
+    /// The threads of the wanted D-Bus topics (B.2); dropping one ends it.
+    topics: Mutex<HashMap<Topic, Vec<bus::Running>>>,
+    /// logind for the whole run (D.2), from `start_system_events`.
+    logind: Mutex<Option<bus::Running>>,
+    badges: Arc<Mutex<files::Badges>>,
 }
 
 impl LinuxPlatform {
@@ -49,7 +60,30 @@ impl LinuxPlatform {
             autostart_file,
             command,
             power_root: PathBuf::from("/sys/class/power_supply"),
+            buses: bus::Addresses::default(),
+            topics: Mutex::new(HashMap::new()),
+            logind: Mutex::new(None),
+            badges: Arc::new(Mutex::new(files::Badges::default())),
         }
+    }
+
+    /// For tests: private buses.
+    pub fn with_buses(mut self, buses: bus::Addresses) -> Self {
+        self.buses = buses;
+        self
+    }
+
+    /// D.2: logind on the system bus for the whole run; the program calls this right after it makes the platform.
+    pub fn start_system_events(&self) {
+        let h = bus::Logind::new(self.send.clone());
+        *self.logind.lock().unwrap() = Some(bus::run(self.buses.clone(), true, h));
+    }
+
+    /// An effect that needs the bus runs on its own thread, so the caller never waits for D-Bus (B.5: 5 s a call).
+    fn on_bus(&self, f: impl FnOnce(&bus::Addresses, &EventSender) + Send + 'static) -> Done {
+        let (a, send) = (self.buses.clone(), self.send.clone());
+        std::thread::spawn(move || f(&a, &send));
+        Ok(None)
     }
 
     /// For tests: another power supply folder.
@@ -197,18 +231,12 @@ macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
 unsupported!(
-    Topics,
     OverlayWindow,
     Keyboard,
     Clipboard,
     DragDrop,
-    MediaControl,
     AudioControl,
     AudioStreams,
-    Bluetooth,
-    Connectivity,
-    Location,
-    Notifications,
     Shell
 );
 
@@ -244,6 +272,117 @@ impl Capture for LinuxPlatform {
             Err(f) => PlatformEvent::TextFailed(op, f),
         };
         (self.send)(e);
+        Ok(None)
+    }
+}
+
+impl Topics for LinuxPlatform {
+    fn want(&self, topic: Topic, on: bool) -> Done {
+        let mut t = self.topics.lock().unwrap();
+        if !on {
+            t.remove(&topic); // dropping the threads ends them
+            return match topic {
+                Topic::Media
+                | Topic::Bluetooth
+                | Topic::Connectivity
+                | Topic::Notifications
+                | Topic::Power => Ok(None),
+                _ => Err(Unsupported),
+            };
+        }
+        if t.contains_key(&topic) {
+            return Ok(None);
+        }
+        let (a, send) = (self.buses.clone(), self.send.clone());
+        let started = match topic {
+            Topic::Media => vec![bus::run(a, false, bus::Players::new(send))],
+            Topic::Bluetooth => vec![bus::run(a, true, bus::Bluetooth::new(send))],
+            Topic::Connectivity => vec![bus::run(a, true, bus::Online::new(send))],
+            Topic::Notifications => vec![
+                bus::run(a.clone(), false, bus::Monitor { send: send.clone() }),
+                bus::run(
+                    a,
+                    false,
+                    bus::BadgeWatch {
+                        send,
+                        badges: self.badges.clone(),
+                    },
+                ),
+            ],
+            // D.1: read on every `ReadPower`; UPower's signal is not needed for that.
+            Topic::Power => Vec::new(),
+            _ => return Err(Unsupported),
+        };
+        t.insert(topic, started);
+        Ok(None)
+    }
+}
+
+impl MediaControl for LinuxPlatform {
+    fn media_command(&self, op: OpId, player: String, command: MediaCommand) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, false, |c| bus::command(c, &player, command)).unwrap_or(false);
+            send(PlatformEvent::MediaCommandDone(op, ok));
+        })
+    }
+    fn read_cover(&self, op: OpId, player: String) -> Done {
+        self.on_bus(move |a, send| {
+            let url = bus::once(a, false, |c| bus::art_url(c, &player)).flatten();
+            let bytes = url.and_then(|u| match media::cover_address(&u) {
+                media::CoverAddress::File(p) => crate::devices::read_cover_file(&p),
+                media::CoverAddress::Data(b) => Some(b),
+                media::CoverAddress::Https(_) | media::CoverAddress::None => None,
+            });
+            send(PlatformEvent::Cover(op, bytes));
+        })
+    }
+    fn raise_player(&self, op: OpId, player: String) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, false, |c| bus::raise(c, &player)).unwrap_or(false);
+            send(PlatformEvent::PlayerRaised(op, ok));
+        })
+    }
+}
+
+impl Bluetooth for LinuxPlatform {
+    fn read_bluetooth(&self, op: OpId) -> Done {
+        self.on_bus(move |a, send| send(bus::read_bluetooth(a, op)))
+    }
+    fn set_radio(&self, op: OpId, on: bool) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, true, |c| bus::bt_set_radio(c, on)).unwrap_or(false);
+            send(PlatformEvent::RadioDone(op, ok));
+        })
+    }
+    fn connect_device(&self, op: OpId, id: String, on: bool) -> Done {
+        self.on_bus(move |a, send| {
+            send(PlatformEvent::ConnectDone(op, bus::bt_connect(a, &id, on)))
+        })
+    }
+}
+
+// D.5 `ReadLink` is not built: it answers Unsupported (docs/findings-pkg-1-3-g2.md).
+impl Connectivity for LinuxPlatform {}
+
+impl Location for LinuxPlatform {
+    fn ask_position(&self, op: OpId) -> Done {
+        self.on_bus(move |a, send| {
+            send(match bus::position(a, std::time::Duration::from_secs(12)) {
+                Ok((lat, lon)) => PlatformEvent::PositionFound(op, lat, lon),
+                Err(f) => PlatformEvent::PositionFailed(op, f),
+            })
+        })
+    }
+}
+
+impl Notifications for LinuxPlatform {
+    /// N.1: answered at once with yes.
+    fn ask_notification_access(&self, op: OpId) -> Done {
+        (self.send)(PlatformEvent::NotificationAccess(op, true));
+        Ok(None)
+    }
+    /// N.1: ignored, no answer.
+    fn refresh_notifications(&self, _: OpId) -> Done {
         Ok(None)
     }
 }
@@ -307,6 +446,37 @@ impl Platform for LinuxPlatform {
             },
         );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        // S.3: the D-Bus rows from the cheap checks; Online is always there (D.4).
+        let env = |k| std::env::var(k).ok();
+        let system_bus = self.buses.system.is_some()
+            || crate::devices::system_bus(Path::new("/run/dbus/system_bus_socket"));
+        let probe = caps::Probe {
+            session_bus: self.buses.session.is_some()
+                || crate::devices::session_bus(
+                    env("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+                    env("XDG_RUNTIME_DIR").as_deref(),
+                ),
+            system_bus,
+            bluetooth_adapter: crate::devices::bluetooth_adapter(
+                system_bus,
+                Path::new("/sys/class/bluetooth"),
+            ),
+            ..Default::default()
+        };
+        let table = caps::capabilities(&probe);
+        for k in [
+            Cap::Music,
+            Cap::Notifications,
+            Cap::BadgeCounts,
+            Cap::NotificationTexts,
+            Cap::Sleep,
+            Cap::BluetoothBatteries,
+            Cap::BluetoothRadio,
+            Cap::Location,
+            Cap::Online,
+        ] {
+            c.set(k, table.get(k));
+        }
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }

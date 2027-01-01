@@ -148,6 +148,39 @@ pub fn online_without_network_manager() -> bool {
     !adapters().is_empty()
 }
 
+/// M.3: a cover file opened with `O_NOFOLLOW | O_NONBLOCK` (a pipe cannot hold the job), regular by `fstat`, at most
+/// 8 MiB. The reading runs on a spare thread that is left behind after 6 s; the answer is none then.
+pub fn read_cover_file(p: &Path) -> Option<Vec<u8>> {
+    read_cover_file_within(p, std::time::Duration::from_secs(6))
+}
+
+pub fn read_cover_file_within(p: &Path, limit: std::time::Duration) -> Option<Vec<u8>> {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    let p = p.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let r = (|| {
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(&p)
+                .ok()?;
+            let m = f.metadata().ok()?;
+            if !m.is_file() || m.len() > crate::pure::media::COVER_MAX as u64 {
+                return None;
+            }
+            let mut out = Vec::new();
+            f.take(crate::pure::media::COVER_MAX as u64 + 1)
+                .read_to_end(&mut out)
+                .ok()?;
+            (out.len() <= crate::pure::media::COVER_MAX).then_some(out)
+        })();
+        let _ = tx.send(r);
+    });
+    rx.recv_timeout(limit).ok().flatten()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
