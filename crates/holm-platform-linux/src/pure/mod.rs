@@ -5,6 +5,7 @@ pub mod autostart;
 pub mod caps;
 pub mod capture;
 pub mod files;
+pub mod keys;
 pub mod media;
 pub mod net;
 pub mod sound;
