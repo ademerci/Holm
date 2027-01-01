@@ -822,7 +822,6 @@ impl X {
             self.watch_clicks(true);
         }
     }
-
 }
 
 /// Kind-X tests: they run under `xvfb-run` in the Linux CI job (`gates.yml`), which sets `DISPLAY`.
