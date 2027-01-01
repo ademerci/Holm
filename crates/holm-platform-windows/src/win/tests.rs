@@ -62,9 +62,9 @@ fn t1_capabilities_and_missing_calls() {
             assert!(matches!(v, Capability::Missing(_)), "{cap:?}");
         }
     }
-    assert_eq!(p.read_bluetooth(OpId(1)), Err(Unsupported));
+    assert_eq!(p.set_radio(OpId(1), true), Err(Unsupported));
     assert_eq!(
-        p.grab_screen(OpId(1), ScreenId::default()),
+        p.connect_device(OpId(1), "A1B2C3D4E5F6".into(), true),
         Err(Unsupported)
     );
     assert_eq!(p.high_res_timer(true), Ok(None));
@@ -393,6 +393,216 @@ fn drives_and_restart() {
     }
 }
 
+/// T26: a red pixel reads red; 1000 grabs leave the GDI and user object counts unchanged.
+#[test]
+fn t26_grab_screen() {
+    use windows::Win32::Foundation::COLORREF;
+    use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
+    use windows::Win32::System::Threading::{
+        GR_GDIOBJECTS, GR_USEROBJECTS, GetCurrentProcess, GetGuiResources,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+
+    unsafe extern "system" fn proc_(
+        h: windows::Win32::Foundation::HWND,
+        m: u32,
+        w: windows::Win32::Foundation::WPARAM,
+        l: windows::Win32::Foundation::LPARAM,
+    ) -> windows::Win32::Foundation::LRESULT {
+        unsafe { DefWindowProcW(h, m, w, l) }
+    }
+    let screens = super::grab::screens();
+    assert!(!screens.is_empty());
+    let (id, r, scale) = screens[0].clone();
+    assert!(scale >= 1.0);
+    // A red top-most window at the screen's corner.
+    let h = unsafe {
+        let wc = WNDCLASSW {
+            lpfnWndProc: Some(proc_),
+            lpszClassName: w!("HolmTestRed"),
+            hbrBackground: CreateSolidBrush(COLORREF(0x0000FF)),
+            ..Default::default()
+        };
+        RegisterClassW(&wc);
+        let h = CreateWindowExW(
+            WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            w!("HolmTestRed"),
+            w!(""),
+            WS_POPUP | WS_VISIBLE,
+            r.x,
+            r.y,
+            64,
+            64,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = UpdateWindow(h);
+        let mut m = MSG::default();
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_millis(500) {
+            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&m);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        h
+    };
+    let (p, seen) = platform("HolmTestT26");
+    p.grab_screen(OpId(26), ScreenId(id.clone())).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::ScreenGrabbed(OpId(26), _))
+    });
+    let PlatformEvent::ScreenGrabbed(_, Some((pic, rect, _, x11))) = e else {
+        panic!("no picture")
+    };
+    assert_eq!((rect, x11), (r, false));
+    assert_eq!((pic.width, pic.height), (r.width as u32, r.height as u32));
+    let mut wr = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        let _ = GetWindowRect(h, &mut wr);
+    }
+    eprintln!(
+        "screen {r:?} scale {scale} window {wr:?} visible {}",
+        unsafe { IsWindowVisible(h).as_bool() }
+    );
+    let px = &pic.bgra[(10 * pic.width as usize + 10) * 4..][..4];
+    assert_eq!(px, [0, 0, 255, 255], "pixel at (10, 10)");
+    unsafe {
+        let _ = DestroyWindow(h);
+    }
+    // A screen that is not there gives no picture.
+    p.grab_screen(OpId(27), ScreenId("\\\\.\\NOSCREEN".into()))
+        .unwrap();
+    assert!(matches!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::ScreenGrabbed(OpId(27), _)
+        )),
+        PlatformEvent::ScreenGrabbed(_, None)
+    ));
+    let counts = || unsafe {
+        (
+            GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS),
+            GetGuiResources(GetCurrentProcess(), GR_USEROBJECTS),
+        )
+    };
+    let frame = p.grab_frame(&ScreenId(id.clone())).unwrap();
+    assert!(frame.width.max(frame.height) <= 1280);
+    // Other tests of this process make windows at the same time, so a round counts only if nothing else moved the
+    // counts; a leak of even one object per grab changes every round.
+    let unchanged = (0..5).any(|_| {
+        let before = counts();
+        for _ in 0..500 {
+            assert!(super::grab::grab(r, false).is_some());
+            assert!(p.grab_frame(&ScreenId(id.clone())).is_some());
+        }
+        counts() == before
+    });
+    assert!(
+        unchanged,
+        "GDI or user objects changed in every round of 1000 grabs"
+    );
+}
+
+/// T32 (real part): an internal disk letter is never ejected.
+#[test]
+fn t32_system_disk_is_not_ejected() {
+    let (p, seen) = platform("HolmTestT32");
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    p.eject(OpId(32), format!("{drive}\\")).unwrap();
+    p.eject(OpId(33), "not a drive".into()).unwrap();
+    for op in [OpId(32), OpId(33)] {
+        assert_eq!(
+            wait(
+                &seen,
+                |e| matches!(e, PlatformEvent::Ejected(o, _) if *o == op)
+            ),
+            PlatformEvent::Ejected(op, Err("Not a removable drive"))
+        );
+    }
+}
+
+/// T22 (real part): two opens during one read run one read and both get the same answer.
+#[test]
+fn t22_one_bluetooth_reading() {
+    let (p, seen) = platform("HolmTestT22");
+    p.read_bluetooth(OpId(220)).unwrap();
+    p.read_bluetooth(OpId(221)).unwrap();
+    let a = wait(&seen, |e| {
+        matches!(e, PlatformEvent::BluetoothList(OpId(220), _))
+    });
+    let b = wait(&seen, |e| {
+        matches!(e, PlatformEvent::BluetoothList(OpId(221), _))
+    });
+    let (PlatformEvent::BluetoothList(_, a), PlatformEvent::BluetoothList(_, b)) = (a, b) else {
+        unreachable!()
+    };
+    assert_eq!(a, b);
+    // The PC itself (no address or all zeros) is never listed.
+    for d in a.unwrap_or_default() {
+        assert_ne!(d.id.trim_start_matches(['0', ':']), "");
+    }
+}
+
+/// T30 (real part): the start of `Connectivity` sends `Online` and `Adapters`; loopback is never listed.
+#[test]
+fn t30_connectivity_start() {
+    let (p, seen) = platform("HolmTestT30");
+    p.want(Topic::Connectivity, true).unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::Online(_)));
+    let PlatformEvent::Adapters(list) = wait(&seen, |e| matches!(e, PlatformEvent::Adapters(_)))
+    else {
+        unreachable!()
+    };
+    assert!(list.iter().all(|a| {
+        !a.addresses
+            .iter()
+            .any(|x| x.starts_with("127.") || x.starts_with("::1/"))
+    }));
+    assert!(list.iter().filter(|a| a.default_route).count() <= 1);
+    assert_eq!(
+        p.adapters().iter().map(|a| &a.name).collect::<Vec<_>>(),
+        list.iter().map(|a| &a.name).collect::<Vec<_>>()
+    );
+    p.want(Topic::Connectivity, false).unwrap();
+}
+
+/// Group 2 (C.9 to C.16): every capability these items name is built, or is one of the gaps of
+/// `findings-pkg-1-2-g2.md` (3: radio and OCR, 4: Bluetooth batteries, 5: capture exclusion) and stays `Missing`.
+#[test]
+fn group_2_capabilities_complete() {
+    let built = [
+        Cap::Battery,
+        Cap::Sleep,
+        Cap::Autostart,
+        Cap::Clipboard,
+        Cap::ProgramThatCopied,
+        Cap::ScreenPicture,
+        Cap::Online,
+        Cap::Sticks,
+        Cap::DiskEject,
+    ];
+    let gaps = [
+        Cap::BluetoothRadio,
+        Cap::BluetoothBatteries,
+        Cap::CaptureExclusion,
+        Cap::TextRecognition,
+    ];
+    let caps = super::first_caps();
+    for c in built {
+        assert!(super::BUILT.contains(&c), "{c:?} not built");
+        assert_eq!(caps.get(c), Capability::Available, "{c:?}");
+    }
+    for c in gaps {
+        assert!(!super::BUILT.contains(&c), "{c:?} claimed built");
+        assert!(matches!(caps.get(c), Capability::Missing(_)), "{c:?}");
+    }
+}
+
 fn temp(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("holm-g4-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
@@ -555,11 +765,14 @@ fn folder_watches() {
     wait(&seen, |e| {
         *e == PlatformEvent::FileDeleted(dl.join("b.zip"))
     });
+    // Without `ScreenPicture` the topic is refused; with it (built now) it is taken.
+    let on = p.capabilities();
+    assert_eq!(on.get(Cap::ScreenPicture), Capability::Available);
+    let mut off = on.clone();
+    off.set(Cap::ScreenPicture, Capability::Missing(Default::default()));
+    *p.caps.lock().unwrap() = crate::pure::caps::CapTable::new(off);
     assert_eq!(p.want(Topic::Screenshots, true), Err(Unsupported));
-    // `ScreenPicture` is fixed at start; group 3 builds it, so the test sets it by hand.
-    let mut c = p.capabilities();
-    c.set(Cap::ScreenPicture, Capability::Available);
-    *p.caps.lock().unwrap() = crate::pure::caps::CapTable::new(c);
+    *p.caps.lock().unwrap() = crate::pure::caps::CapTable::new(on);
     p.want(Topic::Screenshots, true).unwrap();
     wait(&seen, |e| {
         *e == PlatformEvent::ShotFolderChanged {

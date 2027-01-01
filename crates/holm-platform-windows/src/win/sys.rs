@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use holm_base::msg::OpId;
-use holm_platform::{HotKeyCombo, PlatformEvent};
+use holm_platform::{Adapter, HotKeyCombo, PlatformEvent};
 use windows::Win32::Foundation::{
     HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
 };
@@ -36,10 +36,15 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
 use super::WindowsPlatform;
-use super::calls;
-use crate::pure::{clip, keys, power};
+use super::{calls, net};
+use crate::pure::{clip, keys, net::LastOnline, power};
 
 pub const SYNC: u32 = WM_APP + 1;
+const NET: u32 = WM_APP + 2;
+/// Timers that settle a burst of notices for 1 s (C.10, C.15).
+const NET_TIMER: usize = 7;
+const BT_TIMER: usize = 8;
+const DBT_DEVNODES_CHANGED: u32 = 0x0007;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
@@ -54,6 +59,8 @@ pub struct Wants {
     pub power: bool,
     pub clipboard: bool,
     pub drives: bool,
+    pub connectivity: bool,
+    pub bluetooth: bool,
     /// Folder watches (C.26).
     pub downloads: bool,
     pub shots: bool,
@@ -78,6 +85,9 @@ struct Applied {
     clip_seq: u32,
     drives: Option<BTreeSet<String>>,
     hot: bool,
+    connectivity: bool,
+    online: LastOnline,
+    adapters: Option<Vec<Adapter>>,
 }
 
 thread_local! {
@@ -122,6 +132,11 @@ pub fn run(p: Arc<WindowsPlatform>) {
         if WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION).is_err() {
             p.log("session notice", calls::last_error());
         }
+        // For the whole run, with or without the topic (C.15).
+        if !net::watch(h, NET) {
+            p.log("ip watch", calls::last_error());
+        }
+        with(|_, a| a.adapters = Some(net::adapters()));
         p.h.store(h.0 as isize, Ordering::Release);
         sync(h);
         // Messages and the folder watches' handles in one wait.
@@ -208,6 +223,15 @@ fn sync(h: HWND) {
         } else if !w.drives {
             a.drives = None;
         }
+        // Connectivity: `Online` and `Adapters` once at every start of the topic.
+        if w.connectivity && !a.connectivity {
+            a.online.reset();
+            send_online(p, a);
+            let list = net::adapters();
+            a.adapters = Some(list.clone());
+            p.send(PlatformEvent::Adapters(list));
+        }
+        a.connectivity = w.connectivity;
         // Hot key: `UnregisterHotKey` before every new registration.
         match std::mem::take(&mut w.hot) {
             HotAsk::Keep => {
@@ -301,8 +325,41 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             });
             Some(0)
         }
+        NET => {
+            unsafe { SetTimer(Some(h), NET_TIMER, 1000, None) };
+            Some(0)
+        }
+        WM_TIMER if wp.0 == NET_TIMER => {
+            let _ = unsafe { KillTimer(Some(h), NET_TIMER) };
+            with(|p, a| {
+                let list = net::adapters();
+                if a.adapters.as_ref() != Some(&list) {
+                    a.adapters = Some(list.clone());
+                    p.send(PlatformEvent::NetworkChanged);
+                    if a.connectivity {
+                        p.send(PlatformEvent::Adapters(list));
+                    }
+                }
+                if a.connectivity {
+                    send_online(p, a);
+                }
+            });
+            Some(0)
+        }
+        WM_TIMER if wp.0 == BT_TIMER => {
+            let _ = unsafe { KillTimer(Some(h), BT_TIMER) };
+            with(|p, _| {
+                if p.wants.lock().unwrap().bluetooth {
+                    p.send(PlatformEvent::BluetoothChanged);
+                }
+            });
+            Some(0)
+        }
         WM_DEVICECHANGE => {
             let e = wp.0 as u32;
+            if e == DBT_DEVNODES_CHANGED {
+                unsafe { SetTimer(Some(h), BT_TIMER, 1000, None) };
+            }
             if (e == DBT_DEVICEARRIVAL || e == DBT_DEVICEREMOVECOMPLETE) && lp.0 != 0 {
                 // SAFETY: Windows hands a `DEV_BROADCAST_HDR` with these two events; a volume one is
                 // `DEV_BROADCAST_VOLUME` (size, type, reserved, unit mask, flags: five u32 values in a row).
@@ -335,5 +392,15 @@ fn drives_changed(p: &WindowsPlatform, a: &mut Applied, mask: u32, arrived: bool
         } else if seen.remove(&root) {
             p.send(PlatformEvent::DriveGone(root));
         }
+    }
+}
+
+/// `Online` when it changed; COM is up on this thread (`run`).
+fn send_online(p: &WindowsPlatform, a: &mut Applied) {
+    if let Some(e) = a
+        .online
+        .changed(crate::pure::net::online(net::connectivity()))
+    {
+        p.send(e);
     }
 }

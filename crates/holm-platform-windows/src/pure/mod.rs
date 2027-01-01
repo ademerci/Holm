@@ -8,6 +8,7 @@ pub mod caps;
 pub mod clip;
 pub mod dialogs;
 pub mod drag;
+pub mod eject;
 pub mod front;
 pub mod keys;
 pub mod logos;
