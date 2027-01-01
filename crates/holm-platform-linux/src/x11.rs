@@ -2882,6 +2882,8 @@ mod tests {
             },
         )
         .unwrap();
+        // The backend's own configure of that `Place` comes first.
+        std::thread::sleep(Duration::from_millis(300));
         c.configure_window(w, &ConfigureWindowAux::new().width(60))
             .unwrap();
         c.sync().unwrap();
