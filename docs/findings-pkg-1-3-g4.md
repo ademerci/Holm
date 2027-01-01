@@ -15,6 +15,8 @@ sections S, B, W, K, P, M, D, F, N, C in order of appearance, split in four cons
 | N.5 (LNX-025) | logo order (notification picture, icon name, desktop file `Icon=`), hicolor order, `O_NOFOLLOW \| O_NONBLOCK`, regular by `fstat`, PNG signature and 1 MiB, desktop files 64 KiB, links only by `openat2` + `RESOLVE_NO_MAGICLINKS` with the `/proc/self/fd` path below the allowed roots; no `openat2` follows no link | `sense::lnx_025_hicolor_png_and_desktop_file`, `lnx_025_bad_file_address_and_notification_picture` (pipe included), `lnx_025_flatpak_link_inside_and_link_to_etc` | X on Linux |
 | C.1 (LNX-026), scan half | `/proc/<pid>/fd` scan of the same user's processes for `/dev/video<n>`, own process left out, `pipewire`/`wireplumber` with empty name and key, `since` kept from the first sighting | `sense::lnx_026_camera_holder_found_and_named` (a child holding a fake device in a temp folder) | X on Linux |
 | C.1 (LNX-026), watch half | `inotify` on the device folder (`IN_CREATE`, `IN_DELETE`) and each `video<n>` (`IN_OPEN`, `IN_CLOSE_*`), one scan 250 ms after the last event, the list sent once at start and then only when it changed, no timer while idle, stopped by a pipe | `sense::lnx_026_watch_sends_on_open_and_close` (temp folder, a camera made after the start, a child opening and closing it) | X on Linux |
+| C.2 (LNX-027), X11 way | `GetImage` of the whole screen by its RandR id, blue first, alpha 255, `rect` in device pixels, `scale` by `picture_scale`; `x11_only` true under Wayland (the chain's last way); an unknown screen answers `None` | `x11::tests::lnx_027_029_grab_screen_and_frame` (red window on Xvfb) | X on Linux |
+| C.4 (LNX-029) | `grab_frame`: `GetImage`, box average down to `stream_size` (1920 x 1080 to 1280 x 720), XFixes pointer at `max(scale, 12/32)`, skipped if broken, empty or above 256 x 256 | the same test; `x11::grab::tests::{shrink_averages_and_keeps_size, pointer_drawn_clipped_and_refused}` | X / R |
 | C.3 (LNX-028) | file rule with `lstat` (absolute, regular, no link, no control character, 4096), `tesseract <file> stdout`, 15 s, 1 MiB, lines trimmed | `sense::lnx_028_no_tesseract_and_bad_paths` (fake `tesseract` scripts: good, failing, hanging, too long, missing) | X on Linux |
 | F.7 (LNX-032) | a `secret.key` file holding L1 (0600 in a 0700 folder) opens the old S1 and T1 vectors and a new seal; a wider folder is set back to 0700 | `holm-data` `linux_key::lnx_032_key_file_opens_old_and_new`; refusals (31 bytes, 0644, link, missing) were already in `refused_keys_stay_unchanged`, S2/A3 in `s2_a2_a3_account_values_open` | R/X on Linux |
 
@@ -30,9 +32,14 @@ The test had to go into `holm-data`: `crates.md` rule 2 forbids development edge
   so the `AppLogo` job and its 128-entry cache are not wired.
 - **C.1 wiring**: `sense::watch_camera` is built and tested; starting it on the `Privacy` topic and turning its list into
   the `Camera` event belongs to the backend's topic loop, which needs the N.1/B bus work first. No `v4l2loopback` test (M).
-- **C.2 one picture** (X11 `GetImage`, `grim`, portal, `spectacle`, `gnome-screenshot`), **C.4 stream pictures** and
-  **C.5 V4L2 camera** need `x11rb`, `zbus` and `rustix`, not added yet. Their pure rules (crop, scale, PNG header, clamp,
-  stream size, pointer, camera size, YUYV) were already built on `feature/rust-pkg-1-3`.
+- **C.2 Wayland chain** (`grim`, portal, `spectacle`, `gnome-screenshot`): their pictures are PNG, and `decode_png` is
+  handed in by `holm` (`crates.md` rule 5); the portal also needs `zbus`. Under Wayland only the last way (X server,
+  `x11_only`) runs. MIT-SHM is not used yet (plain `GetImage`, marked `shortcut:` in `x11/grab.rs`).
+- **C.4 wanted area**: the trait's `grab_frame(screen)` carries no area, so the clamp of C.4 (pure `capture::clamp`) is
+  not reachable; the whole screen is grabbed.
+- **C.5 V4L2 camera**: needs `rustix` (`ioctl`, `mm`) as a direct dependency and a device for any test beyond "none";
+  not built. Pure rules (camera size, YUYV) are built.
+- **NotInstalled handling in the core**: the backend answers it (gap 1); whether the core shows it is not checked here.
 
 ## Gaps for the planner
 
