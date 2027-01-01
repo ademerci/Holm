@@ -4,6 +4,8 @@
 //! sound server, so its tests run on Windows and Linux. `system` (Linux only) talks to the system; what it does not do yet
 //! is listed in `docs/findings-pkg-1-3.md`.
 
+#[cfg(target_os = "linux")]
+pub mod drives;
 pub mod pure;
 #[cfg(target_os = "linux")]
 pub mod system;

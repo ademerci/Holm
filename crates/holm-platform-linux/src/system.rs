@@ -243,8 +243,6 @@ unsupported!(
     Connectivity,
     Location,
     Notifications,
-    Capture,
-    Drives,
     Shell
 );
 
@@ -304,6 +302,18 @@ impl OverlayWindow for LinuxPlatform {
     }
 }
 
+// Eject and text recognition run on the calling thread, as autostart does (gap 5 of docs/findings-pkg-1-3-g3.md).
+impl Drives for LinuxPlatform {
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        let r = crate::drives::eject(&crate::drives::Helpers::from_env(), &drive);
+        (self.send)(PlatformEvent::Ejected(
+            op,
+            r.map_err(|e| crate::drives::static_reason(&e)),
+        ));
+        Ok(None)
+    }
+}
+
 impl Keyboard for LinuxPlatform {
     fn register_hot_key(&self, op: OpId, combo: HotKeyCombo) -> Done {
         self.on_x(Cap::HotKey, move |x| x.register_hot_key(op, &combo))
@@ -319,6 +329,17 @@ impl Keyboard for LinuxPlatform {
     }
     fn take_keys(&self, keys: KeySet) -> Done {
         self.on_x(Cap::MediaKeys, move |x| x.take_keys(keys))
+    }
+}
+
+impl Capture for LinuxPlatform {
+    fn read_text(&self, op: OpId, file: PathBuf) -> Done {
+        let e = match crate::drives::read_text(&crate::drives::Helpers::from_env(), &file) {
+            Ok(lines) => PlatformEvent::TextRead(op, lines),
+            Err(f) => PlatformEvent::TextFailed(op, f),
+        };
+        (self.send)(e);
+        Ok(None)
     }
 }
 
@@ -400,6 +421,7 @@ impl Platform for LinuxPlatform {
             }
         }
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
     // The queue lives in the X value; requests of a dead thread are kept for the new one (T).

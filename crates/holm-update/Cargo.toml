@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# update.md Tests (W1, W2): the built-in keys hold test keys; never in a release build (crates.md rule 9).
+update-test = []
+
 [dependencies]
 holm-base = { path = "../holm-base" }
 holm-crypto = { path = "../holm-crypto" }
