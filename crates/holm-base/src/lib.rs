@@ -11,6 +11,7 @@ pub mod number;
 pub mod safety;
 pub mod text;
 pub mod time;
+pub mod url;
 
 /// The id the UI gives every text field; the core only hands it back (view-models.md, *Field ids*).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]

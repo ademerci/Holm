@@ -1,1 +1,3 @@
-//! `holm-wire`: empty until its package of `docs/waves.md` fills it.
+//! `holm-wire`: formats of neighbours that several crates read.
+
+pub mod focumon;

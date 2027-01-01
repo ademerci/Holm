@@ -1,0 +1,28 @@
+# Findings of package 2.10 (outside tools and AI usage, logic only)
+
+Built from `tools-outside.md`, `ai-usage.md` and `formats-neighbours.md`, as pure functions with the vectors of
+those documents as tests:
+
+- `holm-base::url`: the escape of 2.1, the normalisation of 2.3 (UR1 to UR7), the lenient decoding of 5.4.
+- `holm-wire::focumon`: head judgement, status, name, picture address, reply (3.3 to 3.7: FO1 to FO15, FO-I1 to
+  FO-I7, FO-H1 to FO-H11).
+- `holm-data::totp`: 5.1 and 5.3 to 5.8 (TO6, TO10 to TO22; TO1 to TO5 are in `holm-crypto`).
+- `holm-tools::weather` (6.1 to 6.3: WE1 to WE7, TLB-001 words and icon kinds), `holm-tools::search` (E1),
+  `holm-tools::ai_usage` (9.3 step text, 9.4 Codex lines, 9.9 sign-in file and Anthropic answer: AI2 to AI7, AI17).
+
+Not built yet (the second builder of this package, or a follow-up):
+
+1. **Core area `outside` and area `ai`** (state tables Weather, Place field, Position, Scan, Dictation, Focumon,
+   Screenshot card, Code store; `ai-usage.md` phases, pass cycle, consent, rings). `holm-core/src/outside` and
+   `src/ai` are still empty. The table tests of both documents are therefore missing.
+2. **Focumon listener thread** in `holm-net` (bind `127.0.0.1:47631`, 8 connections, 5 s): the pure checks it calls
+   exist; the socket part and its local-socket test (TLB-024) are not written.
+3. **AI readers not built**: 9.2 piece-by-piece log reading, 9.5 Gemini, 9.6 Antigravity transcripts, 9.7 Copilot,
+   9.8 Pi, AI-003 estimate (AI1), 9.10 Copilot quotas (AI8 to AI10), 9.11 Cursor (AI11 to AI14), 9.12 and 9.13
+   Antigravity desktop and `agy` (AI15, AI16), 9.1 folders.
+4. **Handy** (10.2, 10.3), screenshots (S1 to S6), QR scan, icon drawing (TLB-002): platform or painter parts.
+5. **Time text (2.2 item 5)** lives privately in `ai_usage` (marked `shortcut:`); it should move to `holm-base`
+   when a second reader needs it. The forecast slot time of 6.2 is read by its own strict `YYYY-MM-DDTHH:MM[:SS]`.
+6. **Gap:** AI-006 names "whole hours" `N-hour limit`; the document does not say whether 60 minutes is
+   `1-hour limit`. Built that way.
+7. **Gap:** 9.9 twin rule with a named window that has no reset: the "reset within 1 s" test is taken as false.
