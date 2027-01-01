@@ -14,6 +14,7 @@ sections S, B, W, K, P, M, D, F, N, C in order of appearance, split in four cons
 | N.2 (LNX-023) | a `Notify` body as `SystemToast`: lengths 256 / 4096 / 4096 / 4096, `desktop-entry` hint or app name, lines = title then body lines | `pure::files::lnx_023_notify_fields` | R |
 | N.5 (LNX-025) | logo order (notification picture, icon name, desktop file `Icon=`), hicolor order, `O_NOFOLLOW \| O_NONBLOCK`, regular by `fstat`, PNG signature and 1 MiB, desktop files 64 KiB, links only by `openat2` + `RESOLVE_NO_MAGICLINKS` with the `/proc/self/fd` path below the allowed roots; no `openat2` follows no link | `sense::lnx_025_hicolor_png_and_desktop_file`, `lnx_025_bad_file_address_and_notification_picture` (pipe included), `lnx_025_flatpak_link_inside_and_link_to_etc` | X on Linux |
 | C.1 (LNX-026), scan half | `/proc/<pid>/fd` scan of the same user's processes for `/dev/video<n>`, own process left out, `pipewire`/`wireplumber` with empty name and key, `since` kept from the first sighting | `sense::lnx_026_camera_holder_found_and_named` (a child holding a fake device in a temp folder) | X on Linux |
+| C.1 (LNX-026), watch half | `inotify` on the device folder (`IN_CREATE`, `IN_DELETE`) and each `video<n>` (`IN_OPEN`, `IN_CLOSE_*`), one scan 250 ms after the last event, the list sent once at start and then only when it changed, no timer while idle, stopped by a pipe | `sense::lnx_026_watch_sends_on_open_and_close` (temp folder, a camera made after the start, a child opening and closing it) | X on Linux |
 | C.3 (LNX-028) | file rule with `lstat` (absolute, regular, no link, no control character, 4096), `tesseract <file> stdout`, 15 s, 1 MiB, lines trimmed | `sense::lnx_028_no_tesseract_and_bad_paths` (fake `tesseract` scripts: good, failing, hanging, too long, missing) | X on Linux |
 | F.7 (LNX-032) | a `secret.key` file holding L1 (0600 in a 0700 folder) opens the old S1 and T1 vectors and a new seal; a wider folder is set back to 0700 | `holm-data` `linux_key::lnx_032_key_file_opens_old_and_new`; refusals (31 bytes, 0644, link, missing) were already in `refused_keys_stay_unchanged`, S2/A3 in `s2_a2_a3_account_values_open` | R/X on Linux |
 
@@ -27,15 +28,14 @@ The test had to go into `holm-data`: `crates.md` rule 2 forbids development edge
   `Notification`, `Badge` events and the LNX-023 private-bus test are not.
 - **N.5 `Logo` event**: `LogoPlaces::find` gives PNG bytes; the PNG decoder is handed in by `holm` (`crates.md` rule 5),
   so the `AppLogo` job and its 128-entry cache are not wired.
-- **C.1 watch half**: `inotify` on `/dev` and `/dev/video*`, the 250 ms wait and the `Camera` event are not built; only
-  the scan. No `v4l2loopback` test (M).
+- **C.1 wiring**: `sense::watch_camera` is built and tested; starting it on the `Privacy` topic and turning its list into
+  the `Camera` event belongs to the backend's topic loop, which needs the N.1/B bus work first. No `v4l2loopback` test (M).
 - **C.2 one picture** (X11 `GetImage`, `grim`, portal, `spectacle`, `gnome-screenshot`), **C.4 stream pictures** and
   **C.5 V4L2 camera** need `x11rb`, `zbus` and `rustix`, not added yet. Their pure rules (crop, scale, PNG header, clamp,
   stream size, pointer, camera size, YUYV) were already built on `feature/rust-pkg-1-3`.
 
 ## Gaps for the planner
 
-1. **C.3 `NotInstalled`.** The doc answers `TextFailed(NotInstalled)` when `tesseract` can no longer be started, but
-   `holm_platform::TextFailure` has only `NoLanguage` and `Unreadable`. `sense::read_text` returns its own
-   `TextError::NotInstalled`; the variant should be added to `TextFailure`.
+1. **C.3 `NotInstalled`** (round 4: done). `holm_platform::TextFailure::NotInstalled` added; both `read_text` answer it
+   when `tesseract` cannot be started (`lnx_028_*` tests). The core's handling of the new variant is not checked here.
 2. **Part split.** The task's "C. Per capability" does not exist in `platform-linux.md`; the split above is a reading.

@@ -564,6 +564,8 @@ pub enum PositionFailure {
 pub enum TextFailure {
     NoLanguage,
     Unreadable,
+    /// The text reader can no longer be started (LNX-028).
+    NotInstalled,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

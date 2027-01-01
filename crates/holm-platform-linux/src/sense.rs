@@ -209,11 +209,8 @@ pub fn camera_list(
         .collect()
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum TextError {
-    NotInstalled,
-    Unreadable,
-}
+/// C.3 answers the core's `TextFailure` directly.
+pub use holm_platform::TextFailure as TextError;
 
 /// C.3: `tesseract <file> stdout`, no language option, `limit` (15 s), output at most 1 MiB, lines trimmed, empty dropped.
 /// The file rule is checked with `lstat`, so nothing is opened.
@@ -265,6 +262,123 @@ pub fn read_text(file: &str, tesseract: &Path, limit: Duration) -> Result<Vec<St
             Ok(files::text_lines(&String::from_utf8_lossy(&b)))
         }
         _ => Err(TextError::Unreadable),
+    }
+}
+
+/// Where C.1 looks; `system` uses `/dev`, `/proc`, the own pid and uid, tests a temp folder.
+pub struct CameraPlaces {
+    pub dev: PathBuf,
+    pub proc_root: PathBuf,
+    pub own_pid: u32,
+    pub uid: u32,
+}
+
+/// C.1: the scan runs this long after the last `inotify` event.
+pub const CAMERA_SETTLE: Duration = Duration::from_millis(250);
+
+/// C.1 watch half, run on its own thread while `Privacy` is wanted: `inotify` on `dev` (`IN_CREATE`, `IN_DELETE` of
+/// `video*`) and on each `video*` (`IN_OPEN`, `IN_CLOSE_WRITE`, `IN_CLOSE_NOWRITE`); `CAMERA_SETTLE` after the last
+/// event one scan, sent if it changed. One list goes out at once. Ends when `stop` becomes readable (or closes);
+/// no timer runs while nothing happens. `now` gives the wall time of a scan.
+pub fn watch_camera(
+    at: &CameraPlaces,
+    stop: std::os::fd::BorrowedFd<'_>,
+    now: impl Fn() -> Wall,
+    mut send: impl FnMut(Vec<holm_platform::InUse>),
+) -> std::io::Result<()> {
+    use std::os::fd::{AsFd, OwnedFd};
+    const DEV_MASK: u32 = libc::IN_CREATE | libc::IN_DELETE | libc::IN_ONLYDIR;
+    const CAM_MASK: u32 = libc::IN_OPEN | libc::IN_CLOSE_WRITE | libc::IN_CLOSE_NOWRITE;
+    let is_cam = |n: &[u8]| {
+        n.strip_prefix(b"video")
+            .is_some_and(|d| !d.is_empty() && d.iter().all(u8::is_ascii_digit))
+    };
+    let raw = unsafe { libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK) };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    let add = |p: &Path, mask: u32| {
+        let c = CString::new(p.as_os_str().as_bytes()).ok()?;
+        let w = unsafe { libc::inotify_add_watch(fd.as_raw_fd(), c.as_ptr(), mask) };
+        (w >= 0).then_some(w)
+    };
+    if add(&at.dev, DEV_MASK).is_none() {
+        return Err(std::io::Error::last_os_error());
+    }
+    if let Ok(d) = std::fs::read_dir(&at.dev) {
+        for e in d.flatten().filter(|e| is_cam(e.file_name().as_bytes())) {
+            add(&e.path(), CAM_MASK);
+        }
+    }
+    let prefix = format!("{}/video", at.dev.display());
+    let mut seen = HashMap::new();
+    let scan = |seen: &mut HashMap<u32, Wall>| {
+        camera_list(
+            &camera_holders(&at.proc_root, &prefix, at.own_pid, at.uid),
+            seen,
+            now(),
+        )
+    };
+    let mut last = scan(&mut seen);
+    send(last.clone());
+    let mut due: Option<Instant> = None;
+    let mut buf = [0u8; 4096];
+    loop {
+        let wait = due.map_or(-1, |d| {
+            d.saturating_duration_since(Instant::now())
+                .as_millis()
+                .min(i32::MAX as u128) as i32
+        });
+        let mut p = [
+            libc::pollfd {
+                fd: fd.as_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let n = unsafe { libc::poll(p.as_mut_ptr(), 2, wait) };
+        if n < 0 {
+            let e = std::io::Error::last_os_error();
+            if e.kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(e);
+        }
+        if p[1].revents != 0 {
+            return Ok(());
+        }
+        if p[0].revents & libc::POLLIN != 0 {
+            let got = unsafe { libc::read(fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let mut i = 0usize;
+            let head = std::mem::size_of::<libc::inotify_event>();
+            while got > 0 && i + head <= got as usize {
+                let ev = unsafe {
+                    std::ptr::read_unaligned(buf.as_ptr().add(i).cast::<libc::inotify_event>())
+                };
+                let name = &buf[i + head..(i + head + ev.len as usize).min(got as usize)];
+                let name = &name[..name.iter().position(|b| *b == 0).unwrap_or(name.len())];
+                if ev.mask & libc::IN_CREATE != 0 && is_cam(name) {
+                    add(&at.dev.join(std::ffi::OsStr::from_bytes(name)), CAM_MASK);
+                }
+                if ev.mask & (DEV_MASK | CAM_MASK) != 0 && (ev.len == 0 || is_cam(name)) {
+                    due = Some(Instant::now() + CAMERA_SETTLE);
+                }
+                i += head + ev.len as usize;
+            }
+        } else if due.is_some_and(|d| Instant::now() >= d) {
+            due = None;
+            let l = scan(&mut seen);
+            if l != last {
+                last = l;
+                send(last.clone());
+            }
+        }
     }
 }
 
@@ -486,5 +600,48 @@ mod tests {
         assert!(at.elapsed() < Duration::from_secs(5));
         let t = script(&d, "head -c 1048577 /dev/zero | tr '\\0' a");
         assert_eq!(read_text(f, &t, s), Err(TextError::Unreadable));
+    }
+
+    #[test]
+    fn lnx_026_watch_sends_on_open_and_close() {
+        let d = temp("camwatch");
+        let at = CameraPlaces {
+            dev: d.clone(),
+            proc_root: PathBuf::from("/proc"),
+            own_pid: std::process::id(),
+            uid: unsafe { libc::getuid() },
+        };
+        let mut fds = [0; 2];
+        assert_eq!(unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) }, 0);
+        let (r, w) = unsafe {
+            (
+                std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+                File::from_raw_fd(fds[1]),
+            )
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        let t = std::thread::spawn(move || {
+            use std::os::fd::AsFd;
+            watch_camera(&at, r.as_fd(), || Wall(7), |l| tx.send(l).unwrap())
+        });
+        let get = || rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(get(), vec![], "one list at the start, empty");
+        std::thread::sleep(Duration::from_millis(100));
+        // A camera plugged in after the start is watched too; a non-camera name changes nothing.
+        put(&d.join("video7"), b"");
+        put(&d.join("videox"), b"");
+        let mut child = Command::new("sh")
+            .arg("-c")
+            .arg(format!("exec 3<'{}/video7'; exec sleep 30", d.display()))
+            .spawn()
+            .unwrap();
+        let l = get();
+        assert_eq!((l.len(), l[0].since), (1, Wall(7)));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(get(), vec![], "closed again");
+        drop(w);
+        t.join().unwrap().unwrap();
+        assert!(rx.try_recv().is_err(), "nothing sent without a change");
     }
 }
