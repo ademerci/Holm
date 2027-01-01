@@ -5,6 +5,9 @@
 use holm_base::json::{self, Node, Value};
 use holm_base::time::ticks_of;
 
+mod vendors;
+pub use vendors::*;
+
 const TICKS_PER_SECOND: i64 = 10_000_000;
 /// Ticks of 1970-01-01.
 const UNIX_TICKS: i64 = 621_355_968_000_000_000;
@@ -20,6 +23,10 @@ pub struct Limit {
     /// Ticks (100 ns since year 1, UTC).
     pub reset: Option<i64>,
     pub window_minutes: Option<u32>,
+    /// The group the page shows it under (`By model`, `Gemini Models`, …).
+    pub group: Option<String>,
+    /// Paused by the vendor (Cursor `enabled: false`, Antigravity `disabled`).
+    pub paused: bool,
 }
 
 fn member<'a>(n: &'a Node, name: &str) -> Option<&'a Node> {
@@ -235,6 +242,8 @@ pub fn anthropic(body: &[u8]) -> Result<Vec<Limit>, Malformed> {
                 percent: p.clamp(0.0, 100.0),
                 reset: Some(reset),
                 window_minutes: anthropic_window(kind),
+                group: None,
+                paused: false,
             });
         }
     }
@@ -264,6 +273,8 @@ pub fn anthropic(body: &[u8]) -> Result<Vec<Limit>, Malformed> {
                 percent: p,
                 reset,
                 window_minutes: anthropic_window(field),
+                group: None,
+                paused: false,
             });
         }
     }
@@ -416,6 +427,8 @@ pub fn codex_line(raw: &str) -> CodexLine {
                         percent: if p.is_nan() { 0.0 } else { p.clamp(0.0, 100.0) },
                         reset,
                         window_minutes: window,
+                        group: None,
+                        paused: false,
                     });
                 }
                 out.limits = Some((set, at));
@@ -583,6 +596,19 @@ mod tests {
         );
         assert_eq!(anthropic(b"[]"), Err(Malformed));
         assert_eq!(anthropic(b"nope"), Err(Malformed));
+    }
+
+    #[test]
+    fn round_3_window_names_and_twins() {
+        // findings-answers Round 3: whole hours by their own length, other lengths in minutes.
+        assert_eq!(window_name(Some(60)), "1-hour limit");
+        assert_eq!(window_name(Some(300)), "5-hour limit");
+        assert_eq!(window_name(Some(90)), "90-minute limit");
+        // A named window without reset: same kind is a twin, same percent alone is not.
+        let same = anthropic(br#"{"limits":[{"kind":"session","percent":7,"resets_at":"2026-12-27T14:00:00Z"}],"five_hour":{"utilization":7}}"#).unwrap();
+        assert_eq!(same.len(), 1);
+        let other = anthropic(br#"{"limits":[{"kind":"weekly_opus","percent":7,"resets_at":"2026-12-27T14:00:00Z"}],"five_hour":{"utilization":7}}"#).unwrap();
+        assert_eq!(other.len(), 2);
     }
 
     #[test]

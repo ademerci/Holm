@@ -18,11 +18,14 @@ Not built yet (the second builder of this package, or a follow-up):
 2. **Focumon listener thread** in `holm-net` (bind `127.0.0.1:47631`, 8 connections, 5 s): the pure checks it calls
    exist; the socket part and its local-socket test (TLB-024) are not written.
 3. **AI readers not built**: 9.2 piece-by-piece log reading, 9.5 Gemini, 9.6 Antigravity transcripts, 9.7 Copilot,
-   9.8 Pi, AI-003 estimate (AI1), 9.10 Copilot quotas (AI8 to AI10), 9.11 Cursor (AI11 to AI14), 9.12 and 9.13
-   Antigravity desktop and `agy` (AI15, AI16), 9.1 folders.
+   9.8 Pi. Built in round 4 (`holm-tools::ai_usage::vendors`): 9.1 folders, AI-003 estimate (AI1), 9.10 Copilot
+   (AI8 to AI10), 9.11 Cursor value shape, token and answers (AI11 to AI13; AI14's opening is tested in
+   `holm-crypto`), 9.12 and 9.13 reports (AI15, AI16). `Limit` gained `group` and `paused`. The file, SQLite, DPAPI,
+   process and request parts of 9.10 to 9.13 are the jobs' and not written.
 4. **Handy** (10.2, 10.3), screenshots (S1 to S6), QR scan, icon drawing (TLB-002): platform or painter parts.
 5. **Time text (2.2 item 5)** lives privately in `ai_usage` (marked `shortcut:`); it should move to `holm-base`
    when a second reader needs it. The forecast slot time of 6.2 is read by its own strict `YYYY-MM-DDTHH:MM[:SS]`.
-6. **Gap:** AI-006 names "whole hours" `N-hour limit`; the document does not say whether 60 minutes is
-   `1-hour limit`. Built that way.
-7. **Gap:** 9.9 twin rule with a named window that has no reset: the "reset within 1 s" test is taken as false.
+6. AI-006 60 minutes and 7. the twin rule without a reset: settled in `findings-answers.md` Round 3; the code
+   already matched, test `round_3_window_names_and_twins` pins 60, 300, 90 and both twin cases.
+8. **Gap:** 9.12 says a bucket without a name of its own is "named by its window as AI-006 does"; AI-006's names
+   are written capitalised here (`Reported limit`), as the page shows them.
