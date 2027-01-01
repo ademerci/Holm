@@ -1,0 +1,11 @@
+[package]
+name = "holm-platform"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys", "alloc"] }
+jiff = "0.2.41"
+thiserror = "2.0.21"
+zeroize = "1.9.2"
