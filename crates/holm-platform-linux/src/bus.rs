@@ -236,16 +236,14 @@ pub fn run(a: Addresses, system: bool, mut h: impl Handler) -> Running {
 fn serve(c: &Connection, h: &mut impl Handler, stop: &AtomicBool) {
     let mut stream = MessageStream::from(c);
     let (tx, rx) = mpsc::channel::<Message>();
-    let fwd = std::thread::spawn(move || {
-        block_on(async move {
-            while let Some(Ok(m)) =
-                std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await
-            {
-                if tx.send(m).is_err() {
-                    break;
-                }
+    // A task on zbus's shared runtime, not a thread in `block_on`: only one thread at a time can drive that runtime.
+    let fwd = zruntime::spawn(async move {
+        while let Some(Ok(m)) = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await
+        {
+            if tx.send(m).is_err() {
+                break;
             }
-        })
+        }
     });
     if !h.monitor() && !h.rules().iter().all(|r| add_match(c, r)) {
         return;
@@ -266,7 +264,7 @@ fn serve(c: &Connection, h: &mut impl Handler, stop: &AtomicBool) {
         }
     }
     drop(rx);
-    drop(fwd); // ends with the connection, closed by the caller
+    drop(fwd); // dropping the task cancels it
 }
 
 fn member(m: &Message) -> String {
@@ -864,10 +862,8 @@ fn position_on(c: &Connection, timeout: Duration) -> Result<(f64, f64), Position
             Err(_) => Err(PositionFailure::Unavailable),
             Ok(_) => {
                 let (tx, rx) = mpsc::channel();
-                std::thread::spawn(move || {
-                    let m = block_on(std::future::poll_fn(|cx| {
-                        Pin::new(&mut stream).poll_next(cx)
-                    }));
+                let _wait = zruntime::spawn(async move {
+                    let m = std::future::poll_fn(|cx| Pin::new(&mut stream).poll_next(cx)).await;
                     let _ = tx.send(m);
                 });
                 match rx.recv_timeout(timeout) {

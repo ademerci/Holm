@@ -12,3 +12,4 @@ holm-platform = { path = "../holm-platform" }
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
 zbus = "6.12.0"
+zruntime = { version = "0.3.1", default-features = false, features = ["runtime"] }

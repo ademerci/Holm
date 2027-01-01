@@ -405,6 +405,7 @@ dependencies = [
  "holm-platform",
  "libc",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]

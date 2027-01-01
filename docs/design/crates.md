@@ -215,6 +215,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `windows-core` | not read | not read | platform-windows (windows) | on | — | the COM callbacks (`IMMNotificationClient` and others) are written with its `implement` macro |
 | `x11rb` | 0.14.0 | 2026-07-16 | platform-linux (linux) | off | shape, xfixes, xkb, shm, randr, composite, xinput | `xinput`: click watch (LNX-010) |
 | `zbus` | 6.12.0 | not read | platform-linux (linux) | on | — | its own executor, no `tokio`; 5.x is refused by `cargo deny` (RUSTSEC-2026-0370 to 0372 unmaintained `zvariant` 5, 0724, 0740, 0752), builder 1.3b |
+| `zruntime` | 0.3.1 | not read | platform-linux (linux) | off | runtime | the executor `zbus` 6 runs on; a topic's messages are forwarded by a task on it, because only one thread at a time can drive it in `block_on` (builder 1.3b) |
 | `rustix` | 1.1.7 | 2026-12-22 | platform-linux (linux) | on | fs, event, net, process, mm, time | `mm`: shared memory pictures; `time`: `timerfd` |
 | `rustix` | 1.1.7 | 2026-12-22 | net (linux) | on | event, net | `poll` for the relay loop |
 | `libc` | 0.2 | not read | platform-linux (linux) | on | — | `localtime_r`, `tzset`, `getpwuid_r`, `gethostname`, `getifaddrs`, `sigaction`, `newlocale`, `nl_langinfo_l`, `freelocale` |
