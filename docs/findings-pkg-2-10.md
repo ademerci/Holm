@@ -1,0 +1,59 @@
+# Findings of package 2.10 (outside tools and AI usage, logic only)
+
+Built from `tools-outside.md`, `ai-usage.md` and `formats-neighbours.md`, as pure functions with the vectors of
+those documents as tests:
+
+- `holm-base::url`: the escape of 2.1, the normalisation of 2.3 (UR1 to UR7), the lenient decoding of 5.4.
+- `holm-wire::focumon`: head judgement, status, name, picture address, reply (3.3 to 3.7: FO1 to FO15, FO-I1 to
+  FO-I7, FO-H1 to FO-H11).
+- `holm-data::totp`: 5.1 and 5.3 to 5.8 (TO6, TO10 to TO22; TO1 to TO5 are in `holm-crypto`).
+- `holm-tools::weather` (6.1 to 6.3: WE1 to WE7, TLB-001 words and icon kinds), `holm-tools::search` (E1),
+  `holm-tools::ai_usage` (9.3 step text, 9.4 Codex lines, 9.9 sign-in file and Anthropic answer: AI2 to AI7, AI17).
+
+Not built yet (the second builder of this package, or a follow-up):
+
+1. **Core area `outside` and area `ai`** (state tables Weather, Place field, Position, Scan, Dictation, Focumon,
+   Screenshot card, Code store; `ai-usage.md` phases, pass cycle, consent, rings). `holm-core/src/outside` and
+   `src/ai` are still empty. The table tests of both documents are therefore missing.
+2. **Focumon listener thread** in `holm-net` (bind `127.0.0.1:47631`, 8 connections, 5 s): the pure checks it calls
+   exist; the socket part and its local-socket test (TLB-024) are not written.
+3. **AI readers not built**: 9.2 piece-by-piece log reading, 9.5 Gemini, 9.6 Antigravity transcripts, 9.7 Copilot,
+   9.8 Pi. Built in round 4 (`holm-tools::ai_usage::vendors`): 9.1 folders, AI-003 estimate (AI1), 9.10 Copilot
+   (AI8 to AI10), 9.11 Cursor value shape, token and answers (AI11 to AI13; AI14's opening is tested in
+   `holm-crypto`), 9.12 and 9.13 reports (AI15, AI16). `Limit` gained `group` and `paused`. The file, SQLite, DPAPI,
+   process and request parts of 9.10 to 9.13 are the jobs' and not written.
+4. **Handy** (10.2, 10.3), screenshots (S1 to S6), QR scan, icon drawing (TLB-002): platform or painter parts.
+5. **Time text (2.2 item 5)** lives privately in `ai_usage` (marked `shortcut:`); it should move to `holm-base`
+   when a second reader needs it. The forecast slot time of 6.2 is read by its own strict `YYYY-MM-DDTHH:MM[:SS]`.
+6. AI-006 60 minutes and 7. the twin rule without a reset: settled in `findings-answers.md` Round 3; the code
+   already matched, test `round_3_window_names_and_twins` pins 60, 300, 90 and both twin cases.
+8. **Gap:** 9.12 says a bucket without a name of its own is "named by its window as AI-006 does"; AI-006's names
+   are written capitalised here (`Reported limit`), as the page shows them.
+
+## Round 5 (core areas, listener, 9.2)
+
+Built:
+
+- `holm-core::outside`: the *Weather* table (W4; tests for TLB-005: one request per 30 min, 5 min retry, nothing
+  after 3 h, new place at once, nothing with `Weather` off, coordinates in the address, answer without `current`) and
+  the *Focumon* table with F1, F3, F4, F5 (TLB-023: 2:00 to 3:00 in 60 wake-ups, gone, 151 s stale, count-up of
+  3600 s arriving 1 s after start; picture cancel on a new address; chip and "Can't open Focumon").
+- `holm-core::ai`: phases and consent, card, pass cycle, cut-off at 60 s, `pending` kinds never started twice,
+  5-minute vendor waits with 5 s slack, switching off and *Stop here* (T1 to T5, T7, the pass rules of T30).
+- `holm-net::focumon`: the listener thread (`127.0.0.1:47631`, queue 8, 8 connections, 5 s), with the TLB-024 test
+  on a loopback port 0: recorded requests, refusals of 3.7, loopback only, port taken, off closes the port.
+- `holm-tools::ai_usage::log`: 9.2 piece-by-piece reading (positions, from the start when not longer, 8 MiB tail
+  without its first line, Codex head 64 KiB, lines over 8 MiB skipped, CR, markers, Antigravity's last line, ages).
+
+Gaps (still open):
+
+1. `outside`: the tables *Place field*, *Position*, *Scan*, *Dictation*, *Screenshot card*, *Code store* and their
+   views are not built; Weather builds no view text (W1, W5) and only sends `WeatherNow`.
+2. `outside` and `ai` send their facts (`CloseNotch`, `ToolLine`, `Card`, `SourceChanged`, `AiWorking`) as own effects:
+   `facts::Fact` has no variants for them yet (the owner of `notch-cards.md` adds them).
+3. `ai`: the merge of `LogDelta`s into `LogState`, `ToolUsage`, reasons, `VendorRun` retries (401, 429), the desktop
+   and `agy` follow-ups and all views (rings, page, button) are not built; events carry no payload yet.
+4. The listener hands statuses with the anchor relative to their arrival (`read_status(.., 0)`); the core adds its
+   `Mono` on handling, so the time between accept and handling is not counted (at most a few ms).
+5. 9.2: a Gemini `.json` snapshot read whole up to 32 MiB is the caller's (it is not a line log); not written.
+6. The program crate does not yet start the listener or the log jobs.

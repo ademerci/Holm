@@ -3,6 +3,7 @@
 //! (`formats-identity.md` 6.3) and the relay protocol (`formats-relay.md`).
 
 pub mod code;
+pub mod focumon;
 pub mod group;
 pub mod note;
 pub mod relay;
