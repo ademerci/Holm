@@ -507,6 +507,7 @@ fn t33_privacy_records() {
 
     p.want(Topic::Privacy, false).unwrap();
     let _ = child.kill();
+    let _ = child.wait();
     delete_tree(&top);
 }
 
