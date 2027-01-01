@@ -6,4 +6,6 @@
 
 pub mod pure;
 #[cfg(target_os = "linux")]
+pub mod sense;
+#[cfg(target_os = "linux")]
 pub mod system;

@@ -224,9 +224,57 @@ pub fn linux_refuses(target: &str) -> bool {
         .is_some_and(|s| s.eq_ignore_ascii_case("ms-settings:"))
 }
 
+/// One `Notify` call (N.2) as the core's toast; `None` drops it. Lengths are in characters: app name at most 256,
+/// title and text at most 4096 each, `app_icon` at most 4096 (kept by the caller for N.5).
+pub fn notify_toast(
+    app_name: &str,
+    replaces_id: u32,
+    app_icon: &str,
+    summary: &str,
+    body: &str,
+    desktop_entry: Option<&str>,
+    ticks: i64,
+) -> Option<holm_platform::SystemToast> {
+    let n = |s: &str| s.chars().count();
+    if n(app_name) > 256 || n(summary) > 4096 || n(body) > 4096 || n(app_icon) > 4096 {
+        return None;
+    }
+    let app_id = notification_app_id(desktop_entry, app_name)?;
+    let lines = std::iter::once(summary.to_string())
+        .chain(body.split('\n').map(String::from))
+        .collect();
+    Some(holm_platform::SystemToast {
+        id: replaces_id,
+        app_id,
+        app_name: app_name.to_string(),
+        lines,
+        ticks,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lnx_023_notify_fields() {
+        let t = notify_toast("Mail", 7, "", "Hi", "a\nb", Some("org.x.Mail"), 5).unwrap();
+        assert_eq!(
+            (t.id, t.app_id.as_str(), t.app_name.as_str()),
+            (7, "org.x.Mail", "Mail")
+        );
+        assert_eq!(t.lines, ["Hi", "a", "b"]);
+        // a bad hint falls back to the app name; embedded text stays one field
+        let t = notify_toast("Chat", 0, "", "x: y", "", Some("../evil"), 0).unwrap();
+        assert_eq!((t.app_id.as_str(), t.lines.len()), ("Chat", 2));
+        assert!(notify_toast("-x", 0, "", "", "", None, 0).is_none());
+        assert!(notify_toast("a/b", 0, "", "", "", None, 0).is_none());
+        assert!(notify_toast("", 0, "", "", "", None, 0).is_none());
+        assert!(notify_toast("A", 0, "", &"t".repeat(4097), "", None, 0).is_none());
+        assert!(notify_toast(&"a".repeat(257), 0, "", "", "", Some("ok"), 0).is_none());
+        assert!(notify_toast("A", 0, &"i".repeat(4097), "", "", None, 0).is_none());
+        assert!(notify_toast("A", 0, "", &"t".repeat(4096), "", None, 0).is_some());
+    }
 
     #[test]
     fn mount_list_and_escapes() {
