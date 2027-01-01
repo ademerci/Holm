@@ -93,3 +93,10 @@ Built: B4's question for a typed long code of a blocked key ("{name} is blocked.
 C6, R9, F1 to F3, F5, F6, V1, V5, V6, O2, O5 to O7, S1 to S8, K1, N1, N3, N4, `FriendsView`, P1 to P5 in the handler,
 and the FRD tests that need them. This round was too short for the rest; the planner should split it into
 smaller packages (identity and codes; servers S1 to S8; pace P1 to P5; views and cards).
+
+## Round 6
+
+Built: V5 `copies_wanted(signed_in)` on the core `State` (true when signed in to an account or an own computer was
+heard from in this run; test `copies_wanted_after_sign_in_or_an_own_computer_v5`). V1 is not built: the core has no
+random source yet, so `DeviceId` must come from a job. Everything else of item 17 stays open; this package is too large
+for one builder round and should be split as round 5 says.

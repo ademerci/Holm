@@ -822,3 +822,14 @@ fn blocked_long_code_asks_before_sending() {
     assert!(h.s.snapshot().unwrap().0.blocked.is_empty());
     assert_eq!(H::posts(&e).len(), 1);
 }
+
+#[test]
+fn copies_wanted_after_sign_in_or_an_own_computer_v5() {
+    let mut h = H::loaded();
+    assert!(!h.s.copies_wanted(false));
+    assert!(h.s.copies_wanted(true));
+    h.note_with(OWN, Kind::Device, Body::default(), |n| {
+        n.device = Some(DEV.into())
+    });
+    assert!(h.s.copies_wanted(false));
+}

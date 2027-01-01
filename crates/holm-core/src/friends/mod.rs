@@ -261,6 +261,8 @@ pub struct State {
     after_write: Vec<u64>,
     can_show: bool,
     device_answered: Option<i64>,
+    /// V5: an own computer was heard from in this run.
+    own_heard: bool,
     /// C10: the typed request whose result the field waits for (id, name), and whether its 25 s run.
     typed: Option<(String, String, bool)>,
 }
@@ -305,6 +307,11 @@ impl State {
     }
 
     /// The Book as it stands, with the incoming list (views and tests).
+    /// V5: `chat.md` O7 sends copies of own messages only when signed in to an account or an own computer was heard.
+    pub fn copies_wanted(&self, signed_in: bool) -> bool {
+        signed_in || self.own_heard
+    }
+
     pub fn snapshot(&self) -> Option<(&Book, &[InRequest])> {
         self.loaded
             .as_ref()
@@ -594,6 +601,7 @@ impl State {
     fn device(&mut self, c: &mut C, n: &NoteIn, body: &Body) {
         let now = secs(c);
         let id = n.device.clone().unwrap_or_default();
+        self.own_heard = true;
         for gone in self.devices.heard(&id, &body.name, now) {
             c.emit(Effect::DeviceGone(gone));
         }
