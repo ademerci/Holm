@@ -2209,6 +2209,30 @@ mod tests {
         p.want(Topic::Front, false).unwrap();
     }
 
+    /// Ends the test program with the test's name if it runs longer than 60 s (a hang shows in the CI log).
+    struct Dog(Arc<AtomicBool>);
+    impl Drop for Dog {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    fn watchdog(name: &'static str) -> Dog {
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_secs(1));
+                if d.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "watchdog: {name} hangs");
+            std::process::abort();
+        });
+        Dog(done)
+    }
+
     /// The clipboard tests share Xvfb's one `CLIPBOARD`: one at a time.
     static CLIP: Mutex<()> = Mutex::new(());
     fn clip_lock() -> std::sync::MutexGuard<'static, ()> {
@@ -2282,8 +2306,17 @@ mod tests {
         c.convert_selection(w, clip, t, p, x11rb::CURRENT_TIME)
             .unwrap();
         c.flush().unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
         loop {
-            if let Event::SelectionNotify(n) = c.wait_for_event().unwrap() {
+            assert!(
+                Instant::now() < end,
+                "Holm answers a selection request within 5 s"
+            );
+            let Some(e) = c.poll_for_event().unwrap() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if let Event::SelectionNotify(n) = e {
                 if n.property == x11rb::NONE {
                     return None;
                 }
@@ -2367,6 +2400,7 @@ mod tests {
     #[test]
     fn clipboard_write_private_mark_read_by_second_client() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_write_private_mark_read_by_second_client");
         let (p, rx) = start();
         let text = ClipboardContent::Text("héllo".into());
         let seq = written(&p, &rx, 1, text, ClipboardMark::Private).expect("Ok(seq)");
@@ -2428,6 +2462,7 @@ mod tests {
     #[test]
     fn clipboard_incr_both_ways() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_incr_both_ways");
         let (p, rx) = start();
         // Over one 64 KiB piece: Holm answers by INCR and reads the pieces back.
         let big: String = (0..700_000)
@@ -2477,6 +2512,7 @@ mod tests {
     #[test]
     fn clipboard_foreign_text_latin1_silent_owner_and_no_owner() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_foreign_text_latin1_silent_owner_and_no_owner");
         let (p, rx) = start();
         foreign_owner(Some(vec![("STRING", vec![b'c', b'a', b'f', 0xE9])]));
         assert_eq!(
@@ -2531,6 +2567,7 @@ mod tests {
     #[test]
     fn clipboard_picture_file_and_limits() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_picture_file_and_limits");
         let (p, rx) = start();
         let decoded = Picture {
             width: 2,
@@ -2604,6 +2641,7 @@ mod tests {
     #[test]
     fn clipboard_clear_only_if_unchanged() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_clear_only_if_unchanged");
         let (p, rx) = start();
         let (c, _, _) = client();
         let clip = atom(&c, "CLIPBOARD").unwrap();
@@ -2641,6 +2679,7 @@ mod tests {
     #[test]
     fn clipboard_own_write_notice_carries_its_seq() {
         let _one = clip_lock();
+        let _dog = watchdog("clipboard_own_write_notice_carries_its_seq");
         let (p, rx) = start();
         p.want(Topic::Clipboard, true).unwrap();
         std::thread::sleep(Duration::from_millis(200));
@@ -2728,6 +2767,11 @@ mod tests {
     }
 
     fn presenter(shm: bool) {
+        let _dog = watchdog(if shm {
+            "presenter_with_mit_shm"
+        } else {
+            "presenter_without_mit_shm"
+        });
         let (p, rx) = start();
         let x = p.x.as_ref().unwrap();
         x.shm_off.store(!shm, Ordering::Relaxed);

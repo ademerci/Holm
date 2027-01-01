@@ -140,6 +140,7 @@ impl X {
             return Presented::NotYet;
         };
         if configured != Some((bw, bh)) {
+            self.wake();
             return Presented::NotYet;
         }
         let (aw, ah) = (area.width.max(0) as usize, area.height.max(0) as usize);
@@ -298,6 +299,8 @@ impl X {
         if c.flush().is_err() {
             return Presented::Failed;
         }
+        // The reply read here may have taken events off the socket: the events thread looks at its queue again (T).
+        self.wake();
         Presented::Done
     }
 }
