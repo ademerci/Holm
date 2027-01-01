@@ -832,3 +832,355 @@ fn locale_and_clock() {
     std::thread::sleep(Duration::from_millis(30));
     assert!(p.mono_now() > a);
 }
+
+fn set_qword(key: &str, name: &str, v: u64) {
+    use windows::Win32::System::Registry::*;
+    let (k, n) = (super::calls::wide(key), super::calls::wide(name));
+    let mut h = HKEY::default();
+    unsafe {
+        assert!(
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                windows::core::PCWSTR(k.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut h,
+                None,
+            )
+            .is_ok()
+        );
+        let _ = RegSetValueExW(
+            h,
+            windows::core::PCWSTR(n.as_ptr()),
+            None,
+            REG_QWORD,
+            Some(&v.to_le_bytes()),
+        );
+        let _ = RegCloseKey(h);
+    }
+}
+
+fn delete_tree(key: &str) {
+    use windows::Win32::System::Registry::*;
+    let k = super::calls::wide(key);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(k.as_ptr()));
+    }
+}
+
+/// T33 (real part): records in a test `ConsentStore`: a running program is listed, a crashed one and Holm's own are
+/// not, a package is named by its package, and a stopped record empties the list without a timer of the test.
+#[test]
+fn t33_privacy_records() {
+    let top = format!(r"Software\HolmTest\T33-{}", std::process::id());
+    let root = format!(r"{top}\ConsentStore");
+    let mut child = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+        .args(["/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let now = super::calls::now_filetime();
+    let np = format!(r"{root}\microphone\NonPackaged");
+    let cmd = format!(r"{np}\C:#Windows#System32#cmd.exe");
+    set_qword(&cmd, "LastUsedTimeStart", now);
+    set_qword(&cmd, "LastUsedTimeStop", 0);
+    let crashed = format!(r"{np}\C:#nowhere#crashed.exe");
+    set_qword(&crashed, "LastUsedTimeStart", now);
+    let own = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "#");
+    set_qword(&format!(r"{np}\{own}"), "LastUsedTimeStart", now);
+    set_qword(
+        &format!(r"{root}\webcam\Contoso.VideoRecorderPro_x1y2"),
+        "LastUsedTimeStart",
+        now,
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let p = WindowsPlatform::start_with(
+        Arc::new(move |e| s.lock().unwrap().push(e)),
+        Arc::new(Real),
+        "HolmTestT33",
+        &root,
+    );
+    p.want(Topic::Privacy, true).unwrap();
+    let rec = wait(&seen, |e| matches!(e, PlatformEvent::Recording(_)));
+    let PlatformEvent::Recording(list) = rec else {
+        unreachable!()
+    };
+    let keys: Vec<_> = list.iter().map(|u| u.key.to_lowercase()).collect();
+    assert_eq!(keys, ["cmd"]);
+    let cam = wait(&seen, |e| matches!(e, PlatformEvent::Camera(_)));
+    let PlatformEvent::Camera(list) = cam else {
+        unreachable!()
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].key, "Contoso.VideoRecorderPro");
+    assert_eq!(list[0].name, "Video Recorder Pro");
+
+    seen.lock().unwrap().clear();
+    set_qword(&cmd, "LastUsedTimeStop", super::calls::now_filetime());
+    wait(&seen, |e| *e == PlatformEvent::Recording(Vec::new()));
+
+    p.want(Topic::Privacy, false).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    delete_tree(&top);
+}
+
+/// T33 (real part, live sources): this test's own open microphone is an active session of the session source; the
+/// camera monitor starts or fails cleanly. Without a microphone (CI runners) only the start is checked.
+#[test]
+fn t33_live_sources() {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let ev = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, None) }
+        .unwrap();
+    if let Some(mut src) = super::sessions::MicSessions::start(ev.0 as isize) {
+        let before = src.active();
+        if let Ok(mic) = super::calldev::open_sound(false) {
+            let me = std::process::id();
+            let t = std::time::Instant::now();
+            while !src.active().contains(&me) && t.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                src.active().contains(&me),
+                "own capture is an active session"
+            );
+            mic.close();
+        } else {
+            assert!(!before.contains(&std::process::id()));
+        }
+        drop(src);
+    }
+    if let Some(cam) = super::sessions::CameraMonitor::start(ev.0 as isize) {
+        assert!(!cam.pids().contains(&std::process::id()));
+        drop(cam);
+    }
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(ev);
+        CoUninitialize();
+    }
+}
+
+/// T42 (real part): `FindHandy` is answered; a path it names is a plain file. Nothing is downloaded or started.
+#[test]
+fn t42_find_handy() {
+    let (p, seen) = platform("HolmTestT42");
+    p.find_handy(OpId(1)).unwrap();
+    if let PlatformEvent::HandyFound(Some(path)) =
+        wait(&seen, |e| matches!(e, PlatformEvent::HandyFound(_)))
+    {
+        let m = std::fs::symlink_metadata(&path).unwrap();
+        assert!(m.file_type().is_file());
+    }
+    // `Dictation` on and off: no bar, no listening.
+    p.want(Topic::Dictation, true).unwrap();
+    p.move_handy_bar().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    p.want(Topic::Dictation, false).unwrap();
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::HandyListening(true)))
+            || super::calls::runs("handy")
+    );
+}
+
+/// T43 (real part): `AskPosition` is answered within 12 s; only rounded values leave the backend.
+#[test]
+fn t43_position() {
+    let (p, seen) = platform("HolmTestT43");
+    let t = Instant::now();
+    p.ask_position(OpId(1)).unwrap();
+    let e = loop {
+        let found = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::PositionFound(..) | PlatformEvent::PositionFailed(..)
+                )
+            })
+            .cloned();
+        if let Some(e) = found {
+            break e;
+        }
+        assert!(t.elapsed() < Duration::from_secs(13), "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let PlatformEvent::PositionFound(_, lat, lon) = e {
+        assert_eq!((lat * 10.0).round() / 10.0, lat);
+        assert_eq!((lon * 10.0).round() / 10.0, lon);
+    }
+}
+
+/// `RefreshNotifications` is always answered (with the list or why not); access is never asked here.
+#[test]
+fn notifications_answered() {
+    let (p, seen) = platform("HolmTestNotify");
+    p.refresh_notifications(OpId(1)).unwrap();
+    p.refresh_notifications(OpId(2)).unwrap();
+    for op in [OpId(1), OpId(2)] {
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::Notifications(o, _) if *o == op),
+        );
+    }
+}
+
+/// C.22 (T45's automatic part): each named device is answered on its own, whatever the machine has; closing ends it.
+/// Only the default devices are opened. An opened microphone fills the call's queue with 160-sample blocks, the
+/// opened speakers take a silent piece from theirs; nothing is kept or sent anywhere.
+#[test]
+fn t45_call_devices_answer_each() {
+    let (p, seen) = platform("HolmTestT45");
+    let all = vec![
+        CallDevice::Microphone,
+        CallDevice::Speakers,
+        CallDevice::Camera,
+    ];
+    let queues = holm_base::msg::CallQueues::new(45, None);
+    queues.speakers.lock().unwrap().push(vec![0i16; 640]);
+    assert_eq!(
+        p.open_call_devices(OpId(45), all.clone(), queues.clone()),
+        Ok(Some(WorkerId::Session))
+    );
+    let opened = |d: CallDevice| {
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::CallDevice(OpId(45), x, _) if *x == d),
+        ) == PlatformEvent::CallDevice(OpId(45), d, holm_platform::CallDeviceResult::Opened)
+    };
+    let (mic, speakers) = (opened(CallDevice::Microphone), opened(CallDevice::Speakers));
+    opened(CallDevice::Camera);
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(2)
+        && ((mic && queues.mic.lock().unwrap().is_empty())
+            || (speakers && !queues.speakers.lock().unwrap().is_empty()))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if mic {
+        let b = queues.mic.lock().unwrap().pop();
+        assert_eq!(b.map(|b| b.len()), Some(holm_base::msg::MIC_BLOCK));
+    }
+    if speakers {
+        assert!(queues.speakers.lock().unwrap().is_empty(), "piece played");
+    }
+    assert_eq!(p.close_call_devices(all), Ok(None));
+    let n = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::CallDevice(..)))
+        .count();
+    assert_eq!(n, 3, "one answer each");
+}
+
+/// T38 (real part): a made-up database in a test folder, never the real one. The set is sent at the start of the
+/// topic; a badge 2 to 3 shows within 3 s with `NotificationsChanged`; an unknown structure gives no counts.
+#[test]
+fn t38_badges_from_database() {
+    let d = temp("badges");
+    let db = d.join("wpndatabase.db");
+    let ft = |ms: i64| (ms + 11_644_473_600_000) * 10_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    super::sqlite::make(
+        &db,
+        &format!(
+            "create table NotificationHandler(RecordId integer, PrimaryId text);
+             create table Notification(Id integer, HandlerId integer, Type text, Payload blob, ArrivalTime integer);
+             insert into NotificationHandler values(1, 'Holm.Test.App');
+             insert into Notification values(1, 1, 'badge', cast('<badge value=\"2\"/>' as blob), {});
+             insert into Notification values(2, 1, 'toast', cast('<toast/>' as blob), {});",
+            ft(now - 1000),
+            ft(now)
+        ),
+    );
+    let (p, seen) = platform("HolmTestT38");
+    *p.test_notif_dir.lock().unwrap() = Some(d.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].0.as_str(), b[0].1), ("Holm.Test.App", Some(2)));
+    assert!((b[0].2.0 - (now - 1000)).abs() < 5);
+    seen.lock().unwrap().clear();
+    let t = Instant::now();
+    super::sqlite::make(
+        &db,
+        &format!(
+            "insert into Notification values(3, 1, 'badge', cast('<badge value=\"3\"/>' as blob), {});",
+            ft(now + 1)
+        ),
+    );
+    wait(&seen, |e| *e == PlatformEvent::NotificationsChanged);
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(b[0].1, Some(3));
+    p.want(Topic::Notifications, false).unwrap();
+    // No copy is left behind.
+    let left = std::env::temp_dir().join(r"Holm\Badges");
+    assert!(
+        std::fs::read_dir(&left)
+            .map(|r| r.flatten().all(|e| !e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{}-", std::process::id()))))
+            .unwrap_or(true)
+    );
+
+    // Another structure: no counts.
+    let d2 = temp("badges-other");
+    super::sqlite::make(&d2.join("wpndatabase.db"), "create table Other(x integer);");
+    let (p, seen) = platform("HolmTestT38b");
+    *p.test_notif_dir.lock().unwrap() = Some(d2.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::Capability(Cap::BadgeCounts, Capability::Limited("no numbers"))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Badges(_)))
+    );
+    p.want(Topic::Notifications, false).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+/// T39 (real part): an app id that does not exist has no logo, and the second ask is answered from the cache.
+#[test]
+fn t39_logo_of_unknown_app() {
+    let (p, seen) = platform("HolmTestT39");
+    p.app_logo(OpId(1), "Holm.Test.NoSuchApp".into()).unwrap();
+    wait(&seen, |e| *e == PlatformEvent::Logo(OpId(1), None));
+    assert!(matches!(
+        p.logos.lock().unwrap().get("Holm.Test.NoSuchApp"),
+        crate::pure::logos::Cached::NoLogo
+    ));
+}
