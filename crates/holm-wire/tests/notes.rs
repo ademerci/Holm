@@ -674,3 +674,20 @@ fn friend_codes() {
     ); // F23
     assert!(read(&f7(r#","s":"/""#)).is_none()); // F24
 }
+
+// ---- formats-identity.md 6.2: writing the own long code (friends.md C9)
+
+#[test]
+fn friend_code_written_f1() {
+    let key = KeyText::parse(KEY_A).unwrap();
+    assert_eq!(code::write("Lena 😀 <x>", "acct", INBOX_A, &key, RELAY), F1);
+    // Empty profile name: the account's name; both empty: "Friend". The name is cut at 40 units between clusters.
+    let name = |n: &str, a: &str| {
+        code::read(&code::write(n, a, INBOX_A, &key, RELAY), &https_only)
+            .unwrap()
+            .name
+    };
+    assert_eq!(name("  ", "Noah"), "Noah");
+    assert_eq!(name("", "\u{200B}"), "Friend");
+    assert_eq!(name(&format!("{}😀", "a".repeat(39)), ""), "a".repeat(39));
+}

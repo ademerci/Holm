@@ -538,3 +538,76 @@ fn invite_codes() {
     assert!(!proof_time_ok(exp + 301, exp, exp));
     assert!(!proof_time_ok(exp - 700, exp, exp));
 }
+
+// ---- C3, C5, C10: codes typed into Add a friend (FRD-002 to FRD-004)
+
+const KEY_A: &str = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEVtxLOuqW7V9elCLImX1GvnSHoe6aeEVkvzYK6sVFqeqe-2xjwNLnXx9UnKgUUYLF4pfcFKHkHTZfTR0hjoM1tQ";
+const INBOX_A: &str = "wnf-w5ldl65a5wszbikvrhuwqfsoly";
+
+fn long(server: &str) -> String {
+    let key = holm_wire::KeyText::parse(KEY_A).unwrap();
+    holm_wire::code::write("Lena", "", INBOX_A, &key, server)
+}
+
+#[test]
+fn typed_codes_in_the_order_of_c5() {
+    let https = |s: &str| s.starts_with("https://relay");
+    let no = |_: &str| false;
+    let yes = |_: &str| true;
+    let t = |text: &str,
+             own: &str,
+             inv: &[String],
+             b: &dyn Fn(&str) -> bool,
+             f: &dyn Fn(&str) -> bool| { typed(text, own, inv, &https, b, f) };
+    let relay = long("https://relay.holmnotch.ch");
+    assert_eq!(t("hello there", "me", &[], &no, &no), Typed::NoCode);
+    assert_eq!(
+        t(&long("https://other.example.org"), "me", &[], &no, &no),
+        Typed::Refused
+    );
+    // Own key wins over blocked and friend.
+    assert_eq!(t(&relay, KEY_A, &[], &yes, &yes), Typed::OwnLong);
+    assert!(matches!(
+        t(&relay, "me", &[], &yes, &yes),
+        Typed::Blocked(_)
+    ));
+    let Typed::Friend(c) = t(&relay, "me", &[], &no, &yes) else {
+        panic!()
+    };
+    assert_eq!(
+        Typed::Friend(c).line().unwrap(),
+        "Lena is already your friend."
+    );
+    assert!(matches!(
+        t(&format!("see {relay} ok"), "me", &[], &no, &no),
+        Typed::Long(_)
+    ));
+    let own = vec!["HOLM-7KQ2-X9XF-4M8P-2RTV".to_owned()];
+    assert_eq!(
+        t("holm 7kq2 x9xf 4m8p 2rtv", "me", &own, &no, &no),
+        Typed::OwnInvite
+    );
+    assert_eq!(
+        t("HOLM-OIL0-X9XF-4M8P-2RTV", "me", &own, &no, &no),
+        Typed::Invite("HOLM-0110-X9XF-4M8P-2RTV".into())
+    );
+    assert_eq!(
+        Typed::NoCode.line().unwrap(),
+        "That isn't a Holm code. Codes look like HOLM-7KQ2-9XF4-M3NP-8VWZ."
+    );
+    assert_eq!(
+        Typed::OwnInvite.line().unwrap(),
+        "That's your own code: send it to a friend."
+    );
+    assert!(
+        !can_add("123456789", false)
+            && can_add("1234567890", false)
+            && !can_add("1234567890", true)
+    );
+    assert_eq!(long_result("Lena", Outcome::No), "Lena declined.");
+    assert_eq!(
+        invite_message("HOLM-7KQ2-X9XF-4M8P-2RTV"),
+        "Add me as a friend on Holm: HOLM-7KQ2-X9XF-4M8P-2RTV (get Holm at holmnotch.ch)"
+    );
+    assert_eq!(Copied::Busy.line(), "The clipboard is busy, try again");
+}
