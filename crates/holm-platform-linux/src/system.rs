@@ -201,10 +201,31 @@ unsupported!(
     Connectivity,
     Location,
     Notifications,
-    Capture,
-    Drives,
     Shell
 );
+
+// Eject and text recognition run on the calling thread, as autostart does (gap 5 of docs/findings-pkg-1-3-g3.md).
+impl Drives for LinuxPlatform {
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        let r = crate::drives::eject(&crate::drives::Helpers::from_env(), &drive);
+        (self.send)(PlatformEvent::Ejected(
+            op,
+            r.map_err(|e| crate::drives::static_reason(&e)),
+        ));
+        Ok(None)
+    }
+}
+
+impl Capture for LinuxPlatform {
+    fn read_text(&self, op: OpId, file: PathBuf) -> Done {
+        let e = match crate::drives::read_text(&crate::drives::Helpers::from_env(), &file) {
+            Ok(lines) => PlatformEvent::TextRead(op, lines),
+            Err(f) => PlatformEvent::TextFailed(op, f),
+        };
+        (self.send)(e);
+        Ok(None)
+    }
+}
 
 impl Autostart for LinuxPlatform {
     fn autostart(&self, op: OpId, on: bool) -> Done {
@@ -253,6 +274,7 @@ impl Platform for LinuxPlatform {
         let mut c = Capabilities::all(NOT_BUILT);
         c.set(Cap::Autostart, Capability::Available);
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
     fn clear(&self, _: WorkerId) {}
