@@ -542,7 +542,7 @@ pub fn process_path_and_start(pid: u32) -> Option<(String, u64)> {
     Some((
         path?,
         times
-            .then(|| ((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+            .then_some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
             .filter(|&t| t > 0)?,
     ))
 }
