@@ -5,7 +5,11 @@
 
 mod calls;
 mod clipboard;
+mod eject;
+mod handy;
+mod privacy;
 mod sys;
+mod winrt;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -34,6 +38,12 @@ pub struct WindowsPlatform {
     /// Window *H* of the system events thread; 0 until it is up.
     h: AtomicIsize,
     me: std::sync::Weak<WindowsPlatform>,
+    /// The `ConsentStore` key the privacy watch reads; tests use their own.
+    consent_root: String,
+    /// The stop event of the privacy watch; 0 while it does not run.
+    privacy_stop: AtomicIsize,
+    /// `RefreshNotifications` never runs twice at once.
+    notifications_busy: Arc<Mutex<()>>,
 }
 
 impl WindowsPlatform {
@@ -48,6 +58,16 @@ impl WindowsPlatform {
         threads: Arc<dyn Threads>,
         run_value: &str,
     ) -> Arc<Self> {
+        Self::start_with(events, threads, run_value, privacy::CONSENT_STORE)
+    }
+
+    /// As `start`, with another `Run` value name and `ConsentStore` root (tests).
+    pub(crate) fn start_with(
+        events: EventSender,
+        threads: Arc<dyn Threads>,
+        run_value: &str,
+        consent_root: &str,
+    ) -> Arc<Self> {
         let p = Arc::new_cyclic(|me| WindowsPlatform {
             pool: Pool::new(threads.clone(), events.clone(), IDLE),
             events,
@@ -59,6 +79,9 @@ impl WindowsPlatform {
             wants: Mutex::default(),
             h: AtomicIsize::new(0),
             me: me.clone(),
+            consent_root: consent_root.to_string(),
+            privacy_stop: AtomicIsize::new(0),
+            notifications_busy: Arc::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -176,6 +199,27 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.drives = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            // A thread of its own while wanted (C.17).
+            Topic::Privacy => {
+                if on {
+                    if self.privacy_stop.load(Ordering::Acquire) == 0
+                        && let Some(me) = self.me.upgrade()
+                        && let Some(stop) = privacy::start(&me)
+                    {
+                        self.privacy_stop.store(stop, Ordering::Release);
+                    }
+                } else {
+                    let stop = self.privacy_stop.swap(0, Ordering::AcqRel);
+                    if stop != 0 {
+                        privacy::stop(stop);
+                    }
+                }
+                Ok(None)
+            }
+            Topic::Dictation => {
+                self.ask(|w| w.dictation = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             // `Want(MediaKeys, ..)` does nothing on Windows: the keys are switched by `TakeKeys`.
             Topic::MediaKeys => Ok(None),
             _ => Err(Unsupported),
@@ -244,8 +288,43 @@ impl AudioControl for WindowsPlatform {}
 impl AudioStreams for WindowsPlatform {}
 impl Bluetooth for WindowsPlatform {}
 impl Connectivity for WindowsPlatform {}
-impl Location for WindowsPlatform {}
-impl Notifications for WindowsPlatform {}
+impl Location for WindowsPlatform {
+    fn ask_position(&self, op: OpId) -> Done {
+        self.job(Some(op), move || match winrt::position() {
+            Ok((lat, lon)) => PlatformEvent::PositionFound(op, lat, lon),
+            Err(e) => PlatformEvent::PositionFailed(op, e),
+        })
+    }
+}
+
+impl Notifications for WindowsPlatform {
+    fn ask_notification_access(&self, op: OpId) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::NotificationAccess(op, winrt::ask_access())
+        })
+    }
+    fn refresh_notifications(&self, op: OpId) -> Done {
+        let busy = self.notifications_busy.clone();
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let _one = busy.lock().unwrap_or_else(|e| e.into_inner());
+            let r = winrt::notifications();
+            if let Some(p) = me.upgrade() {
+                match r {
+                    Err(NotificationsFailure::NoListener) => {
+                        p.set_cap(Cap::NotificationTexts, Capability::Missing("no listener"))
+                    }
+                    Err(NotificationsFailure::AccessRefused) => {
+                        p.set_cap(Cap::NotificationTexts, Capability::Limited("no access"))
+                    }
+                    Err(NotificationsFailure::Failed) => p.log("notifications", 0),
+                    Ok(_) => p.set_cap(Cap::NotificationTexts, Capability::Available),
+                }
+            }
+            PlatformEvent::Notifications(op, r)
+        })
+    }
+}
 impl Capture for WindowsPlatform {}
 
 impl Power for WindowsPlatform {
@@ -256,6 +335,9 @@ impl Power for WindowsPlatform {
 }
 
 impl Drives for WindowsPlatform {
+    fn eject(&self, op: OpId, drive: String) -> Done {
+        self.job(Some(op), move || PlatformEvent::Ejected(op, eject::eject(&drive)))
+    }
     fn free_space(&self, op: OpId, folder: PathBuf) -> Done {
         self.job(Some(op), move || {
             PlatformEvent::FreeSpace(op, calls::disk_space(&folder).map(|(free, _)| free))
@@ -346,6 +428,36 @@ impl Shell for WindowsPlatform {
         calls::stop_sound();
         Ok(None)
     }
+    fn find_handy(&self, op: OpId) -> Done {
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let mut events = handy::find_events();
+            let first = events.remove(0);
+            if let Some(p) = me.upgrade() {
+                for e in events {
+                    p.send(e);
+                }
+            }
+            first
+        })
+    }
+    fn start_handy(&self, path: PathBuf) -> Done {
+        self.job(None, move || PlatformEvent::Log {
+            area: "win",
+            what: if handy::start(&path.display().to_string()) {
+                "handy started"
+            } else {
+                "handy not started"
+            },
+            number: 0,
+        })
+    }
+    fn move_handy_bar(&self) -> Done {
+        if let Some(h) = self.hwnd() {
+            let _ = unsafe { PostMessageW(Some(h), sys::HANDY_MOVE, WPARAM(0), LPARAM(0)) };
+        }
+        Ok(Some(WorkerId::SystemEvents))
+    }
     /// Accepted, does nothing (rule R9).
     fn trim_memory(&self) -> Done {
         Ok(None)
@@ -389,6 +501,11 @@ pub const BUILT: &[Cap] = &[
     Cap::ProgramThatCopied,
     Cap::Sleep,
     Cap::Sticks,
+    Cap::DiskEject,
+    Cap::CameraMonitor,
+    Cap::Dictation,
+    Cap::Location,
+    Cap::NotificationTexts,
 ];
 
 fn first_caps() -> Capabilities {
@@ -396,6 +513,8 @@ fn first_caps() -> Capabilities {
     for &b in BUILT {
         c.set(b, Capability::Available);
     }
+    // The camera monitor is not built: the records only (C.17, findings-pkg-1-2-g3 1).
+    c.set(Cap::CameraMonitor, Capability::Limited("registry only"));
     c
 }
 

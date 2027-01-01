@@ -1,0 +1,39 @@
+# Findings of package 1.2c, group 3 (Windows backend, C.16 to C.22)
+
+Section C of `platform-windows.md` has 30 capabilities. Split into four consecutive parts at floor(i·30/4): 1–7, 8–15,
+16–22, 23–30. Group 3 is C.16 to C.22. (With rounding instead, C.23 would also fall here; most of C.23 was built by the
+first 1.2 builder.)
+
+## Done
+
+- **C.16 `Eject`** (WIN-032): the five answers on a job: drive type checked again, volume device number, disk interface
+  list and `CM_Get_Parent`, `CM_Request_Device_EjectW` three tries 500 ms apart (`win/eject.rs`, `pure/eject.rs`).
+  Tested: the system drive and a non-drive answer "Not a removable drive" (T32 real part). Cap `DiskEject` built.
+- **C.17 registry records** (WIN-033 to WIN-035): a thread while `Privacy` is wanted, `RegNotifyChangeKeyValue` on
+  `microphone` and `webcam` (subtree, names and values), settled 300 ms, the 5 s check only while anything is in use,
+  running-program and 12 h package rules, names, merge, Holm's own left out (`win/privacy.rs`). T33 real part runs on a
+  test `ConsentStore` under `HKCU\Software\HolmTest`, never the real one.
+- **C.18 listener part** (WIN-037): `AskNotificationAccess`, `RefreshNotifications` (status checked every time, never two
+  at once, every read answered, `NoListener` / `AccessRefused` / `Failed`, unreadable toasts skipped), cap
+  `NotificationTexts` set from the answer (`win/winrt.rs`). The test never asks for access (that shows a prompt).
+- **C.19**: built earlier (group 1/2).
+- **C.20 Handy** (WIN-041, WIN-042): `FindHandy` (10.2, links refused), `HandyOverlayOff`, `StartHandy` (10.3, hidden,
+  `--start-hidden`, no shell), `Dictation` window hooks on the system events thread, `EnumWindows` at start, location
+  hook for Handy's process, 1 s check, `MoveHandyBar` async, title read with `SendMessageTimeoutW` 200 ms
+  (`win/handy.rs`, `pure/handy.rs`). Cap `Dictation` built.
+- **C.21 location**: `Geolocator`, 10 km, 24 h / 10 s, cut at 12 s (polled and cancelled, no thread left), rounded to
+  0.1°; `E_ACCESSDENIED` is `Refused`, late `TimedOut`, else `Unavailable`. Sounds were built earlier. Cap `Location`.
+
+## Not done / gaps
+
+1. **Microphone session source and camera monitor** (C.17): `IAudioSessionManager2` sessions and
+   `MFCreateSensorActivityMonitor` are not built. C.17's own fallback holds: the records are the list for both, and
+   `CameraMonitor` is `Limited("registry only")`. The file description of a program is not read (known name, else the
+   file name; marked `shortcut:`).
+2. **C.18 database watch, badges and logos**: need `winsqlite3` (C.24, group 4's reader) and `BitmapDecoder`.
+   `Notifications` and `BadgeCounts` stay `Missing("not built yet")`, so `Want(Notifications)` and `AppLogo` answer
+   `Unsupported`. `RefreshNotifications` works without the topic.
+3. **C.22 call devices** not built (WASAPI communications streams, `MediaCapture`, device switching). Its tests (T45) are
+   manual; `Calls` stays `Missing("not built yet")`, against T1's "Calls Available on Windows" until built.
+4. **`StartHandy` has no answer event** in `PlatformEvent`; the backend sends a `Log` line.
+5. **`NotificationAccess` when the listener type is missing**: the doc names no answer; the backend sends `false`.

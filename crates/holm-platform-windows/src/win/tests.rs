@@ -392,3 +392,174 @@ fn drives_and_restart() {
         std::thread::sleep(Duration::from_millis(10));
     }
 }
+
+/// T32 (real part): an internal disk is never ejected.
+#[test]
+fn t32_eject_refuses_internal_disk() {
+    let drive = std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into());
+    assert_eq!(
+        super::eject::eject(&format!("{drive}\\")),
+        Err(crate::pure::eject::NOT_REMOVABLE)
+    );
+    let (p, seen) = platform("HolmTestT32");
+    p.eject(OpId(1), "Q:\\nothing".into()).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::Ejected(OpId(1), Err(crate::pure::eject::NOT_REMOVABLE))
+    });
+}
+
+fn set_qword(key: &str, name: &str, v: u64) {
+    use windows::Win32::System::Registry::*;
+    let (k, n) = (super::calls::wide(key), super::calls::wide(name));
+    let mut h = HKEY::default();
+    unsafe {
+        assert!(
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                windows::core::PCWSTR(k.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut h,
+                None,
+            )
+            .is_ok()
+        );
+        let _ = RegSetValueExW(
+            h,
+            windows::core::PCWSTR(n.as_ptr()),
+            None,
+            REG_QWORD,
+            Some(&v.to_le_bytes()),
+        );
+        let _ = RegCloseKey(h);
+    }
+}
+
+fn delete_tree(key: &str) {
+    use windows::Win32::System::Registry::*;
+    let k = super::calls::wide(key);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(k.as_ptr()));
+    }
+}
+
+/// T33 (real part): records in a test `ConsentStore`: a running program is listed, a crashed one and Holm's own are
+/// not, a package is named by its package, and a stopped record empties the list without a timer of the test.
+#[test]
+fn t33_privacy_records() {
+    let top = format!(r"Software\HolmTest\T33-{}", std::process::id());
+    let root = format!(r"{top}\ConsentStore");
+    let mut child = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+        .args(["/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let now = super::calls::now_filetime();
+    let np = format!(r"{root}\microphone\NonPackaged");
+    let cmd = format!(r"{np}\C:#Windows#System32#cmd.exe");
+    set_qword(&cmd, "LastUsedTimeStart", now);
+    set_qword(&cmd, "LastUsedTimeStop", 0);
+    let crashed = format!(r"{np}\C:#nowhere#crashed.exe");
+    set_qword(&crashed, "LastUsedTimeStart", now);
+    let own = std::env::current_exe().unwrap().display().to_string().replace('\\', "#");
+    set_qword(&format!(r"{np}\{own}"), "LastUsedTimeStart", now);
+    set_qword(
+        &format!(r"{root}\webcam\Contoso.VideoRecorderPro_x1y2"),
+        "LastUsedTimeStart",
+        now,
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let p = WindowsPlatform::start_with(
+        Arc::new(move |e| s.lock().unwrap().push(e)),
+        Arc::new(Real),
+        "HolmTestT33",
+        &root,
+    );
+    p.want(Topic::Privacy, true).unwrap();
+    let rec = wait(&seen, |e| matches!(e, PlatformEvent::Recording(_)));
+    let PlatformEvent::Recording(list) = rec else { unreachable!() };
+    let keys: Vec<_> = list.iter().map(|u| u.key.to_lowercase()).collect();
+    assert_eq!(keys, ["cmd"]);
+    let cam = wait(&seen, |e| matches!(e, PlatformEvent::Camera(_)));
+    let PlatformEvent::Camera(list) = cam else { unreachable!() };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].key, "Contoso.VideoRecorderPro");
+    assert_eq!(list[0].name, "Video Recorder Pro");
+
+    seen.lock().unwrap().clear();
+    set_qword(&cmd, "LastUsedTimeStop", super::calls::now_filetime());
+    wait(&seen, |e| *e == PlatformEvent::Recording(Vec::new()));
+
+    p.want(Topic::Privacy, false).unwrap();
+    let _ = child.kill();
+    delete_tree(&top);
+}
+
+/// T42 (real part): `FindHandy` is answered; a path it names is a plain file. Nothing is downloaded or started.
+#[test]
+fn t42_find_handy() {
+    let (p, seen) = platform("HolmTestT42");
+    p.find_handy(OpId(1)).unwrap();
+    if let PlatformEvent::HandyFound(Some(path)) =
+        wait(&seen, |e| matches!(e, PlatformEvent::HandyFound(_)))
+    {
+        let m = std::fs::symlink_metadata(&path).unwrap();
+        assert!(m.file_type().is_file());
+    }
+    // `Dictation` on and off: no bar, no listening.
+    p.want(Topic::Dictation, true).unwrap();
+    p.move_handy_bar().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    p.want(Topic::Dictation, false).unwrap();
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::HandyListening(true)))
+            || super::calls::runs("handy")
+    );
+}
+
+/// T43 (real part): `AskPosition` is answered within 12 s; only rounded values leave the backend.
+#[test]
+fn t43_position() {
+    let (p, seen) = platform("HolmTestT43");
+    let t = Instant::now();
+    p.ask_position(OpId(1)).unwrap();
+    let e = loop {
+        let found = seen.lock().unwrap().iter().find(|e| {
+            matches!(
+                e,
+                PlatformEvent::PositionFound(..) | PlatformEvent::PositionFailed(..)
+            )
+        }).cloned();
+        if let Some(e) = found {
+            break e;
+        }
+        assert!(t.elapsed() < Duration::from_secs(13), "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let PlatformEvent::PositionFound(_, lat, lon) = e {
+        assert_eq!((lat * 10.0).round() / 10.0, lat);
+        assert_eq!((lon * 10.0).round() / 10.0, lon);
+    }
+}
+
+/// `RefreshNotifications` is always answered (with the list or why not); access is never asked here.
+#[test]
+fn notifications_answered() {
+    let (p, seen) = platform("HolmTestNotify");
+    p.refresh_notifications(OpId(1)).unwrap();
+    p.refresh_notifications(OpId(2)).unwrap();
+    for op in [OpId(1), OpId(2)] {
+        wait(&seen, |e| matches!(e, PlatformEvent::Notifications(o, _) if *o == op));
+    }
+}

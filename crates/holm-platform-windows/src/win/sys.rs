@@ -37,6 +37,7 @@ use super::calls;
 use crate::pure::{clip, keys, power};
 
 pub const SYNC: u32 = WM_APP + 1;
+pub const HANDY_MOVE: u32 = WM_APP + 2;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
@@ -51,6 +52,7 @@ pub struct Wants {
     pub power: bool,
     pub clipboard: bool,
     pub drives: bool,
+    pub dictation: bool,
     pub hot: HotAsk,
     /// The registered shortcut, registered again by a restarted thread.
     pub hot_current: Option<(u32, u32)>,
@@ -178,6 +180,8 @@ fn sync(h: HWND) {
         } else if !w.drives {
             a.drives = None;
         }
+        // Handy's window hooks (C.20).
+        super::handy::sync(p, h, w.dictation);
         // Hot key: `UnregisterHotKey` before every new registration.
         match std::mem::take(&mut w.hot) {
             HotAsk::Keep => {
@@ -221,6 +225,14 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     let handled = match msg {
         SYNC => {
             sync(h);
+            Some(0)
+        }
+        HANDY_MOVE => {
+            super::handy::move_bar();
+            Some(0)
+        }
+        WM_TIMER if wp.0 == super::handy::TIMER => {
+            super::handy::tick();
             Some(0)
         }
         WM_POWERBROADCAST => {
