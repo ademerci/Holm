@@ -47,8 +47,10 @@ Built:
 
 Gaps (still open):
 
-1. `outside`: the tables *Place field*, *Position*, *Scan*, *Dictation*, *Screenshot card*, *Code store* and their
-   views are not built; Weather builds no view text (W1, W5) and only sends `WeatherNow`.
+1. `outside`: the tables *Place field*, *Position*, *Scan*, *Dictation*, *Screenshot card* and *Code store* are now
+   pure steps in `outside::tables` with every-cell tests (round 6), but `State::handle` does not drive them yet, so
+   their effects (`Net`, `AskPosition`, scan window, Handy, cards, `Disk`) and their views are not sent; Weather builds
+   no view text (W1, W5) and only sends `WeatherNow`.
 2. `outside` and `ai` send their facts (`CloseNotch`, `ToolLine`, `Card`, `SourceChanged`, `AiWorking`) as own effects:
    `facts::Fact` has no variants for them yet (the owner of `notch-cards.md` adds them).
 3. `ai`: the merge of `LogDelta`s into `LogState`, `ToolUsage`, reasons, `VendorRun` retries (401, 429), the desktop

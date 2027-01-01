@@ -547,5 +547,6 @@ pub fn clock_text(s: i64) -> String {
     }
 }
 
+pub mod tables;
 #[cfg(test)]
 mod tests;
