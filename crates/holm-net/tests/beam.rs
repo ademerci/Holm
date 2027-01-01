@@ -479,3 +479,106 @@ fn wait_loop_nudge_tries_again_at_once() {
         t.elapsed()
     );
 }
+
+#[test]
+fn receiver_retries_when_no_first_message_within_10_s() {
+    use holm_net::beam::{Used, meet_as_receiver};
+    use std::sync::atomic::AtomicBool;
+    let relay = test_relay();
+    // A silent partner meets first and says nothing; a second one meets later and writes.
+    let silent = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+        assert!(meet(&mut s, &[9; 32], &[2; 8]));
+        thread::sleep(Duration::from_secs(12));
+    });
+    let talker = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(2));
+        let mut s = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+        assert!(meet(&mut s, &[9; 32], &[3; 8]));
+        s.write_all(b"x").unwrap();
+        thread::sleep(Duration::from_secs(1));
+    });
+    thread::sleep(Duration::from_millis(300));
+    let (n, c) = (AtomicBool::new(false), AtomicBool::new(false));
+    let t = std::time::Instant::now();
+    let mut tries = 0;
+    let r = meet_as_receiver(
+        &mut relay_connect(relay),
+        &[9; 32],
+        &[1; 8],
+        Duration::from_secs(25),
+        false,
+        &n,
+        &c,
+        &mut |s: &mut TcpStream, until| {
+            tries += 1;
+            s.set_read_timeout(Some(
+                until.saturating_duration_since(std::time::Instant::now()),
+            ))
+            .unwrap();
+            matches!(s.peek(&mut [0u8]), Ok(1))
+        },
+    );
+    assert!(r.is_ok());
+    assert_eq!(tries, 2);
+    assert!(
+        t.elapsed() >= Duration::from_secs(9),
+        "the first try got its full 10 s"
+    );
+    silent.join().unwrap();
+    talker.join().unwrap();
+
+    // M.7 past the wait: nobody came, relay reached.
+    let relay2 = test_relay();
+    let silent = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", relay2)).unwrap();
+        assert!(meet(&mut s, &[8; 32], &[2; 8]));
+        thread::sleep(Duration::from_secs(11));
+    });
+    thread::sleep(Duration::from_millis(300));
+    let r = meet_as_receiver(
+        &mut relay_connect(relay2),
+        &[8; 32],
+        &[1; 8],
+        Duration::from_secs(2),
+        false,
+        &n,
+        &c,
+        &mut |s: &mut TcpStream, until| {
+            s.set_read_timeout(Some(
+                until.saturating_duration_since(std::time::Instant::now()),
+            ))
+            .unwrap();
+            matches!(s.peek(&mut [0u8]), Ok(1))
+        },
+    );
+    assert_eq!(
+        r.err(),
+        Some(holm_net::beam::NotMet::NobodyCame {
+            reached_relay: true
+        })
+    );
+    silent.join().unwrap();
+
+    // M.10: a used secret dials nothing.
+    let used = Used::default();
+    assert!(!used.contains(&[1; 16]));
+    used.add(&[1; 16]);
+    assert!(used.contains(&[1; 16]));
+    let r = meet_as_receiver(
+        &mut |_| -> std::io::Result<TcpStream> { panic!("dialled") },
+        &[8; 32],
+        &[1; 8],
+        Duration::from_secs(2),
+        used.contains(&[1; 16]),
+        &n,
+        &c,
+        &mut |_, _| true,
+    );
+    assert_eq!(
+        r.err(),
+        Some(holm_net::beam::NotMet::NobodyCame {
+            reached_relay: true
+        })
+    );
+}

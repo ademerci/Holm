@@ -18,13 +18,16 @@ re-exports them (channel 2).
 
 | Send later: the waiting list and state table *Waiting send* (L.1 to L.10), asking and notes, 30 s spacing, `here` answers (L.9) | `holm-social` `beam::Later`, `answer_here` | every cell as an event list on fake time with a restart through `write_queue`/`read_queue` between steps (`tests/beam.rs`) |
 | Meeter wait loop (M.4 to M.6, M.10): 3 s retries, `Nudge` cuts the pause, `NobodyCame { reached_relay }`, used secret dials nothing, refused address not retried | `holm-net` `beam::meet_within` | loopback: dropped first connection then met, closed port, unpaired relay, used secret, refused address, nudges |
+| Slot (state table *Slot*, BEA-013) | `holm-social` `beam::slot` | every cell as an event list, both roles, n/a cells dropped and counted late (`tests/slot.rs`) |
+| Share view (D.1 to D.7, state table *Share view*): chip order, peer hiding and cap, hint lines, title, "same" rule | `holm-social` `beam::share` | chip order, hint lines, highlight kept when a friend comes online, 250 ms / 900 ms close, Beam off, Closed and Open rows, click mode (`tests/share.rs`) |
+| `used` set (M.10, channel 7.5.3) and M.7 receiver's 10 s first-message retry | `holm-net` `beam::Used`, `meet_as_receiver` | loopback: silent partner then a talking one (two tries, full 10 s), past the wait → `NobodyCame { reached_relay: true }`, used secret dials nothing |
 
 ## Not built (left for a follow-up package)
 
-- The rest of the Desk: slot, share view, question, cards, automatic noes, missed lines, repeats, the `used` set
-  itself (`meet_within` only takes its answer), and the card texts of L.5/L.6 beyond the row lines. Event-list tests
-  for the Slot and Share view tables do not exist yet.
-- Meeter: M.7 (receiver's 10 s first-message retry), a `Nudge` during an open try (it only cuts the pause; shutting the
+- The rest of the Desk: question, cards, automatic noes and the `declines` count, missed lines, repeats, codes, and
+  the card texts of L.5/L.6 beyond the row lines. The Slot's outputs are named effects; wiring them to the Session,
+  Packer and `notch-cards.md` is not done.
+- Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the
   open connection needs the dialler's `closer`), and the wiring of `Dialler::dial(Transit | OwnTransit)` as `connect`.
 - The nearby threads (UDP socket, TCP listener with the gate of 2.6, key exchange within 8 s / 20 s), the Packer (ZIP,
   dangerous-file check, beamed text file), the phone link (H), and the switch (O).
@@ -47,5 +50,11 @@ re-exports them (channel 2).
 
 6. **Expiry check while a try runs (L.7 / table).** Built as the table says: 7 days passing during *Running* removes the
    entry when the try ends, whatever its result (also after *Sent*, where it is removed anyway).
+8. **Slot cells read as built.** *Free* × Incoming offer "R.2; → Meeting or auto no": a LAN connection R.2 refuses is
+   closed (A.1), a relay one gets an automatic no. *Meeting* × Incoming offer "(LAN: closed if slot is a LAN
+   receive)": built as only a LAN offer while the slot is a LAN receive is closed. *Deciding* receiver × Wait timer
+   and *Completing* × Beam off have no action in the table: dropped as late / the renames finish and `Checked` frees.
+9. **Share view "drop beside" in click mode.** The table says Closed with the D.6 text; D.7 says a click beside the
+   chips does nothing. Built as D.7 for click mode.
 7. **`AskedUtc` missing.** An entry without `AskedUtc` is pinged 15 minutes after the oldest `QueuedUtc`. L.2 always
    writes both, so only hand-edited or 2.10.1 data meets this.

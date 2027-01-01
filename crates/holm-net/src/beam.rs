@@ -347,3 +347,61 @@ pub fn meet_within<S: Read + Write>(
         }
     }
 }
+
+/// Desk value `used` (`transfer.md` *Desk state*, `formats-channel.md` 7.5.3): secrets with which this run has
+/// started to write a frame. Memory only, kept until Holm ends; Sessions look up before their first try (M.10) and
+/// add before their first `send`.
+#[derive(Debug, Default)]
+pub struct Used(std::sync::Mutex<std::collections::HashSet<Vec<u8>>>);
+
+impl Used {
+    pub fn contains(&self, secret: &[u8]) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(secret)
+    }
+
+    pub fn add(&self, secret: &[u8]) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(secret.to_vec());
+    }
+}
+
+/// M.7: after `ok` the receiver waits this long for the first message.
+pub const FIRST_MESSAGE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// M.4 to M.7 for a receiver: `meet_within`, then `first(conn, deadline)` must see the first message within
+/// `FIRST_MESSAGE` (it may run past the wait). If not, the connection is shut and a new try starts inside the same
+/// wait; a wait that has passed by then is `NobodyCame { reached_relay: true }`.
+#[allow(clippy::too_many_arguments)]
+pub fn meet_as_receiver<S: Read + Write>(
+    connect: &mut dyn FnMut(std::time::Instant) -> io::Result<S>,
+    token: &[u8; 32],
+    side: &[u8; 8],
+    wait: std::time::Duration,
+    used: bool,
+    nudge: &std::sync::atomic::AtomicBool,
+    cancel: &std::sync::atomic::AtomicBool,
+    first: &mut dyn FnMut(&mut S, std::time::Instant) -> bool,
+) -> Result<S, NotMet> {
+    use std::time::Instant;
+    let end = Instant::now() + wait;
+    let mut used = used;
+    loop {
+        let left = end.saturating_duration_since(Instant::now());
+        let mut s = meet_within(connect, token, side, left, used, nudge, cancel)?;
+        if first(&mut s, Instant::now() + FIRST_MESSAGE) {
+            return Ok(s);
+        }
+        drop(s);
+        if Instant::now() >= end {
+            return Err(NotMet::NobodyCame {
+                reached_relay: true,
+            });
+        }
+        used = false;
+    }
+}
