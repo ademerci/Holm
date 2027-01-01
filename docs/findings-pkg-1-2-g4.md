@@ -31,8 +31,9 @@ no-op). Gaps for the planner; where a rule was missing the code takes the narrow
     `windows-sys` 0.61 and `windows-link` 0.2.1; this crate names `windows` 0.101.0 (O1), which pulls `windows-link`
     0.101.0. Every branch carrying both fails `cargo deny` (`duplicate`); it is not caused by group 4's code. Not
     skipped here (a twice-allowed row needs the planner's word). Choices: a `windows-link` row pulled in by `socket2`
-    in the twice-allowed table, `socket2` 0.5 (uses `windows-sys` 0.52 without `windows-link`), or a `windows`
-    version of the 0.2 `windows-link` line in O1.
+    in the twice-allowed table, or a `windows` version of the 0.2 `windows-link` line in O1. (Reviewer: `socket2`
+    0.5 alone does not help: `rustls-platform-verifier` on Windows also pulls `windows-sys` 0.61 and `windows-link`
+    0.2.1, so the row would then name both.)
 
 ## Done
 
