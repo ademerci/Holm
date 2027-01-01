@@ -551,7 +551,10 @@ fn first_caps() -> Capabilities {
     c.set(Cap::CameraMonitor, Capability::Limited("registry only"));
     // Devices open but no queues carry audio or frames yet (C.22, findings-pkg-1-2-g3 6).
     for cap in [Cap::Calls, Cap::CallSound, Cap::Camera] {
-        c.set(cap, Capability::Limited("devices open, no media queues yet"));
+        c.set(
+            cap,
+            Capability::Limited("devices open, no media queues yet"),
+        );
     }
     c
 }
