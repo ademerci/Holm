@@ -35,6 +35,9 @@ no-op). Gaps for the planner; where a rule was missing the code takes the narrow
     0.5 alone does not help: `rustls-platform-verifier` on Windows also pulls `windows-sys` 0.61 and `windows-link`
     0.2.1, so the row would then name both.)
 
+    **Resolved (round 4):** the planner added the `windows-link` D1 row (crates.md) and `deny.toml` skips exactly
+    `windows-link@0.2.1`; merged from `feature/rust-app`, `multiple-versions` stays on deny.
+
 ## Done
 
 - C.24 `foreign_rows`: `winsqlite3.dll` from System32 only, `mode=ro` URI with escaped name, links and missing files
