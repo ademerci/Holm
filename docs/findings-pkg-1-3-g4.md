@@ -30,19 +30,31 @@ The test had to go into `holm-data`: `crates.md` rule 2 forbids development edge
   `Notification`, `Badge` events and the LNX-023 private-bus test are not.
 - **N.5 `Logo` event**: `LogoPlaces::find` gives PNG bytes; the PNG decoder is handed in by `holm` (`crates.md` rule 5),
   so the `AppLogo` job and its 128-entry cache are not wired.
-- **C.1 wiring**: `sense::watch_camera` is built and tested; starting it on the `Privacy` topic and turning its list into
-  the `Camera` event belongs to the backend's topic loop, which needs the N.1/B bus work first. No `v4l2loopback` test (M).
+- **C.1 wiring** (round 5: done). `want(Privacy, true)` starts `sense::watch_camera` on its own thread (a plain thread,
+  marked `shortcut:`, until a `WorkerId` names it) and sends each list as `Camera`; `want(Privacy, false)` drops its
+  stop pipe. `CameraMonitor` is `Available` when `/dev` exists. Test: `system::tests::lnx_026_privacy_topic_sends_camera_list`.
+  No `v4l2loopback` test (M). The microphone half of `Privacy` (P.8) belongs to group 3.
 - **C.2 Wayland chain** (`grim`, portal, `spectacle`, `gnome-screenshot`): their pictures are PNG, and `decode_png` is
   handed in by `holm` (`crates.md` rule 5); the portal also needs `zbus`. Under Wayland only the last way (X server,
   `x11_only`) runs. MIT-SHM is not used yet (plain `GetImage`, marked `shortcut:` in `x11/grab.rs`).
 - **C.4 wanted area**: the trait's `grab_frame(screen)` carries no area, so the clamp of C.4 (pure `capture::clamp`) is
-  not reachable; the whole screen is grabbed.
+  not reachable; the whole screen is grabbed. Sent to the design owner as gap 3 (not changed here: `holm-platform` is
+  shared by both backends and the capturer).
 - **C.5 V4L2 camera**: needs `rustix` (`ioctl`, `mm`) as a direct dependency and a device for any test beyond "none";
   not built. Pure rules (camera size, YUYV) are built.
-- **NotInstalled handling in the core**: the backend answers it (gap 1); whether the core shows it is not checked here.
+- **NotInstalled handling in the core**: checked (round 5): no crate outside the two backends reads `TextFailed` yet, so
+  `tools-outside.md`'s sentence for `NotInstalled` is the Tools package's to build, not this one's.
 
 ## Gaps for the planner
 
 1. **C.3 `NotInstalled`** (round 4: done). `holm_platform::TextFailure::NotInstalled` added; both `read_text` answer it
    when `tesseract` cannot be started (`lnx_028_*` tests). The core's handling of the new variant is not checked here.
 2. **Part split.** The task's "C. Per capability" does not exist in `platform-linux.md`; the split above is a reading.
+3. **C.4 area for the design owner.** `platform-linux.md` C.4 speaks of a wanted area intersected with the screen
+   ((-10, 20, 200, 100) on 1920 x 1080 reads (0, 20, 190, 100)), but `Plain::grab_frame(&self, screen: &ScreenId)` in
+   `holm-platform` has no area, and `platform-windows.md` C.13 and `streams-and-calls.md` name none. Either the trait gets
+   an `area: Option<Rect>` (then both backends and the capturer change) or the sentence leaves C.4. Until decided, Linux
+   grabs the whole screen and `capture::clamp` stays tested but unused.
+4. **Still to build (builder work, not fixes):** N.1 monitor, N.4 badges and the B state table need `zbus` (allowed by
+   `crates.md` O1) and a private-bus test; N.5 `AppLogo` and C.2's Wayland ways need `decode_png` handed in by `holm`
+   (rule 5), for which no hand-in exists yet on `LinuxPlatform`; C.5 needs `rustix` (`ioctl`, `mm`).

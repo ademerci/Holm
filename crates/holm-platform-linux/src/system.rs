@@ -27,6 +27,8 @@ pub struct LinuxPlatform {
     autostart_file: PathBuf,
     /// `<command>` of this running program; `None` when its path has CR, LF, NUL or is not UTF-8.
     command: Option<String>,
+    /// C.1: the write end of the camera watcher's stop pipe while `Privacy` is wanted; dropping it ends the watcher.
+    camera_stop: std::sync::Mutex<Option<std::os::fd::OwnedFd>>,
 }
 
 impl LinuxPlatform {
@@ -54,6 +56,7 @@ impl LinuxPlatform {
             threads: None,
             autostart_file,
             command,
+            camera_stop: std::sync::Mutex::new(None),
         }
     }
 
@@ -84,6 +87,53 @@ impl LinuxPlatform {
         if let Some(x) = &self.x {
             let _ = x.push(move |x| x.forget(window));
         }
+    }
+
+    /// C.1: `Privacy` wanted starts the `inotify` watcher of `/dev` on its own thread; unwanted drops its stop pipe.
+    fn want_camera(&self, on: bool) -> Done {
+        let mut stop = self.camera_stop.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            *stop = None;
+            return Ok(None);
+        }
+        if !matches!(
+            self.capabilities().get(Cap::CameraMonitor),
+            Capability::Available
+        ) {
+            return Err(Unsupported);
+        }
+        if stop.is_some() {
+            return Ok(None);
+        }
+        let mut fds = [0; 2];
+        if unsafe { libc::pipe2(fds.as_mut_ptr(), libc::O_CLOEXEC) } != 0 {
+            return Err(Unsupported);
+        }
+        let (r, w) = unsafe {
+            (
+                std::os::fd::OwnedFd::from_raw_fd(fds[0]),
+                std::os::fd::OwnedFd::from_raw_fd(fds[1]),
+            )
+        };
+        let send = self.send.clone();
+        let body = move || {
+            let at = crate::sense::CameraPlaces {
+                dev: "/dev".into(),
+                proc_root: "/proc".into(),
+                own_pid: std::process::id(),
+                uid: unsafe { libc::getuid() },
+            };
+            let _ = crate::sense::watch_camera(&at, std::os::fd::AsFd::as_fd(&r), wall_now, |l| {
+                send(PlatformEvent::Camera(l))
+            });
+        };
+        // shortcut: a plain thread until `WorkerId` names a camera watcher; it ends when the pipe closes.
+        std::thread::Builder::new()
+            .name("holm-camera".into())
+            .spawn(body)
+            .map_err(|_| Unsupported)?;
+        *stop = Some(w);
+        Ok(None)
     }
 
     fn on_x(&self, cap: Cap, job: impl FnOnce(&X) + Send + 'static) -> Done {
@@ -195,6 +245,15 @@ fn lstat_at(dir: &File, name: &CStr) -> Option<libc::mode_t> {
         )
     };
     (r == 0).then_some(st.st_mode & libc::S_IFMT)
+}
+
+/// `Wall`: milliseconds since 1970 UTC.
+fn wall_now() -> holm_base::msg::Wall {
+    holm_base::msg::Wall(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as i64),
+    )
 }
 
 /// 48 bits for a helper name; not a secret, the name only has to be new (`O_EXCL` refuses a clash).
@@ -327,6 +386,7 @@ impl Topics for LinuxPlatform {
             Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
+            Topic::Privacy => self.want_camera(on),
             _ => Ok(None),
         }
     }
@@ -462,6 +522,15 @@ impl Platform for LinuxPlatform {
                 c.set(k, all.get(k));
             }
         }
+        // C.1 watches `/dev` even while no camera is plugged in; C.5 (`Camera`) is not built.
+        c.set(
+            Cap::CameraMonitor,
+            if Path::new("/dev").is_dir() {
+                Capability::Available
+            } else {
+                Capability::Missing("no camera")
+            },
+        );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
@@ -494,6 +563,28 @@ mod tests {
 
     fn op(n: u64) -> OpId {
         OpId(n)
+    }
+
+    /// C.1 wiring: `Privacy` wanted sends one `Camera` list at once (empty or not); unwanted stops the watcher.
+    #[test]
+    fn lnx_026_privacy_topic_sends_camera_list() {
+        let (p, got) = platform(sys::temp("cam").join("x.desktop"), "/bin/holm");
+        assert_eq!(p.want(Topic::Privacy, true), Ok(None));
+        assert_eq!(
+            p.want(Topic::Privacy, true),
+            Ok(None),
+            "a second want starts no second watcher"
+        );
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while got.lock().unwrap().is_empty() && std::time::Instant::now() < end {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(p.want(Topic::Privacy, false), Ok(None));
+        assert!(p.camera_stop.lock().unwrap().is_none());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let g = got.lock().unwrap();
+        assert_eq!(g.len(), 1, "one list, from one watcher");
+        assert!(matches!(g[0], PlatformEvent::Camera(_)));
     }
 
     #[test]
