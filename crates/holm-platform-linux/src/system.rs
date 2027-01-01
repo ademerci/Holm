@@ -10,7 +10,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use holm_base::msg::{OpId, WorkerId};
+use holm_base::msg::{CallQueues, OpId, WorkerId};
 use holm_platform::*;
 
 use std::sync::Arc;
@@ -555,7 +555,7 @@ impl Keyboard for LinuxPlatform {
 
 /// C.5: the camera of `OpenCallDevices`; microphone and speakers are group 3's (P) and answer `Failed` here.
 impl AudioStreams for LinuxPlatform {
-    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>) -> Done {
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, _queues: CallQueues) -> Done {
         for d in devices {
             if d != CallDevice::Camera {
                 (self.send)(PlatformEvent::CallDevice(op, d, CallDeviceResult::Failed));
