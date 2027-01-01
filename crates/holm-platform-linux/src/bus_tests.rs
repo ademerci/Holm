@@ -63,11 +63,10 @@ fn daemon_at(dir: PathBuf, extra_policy: &str) -> Option<Daemon> {
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    Some(Daemon {
-        child,
-        addr: line.trim().to_string(),
-        dir,
-    })
+    assert!(line.starts_with("unix:"), "{line}");
+    // Without the guid, so a bus started again at the same path is the same address (LNX-002).
+    let addr = format!("unix:path={}", sock.display());
+    Some(Daemon { child, addr, dir })
 }
 
 fn daemon(name: &str) -> Option<Daemon> {

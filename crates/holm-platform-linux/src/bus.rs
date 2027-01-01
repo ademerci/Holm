@@ -213,13 +213,9 @@ pub fn run(a: Addresses, system: bool, mut h: impl Handler) -> Running {
                     break;
                 }
                 let opened = Instant::now();
-                let got = connect(&a, system);
-                eprintln!("DEBUG connect {}", got.is_some());
-                if let Some(c) = got {
+                if let Some(c) = connect(&a, system) {
                     serve(&c, &mut h, &s);
-                    eprintln!("DEBUG served");
                     let _ = block_on(c.close());
-                    eprintln!("DEBUG closed");
                 }
                 if s.load(Ordering::SeqCst) {
                     break;
