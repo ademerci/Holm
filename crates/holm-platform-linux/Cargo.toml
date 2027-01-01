@@ -11,3 +11,5 @@ holm-platform = { path = "../holm-platform" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 libc = "0.2"
+x11rb = { version = "0.14.0", default-features = false, features = ["shape", "xfixes", "xkb", "shm", "randr", "composite", "xinput"] }
+libloading = "0.9.1"
