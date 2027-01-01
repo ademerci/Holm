@@ -2,6 +2,7 @@
 //! read the folders they are given.
 
 pub mod autostart;
+pub mod bus;
 pub mod caps;
 pub mod capture;
 pub mod files;

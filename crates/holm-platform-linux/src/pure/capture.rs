@@ -48,6 +48,26 @@ pub fn crop(pw: u32, ph: u32, screen: Box2, desktop: Box2) -> Crop {
     })
 }
 
+/// C.2: the area `b` cut out of a top-down BGRA picture `w × h`, not scaled; outside the picture is black.
+pub fn cut(bgra: &[u8], w: u32, h: u32, b: Box2) -> Vec<u8> {
+    let (bw, bh) = (b.w.max(0) as usize, b.h.max(0) as usize);
+    let mut out = [0u8, 0, 0, 255].repeat(bw * bh);
+    for y in 0..bh {
+        let sy = b.y + y as i32;
+        if sy < 0 || sy >= h as i32 {
+            continue;
+        }
+        for x in 0..bw {
+            let sx = b.x + x as i32;
+            if sx >= 0 && sx < w as i32 {
+                let s = (sy as usize * w as usize + sx as usize) * 4;
+                out[(y * bw + x) * 4..][..4].copy_from_slice(&bgra[s..s + 4]);
+            }
+        }
+    }
+    out
+}
+
 /// `scale` of C.2: the picture's pixels per view unit.
 pub fn picture_scale(picture_w: u32, screen_w: i32, screen_scale: f64) -> f64 {
     picture_w as f64 / (screen_w as f64 / screen_scale)
@@ -227,5 +247,23 @@ mod tests {
         // bytesperline below width × 2 is raised to width × 2.
         assert_eq!(yuyv_to_bgra(&src[..8], 2, 2, 1).unwrap().len(), 16);
         assert_eq!(yuyv_to_bgra(&src[..3], 2, 2, 4), None);
+    }
+
+    #[test]
+    fn lnx_027_cut_keeps_pixels_and_blacks_outside() {
+        // 2 × 2: red, green / blue, white.
+        let p = [
+            0, 0, 255, 255, 0, 255, 0, 255, 255, 0, 0, 255, 255, 255, 255, 255,
+        ];
+        let b = |x, y, w, h| Box2 { x, y, w, h };
+        assert_eq!(
+            cut(&p, 2, 2, b(1, 0, 1, 2)),
+            [0, 255, 0, 255, 255, 255, 255, 255]
+        );
+        assert_eq!(
+            cut(&p, 2, 2, b(1, 1, 2, 1)),
+            [255, 255, 255, 255, 0, 0, 0, 255]
+        );
+        assert_eq!(cut(&p, 2, 2, b(-1, 0, 1, 1)), [0, 0, 0, 255]);
     }
 }

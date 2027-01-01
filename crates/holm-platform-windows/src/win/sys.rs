@@ -43,6 +43,7 @@ pub const SYNC: u32 = WM_APP + 1;
 /// Runs a boxed job (`lParam` = `Box<Job>`) on the thread, so waits are registered where they are waited on.
 pub const RUN: u32 = WM_APP + 2;
 const NET: u32 = WM_APP + 3;
+pub const HANDY_MOVE: u32 = WM_APP + 6;
 /// Timers that settle a burst of notices for 1 s (C.10, C.15).
 const NET_TIMER: usize = 7;
 const BT_TIMER: usize = 8;
@@ -66,6 +67,7 @@ pub struct Wants {
     pub power: bool,
     pub clipboard: bool,
     pub drives: bool,
+    pub dictation: bool,
     pub connectivity: bool,
     pub bluetooth: bool,
     pub volume: bool,
@@ -389,6 +391,8 @@ fn sync(h: HWND) {
         } else if !w.drives {
             a.drives = None;
         }
+        // Handy's window hooks (C.20).
+        super::handy::sync(p, h, w.dictation);
         // Connectivity: `Online` and `Adapters` once at every start of the topic.
         if w.connectivity && !a.connectivity {
             a.online.reset();
@@ -490,6 +494,14 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         RUN => {
             let job = unsafe { Box::from_raw(lp.0 as *mut Job) };
             job();
+            Some(0)
+        }
+        HANDY_MOVE => {
+            super::handy::move_bar();
+            Some(0)
+        }
+        WM_TIMER if wp.0 == super::handy::TIMER => {
+            super::handy::tick();
             Some(0)
         }
         WM_POWERBROADCAST => {

@@ -6,9 +6,12 @@
 //! microphone mute (C.6).
 
 mod audio;
+mod badges;
 mod bt;
+mod calldev;
 mod calls;
 mod clipboard;
+mod com;
 mod dialogs;
 mod eject;
 mod env;
@@ -17,11 +20,15 @@ mod grab;
 mod hook;
 mod loopback;
 mod media;
+mod handy;
 mod net;
+mod privacy;
 pub mod procs;
+mod sessions;
 mod sqlite;
 mod sys;
 mod watch;
+mod winrt;
 
 pub use env::Locale;
 
@@ -32,7 +39,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::PostMessageW;
 
-use holm_base::msg::{OpId, WorkerId};
+use holm_base::msg::{CallQueues, OpId, WorkerId};
 use holm_platform::*;
 
 use crate::pool::{IDLE, Pool};
@@ -61,6 +68,21 @@ pub struct WindowsPlatform {
     last_front: Mutex<Last<PlatformEvent>>,
     last_motion: Mutex<Last<bool>>,
     last_screens: Mutex<Last<PlatformEvent>>,
+    /// The `ConsentStore` key the privacy watch reads; tests use their own.
+    consent_root: String,
+    /// The stop event of the privacy watch; 0 while it does not run.
+    privacy_stop: AtomicIsize,
+    /// The stop event of the notification database watch; 0 while it does not run.
+    badges_stop: AtomicIsize,
+    /// App logos asked for notifications (WIN-039).
+    logos: Arc<Mutex<crate::pure::logos::Logos>>,
+    /// The notification folder tests watch instead of the real one.
+    #[cfg(test)]
+    test_notif_dir: Mutex<Option<PathBuf>>,
+    /// `RefreshNotifications` never runs twice at once.
+    notifications_busy: Arc<Mutex<()>>,
+    /// The stop flag of each open call device (C.22).
+    call_stops: Mutex<std::collections::HashMap<CallDevice, calldev::Stop>>,
     #[cfg(test)]
     test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
 }
@@ -76,6 +98,16 @@ impl WindowsPlatform {
         events: EventSender,
         threads: Arc<dyn Threads>,
         run_value: &str,
+    ) -> Arc<Self> {
+        Self::start_with(events, threads, run_value, privacy::CONSENT_STORE)
+    }
+
+    /// As `start`, with another `Run` value name and `ConsentStore` root (tests).
+    pub(crate) fn start_with(
+        events: EventSender,
+        threads: Arc<dyn Threads>,
+        run_value: &str,
+        consent_root: &str,
     ) -> Arc<Self> {
         let p = Arc::new_cyclic(|me| WindowsPlatform {
             pool: Pool::new(threads.clone(), events.clone(), IDLE),
@@ -93,6 +125,14 @@ impl WindowsPlatform {
             last_front: Mutex::default(),
             last_motion: Mutex::default(),
             last_screens: Mutex::default(),
+            consent_root: consent_root.to_string(),
+            privacy_stop: AtomicIsize::new(0),
+            badges_stop: AtomicIsize::new(0),
+            logos: Arc::default(),
+            #[cfg(test)]
+            test_notif_dir: Mutex::default(),
+            notifications_busy: Arc::default(),
+            call_stops: Mutex::default(),
             #[cfg(test)]
             test_folders: Mutex::default(),
         });
@@ -368,6 +408,49 @@ impl Topics for WindowsPlatform {
                 self.ask(|w| w.apps = on);
                 Ok(Some(WorkerId::SystemEvents))
             }
+            // A thread of its own while wanted (C.17).
+            Topic::Privacy => {
+                if on {
+                    if self.privacy_stop.load(Ordering::Acquire) == 0
+                        && let Some(me) = self.me.upgrade()
+                        && let Some(stop) = privacy::start(&me)
+                    {
+                        self.privacy_stop.store(stop, Ordering::Release);
+                    }
+                } else {
+                    let stop = self.privacy_stop.swap(0, Ordering::AcqRel);
+                    if stop != 0 {
+                        privacy::stop(stop);
+                    }
+                }
+                Ok(None)
+            }
+            // The database watch on a thread of its own while wanted (C.18).
+            Topic::Notifications => {
+                if on {
+                    #[cfg(test)]
+                    let dir = self.test_notif_dir.lock().unwrap().clone();
+                    #[cfg(not(test))]
+                    let dir = badges::folder();
+                    if self.badges_stop.load(Ordering::Acquire) == 0
+                        && let Some(me) = self.me.upgrade()
+                        && let Some(dir) = dir
+                        && let Some(stop) = badges::start(&me, dir)
+                    {
+                        self.badges_stop.store(stop, Ordering::Release);
+                    }
+                } else {
+                    let stop = self.badges_stop.swap(0, Ordering::AcqRel);
+                    if stop != 0 {
+                        privacy::stop(stop);
+                    }
+                }
+                Ok(None)
+            }
+            Topic::Dictation => {
+                self.ask(|w| w.dictation = on);
+                Ok(Some(WorkerId::SystemEvents))
+            }
             Topic::Connectivity => {
                 self.ask(|w| w.connectivity = on);
                 Ok(Some(WorkerId::SystemEvents))
@@ -588,7 +671,88 @@ fn failed(events: &EventSender, what: &'static str) -> PlatformEvent {
     });
     WindowsPlatform::volume_event()
 }
-impl AudioStreams for WindowsPlatform {}
+impl AudioStreams for WindowsPlatform {
+    /// One thread for each named device; a device already open is closed and opened again.
+    fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, queues: CallQueues) -> Done {
+        for d in devices {
+            let stop = calldev::Stop::default();
+            if let Some(old) = self.call_stops.lock().unwrap().insert(d, stop.clone()) {
+                old.store(true, Ordering::Release);
+            }
+            let events = self.events.clone();
+            let queues = queues.clone();
+            self.threads.spawn(
+                WorkerId::Session,
+                256 * 1024,
+                Box::new(move || calldev::run(d, op, queues, stop, events)),
+            );
+        }
+        Ok(Some(WorkerId::Session))
+    }
+    fn close_call_devices(&self, devices: Vec<CallDevice>) -> Done {
+        for d in devices {
+            if let Some(s) = self.call_stops.lock().unwrap().remove(&d) {
+                s.store(true, Ordering::Release);
+            }
+        }
+        Ok(None)
+    }
+}
+impl Location for WindowsPlatform {
+    fn ask_position(&self, op: OpId) -> Done {
+        self.job(Some(op), move || match winrt::position() {
+            Ok((lat, lon)) => PlatformEvent::PositionFound(op, lat, lon),
+            Err(e) => PlatformEvent::PositionFailed(op, e),
+        })
+    }
+}
+
+impl Notifications for WindowsPlatform {
+    fn ask_notification_access(&self, op: OpId) -> Done {
+        self.job(Some(op), move || {
+            PlatformEvent::NotificationAccess(op, winrt::ask_access())
+        })
+    }
+    fn refresh_notifications(&self, op: OpId) -> Done {
+        let busy = self.notifications_busy.clone();
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let _one = busy.lock().unwrap_or_else(|e| e.into_inner());
+            let r = winrt::notifications();
+            if let Some(p) = me.upgrade() {
+                match r {
+                    Err(NotificationsFailure::NoListener) => {
+                        p.set_cap(Cap::NotificationTexts, Capability::Missing("no listener"))
+                    }
+                    Err(NotificationsFailure::AccessRefused) => {
+                        p.set_cap(Cap::NotificationTexts, Capability::Limited("no access"))
+                    }
+                    Err(NotificationsFailure::Failed) => p.log("notifications", 0),
+                    Ok(_) => p.set_cap(Cap::NotificationTexts, Capability::Available),
+                }
+            }
+            PlatformEvent::Notifications(op, r)
+        })
+    }
+    /// Asked once per app: the cache answers again (WIN-039, T39).
+    fn app_logo(&self, op: OpId, app: String) -> Done {
+        use crate::pure::logos::Cached;
+        let logos = self.logos.clone();
+        self.job(Some(op), move || {
+            let cached = logos.lock().unwrap().get(&app);
+            let logo = match cached {
+                Cached::Logo(p) => Some(p),
+                Cached::NoLogo => None,
+                Cached::Ask => {
+                    let l = winrt::logo(&app);
+                    logos.lock().unwrap().put(&app, l.clone());
+                    l
+                }
+            };
+            PlatformEvent::Logo(op, logo)
+        })
+    }
+}
 impl Bluetooth for WindowsPlatform {
     /// Never twice at once: a second request while one runs gets the same answer (C.10, T22).
     fn read_bluetooth(&self, op: OpId) -> Done {
@@ -614,8 +778,6 @@ impl Bluetooth for WindowsPlatform {
     }
 }
 impl Connectivity for WindowsPlatform {}
-impl Location for WindowsPlatform {}
-impl Notifications for WindowsPlatform {}
 impl Capture for WindowsPlatform {
     fn grab_screen(&self, op: OpId, screen: ScreenId) -> Done {
         self.job(Some(op), move || {
@@ -762,6 +924,36 @@ impl Shell for WindowsPlatform {
         calls::stop_sound();
         Ok(None)
     }
+    fn find_handy(&self, op: OpId) -> Done {
+        let me = self.me.clone();
+        self.job(Some(op), move || {
+            let mut events = handy::find_events();
+            let first = events.remove(0);
+            if let Some(p) = me.upgrade() {
+                for e in events {
+                    p.send(e);
+                }
+            }
+            first
+        })
+    }
+    fn start_handy(&self, path: PathBuf) -> Done {
+        self.job(None, move || PlatformEvent::Log {
+            area: "win",
+            what: if handy::start(&path.display().to_string()) {
+                "handy started"
+            } else {
+                "handy not started"
+            },
+            number: 0,
+        })
+    }
+    fn move_handy_bar(&self) -> Done {
+        if let Some(h) = self.hwnd() {
+            let _ = unsafe { PostMessageW(Some(h), sys::HANDY_MOVE, WPARAM(0), LPARAM(0)) };
+        }
+        Ok(Some(WorkerId::SystemEvents))
+    }
     /// Accepted, does nothing (rule R9).
     fn trim_memory(&self) -> Done {
         Ok(None)
@@ -810,6 +1002,13 @@ pub const BUILT: &[Cap] = &[
     Cap::Volume,
     Cap::MicMute,
     Cap::DiskEject,
+    Cap::CameraMonitor,
+    Cap::Dictation,
+    Cap::Location,
+    Cap::NotificationTexts,
+    Cap::Calls,
+    Cap::CallSound,
+    Cap::Camera,
     Cap::ScreenPicture,
     Cap::Online,
     Cap::FileChooser,
@@ -820,12 +1019,20 @@ pub const BUILT: &[Cap] = &[
     Cap::Music,
     Cap::AppVolume,
     Cap::ChooseOutput,
+    Cap::Notifications,
+    Cap::BadgeCounts,
 ];
 
 fn first_caps() -> Capabilities {
     let mut c = Capabilities::all(Capability::Missing("not built yet"));
     for &b in BUILT {
         c.set(b, Capability::Available);
+    }
+    // The camera monitor runs with the privacy watch, which sets it Available or keeps this (C.17).
+    c.set(Cap::CameraMonitor, Capability::Limited("registry only"));
+    // Counts need the database; the watch sets the value after each read.
+    if !badges::folder().is_some_and(|d| d.join("wpndatabase.db").is_file()) {
+        c.set(Cap::BadgeCounts, Capability::Limited("no numbers"));
     }
     c
 }
