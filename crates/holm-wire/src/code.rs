@@ -83,3 +83,24 @@ pub(crate) fn card_name(n: &str) -> String {
         cut.to_owned()
     }
 }
+
+/// 6.2: the own long friend code. `name` is the profile name, `account` the computer account's name (step 1);
+/// `server` is `FriendsServer` when it counts as set, else the relay (step 4), chosen by the caller.
+pub fn write(name: &str, account: &str, inbox: &str, key: &KeyText, server: &str) -> String {
+    let line = holm_base::text::clean_line(name, 40)
+        .or_else(|| holm_base::text::clean_line(account, 40))
+        .unwrap_or_default();
+    let n = cut_clusters(&line, |p| units(p) <= 40).trim();
+    let mut w = holm_base::json::Writer::new(holm_base::json::Encoder::Default);
+    w.begin_object()
+        .name("n")
+        .text(if n.is_empty() { "Friend" } else { n })
+        .name("t")
+        .text(inbox)
+        .name("k")
+        .text(key.as_str())
+        .name("s")
+        .text(server)
+        .end_object();
+    format!("{PREFIX}{}", base64::encode_url(w.finish().as_bytes()))
+}
