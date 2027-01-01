@@ -5,6 +5,7 @@
 use holm_base::json::{self, Node, Value};
 use holm_base::time::ticks_of;
 
+pub mod log;
 mod vendors;
 pub use vendors::*;
 

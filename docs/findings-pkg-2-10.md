@@ -29,3 +29,31 @@ Not built yet (the second builder of this package, or a follow-up):
    already matched, test `round_3_window_names_and_twins` pins 60, 300, 90 and both twin cases.
 8. **Gap:** 9.12 says a bucket without a name of its own is "named by its window as AI-006 does"; AI-006's names
    are written capitalised here (`Reported limit`), as the page shows them.
+
+## Round 5 (core areas, listener, 9.2)
+
+Built:
+
+- `holm-core::outside`: the *Weather* table (W4; tests for TLB-005: one request per 30 min, 5 min retry, nothing
+  after 3 h, new place at once, nothing with `Weather` off, coordinates in the address, answer without `current`) and
+  the *Focumon* table with F1, F3, F4, F5 (TLB-023: 2:00 to 3:00 in 60 wake-ups, gone, 151 s stale, count-up of
+  3600 s arriving 1 s after start; picture cancel on a new address; chip and "Can't open Focumon").
+- `holm-core::ai`: phases and consent, card, pass cycle, cut-off at 60 s, `pending` kinds never started twice,
+  5-minute vendor waits with 5 s slack, switching off and *Stop here* (T1 to T5, T7, the pass rules of T30).
+- `holm-net::focumon`: the listener thread (`127.0.0.1:47631`, queue 8, 8 connections, 5 s), with the TLB-024 test
+  on a loopback port 0: recorded requests, refusals of 3.7, loopback only, port taken, off closes the port.
+- `holm-tools::ai_usage::log`: 9.2 piece-by-piece reading (positions, from the start when not longer, 8 MiB tail
+  without its first line, Codex head 64 KiB, lines over 8 MiB skipped, CR, markers, Antigravity's last line, ages).
+
+Gaps (still open):
+
+1. `outside`: the tables *Place field*, *Position*, *Scan*, *Dictation*, *Screenshot card*, *Code store* and their
+   views are not built; Weather builds no view text (W1, W5) and only sends `WeatherNow`.
+2. `outside` and `ai` send their facts (`CloseNotch`, `ToolLine`, `Card`, `SourceChanged`, `AiWorking`) as own effects:
+   `facts::Fact` has no variants for them yet (the owner of `notch-cards.md` adds them).
+3. `ai`: the merge of `LogDelta`s into `LogState`, `ToolUsage`, reasons, `VendorRun` retries (401, 429), the desktop
+   and `agy` follow-ups and all views (rings, page, button) are not built; events carry no payload yet.
+4. The listener hands statuses with the anchor relative to their arrival (`read_status(.., 0)`); the core adds its
+   `Mono` on handling, so the time between accept and handling is not counted (at most a few ms).
+5. 9.2: a Gemini `.json` snapshot read whole up to 32 MiB is the caller's (it is not a line log); not written.
+6. The program crate does not yet start the listener or the log jobs.
