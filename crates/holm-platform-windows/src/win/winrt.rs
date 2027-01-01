@@ -4,11 +4,12 @@ use std::time::{Duration, Instant};
 
 use holm_platform::{NotificationsFailure, PositionFailure, SystemToast};
 use windows::Devices::Geolocation::Geolocator;
-use windows::Foundation::{AsyncStatus, IAsyncOperation, IReference, TimeSpan};
+use windows::Foundation::{AsyncStatus, IAsyncOperation, IReference, PropertyValue, TimeSpan};
 use windows::UI::Notifications::Management::{
     UserNotificationListener, UserNotificationListenerAccessStatus,
 };
 use windows::UI::Notifications::{KnownNotificationBindings, NotificationKinds, UserNotification};
+use windows::core::Interface;
 use windows::core::RuntimeType;
 
 use crate::pure::text::round_tenth;
@@ -73,8 +74,12 @@ pub fn position() -> Result<(f64, f64), PositionFailure> {
     mta();
     let t = Instant::now();
     let g = Geolocator::new().map_err(fail)?;
-    g.SetDesiredAccuracyInMeters(&IReference::<u32>::from(10_000))
-        .map_err(fail)?;
+    g.SetDesiredAccuracyInMeters(
+        &PropertyValue::CreateUInt32(10_000)
+            .and_then(|v| v.cast::<IReference<u32>>())
+            .map_err(fail)?,
+    )
+    .map_err(fail)?;
     let op = g
         .GetGeopositionAsyncWithAgeAndTimeout(
             TimeSpan {
