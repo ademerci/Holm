@@ -17,3 +17,4 @@ pub mod proxy;
 pub mod screens;
 pub mod shell;
 pub mod text;
+pub mod wait;

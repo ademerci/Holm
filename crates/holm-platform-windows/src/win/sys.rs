@@ -7,10 +7,13 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use holm_base::msg::OpId;
 use holm_platform::{HotKeyCombo, PlatformEvent};
-use windows::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::DataExchange::{
     AddClipboardFormatListener, GetClipboardSequenceNumber, RemoveClipboardFormatListener,
@@ -34,9 +37,13 @@ use windows::core::w;
 
 use super::WindowsPlatform;
 use super::calls;
-use crate::pure::{clip, keys, power};
+use crate::pure::{clip, keys, power, wait};
 
 pub const SYNC: u32 = WM_APP + 1;
+/// Runs a boxed job (`lParam` = `Box<Job>`) on the thread, so waits are registered where they are waited on.
+pub const RUN: u32 = WM_APP + 2;
+
+pub type Job = Box<dyn FnOnce() + Send>;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
@@ -74,7 +81,17 @@ struct Applied {
     hot: bool,
 }
 
+type Handler = Box<dyn FnMut()>;
+
+/// The thread's waits (B.1): handles with their handler, and due times.
+#[derive(Default)]
+struct Waits {
+    handles: Vec<(HANDLE, Option<Handler>)>,
+    timers: Vec<(Instant, Box<dyn FnOnce()>)>,
+}
+
 thread_local! {
+    static WAITS: RefCell<Waits> = RefCell::default();
     static CTX: RefCell<Option<(Arc<WindowsPlatform>, Applied)>> = const { RefCell::new(None) };
 }
 
@@ -118,11 +135,105 @@ pub fn run(p: Arc<WindowsPlatform>) {
         }
         p.h.store(h.0 as isize, Ordering::Release);
         sync(h);
-        let mut m = MSG::default();
-        while GetMessageW(&mut m, None, 0, 0).as_bool() {
-            let _ = TranslateMessage(&m);
-            DispatchMessageW(&m);
+        wait_loop();
+    }
+}
+
+/// Calls `f` on this thread each time `h` is signalled, until `stop_handle(h)`. Only on the system events thread.
+/// Returns false when the 64 slots of the wait are full.
+#[cfg_attr(not(test), allow(dead_code))] // shortcut: test-only until C.6/C.17/C.18 wait on handles
+pub fn on_handle(h: HANDLE, f: impl FnMut() + 'static) -> bool {
+    WAITS.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.handles.len() >= wait::MAX_HANDLES {
+            return false;
         }
+        w.handles.push((h, Some(Box::new(f))));
+        true
+    })
+}
+
+/// Stops waiting on `h`; the caller still owns and closes it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn stop_handle(h: HANDLE) {
+    WAITS.with(|w| w.borrow_mut().handles.retain(|(x, _)| *x != h));
+}
+
+/// Calls `f` once on this thread after `d` (the settle times and checks of B.1).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn after(d: Duration, f: impl FnOnce() + 'static) {
+    WAITS.with(|w| {
+        w.borrow_mut()
+            .timers
+            .push((Instant::now() + d, Box::new(f)))
+    });
+}
+
+/// B.1: wait on the message queue, the handles and the earliest due time; no timeout when nothing is due.
+fn wait_loop() {
+    loop {
+        let (hs, ms) = WAITS.with(|w| {
+            let w = w.borrow();
+            let hs: Vec<HANDLE> = w.handles.iter().map(|(h, _)| *h).collect();
+            (
+                hs,
+                wait::timeout(Instant::now(), w.timers.iter().map(|(t, _)| *t)),
+            )
+        });
+        let r =
+            unsafe { MsgWaitForMultipleObjectsEx(Some(&hs), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if i < hs.len() {
+            signalled(hs[i]);
+        } else if r == WAIT_FAILED {
+            with(|p, _| p.log("wait", calls::last_error()));
+            std::thread::sleep(Duration::from_millis(100)); // never spin on a closed handle
+        }
+        due();
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if m.message == WM_QUIT {
+                return;
+            }
+            unsafe {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+        }
+    }
+}
+
+/// Takes the handler out while it runs, so it may add or stop waits itself.
+fn signalled(h: HANDLE) {
+    let f = WAITS.with(|w| {
+        w.borrow_mut()
+            .handles
+            .iter_mut()
+            .find(|(x, _)| *x == h)
+            .and_then(|(_, f)| f.take())
+    });
+    if let Some(mut f) = f {
+        f();
+        WAITS.with(|w| {
+            if let Some(slot) = w.borrow_mut().handles.iter_mut().find(|(x, _)| *x == h) {
+                slot.1.get_or_insert(f);
+            }
+        });
+    }
+}
+
+fn due() {
+    let now = Instant::now();
+    let ready: Vec<_> = WAITS.with(|w| {
+        let mut w = w.borrow_mut();
+        let (ready, keep) = std::mem::take(&mut w.timers)
+            .into_iter()
+            .partition(|(t, _)| *t <= now);
+        w.timers = keep;
+        ready
+    });
+    for (_, f) in ready {
+        f();
     }
 }
 
@@ -221,6 +332,11 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
     let handled = match msg {
         SYNC => {
             sync(h);
+            Some(0)
+        }
+        RUN => {
+            let job = unsafe { Box::from_raw(lp.0 as *mut Job) };
+            job();
             Some(0)
         }
         WM_POWERBROADCAST => {

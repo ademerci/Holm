@@ -108,6 +108,18 @@ impl WindowsPlatform {
         }
     }
 
+    /// Runs `job` on the system events thread (B.1); false, and `job` dropped, while the thread is not up.
+    #[cfg_attr(not(test), allow(dead_code))] // shortcut: only the B.1 test uses it until C.6 notices and C.17/C.18 land
+    fn on_system(&self, job: sys::Job) -> bool {
+        let Some(h) = self.hwnd() else { return false };
+        let raw = Box::into_raw(Box::new(job));
+        if unsafe { PostMessageW(Some(h), sys::RUN, WPARAM(0), LPARAM(raw as isize)) }.is_err() {
+            drop(unsafe { Box::from_raw(raw) });
+            return false;
+        }
+        true
+    }
+
     fn send(&self, e: PlatformEvent) {
         (self.events)(e);
     }

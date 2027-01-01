@@ -24,11 +24,17 @@ split 8, 8, 7, 7). It continues `docs/findings-pkg-1-2.md`; the findings there s
    notifications, a loopback thread and WinRT media sessions (C.6 to C.8); not built this round, capabilities stay
    `Missing("not built yet")`.
 
-6. **Blocker: `cargo deny` refuses two `windows-link` versions.** After merging `feature/rust-app`, `windows` 0.101.0 (O1,
+6. **Solved (round 4): `cargo deny` refused two `windows-link` versions.** After merging `feature/rust-app`, `windows` 0.101.0 (O1,
    this crate) brings `windows-link` 0.101.0, while `windows-sys` 0.61.2 (through `socket2` and
    `rustls-platform-verifier` of `holm-net`) brings `windows-link` 0.2.1. This already happens with the branch of package 1.2
    as it was, before any change of this group. D1 has no `windows-link` row, and a row (with its `skip` in `deny.toml`)
-   needs the planner's word, so neither was added. Build, clippy and tests pass on both systems; only the deny job fails.
+   needs the planner's word, so neither was added. The planner added the D1 row and the one `skip` of `windows-link@0.2.1`
+   on `feature/rust-app`; merged here, `multiple-versions` stays "deny".
+7. **B.1 waits on messages only, not on an effect-queue event.** The core's asks reach the thread as posted `SYNC`/`RUN`
+   messages, which the same `MsgWaitForMultipleObjectsEx` wakes for; a separate event would add nothing. Say if the
+   event is wanted anyway.
+8. **`t12_clipboard` fails on this desktop** (also without this round's change): the write answers `None` while another
+   program holds the clipboard. CI's runners decide.
 
 ## Done
 
@@ -40,7 +46,12 @@ split 8, 8, 7, 7). It continues `docs/findings-pkg-1-2.md`; the findings there s
   Real test `c6_volume_outputs_and_mic` (works with and without a sound device; writes back the values it read).
 - Capabilities `Screens`, `FrontWindow`, `Volume`, `MicMute` moved to `BUILT`.
 
+- B.1 (round 4): the system events thread waits with `MsgWaitForMultipleObjectsEx` on its message queue, up to 64
+  handles (`sys::on_handle`/`stop_handle`) and the earliest due time (`sys::after`), no timeout when nothing is due;
+  `on_system` runs a job on that thread. Pure: `wait::timeout` (both systems). Real test `b1_handle_and_timer_wait`.
+  No user of the handles yet (C.6 notices, C.17, C.18), marked `shortcut:`.
+
 ## Not done (group 1)
 
-C.1 (finding 1), C.2 (finding 4), C.4 hook thread (B.3), C.6 notices, `ChooseOutput` and per-app volume, C.7, C.8, and
-B.1's `MsgWaitForMultipleObjectsEx`.
+C.1 (finding 1), C.2 (finding 4), C.4 hook thread (B.3), C.6 notices, `ChooseOutput` and per-app volume, C.7 (loopback
+thread), C.8 (WinRT media sessions). C.1 and C.2 still wait for findings 1 and 4 (traits of 1.1).

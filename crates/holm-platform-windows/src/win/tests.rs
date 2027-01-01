@@ -456,3 +456,57 @@ fn c6_volume_outputs_and_mic() {
         PlatformEvent::MicMuted(state)
     );
 }
+
+/// B.1: the system events thread wakes for a signalled handle and for a due time, and still dispatches messages.
+#[test]
+fn b1_handle_and_timer_wait() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let (p, _) = platform("HolmTestB1");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "thread not up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ev = unsafe { CreateEventW(None, false, false, None) }.unwrap();
+    let raw = ev.0 as isize;
+    let hits = Arc::new(AtomicU32::new(0));
+    let timer = Arc::new(AtomicU32::new(0));
+    let (h2, t2) = (hits.clone(), timer.clone());
+    assert!(p.on_system(Box::new(move || {
+        let h = HANDLE(raw as *mut _);
+        assert!(super::sys::on_handle(h, move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        }));
+        super::sys::after(Duration::from_millis(60), move || {
+            t2.fetch_add(1, Ordering::SeqCst);
+        });
+    })));
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "no wake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until(&|| timer.load(Ordering::SeqCst) == 1);
+    for n in 1..=2 {
+        unsafe { SetEvent(ev) }.unwrap();
+        until(&|| hits.load(Ordering::SeqCst) == n);
+    }
+    // After stop_handle a signal no longer calls the handler.
+    let done = Arc::new(AtomicU32::new(0));
+    let d = done.clone();
+    assert!(p.on_system(Box::new(move || {
+        super::sys::stop_handle(HANDLE(raw as *mut _));
+        d.store(1, Ordering::SeqCst);
+    })));
+    until(&|| done.load(Ordering::SeqCst) == 1);
+    unsafe { SetEvent(ev) }.unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(timer.load(Ordering::SeqCst), 1, "a timer runs once");
+    unsafe { CloseHandle(ev) }.unwrap();
+}
