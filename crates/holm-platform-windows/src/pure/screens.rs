@@ -44,6 +44,31 @@ impl LastScreens {
     }
 }
 
+/// `grab_frame` (C.13): the size of a frame, longest side at most 1280, never made larger, each side at least 1.
+pub fn frame_size(w: u32, h: u32) -> (u32, u32) {
+    let long = w.max(h);
+    if long <= 1280 {
+        return (w, h);
+    }
+    let f = |v: u32| ((v as u64 * 1280 + long as u64 / 2) / long as u64).max(1) as u32;
+    (f(w), f(h))
+}
+
+/// The pointer in a scaled frame: scaled with the frame, at least 12 px.
+pub fn pointer_size(size: u32, frame_w: u32, screen_w: u32) -> u32 {
+    if screen_w == 0 {
+        return size.max(12);
+    }
+    ((size as u64 * frame_w as u64 / screen_w as u64) as u32).max(12)
+}
+
+/// A GDI grab leaves alpha 0; a picture is opaque.
+pub fn opaque(bgra: &mut [u8]) {
+    for px in bgra.as_chunks_mut::<4>().0 {
+        px[3] = 255;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -97,5 +122,20 @@ mod tests {
         assert_eq!(screen_name("\\\\.\\DISPLAY1", Some("")), "");
         assert_eq!(refresh(1), None);
         assert_eq!(refresh(144), Some(144_000));
+    }
+
+    #[test]
+    fn frame_sizes() {
+        assert_eq!(frame_size(1920, 1080), (1280, 720));
+        assert_eq!(frame_size(1080, 1920), (720, 1280));
+        assert_eq!(frame_size(1280, 800), (1280, 800));
+        assert_eq!(frame_size(640, 480), (640, 480));
+        assert_eq!(frame_size(5000, 1), (1280, 1));
+        assert_eq!(pointer_size(32, 1280, 3840), 12);
+        assert_eq!(pointer_size(32, 1280, 1920), 21);
+        assert_eq!(pointer_size(32, 1280, 0), 32);
+        let mut b = [1, 2, 3, 0, 4, 5, 6, 0];
+        opaque(&mut b);
+        assert_eq!(b, [1, 2, 3, 255, 4, 5, 6, 255]);
     }
 }
