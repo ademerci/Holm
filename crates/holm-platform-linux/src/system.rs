@@ -12,12 +12,18 @@ use std::path::{Path, PathBuf};
 use holm_base::msg::{OpId, WorkerId};
 use holm_platform::*;
 
-use crate::pure::{autostart, sys};
+use std::sync::Arc;
+
+use crate::pure::{autostart, caps, sys};
+use crate::x11::X;
 
 const NOT_BUILT: Capability = Capability::Missing("not built yet");
 
 pub struct LinuxPlatform {
     send: EventSender,
+    /// The backend's one X connection (S.1); `None` without an X server.
+    pub(crate) x: Option<Arc<X>>,
+    threads: Option<Arc<dyn Threads>>,
     autostart_file: PathBuf,
     /// `<command>` of this running program; `None` when its path has CR, LF, NUL or is not UTF-8.
     command: Option<String>,
@@ -44,8 +50,46 @@ impl LinuxPlatform {
     ) -> Self {
         LinuxPlatform {
             send,
+            x: None,
+            threads: None,
             autostart_file,
             command,
+        }
+    }
+
+    /// `start` (S.1, T): after `check_display` the program calls this; it opens the backend's own X connection and
+    /// starts the system events thread. `display` `None` reads `DISPLAY`.
+    pub fn start(send: EventSender, threads: Arc<dyn Threads>, display: Option<&str>) -> Self {
+        let mut p = Self::new(send.clone());
+        p.x = X::open(display, send);
+        if let Some(x) = &p.x {
+            x.spawn(&*threads);
+        }
+        p.threads = Some(threads);
+        for (cap, v) in p.capabilities().iter() {
+            (p.send)(PlatformEvent::Capability(cap, v));
+        }
+        p
+    }
+
+    /// W.1: the program hands the X id of a window it built (`raw-window-handle`), with its id and kind.
+    pub fn adopt_window(&self, xid: u32, window: WindowId, kind: WindowKind) {
+        if let Some(x) = &self.x {
+            let _ = x.push(move |x| x.adopt(xid, window, kind));
+        }
+    }
+
+    /// W.1: called before the program drops a window it adopted.
+    pub fn forget_window(&self, window: WindowId) {
+        if let Some(x) = &self.x {
+            let _ = x.push(move |x| x.forget(window));
+        }
+    }
+
+    fn on_x(&self, cap: Cap, job: impl FnOnce(&X) + Send + 'static) -> Done {
+        match (&self.x, self.capabilities().get(cap)) {
+            (Some(x), Capability::Available | Capability::Limited(_)) => x.push(job),
+            _ => Err(Unsupported),
         }
     }
 
@@ -188,9 +232,6 @@ macro_rules! unsupported {
     ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
 }
 unsupported!(
-    Topics,
-    OverlayWindow,
-    Keyboard,
     Clipboard,
     DragDrop,
     MediaControl,
@@ -204,6 +245,62 @@ unsupported!(
     Shell
 );
 
+impl OverlayWindow for LinuxPlatform {
+    fn create(&self, op: OpId, window: WindowId, _kind: WindowKind) -> Done {
+        // The handle arrives with adopt_window; WindowCreated answers then.
+        self.on_x(Cap::Overlay, move |x| x.expect_create(op, window))
+    }
+    fn show(&self, window: WindowId) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.show(window))
+    }
+    fn hide(&self, window: WindowId) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.hide(window))
+    }
+    fn reassert_kinds(&self) -> Done {
+        self.on_x(Cap::Overlay, X::reassert_all)
+    }
+    fn place(&self, window: WindowId, rect: Rect) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.place(window, rect))
+    }
+    fn set_hit_rect(&self, window: WindowId, rect: Rect) -> Done {
+        self.on_x(Cap::ClickThrough, move |x| x.set_hit_rect(window, rect))
+    }
+    fn take_keyboard(&self, window: WindowId) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.take_keyboard(window))
+    }
+    fn give_keyboard(&self, window: WindowId) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.give_keyboard(window))
+    }
+    fn destroy(&self, window: WindowId) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.forget(window))
+    }
+    // W.1: the program carries these out with winit; SetCorners, SetBackdrop and HighResTimer do nothing.
+    fn activate(&self, _: WindowId) -> Done {
+        Ok(None)
+    }
+    fn set_minimized(&self, _: WindowId, _: bool) -> Done {
+        Ok(None)
+    }
+    fn set_maximized(&self, _: WindowId, _: bool) -> Done {
+        Ok(None)
+    }
+    fn set_fullscreen(&self, _: WindowId, _: bool) -> Done {
+        Ok(None)
+    }
+    fn begin_drag(&self, _: WindowId) -> Done {
+        Ok(None)
+    }
+    fn set_corners(&self, _: WindowId, _: f32) -> Done {
+        Ok(None)
+    }
+    fn set_backdrop(&self, _: WindowId, _: Backdrop) -> Done {
+        Ok(None)
+    }
+    fn high_res_timer(&self, _: bool) -> Done {
+        Ok(None)
+    }
+}
+
 // Eject and text recognition run on the calling thread, as autostart does (gap 5 of docs/findings-pkg-1-3-g3.md).
 impl Drives for LinuxPlatform {
     fn eject(&self, op: OpId, drive: String) -> Done {
@@ -213,6 +310,36 @@ impl Drives for LinuxPlatform {
             r.map_err(|e| crate::drives::static_reason(&e)),
         ));
         Ok(None)
+    }
+}
+
+// A.4: a topic is always accepted; those of other groups are not built yet (docs/findings-pkg-1-3-g1.md).
+impl Topics for LinuxPlatform {
+    fn want(&self, topic: Topic, on: bool) -> Done {
+        match topic {
+            Topic::Front => self.on_x(Cap::Screens, move |x| x.want_front(on)),
+            Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
+            Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
+            _ => Ok(None),
+        }
+    }
+}
+
+impl Keyboard for LinuxPlatform {
+    fn register_hot_key(&self, op: OpId, combo: HotKeyCombo) -> Done {
+        self.on_x(Cap::HotKey, move |x| x.register_hot_key(op, &combo))
+    }
+    fn unregister_hot_key(&self) -> Done {
+        self.on_x(Cap::HotKey, X::unregister_hot_key)
+    }
+    fn grab_escape(&self, on: bool) -> Done {
+        self.on_x(Cap::Overlay, move |x| x.grab_escape(on))
+    }
+    fn watch_clicks(&self, on: bool) -> Done {
+        self.on_x(Cap::ClickWatch, move |x| x.watch_clicks(on))
+    }
+    fn take_keys(&self, keys: KeySet) -> Done {
+        self.on_x(Cap::MediaKeys, move |x| x.take_keys(keys))
     }
 }
 
@@ -252,6 +379,9 @@ impl Plain for LinuxPlatform {
         buf[255] = 0;
         sys::computer_name(&unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy())
     }
+    fn pointer_x(&self) -> Option<i32> {
+        self.x.as_ref()?.pointer_x()
+    }
     fn known_folder(&self, which: KnownFolder) -> Option<PathBuf> {
         let home = home();
         let config = std::env::var("XDG_CONFIG_HOME")
@@ -273,12 +403,50 @@ impl Platform for LinuxPlatform {
     fn capabilities(&self) -> Capabilities {
         let mut c = Capabilities::all(NOT_BUILT);
         c.set(Cap::Autostart, Capability::Available);
+        if let Some(x) = &self.x {
+            let f = x.found;
+            let probe = caps::Probe {
+                wayland: caps::is_wayland(
+                    std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+                    std::env::var("XDG_SESSION_TYPE").ok().as_deref(),
+                ),
+                compositor: f.compositor,
+                shape: f.shape,
+                xinput2: f.xinput2,
+                xfixes: f.xfixes,
+                xkb: f.xkb,
+                active_window: f.active_window,
+                ..caps::Probe::default()
+            };
+            let all = caps::capabilities(&probe);
+            // Only the X parts built in this package; the others stay "not built yet".
+            for k in [
+                Cap::Overlay,
+                Cap::Transparency,
+                Cap::ClickThrough,
+                Cap::ClickWatch,
+                Cap::HotKey,
+                Cap::MediaKeys,
+                Cap::Screens,
+                Cap::FrontWindow,
+                Cap::CapsLock,
+                // K.6 only: reading and writing (K.7, K.8) still answer `Unsupported`.
+                Cap::Clipboard,
+            ] {
+                c.set(k, all.get(k));
+            }
+        }
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
         crate::drives::set_capabilities(&mut c, &std::env::var("PATH").unwrap_or_default());
         c
     }
+    // The queue lives in the X value; requests of a dead thread are kept for the new one (T).
     fn clear(&self, _: WorkerId) {}
-    fn restart(&self, _: WorkerId) {}
+    fn restart(&self, worker: WorkerId) {
+        if let (WorkerId::SystemEvents, Some(x), Some(t)) = (worker, &self.x, &self.threads) {
+            x.spawn(&**t);
+        }
+    }
     fn cancel(&self, _: OpId) {}
 }
 

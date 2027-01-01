@@ -11,3 +11,5 @@ pub mod pure;
 pub mod sense;
 #[cfg(target_os = "linux")]
 pub mod system;
+#[cfg(target_os = "linux")]
+pub mod x11;
