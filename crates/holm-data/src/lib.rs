@@ -12,6 +12,7 @@ pub mod log;
 pub mod read;
 pub mod seal;
 pub mod settings;
+pub mod totp;
 pub mod write;
 
 /// The units that are loaded and kept as a whole (`storage.md` *State*), in the order of that list.
