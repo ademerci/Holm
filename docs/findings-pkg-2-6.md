@@ -25,15 +25,14 @@ Branch `feature/rust-pkg-2-6`, cut from `feature/rust-app`. Documents: `design/s
 
 Reconnect secrets K1 to K6 are already tested in `holm-crypto` (F15); nothing added there.
 
+| Call Desk, table *Call* (P.1, P.2, P.3 for calls, P.4, M.2, C.1 to C.10, R.6 to R.9, S.8, CAL-001 guard) | `holm-core` `calls` | `cal_012_*`, `c3_*`, `m2_*`, `cal_013_*`, `cal_014_*`, `c6_*`, `cal_015_*`, `accept_opens_*`, `cal_001_*`, `cal_019_*`, `s8_*`, `cal_022_*`, `cal_027_*`, `cal_023_*`, `cal_016_*`, `p2_*`, `p4_*`, `c7_*`, `p1_refusals` |
+
 ## Not done (package not finished)
 
-1. **The Desk as an event handler.** The state tables *Stream host*, *Viewer on the streamer*, *Stream invitation*,
-   *Watch window* and *Call* with their events and effects (cards, timers, `Start`/`Send`/`Cancel`, windows, facts) are
-   not built. Correction to the first round: `holm-core/src/calls/mod.rs` already exists as an empty area ("empty until
-   its package fills them"), so no new holm-core types need a planner decision; the work is filling that area from the
-   Inputs and outputs tables and steps P to X of `streams-and-calls.md` (about 470 lines of steps). It is the largest
-   part of the package and was not started. Core tests of CAL-001, 002, 007, 012, 013, 015, 018, 019, 022, 027, P.4 and
-   C.6 wait for it.
+1. **The Desk as an event handler: stream tables.** The table *Call* is built in `holm-core/src/calls` (see below). The
+   tables *Stream host*, *Viewer on the streamer*, *Stream invitation* and *Watch window* (steps H, V, R.1 to R.5, G's
+   effects, the LIVE badge window) are not built yet, so the core tests of CAL-001 (watch/not now), CAL-002, CAL-003,
+   CAL-007 and P.4 for streams still wait. The call Desk takes `InvitationWaits(bool)` as a stand-in for them.
 2. **Links, capturer, devices** live in `holm-net` and `holm-platform` (part table of the document), not in this
    package's crates. The readers and `CallSender` here are what the links run. Link tests over a local relay (CAL-008,
    009, 012, 016, 023, 029, 030) are not written.
@@ -57,3 +56,7 @@ Reconnect secrets K1 to K6 are already tested in `holm-crypto` (F15); nothing ad
    counter; built so.
 5. 4.6: an empty message and an unknown one share the *other* counter (15 together), read from the text; X17 lists them
    separately with 16 each, which holds either way.
+6. Call Desk: facts of other areas (`Busy`, `UpdateInstalling`, `FriendRemoved`, `Beam`, quiet hours, capabilities) come
+   as events of this area and the facts it raises (`CallsBusy`, `TakeDecline`, `CallStarted`, ...) leave as
+   `Effect::Fact`, as `notify` does, until the core fact table carries them. The pace record (`relay.md` P2) is held in
+   the area (`shortcut:` comment) until the relay area shares it. Cards, pop-outs and the call window are own effects.
