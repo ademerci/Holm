@@ -521,3 +521,37 @@ fn g_vectors() {
     g8.push(0x0A);
     assert_eq!(feed(&g8), Some(false));
 }
+
+#[test]
+fn partial_round_trip_and_bad_entries() {
+    let t = partial_token().unwrap();
+    assert_eq!(t.len(), 12);
+    assert!(
+        t.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    let json = r#"[{"Folder":"C:\\Users\\test\\Downloads","Token":"0123456789ab","Since":"2026-12-27T08:05:03.1234567Z"},{"Folder":"/home/test/Downloads","Token":"0123456789AB","Since":"2026-12-27T08:05:03Z"},{"Folder":"","Token":"0123456789ab"},{"Token":"0123456789ab"},7]"#;
+    let n = parse(json.as_bytes(), Source::File).unwrap();
+    let list = read_partial(&n, &|_| 0).unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].token, "0123456789ab");
+    let again = parse(write_partial(&list).as_bytes(), Source::File).unwrap();
+    assert_eq!(read_partial(&again, &|_| 0).unwrap(), list);
+    let n = parse(b"{}", Source::File).unwrap();
+    assert!(read_partial(&n, &|_| 0).is_err());
+}
+
+#[test]
+fn phone_address_picks_first_private_real_adapter() {
+    let a = |l: &str, ip: [u8; 4]| (l.to_string(), ip.into(), [255, 255, 255, 0].into());
+    let list = [
+        a("Loopback", [127, 0, 0, 1]),
+        a("vEthernet (WSL)", [172, 20, 0, 1]),
+        a("Ethernet", [8, 8, 8, 8]),
+        a("Wi-Fi", [192, 168, 1, 20]),
+        a("Ethernet 2", [10, 0, 0, 5]),
+    ];
+    assert_eq!(phone_address(&list), Some([192, 168, 1, 20].into()));
+    assert_eq!(phone_address(&list[..3]), None);
+    assert_eq!(phone_address(&[a("eth0", [172, 32, 0, 1])]), None);
+}

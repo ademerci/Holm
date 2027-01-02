@@ -5,4 +5,5 @@ pub mod dialler;
 pub mod focumon;
 pub mod nearby;
 pub mod packer;
+pub mod phone;
 pub mod relay;

@@ -240,6 +240,29 @@ impl NearbyTable {
 
 /// 2.3: the directed broadcast targets of the adapters `(name and description, address, mask)`, plus the limited one.
 pub fn broadcast_targets(adapters: &[(String, Ipv4Addr, Ipv4Addr)]) -> Vec<Ipv4Addr> {
+    let mut out = vec![Ipv4Addr::BROADCAST];
+    for (label, a, m) in adapters {
+        if a.is_loopback() || m.is_unspecified() || is_virtual(label) {
+            continue;
+        }
+        let b = Ipv4Addr::from(u32::from(*a) | !u32::from(*m));
+        if !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
+/// `transfer.md` H.1: the phone link's address, the first adapter `(name and description, address, mask)` that is not
+/// loopback, virtual or VPN and has a private IPv4 address (10/8, 172.16/12, 192.168/16).
+pub fn phone_address(adapters: &[(String, Ipv4Addr, Ipv4Addr)]) -> Option<Ipv4Addr> {
+    adapters
+        .iter()
+        .find(|(l, a, _)| a.is_private() && !a.is_loopback() && !is_virtual(l))
+        .map(|(_, a, _)| *a)
+}
+
+fn is_virtual(label: &str) -> bool {
     const VIRTUAL: [&str; 15] = [
         "hyper-v",
         "vethernet",
@@ -257,18 +280,8 @@ pub fn broadcast_targets(adapters: &[(String, Ipv4Addr, Ipv4Addr)]) -> Vec<Ipv4A
         "loopback",
         "npcap",
     ];
-    let mut out = vec![Ipv4Addr::BROADCAST];
-    for (label, a, m) in adapters {
-        let l = label.to_lowercase();
-        if a.is_loopback() || m.is_unspecified() || VIRTUAL.iter().any(|v| l.contains(v)) {
-            continue;
-        }
-        let b = Ipv4Addr::from(u32::from(*a) | !u32::from(*m));
-        if !out.contains(&b) {
-            out.push(b);
-        }
-    }
-    out
+    let l = label.to_lowercase();
+    VIRTUAL.iter().any(|v| l.contains(v))
 }
 
 // ---------------------------------------------------------------- 3. safe file names
@@ -694,6 +707,77 @@ pub fn write_queue(q: &[WaitingSend]) -> String {
                 None => w.null(),
             };
         }
+        w.end_object();
+    }
+    w.end_list();
+    w.finish()
+}
+
+/// `holm3.json` `Partial` (`storage.md` S8, `transfer.md` R.5, R.9, H.10): a receive or phone link that may have left
+/// helper files `*.<Token>.tmp` in `Folder`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PartialEntry {
+    pub folder: String,
+    /// 12 lower-case hex digits.
+    pub token: String,
+    pub since: Time,
+}
+
+/// A new `Token`: 6 random bytes as 12 lower-case hex digits.
+pub fn partial_token() -> Result<String, CryptoError> {
+    Ok(random_bytes::<6>()?
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn is_token(t: &str) -> bool {
+    t.len() == 12
+        && t.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// Reads `Partial`; an entry without a folder or with a bad token is skipped (it could name no helper file).
+pub fn read_partial(
+    node: &Node,
+    offset_at: &dyn Fn(i64) -> i32,
+) -> Result<Vec<PartialEntry>, Damaged> {
+    let items = match &node.value {
+        Value::Null => return Ok(Vec::new()),
+        Value::List(items) => items,
+        _ => return Err(Damaged),
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Ok(Some(mut r)) = Record::root(item) else {
+            continue;
+        };
+        let time = kind::time_date_time(offset_at);
+        let folder = r.get("Folder", kind::text).flatten();
+        let token = r.get("Token", kind::text).flatten();
+        let since = r.get("Since", &time).unwrap_or(NEVER);
+        if let (Some(folder), Some(token)) = (folder, token)
+            && !folder.is_empty()
+            && is_token(&token)
+        {
+            out.push(PartialEntry {
+                folder,
+                token,
+                since,
+            });
+        }
+    }
+    Ok(out)
+}
+
+pub fn write_partial(list: &[PartialEntry]) -> String {
+    let mut w = Writer::new(Encoder::Default);
+    w.begin_list();
+    for e in list {
+        w.begin_object();
+        w.name("Folder").text(&e.folder);
+        w.name("Token").text(&e.token);
+        w.name("Since").text(&utc(&e.since));
         w.end_object();
     }
     w.end_list();

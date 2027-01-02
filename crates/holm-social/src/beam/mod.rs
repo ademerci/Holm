@@ -2,8 +2,10 @@
 //! The Desk only decides; `Out` carries what the core asks of the Session, the disk and `friends.md`. Time is UTC
 //! ticks (100 ns) of the caller's clock, so tests run on fake time.
 
+pub mod phone;
 pub mod share;
 pub mod slot;
+pub mod switch;
 
 use holm_base::time::{Time, Zone};
 use holm_wire::transfer::WaitingSend;

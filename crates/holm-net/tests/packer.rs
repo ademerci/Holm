@@ -1,6 +1,8 @@
 //! The Packer (`transfer.md` P, R.8; tests BEA-015, BEA-016, BEA-031).
 
-use holm_net::packer::{PackError, check, empty_folder, list, plan_folder, write_text, zip_names};
+use holm_net::packer::{
+    PackError, check, clean_partial, empty_folder, list, plan_folder, write_text, zip_names,
+};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -172,4 +174,30 @@ fn dangerous_check() {
     let rev: Vec<PathBuf> = files.iter().rev().cloned().collect();
     assert_eq!(check(&rev), [true, false, true, true, true]);
     fs::remove_dir_all(&t).unwrap();
+}
+
+#[test]
+fn clean_partial_deletes_only_its_helpers() {
+    let t = temp("partial");
+    for n in [
+        "a.jpg.0123456789ab.tmp",
+        "b.0123456789ab.tmp",
+        "a.jpg",
+        "c.0123456789ac.tmp",
+        ".0123456789ab.tmp",
+    ] {
+        fs::write(t.join(n), b"x").unwrap();
+    }
+    fs::create_dir(t.join("d.0123456789ab.tmp")).unwrap();
+    clean_partial(&t, "0123456789AB");
+    clean_partial(&t, "../x");
+    assert!(t.join("a.jpg.0123456789ab.tmp").exists());
+    clean_partial(&t, "0123456789ab");
+    let mut left: Vec<String> = fs::read_dir(&t)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, ["a.jpg", "c.0123456789ac.tmp", "d.0123456789ab.tmp"]);
+    let _ = fs::remove_dir_all(&t);
 }

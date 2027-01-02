@@ -288,6 +288,33 @@ pub fn empty_folder(folder: &Path) {
     }
 }
 
+/// R.9 `CleanStart`: deletes the files in `folder` whose name ends in `.<token>.tmp`; links are not followed and no
+/// other file is touched. A token that is not 12 lower-case hex digits deletes nothing.
+pub fn clean_partial(folder: &Path, token: &str) {
+    if token.len() != 12
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return;
+    }
+    let end = format!(".{token}.tmp");
+    let Ok(rd) = fs::read_dir(folder) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let Some(n) = name.to_str() else { continue };
+        if n.ends_with(&end) {
+            match fs::symlink_metadata(e.path()) {
+                Ok(m) if m.is_dir() && !is_link(&m) => {}
+                Ok(_) => {
+                    let _ = fs::remove_file(e.path());
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
 /// R.8 `Check`: `storage.md` S11 on each saved file, as received; a file that cannot be read counts as dangerous.
 pub fn check(paths: &[PathBuf]) -> Vec<bool> {
     paths
