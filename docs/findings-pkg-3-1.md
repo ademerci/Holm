@@ -34,19 +34,40 @@ rectangle faint red (only in the picture; the real rim is alpha 1). In `findings
 right edge), `place-open-edge-1080p.png` (card 520 x 190 at the right edge: the hit rectangle is cut to the box),
 `place-open-400px.png` (the card fitted into a 400 px display).
 
+- **Part 2 `Shell`** (`crates/holm-core/src/overlay/mod.rs`): the area `Overlay` now holds the state of the document:
+  window life (S1, start, retry after 1 s, `NotchStartFailed`, recreation on `WindowLost` and `PresentFailed`, `Failed`
+  after a second one within 60 s), frame box (S2: union during a move, grown by drawn frames, never shrunk at rest, a jump
+  re-places), hit rectangle (never empty, not sent twice, forgotten after a refusal), buffer (step 3), screens and settings
+  (step 4, `NotchScreen`, `NotchAnchor`, `ScreenMenu` held while a menu is open), choosing a screen (step 5), raise with the
+  1.5 s check (step 6), fades, drag (S3, lean, swallowed click, Escape, reset), keyboard (S4), click watch (S5), shortcut
+  (S6, steps 10 and 11 with the dialog window), capture (S7, `BlackRects` with the 8 px rim) and the end (step 13). Facts
+  for other documents go out as `Fact::Overlay(OverlayFact)`. Tests in `overlay/tests.rs` (33): every core row of *Tests*
+  and the cells of the six tables (the keyboard table cell by cell; the others by the cells that differ from "ignored").
+- **Part 3 `HotKeyCombo`** (`crates/holm-view/src/hotkey.rs`): reader, written form and recorder rule; the type moved to
+  `holm-base` (`crates.md`), `holm-platform` re-exports it. Tests: OVL-039 `"shift+control+k"`, unreadable texts, only K.
+- **The program `holm`** (`crates/holm/src/main.rs`, `run.rs`): `winit` 0.30.13 (X11 and `rwh_06` only, D1 rows in
+  `deny.toml`'s skip list: `windows-sys` 0.52, `x11rb`, `x11rb-protocol`, `rustix`, `linux-raw-sys`, `libloading`,
+  `syn` 2, `thiserror` 1, `thiserror-impl` 1), `Create` carried out by making the window hidden and handing its raw
+  handle to `attach` (Windows) or `adopt_window` (Linux), `WindowCreated` back to the core, the order rule (window effects
+  of a batch in list order, then the view updates), the present loop (three `Failed` in a row give `PresentFailed`, a
+  `Done` resets, `NotYet` tried again at the resize event and every 10 ms, the 50th counts as `Failed`), answers without an
+  `OpId` (`HitAreaSet`, `KeyboardGranted`, `CaptureResult`) matched to their effect's `OpId`. The notch picture is drawn
+  by `holm_ui::paint::notch_buffer` (vello_cpu, premultiplied BGRA). Tests in `run/tests.rs`: *OVL-003 area before the
+  move* (core and runner with a scripted platform: `Place` and `SetHitRect` before the first present of the move, `Show`
+  before the first present at start), the failure count, the `NotYet` count, the `OpId` matching. Run by hand on Windows:
+  the notch window is made, placed, given its area and presented (`Done`).
+
 ## Gaps for the planner
 
-1. **Part 2 `Shell` is not built.** The state of the document (window life, frame box, drag, keyboard, click watch,
-   shortcut, capture, the six state tables and their per-cell tests) lives in the core area `Overlay` of `holm-core`.
-   Package 3.1 owns `holm` and the platform crates; `holm-core`'s area `Overlay` is also where package 3.2 left `Motion`
-   for package 3.5 (`findings-pkg-3-2.md` gap 1). Every *Tests* row marked "core" waits for that package. Part 3
-   (`HotKeyCombo` reader and recorder, OVL-038, OVL-039) is not built either.
-2. **The program `holm` is still empty** ("until wave 4"). Not built: making the windows with `winit` and handing the
-   handle to `attach` (Windows) or `adopt_window` (Linux), sending `WindowCreated`, the present loop (three `Failed` in
-   a row give `PresentFailed`; `NotYet` retried at the resize event and every 10 ms up to 50 times), the order rule
-   (window effects before the batch's view updates) and `pointer_x()` for `desktop_x`. The row *OVL-003 area before the
-   move* (program with the scripted platform) waits for it. `winit` is not in `Cargo.lock` yet; adding it brings the
-   `x11rb`, `rustix`, `windows-sys` duplicates that `crates.md` lists.
+1. **Facts of documents not built yet.** `notch-cards.md` and `motion.md` (package 3.5) share the area `Overlay`. Until
+   they exist their facts come in as events of the area (`Visibility`, `ClosableOpen`, `NotchClosed`, `ShapeMoving`,
+   `ShapeAtRest`, `Drawn`, `AnimationsInForce`), as do `HubWindow` (`HubClosedOrLocked`), `ShareStarted`/`ShareEnded`
+   and the settings (`Settings`, one struct, until the disk area hands them). Package 3.5 turns them into facts and calls
+   `Motion` in the `Overlay(Frame)` timer; `Shell` keeps a closed shape until the first `ShapeAtRest`.
+2. **The program is only the overlay part.** Not done in `holm`: the other areas' effects and backend events, settings
+   from disk and saving `Setting::Set`, the UI's pointer intents from `winit` (`Notch::Pressed`, `DragMoved`, ...
+   with `pointer_x()`), fades and the shortcut dialog's drawing, menus (`Popups`), `WindowShowing` for menus. The
+   program draws the closed shape until `Motion` gives the drawn one. These belong to wave 4 and package 3.5.
 3. **`SetWindowSubclass` needs the common controls 6 manifest.** Linked by name it fails to load without one
    (`STATUS_ENTRYPOINT_NOT_FOUND` in the test program). The backend swaps `GWLP_WNDPROC` and calls the old procedure
    instead; same messages, same effect. `platform-windows.md` C.2 names `SetWindowSubclass`: either the text changes, or
@@ -65,3 +86,6 @@ right edge), `place-open-edge-1080p.png` (card 520 x 190 at the right edge: the 
 8. **Doc question.** Part 1 step 7 cuts the hit rectangle to the box; `SetWindowRgn` and the X input shape need it in
    box coordinates, which is what `Placement.hit` holds. A drag needs step 5's clamp on its own (`clamp_cx`), since
    step 7 of part 2 computes `cx` before running part 1.
+9. **Two local Windows test failures not looked into:** `t12_clipboard` and `t26_grab_screen` of
+   `holm-platform-windows` (the second also alone) fail on the builder's desktop; neither touches this package's code. CI
+   is the judge; if they fail there too they go to the owners of C.7 and C.12.
