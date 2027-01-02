@@ -44,3 +44,46 @@ pub fn short_key(key: &str) -> String {
         .map(|b| format!("{b:02x}"))
         .collect()
 }
+
+/// F1: the profile's name (40 grapheme clusters, then cut to 40 UTF-16 units between whole characters) and
+/// status (60 clusters), cleaned as `formats-identity.md` 7.3. Empty stays empty (the caller fills the account name).
+pub fn clean_profile(name: &str, status: &str) -> (String, String) {
+    let mut n = holm_base::text::clean_line(name, 40).unwrap_or_default();
+    let mut units = 0;
+    if let Some((i, _)) = n.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > 40
+    }) {
+        n.truncate(i);
+        n = n.trim_end().to_string();
+    }
+    (
+        n,
+        holm_base::text::clean_line(status, 60).unwrap_or_default(),
+    )
+}
+
+/// F6: the badge beside a name. Nothing but the key counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Badge {
+    Admin,
+    Dev,
+}
+
+impl Badge {
+    pub fn tooltip(self) -> &'static str {
+        match self {
+            Badge::Admin => "Holm admin, checked by their key",
+            Badge::Dev => "Holm developer, checked by their key",
+        }
+    }
+}
+
+/// F6: the table of six keys copied unchanged from 2.10.1 by the reference-data job of `ci.md`.
+/// shortcut: empty until that job lands the six keys in `docs/` (findings item 6); fill it from there.
+pub const BADGES: &[(&str, Badge)] = &[];
+
+/// F6: the badge of a key, looked up in `table` (`BADGES` in the app).
+pub fn badge(key: &str, table: &[(&str, Badge)]) -> Option<Badge> {
+    table.iter().find(|(k, _)| *k == key).map(|(_, b)| *b)
+}
