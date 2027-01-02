@@ -20,6 +20,7 @@ const K: [&str; 4] = [
 const OWN: usize = 0;
 const FRIEND: usize = 1;
 const STRANGER: usize = 2;
+const INBOX: &str = "wnf-w5ldl65a5wszbikvrhuwqfsoly";
 const DEV: &str = "0123456789abcdef0123456789abcdef";
 
 struct H {
@@ -44,6 +45,10 @@ impl H {
     fn loaded() -> H {
         let mut h = H::new();
         h.ev(Event::Loaded(Box::new(book())));
+        h.ev(Event::IdentityRead(IdRead::Opened {
+            key: K[OWN].into(),
+            inbox: INBOX.into(),
+        }));
         h
     }
     fn secs(&self) -> i64 {
@@ -235,7 +240,7 @@ fn accept_makes_the_friend_only_when_posted() {
     assert!(!h.friends().contains(&K[STRANGER].to_string()));
     let e = h.ev(Event::PostAnswer {
         post,
-        answer: Posted::Later,
+        answer: Posted::Later(None),
     });
     assert!(e.is_empty());
     let e = h.ev(Event::PostAnswer {
@@ -832,4 +837,444 @@ fn copies_wanted_after_sign_in_or_an_own_computer_v5() {
         n.device = Some(DEV.into())
     });
     assert!(h.s.copies_wanted(false));
+}
+
+// ---- I1 to I3, C1 to C4, C6: identity and invite codes (FRD-001 to FRD-003)
+
+const CODE: &str = "HOLM-7KQ2-9XF4-M3NP-8VWZ";
+
+fn op_of(e: &[Effect], f: impl Fn(&Effect) -> Option<OpId>) -> OpId {
+    e.iter().find_map(f).expect("effect")
+}
+
+fn make_op(e: &[Effect]) -> OpId {
+    op_of(e, |x| match x {
+        Effect::MakeIdentity { op, .. } => Some(*op),
+        _ => None,
+    })
+}
+
+fn derive_op(e: &[Effect]) -> OpId {
+    op_of(e, |x| match x {
+        Effect::DeriveInvite { op, .. } => Some(*op),
+        _ => None,
+    })
+}
+
+fn post_op(e: &[Effect]) -> OpId {
+    op_of(e, |x| match x {
+        Effect::PostCard { post, .. } | Effect::FetchCards { post, .. } => Some(*post),
+        _ => None,
+    })
+}
+
+fn views(e: &[Effect]) -> Vec<CodeView> {
+    e.iter()
+        .filter_map(|x| match x {
+            Effect::CodeView(v) => Some(v.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn no_identity(read: IdRead) -> H {
+    let mut h = H::new();
+    let mut b = book();
+    b.own_key.clear();
+    h.ev(Event::Loaded(Box::new(b)));
+    h.ev(Event::IdentityRead(read));
+    h
+}
+
+/// C2: makes and posts a code on the open page; returns the code's expiry.
+fn post_code(h: &mut H, e: &[Effect], code: &str) -> (Vec<Effect>, i64) {
+    let op = derive_op(e);
+    let e = h.ev(Event::InviteDerived {
+        op,
+        code: code.into(),
+        inbox: "inv".into(),
+        proof: "p".into(),
+        card: Some("sealed".into()),
+    });
+    let post = post_op(&e);
+    let e = h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Posted,
+    });
+    (e, h.secs() + 43_080)
+}
+
+#[test]
+fn identity_made_on_add_a_friend_then_the_code_is_made_frd_001() {
+    let mut h = no_identity(IdRead::Absent);
+    let e = h.ev(Event::AddFriendPage(true));
+    assert!(e.contains(&Effect::IdentityPage(IdPage::Making)));
+    let op = make_op(&e);
+    assert!(!e.iter().any(|x| matches!(x, Effect::DeriveInvite { .. })));
+    let e = h.ev(Event::IdentityMade {
+        op,
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    });
+    assert_eq!(e, vec![Effect::SaveIdentity { op }]);
+    assert_eq!(h.s.identity(), IdState::Replacing);
+    // The need goes on once written: the code is made (C2).
+    let e = h.ev(Event::IdentityWritten { op });
+    assert_eq!(h.s.identity(), IdState::Loaded);
+    assert_eq!(h.s.snapshot().unwrap().0.own_key, K[OWN]);
+    derive_op(&e);
+    // After a restart the stored identity is used as it is: nothing is made.
+    let mut h = no_identity(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    });
+    assert_eq!(h.s.identity(), IdState::Loaded);
+    let e = h.ev(Event::AddFriendPage(true));
+    assert!(!e.iter().any(|x| matches!(x, Effect::MakeIdentity { .. })));
+}
+
+#[test]
+fn background_needs_make_nothing_and_a_failed_make_stores_nothing() {
+    let mut h = no_identity(IdRead::Absent);
+    // *Remove* is no need (I1).
+    let e = h.ui(Intent::Remove(K[FRIEND].into()));
+    assert!(!e.iter().any(|x| matches!(x, Effect::MakeIdentity { .. })));
+    let e = h.ui(Intent::Wave(K[FRIEND].into()));
+    let op = make_op(&e);
+    let e = h.ev(Event::IdentityFailed { op });
+    assert_eq!(e, vec![Effect::IdentityPage(IdPage::Failed)]);
+    assert_eq!(h.s.identity(), IdState::Absent);
+    // A save that fails leaves `Absent` too, and the waiting wave is dropped.
+    let e = h.ui(Intent::Wave(K[FRIEND].into()));
+    let op = make_op(&e);
+    h.ev(Event::IdentityMade {
+        op,
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    });
+    h.ev(Event::IdentitySaveFailed { op });
+    assert_eq!(h.s.identity(), IdState::Absent);
+    let e = h.ev(Event::IdentityWritten { op });
+    assert!(H::posts(&e).is_empty());
+}
+
+#[test]
+fn unopenable_identity_shows_choices_and_makes_nothing_frd_001() {
+    let mut h = no_identity(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    });
+    let mut h2 = H::new();
+    let e = h2.ev(Event::IdentityRead(IdRead::Unopenable(Why::Seal)));
+    assert_eq!(e, vec![Effect::IdentityMessage(Why::Seal)]);
+    h2.ev(Event::Loaded(Box::new(book())));
+    let e = h2.ev(Event::AddFriendPage(true));
+    assert_eq!(
+        e,
+        vec![Effect::IdentityPage(IdPage::Choice {
+            why: Why::Seal,
+            take: false,
+            make_new: true,
+        })]
+    );
+    let e = h2.ui(Intent::Wave(K[FRIEND].into()));
+    assert!(
+        !e.iter()
+            .any(|x| matches!(x, Effect::MakeIdentity { .. } | Effect::SendNote { .. }))
+    );
+    // Retry timer: `Opening` and a new read; the same cause is told once.
+    let e = h2.timer(TimerKey::IdentityRetry);
+    assert_eq!(e, vec![Effect::RetryIdentity]);
+    let e = h2.ev(Event::IdentityRead(IdRead::Unopenable(Why::Seal)));
+    assert!(e.is_empty());
+    // *Make a new identity…* asks once more; only the yes makes one, then it is announced.
+    let e = h2.ui(Intent::IdentityChoice(Choice::MakeNew));
+    let q = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::Question { id, .. } => Some(*id),
+            _ => None,
+        })
+        .unwrap();
+    let e = h2.ui(Intent::Answer {
+        question: q,
+        yes: true,
+    });
+    let op = make_op(&e);
+    h2.ev(Event::IdentityMade {
+        op,
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    });
+    let e = h2.ev(Event::IdentityWritten { op });
+    assert!(e.contains(&Effect::IdentityChanged));
+    assert_eq!(h2.s.identity(), IdState::Loaded);
+    // Refused key file: only *Try again*.
+    h.s = State::default();
+    h.ev(Event::Loaded(Box::new(book())));
+    h.ev(Event::Account {
+        signed_in: true,
+        holds: true,
+    });
+    h.ev(Event::IdentityRead(IdRead::Unopenable(Why::KeyFileRefused)));
+    let e = h.ev(Event::AddFriendPage(true));
+    assert_eq!(
+        e,
+        vec![Effect::IdentityPage(IdPage::Choice {
+            why: Why::KeyFileRefused,
+            take: false,
+            make_new: false,
+        })]
+    );
+    let e = h.ui(Intent::IdentityChoice(Choice::MakeNew));
+    assert!(e.is_empty());
+    let e = h.ui(Intent::IdentityChoice(Choice::Retry));
+    assert_eq!(e, vec![Effect::RetryIdentity]);
+}
+
+#[test]
+fn invite_code_shown_copied_renewed_and_run_out_frd_002() {
+    let mut h = H::loaded();
+    let e = h.ev(Event::AddFriendPage(true));
+    assert!(views(&e)[0].making);
+    // Nothing is saved before the relay accepted the card.
+    assert!(h.s.snapshot().unwrap().0.invites.is_empty());
+    let (e, exp) = post_code(&mut h, &e, CODE);
+    assert_eq!(h.s.snapshot().unwrap().0.invites.len(), 1);
+    assert_eq!(views(&e).last().unwrap().code.as_deref(), Some(CODE));
+    // 10 h later (2 h left) the same code is shown again.
+    h.at(exp - h.secs() - 7200);
+    h.ev(Event::AddFriendPage(false));
+    let e = h.ev(Event::AddFriendPage(true));
+    assert!(!e.iter().any(|x| matches!(x, Effect::DeriveInvite { .. })));
+    assert_eq!(views(&e)[0].code.as_deref(), Some(CODE));
+    // Copies: the note shows the copy, and comes back after the last one.
+    let e = h.ui(Intent::CopyInviteMessage);
+    let op = op_of(&e, |x| match x {
+        Effect::Clipboard { op, text } => {
+            assert_eq!(*text, invite_message(CODE));
+            Some(*op)
+        }
+        _ => None,
+    });
+    let e = h.ev(Event::ClipboardWritten { op, ok: false });
+    assert_eq!(
+        views(&e)[0].note.as_deref(),
+        Some("The clipboard is busy, try again")
+    );
+    let e = h.timer(TimerKey::FeedbackBack);
+    assert_eq!(views(&e)[0].note, None);
+    // Revoke and renew: the old code stays until the new one is posted, then is revoked.
+    let e = h.ui(Intent::RevokeAndRenew);
+    assert_eq!(h.s.snapshot().unwrap().0.invites.len(), 1);
+    post_code(&mut h, &e, "HOLM-AAAA-BBBB-CCCC-DDDD");
+    let inv = &h.s.snapshot().unwrap().0.invites;
+    assert_eq!(inv.len(), 1);
+    assert_eq!(inv[0].code, "HOLM-AAAA-BBBB-CCCC-DDDD");
+    // Within the last hour the code leaves the open page and a new one is made at once.
+    h.at(43_080 - 3600);
+    let e = h.timer(TimerKey::InviteRenew);
+    assert_eq!(views(&e)[0].code, None);
+    derive_op(&e);
+}
+
+#[test]
+fn code_post_refused_or_beam_off_makes_no_code_c2() {
+    let mut h = H::loaded();
+    let e = h.ev(Event::AddFriendPage(true));
+    let op = derive_op(&e);
+    let e = h.ev(Event::InviteDerived {
+        op,
+        code: CODE.into(),
+        inbox: "inv".into(),
+        proof: "p".into(),
+        card: Some("sealed".into()),
+    });
+    // A short `Later` is waited for and the card posted again.
+    let post = post_op(&e);
+    let at = h.secs() + 5;
+    let e = h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Later(Some(at)),
+    });
+    assert!(e.is_empty());
+    h.at(5);
+    let e = h.timer(TimerKey::Repost);
+    let post = post_op(&e);
+    let e = h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Failed,
+    });
+    let v = views(&e);
+    assert_eq!(v[0].code, None);
+    assert!(v[0].note.as_deref().unwrap().starts_with("No code yet"));
+    assert!(h.s.snapshot().unwrap().0.invites.is_empty());
+    let mut h = H::new();
+    h.ev(Event::Loaded(Box::new(Book {
+        beam_off: true,
+        ..book()
+    })));
+    let e = h.ev(Event::AddFriendPage(true));
+    assert_eq!(
+        views(&e)[0].note.as_deref(),
+        Some("Turn on Beam in Settings to add friends.")
+    );
+    assert!(
+        !e.iter()
+            .any(|x| matches!(x, Effect::DeriveInvite { .. } | Effect::MakeIdentity { .. }))
+    );
+}
+
+fn typed_invite(h: &mut H) -> Vec<Effect> {
+    let e = h.ui(Intent::AddCode("holm 7kq2 9xf4 m3np 8vwz".into()));
+    let op = op_of(&e, |x| match x {
+        Effect::DeriveInvite { op, code, .. } => {
+            assert_eq!(code.as_deref(), Some(CODE));
+            Some(*op)
+        }
+        _ => None,
+    });
+    h.ev(Event::InviteDerived {
+        op,
+        code: CODE.into(),
+        inbox: "inv".into(),
+        proof: "0123456789abcdef0123456789abcdef".into(),
+        card: None,
+    })
+}
+
+#[test]
+fn invite_code_used_sends_a_request_with_the_proof_frd_003() {
+    let mut h = H::loaded();
+    let e = typed_invite(&mut h);
+    let post = post_op(&e);
+    // No card: once more after 2 s.
+    let e = h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Cards(vec![]),
+    });
+    assert!(typed_lines(&e).is_empty());
+    h.at(2);
+    let e = h.timer(TimerKey::CardLookupAgain);
+    let post = post_op(&e);
+    let e = h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Cards(vec!["a".into()]),
+    });
+    let op = op_of(&e, |x| match x {
+        Effect::OpenCards { op, .. } => Some(*op),
+        _ => None,
+    });
+    let e = h.ev(Event::CardOpened {
+        op,
+        card: Box::new(card(STRANGER, "Alex", Some(RELAY))),
+    });
+    let (post, proof) = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::SendNote {
+                post,
+                kind: Kind::Request,
+                proof,
+                ..
+            } => Some((*post, proof.clone())),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(proof.as_deref(), Some("0123456789abcdef0123456789abcdef"));
+    assert!(h.s.snapshot().unwrap().0.outgoing[0].by_invite);
+    h.ev(Event::PostAnswer {
+        post,
+        answer: Posted::Posted,
+    });
+    h.at(25);
+    let e = h.timer(TimerKey::RequestTimeout);
+    assert_eq!(
+        typed_lines(&e),
+        vec![(
+            "Sent to Alex. You'll be friends as soon as their Holm is on.".into(),
+            true
+        )]
+    );
+}
+
+#[test]
+fn invite_code_without_card_or_connection_ends_the_attempt_c6() {
+    let mut h = H::loaded();
+    let e = typed_invite(&mut h);
+    let post = post_op(&e);
+    h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Cards(vec![]),
+    });
+    h.at(2);
+    let e = h.timer(TimerKey::CardLookupAgain);
+    let post = post_op(&e);
+    let e = h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Cards(vec!["x".into()]),
+    });
+    let op = op_of(&e, |x| match x {
+        Effect::OpenCards { op, .. } => Some(*op),
+        _ => None,
+    });
+    let e = h.ev(Event::CardRefused { op });
+    assert_eq!(
+        typed_lines(&e),
+        vec![(
+            "That code doesn't work. It may have run out: ask your friend for a new one.".into(),
+            false
+        )]
+    );
+    // A `Later` beyond 25 s from the start ends it like a connection failure.
+    let e = typed_invite(&mut h);
+    let post = post_op(&e);
+    let at = h.secs() + 40;
+    let e = h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Later { at },
+    });
+    assert_eq!(
+        typed_lines(&e),
+        vec![(
+            "Couldn't reach the server. Check your connection and try again.".into(),
+            false
+        )]
+    );
+    // A card of a friend changes nothing; the own key is the own-code result.
+    let e = typed_invite(&mut h);
+    let post = post_op(&e);
+    let e = h.ev(Event::CardsFetched {
+        post,
+        answer: Fetched::Cards(vec!["x".into()]),
+    });
+    let op = op_of(&e, |x| match x {
+        Effect::OpenCards { op, .. } => Some(*op),
+        _ => None,
+    });
+    let e = h.ev(Event::CardOpened {
+        op,
+        card: Box::new(card(FRIEND, "Lena", Some(RELAY))),
+    });
+    assert_eq!(
+        typed_lines(&e),
+        vec![("Lena is already your friend.".into(), false)]
+    );
+    assert!(H::posts(&e).is_empty());
+}
+
+#[test]
+fn own_long_code_names_the_relay_c9() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::CopyLongCode);
+    let text = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::Clipboard { text, .. } => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let c = holm_wire::code::read(&text, &|_| true).unwrap();
+    assert_eq!(c.key.as_str(), K[OWN]);
+    assert_eq!(c.server.as_deref(), Some(RELAY));
 }

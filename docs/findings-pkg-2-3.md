@@ -100,3 +100,20 @@ Built: V5 `copies_wanted(signed_in)` on the core `State` (true when signed in to
 heard from in this run; test `copies_wanted_after_sign_in_or_an_own_computer_v5`). V1 is not built: the core has no
 random source yet, so `DeviceId` must come from a job. Everything else of item 17 stays open; this package is too large
 for one builder round and should be split as round 5 says.
+
+## Round 7: identity and codes (part 1 of 3)
+
+Built in `holm-core/src/friends/codes.rs`: identity I1 to I3 with the state table of `crypto.md` A (needs only from
+user intents, `MakeIdentity` job, `SaveIdentity` order, `Loaded` only after `Written`, the waiting action goes on,
+failure leaves `Absent` and shows W3; `Unopenable` shows the choice page with the cause, only *Try again* for
+`KeyFileRefused`/`SettingsUnreadable`, *Make a new identity…* asks once more, message once per cause, retries 1, 5,
+30 s then every 5 min, `Resumed`), C1 to C4 (code shown with more than 1 hour left, made in a job and saved only after
+`Posted`, short `Later` reposted, refusal "No code yet", Beam off, copy feedback back 3 s after the last copy, renew
+revokes only after the new code is posted, `InviteRenew` in the last hour), C6 (derive, `FetchCards`, once more after
+2 s, `Later` within 25 s, open cards, own/blocked/friend, request with `X` and `by_invite`, C6 result texts), C9 copy.
+Tests: eight in `friends/tests.rs` (FRD-001 to FRD-003, C2, C6, C9).
+
+16. **Not built here:** the write permit of `first-start.md` (A.3 waits for `PermitChanged(Open)`), `Replacing(account)`
+    and `TakeIdentity` (V6, later part), another key found by a re-read while `Loaded` (A.7 step 3), `InboxMove.HideInvites`
+    (S5) in C1, the status number of *Reasons* (post answers carry none), *Cancel* of N4, C7/C8 matching against the
+    revoked list (the list is kept in memory for it). `Posted::Later` now carries the relay's `at` (C2 needs it).

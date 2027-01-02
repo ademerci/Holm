@@ -3,14 +3,18 @@
 //! R6, R7, R10, B1, F4, O1 to O4, W2, V2 to V4, D4 routing), the user's answers (R5, R6, B1 to B4, W1, R10
 //! *Add back*), R8 and the load state. Identity, codes, profile sending and card buttons: `docs/findings-pkg-2-3.md`.
 
+mod codes;
 #[cfg(test)]
 mod tests;
+
+pub use codes::{Choice, CodeView, Fetched, IdPage, IdRead, IdState, Why};
+use codes::{Codes, invite_result};
 
 use crate::common::{Answer, Ctx, Input, Mono, OpId};
 use crate::scheduler::Due;
 use holm_social::friends::{
-    Devices, InRequest, Incoming, Limiter, OutRequest, OutState, Outcome, Presence, Typed,
-    is_sign_of_life, long_result, same_name, typed,
+    Devices, InRequest, Incoming, Invite, Limiter, OutRequest, OutState, Outcome, Presence, Typed,
+    invite_message, is_sign_of_life, long_result, same_name, typed,
 };
 use holm_social::inbox::{Door, Known, NoteIn, door, fresh};
 use holm_social::pacing::{From, Gate, Proof};
@@ -51,13 +55,21 @@ pub struct Book {
     pub offers: Vec<Friend>,
     pub own_server: Option<String>,
     pub waves: bool,
+    /// `FriendInvites` (C1, C2, C4).
+    pub invites: Vec<Invite>,
+    /// `AirDrop` (Beam) off: no code is made or used (C2, C6).
+    pub beam_off: bool,
+    /// `ProfileName` and the computer account's name for C9.
+    pub own_name: String,
+    pub account_name: String,
 }
 
 /// `PostAnswer.answer` (`relay.md`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Posted {
     Posted,
-    Later,
+    /// `at` (wall seconds) when the relay gave no status; `None` with a status (C2: a refusal).
+    Later(Option<i64>),
     Failed,
 }
 
@@ -85,6 +97,13 @@ pub enum Intent {
     Wave(String),
     /// C5: *Add friend* or Enter with the typed text.
     AddCode(String),
+    CopyCode,
+    CopyInviteMessage,
+    CopyLongCode,
+    RevokeAndRenew,
+    /// C2: *Revoke and renew* reads *Try again* while there is no code.
+    TryAgain,
+    IdentityChoice(Choice),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -109,6 +128,53 @@ pub enum Event {
     OfferDeclined(String),
     NotchCanShow(bool),
     WavesSwitch(bool),
+    IdentityRead(IdRead),
+    IdentityMade {
+        op: OpId,
+        key: String,
+        inbox: String,
+    },
+    IdentityFailed {
+        op: OpId,
+    },
+    /// `DiskEvent::Written(Identity)` of the `SaveIdentity` order.
+    IdentityWritten {
+        op: OpId,
+    },
+    IdentitySaveFailed {
+        op: OpId,
+    },
+    Resumed,
+    /// Signed in, and the last fetch found an identity section (I3 *Take the identity from my Holm account*).
+    Account {
+        signed_in: bool,
+        holds: bool,
+    },
+    /// `PageShown` / `PageLeft` of *Add a friend*.
+    AddFriendPage(bool),
+    /// `InviteDerived`: `card` is the sealed own card when the job made the code (C2).
+    InviteDerived {
+        op: OpId,
+        code: String,
+        inbox: String,
+        proof: String,
+        card: Option<String>,
+    },
+    CardsFetched {
+        post: OpId,
+        answer: Fetched,
+    },
+    CardOpened {
+        op: OpId,
+        card: Box<FriendCard>,
+    },
+    CardRefused {
+        op: OpId,
+    },
+    ClipboardWritten {
+        op: OpId,
+        ok: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,7 +198,53 @@ pub enum Effect {
         accepted: Option<bool>,
         /// R1: the other person's card, for a receiver who is not a friend yet.
         card: Option<Box<FriendCard>>,
+        /// C6: `X`, the proof of the invite code.
+        proof: Option<String>,
     },
+    /// `Disk::Load(Identity)` again (`Disk::Retry`).
+    RetryIdentity,
+    /// `Job::MakeIdentity` (A.3) or `Job::ReplaceIdentity` (A.7, `replace`).
+    MakeIdentity {
+        op: OpId,
+        replace: bool,
+    },
+    /// `Disk::SaveTogether` with the members and the friends values of A.3 or A.7.
+    SaveIdentity {
+        op: OpId,
+    },
+    IdentityPage(IdPage),
+    /// W2: once per cause.
+    IdentityMessage(Why),
+    IdentityChanged,
+    AccountIdentityWanted,
+    /// F.2 / F.3 in a job: `code` `None` draws a new code and seals `card` with `E` = `expires`.
+    DeriveInvite {
+        op: OpId,
+        code: Option<String>,
+        card: Option<String>,
+        expires: i64,
+    },
+    /// C2: the sealed card to the invite inbox through the relay (`SendNote` with `class: profile`).
+    PostCard {
+        post: OpId,
+        topic: String,
+        card: String,
+    },
+    FetchCards {
+        post: OpId,
+        topic: String,
+    },
+    /// F.3 in a job: the first card that opens and reads wins (`CardOpened`), else `CardRefused`.
+    OpenCards {
+        op: OpId,
+        code: String,
+        cards: Vec<String>,
+    },
+    Clipboard {
+        op: OpId,
+        text: String,
+    },
+    CodeView(CodeView),
     SaveSettings,
     /// C5, C10: the result under the code field; `taken` empties the field (the view's `taken`).
     Typed {
@@ -186,6 +298,11 @@ pub enum TimerKey {
     DeviceEnd,
     /// C10: 25 s after the typed request's `Posted`.
     RequestTimeout,
+    IdentityRetry,
+    InviteRenew,
+    CardLookupAgain,
+    FeedbackBack,
+    Repost,
 }
 
 impl Event {
@@ -193,7 +310,7 @@ impl Event {
         match self {
             Event::PostAnswer { post, answer } => Some(Answer {
                 op: *post,
-                last: *answer != Posted::Later,
+                last: !matches!(answer, Posted::Later(_)),
             }),
             _ => None,
         }
@@ -206,7 +323,9 @@ impl Event {
 impl Effect {
     pub fn starts(&self) -> Option<OpId> {
         match self {
-            Effect::SendNote { post, .. } => Some(*post),
+            Effect::SendNote { post, .. }
+            | Effect::PostCard { post, .. }
+            | Effect::FetchCards { post, .. } => Some(*post),
             _ => None,
         }
     }
@@ -224,6 +343,11 @@ enum Post {
     Withdraw(String),
     Removed(String),
     Wave(String, String),
+    /// C2: the card of a new code.
+    Invite {
+        code: String,
+        expires: i64,
+    },
     /// R1: request `id` to `key`; `new` when this try made the entry.
     Request {
         id: String,
@@ -237,8 +361,10 @@ enum Post {
 enum Ask {
     Remove(String),
     Block(String),
-    /// B4: unblock, then send the request of this long code.
-    Unblock(Box<FriendCard>),
+    /// B4: unblock, then send the request of this card (with the proof of an invite code, C6).
+    Unblock(Box<FriendCard>, Option<String>),
+    /// I3: *Make a new identity…* confirmed.
+    MakeNew,
 }
 
 #[derive(Debug, Default)]
@@ -263,8 +389,10 @@ pub struct State {
     device_answered: Option<i64>,
     /// V5: an own computer was heard from in this run.
     own_heard: bool,
-    /// C10: the typed request whose result the field waits for (id, name), and whether its 25 s run.
-    typed: Option<(String, String, bool)>,
+    /// C10, C6: the typed request whose result the field waits for (id, name), whether its 25 s run, and
+    /// whether it came from an invite code.
+    typed: Option<(String, String, bool, bool)>,
+    codes: Codes,
 }
 
 fn secs(c: &C) -> i64 {
@@ -397,6 +525,7 @@ impl State {
             request,
             accepted,
             card: None,
+            proof: None,
         });
     }
 
@@ -414,9 +543,10 @@ impl State {
             }
             Event::NoteToDoor { note, body } => self.note(c, *note, *body),
             Event::PostAnswer { post, answer } => self.post_answer(c, post, answer),
+            Event::Ui(Intent::IdentityChoice(ch)) => self.identity_intent(c, ch),
             Event::Ui(i) => {
                 // *Load state*: the Book refuses every change.
-                if self.loaded.is_some() {
+                if self.loaded.is_some() && self.gate_identity(c, &i) {
                     self.intent(c, i);
                 }
             }
@@ -438,6 +568,7 @@ impl State {
                     b.waves = on;
                 }
             }
+            other => self.codes_event(c, other),
         }
     }
 
@@ -445,6 +576,9 @@ impl State {
         self.incoming.list = b.incoming.clone();
         self.incoming.tidy();
         self.loaded = Some(b);
+        if let Some(k) = self.codes_key() {
+            self.bm().own_key = k;
+        }
         c.arm(
             TimerKey::ExpireLists,
             Due::every(c.now.mono, 3_600_000, 60_000),
@@ -738,12 +872,16 @@ impl State {
             }
             b.offers.retain(|o| o.key != n.sender);
         }
-        if let Some((_, tname, true)) = self.typed.take_if(|(id, _, _)| id == r) {
+        if let Some((_, tname, true, inv)) = self.typed.take_if(|t| t.0 == *r) {
             // C10: within the 25 s the result stands under the field, not as a line.
             c.disarm(TimerKey::RequestTimeout);
             let o = if yes { Outcome::Yes } else { Outcome::No };
             c.emit(Effect::Typed {
-                text: long_result(&tname, o),
+                text: if inv {
+                    invite_result(&tname, o)
+                } else {
+                    long_result(&tname, o)
+                },
                 taken: yes,
             });
         } else if yes {
@@ -921,12 +1059,19 @@ impl State {
             Intent::Answer { question, yes } => match self.questions.remove(&question) {
                 Some(Ask::Remove(k)) if yes => self.remove(c, k),
                 Some(Ask::Block(k)) if yes => self.block(c, k),
-                Some(Ask::Unblock(card)) if yes => {
+                Some(Ask::Unblock(card, proof)) if yes => {
                     self.intent(c, Intent::Unblock(card.key.as_str().to_owned()));
-                    self.send_request(c, *card);
+                    self.send_request(c, *card, proof);
                 }
+                Some(Ask::MakeNew) if yes => self.make_new_confirmed(c),
                 _ => {}
             },
+            Intent::CopyCode
+            | Intent::CopyInviteMessage
+            | Intent::CopyLongCode
+            | Intent::RevokeAndRenew
+            | Intent::TryAgain
+            | Intent::IdentityChoice(_) => self.codes_intent(c, i),
             Intent::Wave(key) => {
                 let Some(name) = self.friend(&key).map(|f| f.name.clone()) else {
                     return;
@@ -954,14 +1099,14 @@ impl State {
     /// C5 and C10. shortcut: the server check is S2's `trusted`, stricter than 6.4 (which lives in `holm-net`, not
     /// reachable from the core); move to 6.4 when `check_server` is in `holm-base` as the doc places it.
     fn add_code(&mut self, c: &mut C, text: &str) {
-        if self.typed.is_some() {
+        if self.typed.is_some() || self.codes.attempt.is_some() {
             return; // C5: no second add while one runs.
         }
         let b = self.b();
         let kind = typed(
             text,
             &b.own_key,
-            &[],
+            &b.invites.iter().map(|i| i.code.clone()).collect::<Vec<_>>(),
             &|s| self.trusted(Some(s)),
             &|k| b.blocked.iter().any(|(x, _)| x == k),
             &|k| b.friends.iter().any(|f| f.key == k),
@@ -971,18 +1116,19 @@ impl State {
         }
         // C6 invite codes: `docs/findings-pkg-2-3.md`.
         match kind {
-            Typed::Long(card) => self.send_request(c, card),
+            Typed::Long(card) => self.send_request(c, card, None),
+            Typed::Invite(code) => self.use_code(c, code),
             Typed::Blocked(card) => {
                 // B4 (*text wanted*): nothing is sent before *Unblock*.
                 let title = format!("{} is blocked. Unblock and send a request?", card.name);
-                self.ask(c, Ask::Unblock(Box::new(card)), title, String::new());
+                self.ask(c, Ask::Unblock(Box::new(card), None), title, String::new());
             }
             _ => {}
         }
     }
 
     /// R1: the entry is saved before the note is handed on; the same person's open entry keeps its id.
-    fn send_request(&mut self, c: &mut C, card: FriendCard) {
+    fn send_request(&mut self, c: &mut C, card: FriendCard, proof: Option<String>) {
         let now = secs(c);
         let key = card.key.as_str().to_owned();
         let fresh_id: String = c.seed.0[..16].iter().map(|b| format!("{b:02x}")).collect();
@@ -1001,7 +1147,7 @@ impl State {
                     id: fresh_id.clone(),
                     key: key.clone(),
                     sent: now,
-                    by_invite: false,
+                    by_invite: proof.is_some(),
                     state: OutState::Posting,
                 });
                 (fresh_id, true)
@@ -1009,7 +1155,7 @@ impl State {
         };
         self.save(c, None);
         let name = card.name.clone();
-        self.typed = Some((id.clone(), name.clone(), false));
+        self.typed = Some((id.clone(), name.clone(), false, proof.is_some()));
         let post = c.next_op();
         self.posts.insert(
             post,
@@ -1026,6 +1172,7 @@ impl State {
             request: Some(id),
             accepted: None,
             card: Some(Box::new(card)),
+            proof,
         });
     }
 
@@ -1107,7 +1254,13 @@ impl State {
     }
 
     fn post_answer(&mut self, c: &mut C, post: OpId, answer: Posted) {
-        if answer == Posted::Later {
+        if let Some(Post::Invite { .. }) = self.posts.get(&post) {
+            let Some(Post::Invite { code, expires }) = self.posts.remove(&post) else {
+                return;
+            };
+            return self.invite_posted(c, code, expires, answer);
+        }
+        if matches!(answer, Posted::Later(_)) {
             return; // P1: `Later` is no failure; the note is posted again at `at`.
         }
         let Some(p) = self.posts.remove(&post) else {
@@ -1207,7 +1360,7 @@ impl State {
                     });
                 }
             }
-            Post::Removed(_) | Post::Plain => {}
+            Post::Removed(_) | Post::Plain | Post::Invite { .. } => {}
         }
     }
 
@@ -1223,6 +1376,11 @@ impl State {
                 }
             }
             TimerKey::GateRelease => self.gate_release(c),
+            TimerKey::IdentityRetry
+            | TimerKey::InviteRenew
+            | TimerKey::CardLookupAgain
+            | TimerKey::FeedbackBack
+            | TimerKey::Repost => self.codes_timer(c, k),
             TimerKey::ExpireLists => {
                 if self.loaded.is_some() {
                     self.expire_lists(c);
@@ -1234,9 +1392,14 @@ impl State {
                 }
             }
             TimerKey::RequestTimeout => {
-                if let Some((_, name, true)) = self.typed.take() {
+                if let Some((_, name, true, inv)) = self.typed.take() {
+                    let o = Outcome::Waiting;
                     c.emit(Effect::Typed {
-                        text: long_result(&name, Outcome::Waiting),
+                        text: if inv {
+                            invite_result(&name, o)
+                        } else {
+                            long_result(&name, o)
+                        },
                         taken: true,
                     });
                 }
