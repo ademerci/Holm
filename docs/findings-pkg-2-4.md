@@ -87,6 +87,8 @@ Gaps of round 3:
    capped, a `WantsToKnow { waiting: true }` is emitted). The CHT-011 test now runs at 3 s, checks that ask, hears
    Ben and then sees all 50 sent.
 9. **Still not built:** CHT-013 against recorded 2.10.1 receiver rules and CHT-041 read by 2.10.1 code in CI (both need
-   recordings of old Holm, which the docs do not hold; not made from old code), CHT-023 walk vectors GF1 to GF6 (job
-   side), CHT-031 (the safety number job, `crypto.md` F14), CHT-032 to CHT-035 (`transfer.md`'s `PickFiles` and
+   recordings of old Holm, which the docs do not hold; not made from old code), CHT-031 (the safety number job, `crypto.md` F14), CHT-032 to CHT-035 (`transfer.md`'s `PickFiles` and
    *Send later*), CHT-011 "waits 8 days, then the own copy is sent".
+10. **CHT-023 walk built:** `holm_wire::chat::gif_walk` (`formats-neighbours.md` 8.2) with GF1 to GF6, 60 pictures of
+    1024 × 1024 on a 0 × 0 canvas (38 kept), a cut second picture and a non-`GIF8` file (`holm-wire/tests/gif_walk.rs`).
+    Not yet called by the `Decode`/`CheckGif` job, which no crate answers yet.
