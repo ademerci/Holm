@@ -1522,3 +1522,116 @@ fn shortcut_table_ignored_cells() {
         assert_eq!(h.s.shortcut, before, "Registered {name}");
     }
 }
+
+// The "ignored" cells of the shortcut state table in `Asking`, `Taken` and `Recording`.
+#[test]
+fn shortcut_table_ignored_cells_asking_taken_recording() {
+    type Cell = fn(&mut H) -> Vec<Effect>;
+    fn rec(h: &mut H, key: &str) -> Vec<Effect> {
+        h.i(Intent::KeyRecorded {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: Some(key.into()),
+        })
+    }
+    fn asking() -> H {
+        let mut h = H::new();
+        h.sys(SystemEvent::Started);
+        assert!(matches!(h.s.shortcut, Shortcut::Asking { .. }));
+        h
+    }
+    fn taken() -> H {
+        let mut h = asking();
+        let op = h.hotkey_op().unwrap();
+        h.ev(Event::HotKeyResult(op, false));
+        assert!(matches!(h.s.shortcut, Shortcut::Taken(_)));
+        h
+    }
+    let recording = || {
+        let mut h = H::shown();
+        h.i(Intent::StartRecording);
+        assert!(matches!(h.s.shortcut, Shortcut::Recording { .. }));
+        h
+    };
+    let key_cells: [(&str, Cell); 4] = [
+        ("HotKeyPressed", |h| h.ev(Event::HotKeyPressed)),
+        ("KeyRecorded valid", |h| rec(h, "J")),
+        ("KeyRecorded refused", |h| rec(h, "K")),
+        ("CancelRecording", |h| h.i(Intent::CancelRecording)),
+    ];
+    for (name, e) in key_cells {
+        for (row, mk) in [("Asking", asking as fn() -> H), ("Taken", taken)] {
+            let mut h = mk();
+            let before = h.s.shortcut.clone();
+            assert!(e(&mut h).is_empty(), "{row} {name}");
+            assert_eq!(h.s.shortcut, before, "{row} {name}");
+        }
+    }
+    let answer_cells: [(&str, Cell); 4] = [
+        ("Registered", |h| {
+            h.ev(Event::HotKeyResult(OpId(999_999), true))
+        }),
+        ("Taken", |h| h.ev(Event::HotKeyResult(OpId(999_999), false))),
+        ("HotKeyLost", |h| h.ev(Event::HotKeyLost)),
+        ("HotKeyPressed", |h| h.ev(Event::HotKeyPressed)),
+    ];
+    for (name, e) in answer_cells {
+        let mut h = recording();
+        let before = h.s.shortcut.clone();
+        assert!(e(&mut h).is_empty(), "Recording {name}");
+        assert_eq!(h.s.shortcut, before, "Recording {name}");
+    }
+    // Taken: a stale Registered is ignored too.
+    let mut h = taken();
+    assert!(h.ev(Event::HotKeyResult(OpId(999_999), true)).is_empty());
+    assert!(matches!(h.s.shortcut, Shortcut::Taken(_)));
+}
+
+// The "ignored" cells of the capture table, and the "nothing" cells of the drag table's `Idle` row.
+#[test]
+fn capture_and_drag_ignored_cells() {
+    for ok in [true, false] {
+        let mut h = H::shown();
+        let before = h.s.cap(WindowId::Notch);
+        assert!(
+            h.ev(Event::CaptureResult(OpId(999_999), WindowId::Notch, ok))
+                .is_empty()
+        );
+        assert_eq!(h.s.cap(WindowId::Notch), before, "Open answer {ok}");
+        assert!(h.facts.is_empty());
+    }
+    let mut h = H::shown();
+    h.ev(Event::Capability(
+        Cap::CaptureExclusion,
+        Capability::Missing("x"),
+    ));
+    h.ev(Event::ShareStarted);
+    assert_eq!(h.s.cap(WindowId::Notch), CapSt::Refused);
+    for ok in [true, false] {
+        assert!(
+            h.ev(Event::CaptureResult(OpId(999_999), WindowId::Notch, ok))
+                .is_empty()
+        );
+        assert_eq!(
+            h.s.cap(WindowId::Notch),
+            CapSt::Refused,
+            "Refused answer {ok}"
+        );
+    }
+    type Cell = fn(&mut H) -> Vec<Effect>;
+    let idle: [(&str, Cell); 5] = [
+        ("M", |h| h.i(Intent::DragMoved { desktop_x: 1100.0 })),
+        ("m", |h| h.i(Intent::DragMoved { desktop_x: 961.0 })),
+        ("R", |h| h.i(Intent::Released)),
+        ("L", |h| h.i(Intent::PointerLost)),
+        ("X", |h| h.ev(Event::NotchClosed)),
+    ];
+    for (name, e) in idle {
+        let mut h = H::shown();
+        assert!(!kinds(&e(&mut h)).contains(&"Set"), "Idle {name}");
+        assert!(!kinds(&h.eff).contains(&"GrabEscape"), "Idle {name}");
+        assert_eq!(h.s.drag, Drag::Idle, "Idle {name}");
+    }
+}

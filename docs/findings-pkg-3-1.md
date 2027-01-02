@@ -89,7 +89,7 @@ right edge), `place-open-edge-1080p.png` (card 520 x 190 at the right edge: the 
 9. **Two local Windows test failures not looked into:** `t12_clipboard` and `t26_grab_screen` of
    `holm-platform-windows` (the second also alone) fail on the builder's desktop; neither touches this package's code. CI
    is the judge; if they fail there too they go to the owners of C.7 and C.12.
-10. **Table cells without their own test** (reviewer 1): the "ignored" cells of the shortcut table's rows
-    *Asking*, *Taken* and *Recording*, and the "ignored" cells of the drag table (S3) and the capture table (S7),
-    are covered only by the code path, not by a test each. The window and keyboard tables and the other shortcut
-    rows have them. Whoever touches `Shell` next adds these.
+10. **Table cells without their own test** (reviewer 1): closed by reviewer 2. The "ignored" cells of the shortcut
+    table's rows *Asking*, *Taken* and *Recording*, the capture table's "ignored" cells and the drag table's `Idle`
+    "nothing" cells now have tests (`shortcut_table_ignored_cells_asking_taken_recording`,
+    `capture_and_drag_ignored_cells`).
