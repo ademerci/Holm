@@ -1,3 +1,8 @@
 # crates.md, Windows and Linux: the static C runtime for every Windows build.
 [target.x86_64-pc-windows-msvc]
 rustflags = ["-C", "target-feature=+crt-static"]
+
+# fontique's fontconfig is opened at run time (through dlib), not linked: a missing library hides fallback fonts,
+# it does not stop the program (crates.md D1 `libloading` row, architecture 6.3).
+[env]
+RUST_FONTCONFIG_DLOPEN = "1"
