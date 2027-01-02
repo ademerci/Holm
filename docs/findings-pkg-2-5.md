@@ -22,6 +22,9 @@ re-exports them (channel 2).
 | Share view (D.1 to D.7, state table *Share view*): chip order, peer hiding and cap, hint lines, title, "same" rule | `holm-social` `beam::share` | chip order, hint lines, highlight kept when a friend comes online, 250 ms / 900 ms close, Beam off, Closed and Open rows, click mode (`tests/share.rs`) |
 | `used` set (M.10, channel 7.5.3) and M.7 receiver's 10 s first-message retry | `holm-net` `beam::Used`, `meet_as_receiver` | loopback: silent partner then a talking one (two tries, full 10 s), past the wait → `NobodyCame { reached_relay: true }`, used secret dials nothing |
 
+| Nearby threads (N.1 to N.7): UDP schedule (`query`, 900 ms, every 30 s), `hello` answers, `Peers` on change, rename (`bye`, new `Id`), `bye` at stop; TCP accept with the gate of 2.6, key exchange and Offer within 20 s, `take`/`drop_conn`/`declined`; the sender's `dial` within 8 s | `holm-net` `nearby` | gate unit test; loopback: schedule, rename, bye, N1 answer and table, Offer with equal check codes, drop closes without Answer, invalid first frame, 60 s pause, 4 silent connections then a real sender after 20 s (`tests/nearby.rs`) |
+| Packer (P.1 to P.3, P.6, P.7, R.8): list, ZIP with cleaned and de-duplicated entry names, links skipped, empty folders kept, limits 32 levels / 10,000 files / 10 GiB (exactly allowed), cancel and errors delete the ZIP, a file failing halfway left out, ZIP names, text file, start clean-up, dangerous check | `holm-net` `packer` (`zip` 9.10, deflate, fastest level) | `tests/packer.rs`: `Trip/a/b.jpg` with a link left out, colliding names, cancel, 32 levels, 10,000 files, names, list, text bytes and clean-up, check on `setup.exe`, `README`, renamed program, deleted file, both orders |
+
 ## Not built (left for a follow-up package)
 
 - The rest of the Desk: question, cards, automatic noes and the `declines` count, missed lines, repeats, codes, and
@@ -29,8 +32,7 @@ re-exports them (channel 2).
   Packer and `notch-cards.md` is not done.
 - Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the
   open connection needs the dialler's `closer`), and the wiring of `Dialler::dial(Transit | OwnTransit)` as `connect`.
-- The nearby threads (UDP socket, TCP listener with the gate of 2.6, key exchange within 8 s / 20 s), the Packer (ZIP,
-  dangerous-file check, beamed text file), the phone link (H), and the switch (O).
+- The phone link (H) and the switch (O); wiring Nearby's `Offer` and the Packer to the Desk and Session.
 - Progress events, the 30 s / 10 s timeouts (left to the caller's socket timeouts), `Partial` in `holm3.json`.
 
 ## Gaps and questions for the planner
@@ -58,3 +60,11 @@ re-exports them (channel 2).
    chips does nothing. Built as D.7 for click mode.
 7. **`AskedUtc` missing.** An entry without `AskedUtc` is pinged 15 minutes after the oldest `QueuedUtc`. L.2 always
    writes both, so only hand-edited or 2.10.1 data meets this.
+
+10. **`SO_REUSEPORT` on Linux (2.1).** `socket2` exposes it only with its `all` feature, which `crates.md` O1 does not
+    give. Built without it; two programs on 47811 on Linux (open point of formats-transfer 6) need a decision: allow the
+    feature, or accept it.
+11. **ZIP entry times (P.2).** Written in UTC, since no local offset reaches the Packer. Local time would need the offset
+    handed in.
+12. **10 GiB folder limit** is tested only by code reading (a 10 GiB test folder is too big for CI); levels and files
+    are tested exactly.

@@ -13,4 +13,6 @@ rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs
 rustls-platform-verifier = "0.7.1"
 socket2 = "0.6"
 # relay.md R2, R3: the follower's WebSocket; TLS is the dialler's stream.
+# crates.md E1 rule 7: the Packer packs folders into ZIPs.
+zip = { version = "9.10.0", default-features = false, features = ["deflate"] }
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
