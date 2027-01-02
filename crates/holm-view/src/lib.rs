@@ -14,6 +14,7 @@ pub mod hotkey;
 pub mod hub;
 pub mod motion;
 pub mod placement;
+pub mod rows;
 
 #[cfg(test)]
 mod cards_tests;

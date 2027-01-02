@@ -50,6 +50,12 @@ fn civil_from_days(z: i64) -> (i64, i64, i64) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
+/// Days since 1970-01-01 as Gregorian `yyyy-MM-dd` (`formats-files.md` 9, `StreakDay`).
+pub fn day_text(unix_days: i64) -> String {
+    let (y, m, d) = civil_from_days(unix_days + 719_162);
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
 fn days_in_month(y: i64, m: i64) -> i64 {
     match m {
         2 if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 => 29,
