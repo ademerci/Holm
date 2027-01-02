@@ -8,6 +8,7 @@ pub mod errcode;
 pub mod json;
 pub mod msg;
 pub mod number;
+pub mod picture;
 pub mod safety;
 pub mod text;
 pub mod time;
