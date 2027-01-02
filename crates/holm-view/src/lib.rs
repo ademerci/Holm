@@ -9,6 +9,7 @@ pub mod design;
 pub mod fields;
 pub mod hub;
 pub mod motion;
+pub mod rows;
 
 #[cfg(test)]
 mod motion_tests;

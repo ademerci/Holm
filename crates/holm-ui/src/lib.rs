@@ -10,6 +10,7 @@ pub mod a11y;
 pub mod compose;
 pub mod focus;
 pub mod fonts;
+pub mod hub;
 pub mod lang;
 pub mod look;
 pub mod menu;

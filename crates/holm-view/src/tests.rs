@@ -353,3 +353,129 @@ fn sent_field_copies_are_wiped_buffers() {
     p.view(1, false);
     assert_eq!(p.text(), "");
 }
+
+mod hub_store {
+    use crate::hub::*;
+    use crate::rows::{ROWS, SettingName, is_draft_page};
+
+    type Store = HubStore<SettingName>;
+
+    fn real(n: SettingName) -> bool {
+        crate::rows::row(n).unwrap().default
+    }
+
+    /// H8: Animations draft, Esc: the question, no intent; Discard: only `Close`, nothing applied.
+    #[test]
+    fn h8_discard() {
+        let mut s = Store::default();
+        s.drafts.flip(SettingName::Animations, false, true);
+        assert_eq!(s.request(After::Close), Do::Nothing);
+        assert_eq!(
+            s.questions.shown(),
+            Some(&Question::Unapplied(After::Close))
+        );
+        assert_eq!(
+            s.request(After::Close),
+            Do::Nothing,
+            "a question is open: no close"
+        );
+        assert_eq!(s.answer(Answer::Discard), Do::Close(None));
+        assert!(!s.drafts.any());
+        // Apply and close sends the draft first.
+        s.drafts.flip(SettingName::Animations, false, true);
+        s.request(After::Restart);
+        assert_eq!(
+            s.answer(Answer::ApplyAndClose),
+            Do::Restart(Some((vec![(SettingName::Animations, false)], None)))
+        );
+        // Keep editing stops a restart.
+        s.drafts.flip(SettingName::Bounce, false, true);
+        s.request(After::Restart);
+        assert_eq!(s.answer(Answer::KeepEditing), Do::Nothing);
+        assert!(s.drafts.any());
+    }
+
+    /// H9: Reset confirmed on Weather stages every draft page's rows at their defaults; all at defaults: Apply inactive.
+    #[test]
+    fn h9_reset() {
+        let rows = || {
+            ROWS.iter().filter(|r| is_draft_page(r.page)).map(|r| {
+                (
+                    r.name,
+                    r.default,
+                    r.default && r.name != SettingName::Animations,
+                )
+            })
+        };
+        let mut s = Store::default();
+        s.drafts.colour(
+            Some(3),
+            &RealProfile {
+                name: "",
+                status: "",
+                colour: None,
+            },
+        );
+        s.ask_reset();
+        s.answer_reset(true, rows());
+        // Animations real off (the closure says so for it only): staged on; all else equals its default.
+        let (applied, profile) = s.drafts.apply().unwrap();
+        assert_eq!(applied, vec![(SettingName::Animations, true)]);
+        assert!(profile.is_some(), "reset never touches the profile");
+        // Everything at its default: nothing staged, Apply inactive, closing asks nothing.
+        let mut s = Store::default();
+        s.ask_reset();
+        s.answer_reset(
+            true,
+            ROWS.iter()
+                .filter(|r| is_draft_page(r.page))
+                .map(|r| (r.name, r.default, real(r.name))),
+        );
+        assert!(!s.drafts.any());
+        assert_eq!(s.request(After::Close), Do::Close(None));
+    }
+
+    /// H10: a draft on General, a synced value in the view: the draft stays and Apply is active.
+    #[test]
+    fn h10_sync_keeps_draft() {
+        let mut s = Store::default();
+        s.drafts.flip(SettingName::Lyrics, true, false);
+        s.drafts.view(|n| {
+            if n == SettingName::Bounce {
+                false
+            } else {
+                real(n)
+            }
+        });
+        assert!(s.drafts.any());
+        assert!(s.drafts.shown(SettingName::Lyrics, false));
+    }
+
+    /// H13: Esc on a question does nothing; an area question queues behind; the same twice is kept once.
+    #[test]
+    fn h13_queue() {
+        let mut s = Store::default();
+        s.drafts.flip(SettingName::Lyrics, true, false);
+        s.request(After::Close);
+        s.questions
+            .push(Question::Area("account", "Which friend code?".into()));
+        s.questions
+            .push(Question::Area("account", "Which friend code?".into()));
+        assert_eq!(s.escape(), Some(Question::Unapplied(After::Close)));
+        assert!(s.drafts.any(), "Esc chose nothing");
+        assert_eq!(
+            s.questions.shown(),
+            Some(&Question::Area("account", "Which friend code?".into()))
+        );
+        s.questions.done();
+        assert_eq!(s.questions.shown(), None);
+        // The window's end drops own questions, keeps an area's.
+        s.ask_reset();
+        s.questions.push(Question::Area("chat", "x".into()));
+        s.questions.end();
+        assert_eq!(
+            s.questions.shown(),
+            Some(&Question::Area("chat", "x".into()))
+        );
+    }
+}
