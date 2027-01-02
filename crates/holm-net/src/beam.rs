@@ -186,6 +186,44 @@ fn name_files(helpers: &[PathBuf], names: &[String], t: &Target) -> Option<Vec<P
     Some(saved)
 }
 
+/// H.10 (R.6 for one phone upload): checks Downloads (no link, a file can be created) and creates the helper file of
+/// upload `index` named `name` (cleaned by transfer 3.1). Returns its path and the file to write.
+pub fn phone_helper(
+    folder: &Path,
+    token: &str,
+    index: usize,
+    name: &str,
+) -> io::Result<(PathBuf, File)> {
+    if !folder_ok(folder, token) {
+        return Err(io::ErrorKind::PermissionDenied.into());
+    }
+    let path = folder.join(helper_name(index, &safe_name(Some(name)), token));
+    create_helper(&path).map(|f| (path, f))
+}
+
+/// H.10 (R.7 for one phone upload): the helper gets its free name, never replacing a file. `None`: nothing of it
+/// stays (the helper is deleted).
+pub fn phone_keep(
+    helper: &Path,
+    name: &str,
+    folder: &Path,
+    token: &str,
+    linux: bool,
+) -> Option<PathBuf> {
+    let t = Target {
+        folder,
+        token,
+        text_to_memory: false,
+        linux,
+    };
+    let kept =
+        name_files(&[helper.to_path_buf()], &[safe_name(Some(name))], &t).and_then(|mut v| v.pop());
+    if kept.is_none() {
+        let _ = fs::remove_file(helper);
+    }
+    kept
+}
+
 fn folder_ok(folder: &Path, token: &str) -> bool {
     let is_link = fs::symlink_metadata(folder)
         .map(|m| m.file_type().is_symlink())

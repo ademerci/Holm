@@ -290,11 +290,12 @@ impl holm_net::phone::Inbox for &'static FakeInbox {
         name: &str,
         len: u64,
         saved: bool,
-    ) {
+    ) -> bool {
         self.log
             .lock()
             .unwrap()
             .push(format!("end {batch} {index} {name} {len} {saved}"));
+        saved
     }
 }
 

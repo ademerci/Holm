@@ -51,8 +51,9 @@ pub trait Inbox: Send + Sync {
         name: &str,
         len: u64,
     ) -> Result<Box<dyn Write + Send>, u16>;
-    /// The upload ended; not `saved`: the inbox removes whatever it wrote and gives the yes back (H.9).
-    fn end(&self, ip: IpAddr, batch: u64, index: usize, name: &str, len: u64, saved: bool);
+    /// The upload ended; not `saved`: the inbox removes whatever it wrote and gives the yes back (H.9). `saved`: the
+    /// inbox names the file (R.7); `false` if that failed (the phone gets 403).
+    fn end(&self, ip: IpAddr, batch: u64, index: usize, name: &str, len: u64, saved: bool) -> bool;
 }
 
 /// What the link tells the Desk (`PhoneEvent`).
@@ -799,7 +800,7 @@ fn serve_receive(
             let flushed = fault.is_none() && w.flush().is_ok();
             drop(w);
             *lock(&sh.running) -= 1;
-            inbox.end(ip, batch, index, &name, len, flushed);
+            let flushed = inbox.end(ip, batch, index, &name, len, flushed) && flushed;
             match (flushed, wrote_ok, fault) {
                 (true, _, _) => answer(s, 200, "text/plain; charset=utf-8", ""),
                 (false, false, Some(io::ErrorKind::StorageFull)) => answer(

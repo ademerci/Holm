@@ -35,15 +35,30 @@ re-exports them (channel 2).
 | S.7 write stall (round 2): `WRITE_STALL` 90 s is the connection's write timeout set by `transit_connect`, restarting whenever a byte moves; a stalled write fails the send (`HM-R03`) | `holm-net` `beam` | `a_write_that_moves_nothing_ends_the_send` (the same path with a 0.5 s timeout) |
 | Phone receive link (round 2): `Link::open_receive`, page and `app.js` (CSP `script-src 'self'`), `POST ask` (at most 64 KiB, held open until answered, `left()` when the phone closes it), `POST up/<batch>/<index>?name=` (411 without a readable `Content-Length` or with `Transfer-Encoding`, only the length is read, 60 s idle, 403 "Not accepted on the computer", 507), the yes and saving delegated to the caller's `Inbox` | `holm-net` `phone` | `receive_routes`, `receive_page_script_ask_and_upload`, `leaving_the_page_withdraws_the_question`, `oversized_ask_is_refused` |
 
-## Not built (left for a follow-up package)
+## Round 3 (planner answers of 2027-01-02 applied)
 
-- The `Inbox` that joins the receive link to `holm-social::beam::phone` (`Batches`, `Yes`) and R.6/R.7 saving, and
-  the workers that carry the core's Beam effects: the app crate has no workers yet (`holm/src/main.rs` only). holm-net
-  may not depend on holm-social (edges), so this glue belongs to the worker package.
-- Nearby's sender dial (finding 11).
-- Writing the ZIP (finding 13) and the phone receive link's `/ask` and upload.
-- Card text of the BEA-026 wait (S.2 names no words): built as "Waiting to send to X / Holm sends it in a moment".
-  A shrunk file (S.7, open point 1): built as "<file> changed while it was sent". Planner please confirm both.
+| Part | Where | Tests |
+| --- | --- | --- |
+| Finding 11: `Connection::split` (plain only; TLS `Unsupported`), `nearby::lan_dial` through the dialler's `Nearby` row, key exchange as initiator within 8 s | `holm-net` `dialler`, `nearby` | `lan_dial_goes_through_the_dialler` (AirDrop off: refused) |
+| Finding 10: `SO_REUSEPORT` on the UDP socket on Linux | `holm-net` `nearby` | Linux only: `port_47811_is_shared_in_both_orders` (another socket with address and port reuse, as 2.10.1's runtime, then Holm, and the other way) |
+| Phone receive `Inbox`: `/ask` body read strictly, `Batches` (403/429), free space before the yes (507), one question at a time, `Left`; uploads through `Yes` with names cleaned, helper file created before the yes is taken (a refused upload takes nothing), R.7 naming per file, nothing of a failed upload stays; `Inbox::end` now answers whether the file got its name (else 403) | `holm` `phone_inbox`, `holm-net` `beam::phone_helper`/`phone_keep` | `phone_inbox::tests` (free name beside an own file, other name, over length, used up, failed first upload ends the yes, no, repeat, bad body, 1001 files, 507, left, 429) |
+| Finding 1: lone surrogate refused by the strict reader | already so (`read_offer`) | unchanged |
+| S.2 / S.7 card texts | as built | unchanged |
+
+## Not built
+
+- **Writing the ZIP (finding 13).** Built and tested on the parked branch `feature/rust-pkg-2-5-zip` (`packer::pack`:
+  fastest deflate, times outside 1980 to 2107 become now, a file failing is left out whole, cancel deletes the partial
+  ZIP, an existing file is never overwritten), but **`zip` 8.6.0 fails `cargo deny`**: RUSTSEC-2026-0367, -0368, -0369,
+  -0429, -0545, -0546, -0547 (patched only from 9.0.0) and -0548 (from 9.0.5). No advisory may be ignored. On crates.io,
+  `zeroize` is optional in every `zip` 9.0.0 to 9.4.1 and required with `derive` from 9.4.2. Tried locally: 9.4.1 with
+  `deflate` passes `cargo deny` (advisories, bans, licences, sources ok) but its `deflate` feature also pulls `zopfli`
+  (and `bumpalo`, `log`, `simd-adler32`), and its writer API differs (the parked tests do not compile unchanged).
+  The planner decides: `zip` 9.4.1 (with `deflate-flate2` instead of `deflate`?) in the O1 row, or another way.
+- The `Partial` entry of a receive link (H.10, written before the first yes) and the question card itself are the
+  Desk's; the `PhoneInbox` takes the folder and token it was opened with and blocks on an `Ask` callback. The worker
+  that carries the core's Beam effects to these parts is still not there (`holm` has no workers yet), so
+  `phone_inbox` is used only by its tests (`dead_code` allowed outside tests, marked `shortcut:`).
 
 ## Gaps and questions for the planner
 
