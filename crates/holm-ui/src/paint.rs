@@ -2,7 +2,8 @@
 //! Only the measures of step 4 are drawn here; colours per design are `look.md`'s and come in as arguments.
 
 use crate::pointer::State;
-use crate::widgets::{self, BatteryFill, Rgb};
+use crate::widgets::{self, BatteryFill, Rgb, rgb};
+use holm_view::design::fixed;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Affine, BezPath, Rect, RoundedRect, Shape};
 use vello_cpu::{Pixmap, RenderContext};
@@ -21,7 +22,7 @@ fn rgba(c: Rgb, a: u8) -> AlphaColor<Srgb> {
 
 /// A drawing surface at `scale` device pixels per layout pixel.
 pub struct Canvas {
-    ctx: RenderContext,
+    pub(crate) ctx: RenderContext,
 }
 
 impl Canvas {
@@ -94,7 +95,7 @@ impl Canvas {
 
     /// A Classic switch (DSN-035): 40×24, 20 px knob; `t` is the slide from 0 (off) to 1 (on).
     pub fn classic_switch(&mut self, x: f64, y: f64, t: f64, p: &Palette) {
-        let off = 0x787880;
+        let off = rgb(fixed::SWITCH_OFF);
         let track = if t >= 0.5 { p.accent } else { off };
         self.fill(
             &RoundedRect::new(x, y, x + 40.0, y + 24.0, 12.0),
@@ -123,8 +124,8 @@ impl Canvas {
         );
         let (kind, len) = widgets::battery(pct, charging);
         let colour = match kind {
-            BatteryFill::Charging => 0x30D158,
-            BatteryFill::Low => 0xFF453A,
+            BatteryFill::Charging => rgb(fixed::GREEN),
+            BatteryFill::Low => rgb(fixed::RED),
             BatteryFill::Ink => p.ink,
         };
         self.fill(
@@ -153,11 +154,11 @@ impl Canvas {
                 }
             }
             b.close_path();
-            self.ctx.set_paint(rgba(0x000000, 0xFF));
+            self.ctx.set_paint(rgba(widgets::BLACK, 0xFF));
             self.ctx
                 .set_stroke(vello_cpu::kurbo::Stroke::new(0.9 * 2.0));
             self.ctx.stroke_path(&b);
-            self.fill(&b, 0xFFFFFF, 0xFF);
+            self.fill(&b, widgets::WHITE, 0xFF);
         }
     }
 

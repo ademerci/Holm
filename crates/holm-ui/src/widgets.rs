@@ -1,12 +1,20 @@
 //! Widget rules that take numbers from the design (step 4): switch knob, battery, equaliser and volume bar,
 //! pressed scales, text on accent.
 
+use holm_view::design::fixed;
+
 /// An sRGB colour `0xRRGGBB`.
 pub type Rgb = u32;
 
+/// The `0xRRGGBB` part of a colour of `holm_view::design` (S4 step 5: no colour literal in `holm-ui`).
+pub const fn rgb(c: holm_view::design::Argb) -> Rgb {
+    c << 8 >> 8
+}
+
 /// Near-black of the chapter.
-pub const NEAR_BLACK: Rgb = 0x0B0B0C;
-pub const WHITE: Rgb = 0xFFFFFF;
+pub const NEAR_BLACK: Rgb = rgb(fixed::NEAR_BLACK);
+pub const WHITE: Rgb = rgb(fixed::WHITE);
+pub const BLACK: Rgb = rgb(fixed::BLACK);
 
 /// Relative luminance of an sRGB colour (WCAG), the formula `look.md` uses.
 pub fn luminance(c: Rgb) -> f64 {
@@ -38,7 +46,11 @@ pub fn classic_knob(toggle: Rgb) -> Rgb {
 
 /// Instrument switch: knob and outline colour, `5C5E63` off, the toggle colour on.
 pub fn instrument_knob(toggle: Rgb, on: bool) -> Rgb {
-    if on { toggle } else { 0x5C5E63 }
+    if on {
+        toggle
+    } else {
+        rgb(fixed::INSTRUMENT_SWITCH_OFF)
+    }
 }
 
 /// Text on the main button (DSN-041, `look.md`): white if its contrast is at least 3, else `0B0B0C`.
@@ -52,8 +64,8 @@ pub fn on_accent(accent: Rgb) -> Rgb {
 
 /// Initials on a face: black or white, whichever contrasts more (DSN-041).
 pub fn initials_ink(face: Rgb) -> Rgb {
-    if contrast(0x000000, face) >= contrast(WHITE, face) {
-        0x000000
+    if contrast(BLACK, face) >= contrast(WHITE, face) {
+        BLACK
     } else {
         WHITE
     }

@@ -5,12 +5,16 @@
 use std::sync::Arc;
 
 pub mod catalogue;
+pub mod design;
 pub mod fields;
 pub mod hub;
 pub mod motion;
 
 #[cfg(test)]
 mod motion_tests;
+
+#[cfg(test)]
+mod design_tests;
 
 #[cfg(test)]
 mod tests;

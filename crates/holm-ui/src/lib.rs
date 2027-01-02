@@ -11,6 +11,7 @@ pub mod compose;
 pub mod focus;
 pub mod fonts;
 pub mod lang;
+pub mod look;
 pub mod menu;
 pub mod motion;
 pub mod paint;
