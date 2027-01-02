@@ -227,7 +227,7 @@ fn walk(
 }
 
 /// P.2 before packing: the entries of `folder` (level 0, named `top`) with their cleaned, unique names, checked
-/// against the folder limits. Writing the ZIP is not built: `zip` 9.10 pulls a second `syn` (findings 13).
+/// against the folder limits; `pack` writes it.
 pub fn plan_folder(folder: &Path, top: &str) -> Result<Planned, PackError> {
     let top = clean_part(top);
     let mut items = vec![Item {
@@ -253,6 +253,137 @@ pub fn plan_folder(folder: &Path, top: &str) -> Result<Planned, PackError> {
         left_out,
         total: count.1,
     })
+}
+
+/// How packing a folder ended (P.2, states *Packing*, *Refused*, *Cancelled*).
+#[derive(Debug)]
+pub enum PackEnd {
+    /// The ZIP is written; `left_out` adds the files that failed while packing to the plan's count.
+    Done { left_out: usize },
+    /// A limit was passed while packing (a file grew). The partial ZIP is deleted.
+    Refused(PackError),
+    /// *Cancel*: the partial ZIP is deleted.
+    Cancelled,
+    /// The ZIP itself could not be written. The partial ZIP is deleted.
+    Failed(io::Error),
+}
+
+/// ZIP time of an entry (P.2): local clock time by `offset_at` (wall ms → minutes); before 1980 or after 2107: now.
+fn zip_time(t: Option<std::time::SystemTime>, offset_at: &dyn Fn(i64) -> i32) -> zip::DateTime {
+    use holm_base::time::{TICKS_PER_SECOND, UNIX_TICKS, civil_of};
+    let of = |t: std::time::SystemTime| {
+        let ms = match t.duration_since(std::time::UNIX_EPOCH) {
+            Ok(d) => i64::try_from(d.as_millis()).unwrap_or(i64::MAX / 20_000),
+            Err(e) => -i64::try_from(e.duration().as_millis()).unwrap_or(i64::MAX / 20_000),
+        };
+        let ticks = UNIX_TICKS + ms * 10_000 + i64::from(offset_at(ms)) * 60 * TICKS_PER_SECOND;
+        let (y, mo, d, h, mi, s) = civil_of(ticks);
+        if !(1980..=2107).contains(&y) {
+            return None;
+        }
+        zip::DateTime::from_date_and_time(y as u16, mo as u8, d as u8, h as u8, mi as u8, s as u8)
+            .ok()
+    };
+    t.and_then(of)
+        .or_else(|| of(std::time::SystemTime::now()))
+        .unwrap_or_default()
+}
+
+/// P.2: writes `plan` into `zip_path` with the fastest deflate level. A file that cannot be opened or fails halfway
+/// is left out whole (counted); `progress(done, total)` gets the bytes read. `cancel` is read between chunks.
+pub fn pack(
+    plan: &Planned,
+    zip_path: &Path,
+    cancel: &std::sync::atomic::AtomicBool,
+    offset_at: &dyn Fn(i64) -> i32,
+    progress: &mut dyn FnMut(u64, u64),
+) -> PackEnd {
+    // create_new: a file already there is never overwritten nor deleted
+    let file = match File::create_new(zip_path) {
+        Ok(f) => f,
+        Err(e) => return PackEnd::Failed(e),
+    };
+    let end = pack_into(plan, file, cancel, offset_at, progress);
+    if !matches!(end, PackEnd::Done { .. }) {
+        let _ = fs::remove_file(zip_path);
+    }
+    end
+}
+
+fn pack_into(
+    plan: &Planned,
+    file: File,
+    cancel: &std::sync::atomic::AtomicBool,
+    offset_at: &dyn Fn(i64) -> i32,
+    progress: &mut dyn FnMut(u64, u64),
+) -> PackEnd {
+    use std::sync::atomic::Ordering::SeqCst;
+    use zip::write::SimpleFileOptions;
+    let mut z = zip::ZipWriter::new(io::BufWriter::new(file));
+    let base = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated)
+        .compression_level(Some(1));
+    let mut left_out = 0;
+    let mut done = 0u64;
+    let mut buf = vec![0u8; 64 * 1024];
+    for item in &plan.items {
+        if cancel.load(SeqCst) {
+            return PackEnd::Cancelled;
+        }
+        let time = fs::metadata(&item.path).and_then(|m| m.modified()).ok();
+        let opts = base.last_modified_time(zip_time(time, offset_at));
+        if item.dir {
+            if let Err(e) = z.add_directory(item.name.as_str(), opts) {
+                return PackEnd::Failed(io::Error::other(e));
+            }
+            continue;
+        }
+        let Ok(mut f) = File::open(&item.path) else {
+            left_out += 1;
+            continue;
+        };
+        let opts = opts.large_file(item.size >= u64::from(u32::MAX));
+        if let Err(e) = z.start_file(item.name.as_str(), opts) {
+            return PackEnd::Failed(io::Error::other(e));
+        }
+        let mut failed = false;
+        loop {
+            if cancel.load(SeqCst) {
+                return PackEnd::Cancelled;
+            }
+            let n = match f.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    failed = true;
+                    break;
+                }
+            };
+            done += n as u64;
+            if done > MAX_BYTES {
+                return PackEnd::Refused(PackError::Size);
+            }
+            if z.write_all(&buf[..n]).is_err() {
+                // a write error of the entry (a file grown past 4 GiB without ZIP64) counts as the file failing
+                failed = true;
+                break;
+            }
+            progress(done, plan.total);
+        }
+        if failed {
+            if let Err(e) = z.abort_file() {
+                return PackEnd::Failed(io::Error::other(e));
+            }
+            left_out += 1;
+        }
+    }
+    match z.finish().map(|w| w.into_inner().map(|f| f.sync_all())) {
+        Ok(Ok(Ok(()))) => PackEnd::Done { left_out },
+        Ok(Ok(Err(e))) => PackEnd::Failed(e),
+        Ok(Err(e)) => PackEnd::Failed(e.into_error()),
+        Err(e) => PackEnd::Failed(io::Error::other(e)),
+    }
 }
 
 /// P.6: the exact UTF-8 bytes as `beam-<random>.txt` in the temporary folder `Text`.
