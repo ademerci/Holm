@@ -13,9 +13,11 @@ use std::time::Duration;
 use holm_base::msg::{CallQueues, OpId, WorkerId};
 use holm_platform::*;
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 
-use crate::pure::{autostart, caps, sys};
+use crate::dbus as bus;
+use crate::pure::{autostart, caps, media, sys};
 use crate::x11::X;
 
 /// `decode_png` of `holm` (`crates.md` rule 5).
@@ -31,6 +33,21 @@ pub struct LinuxPlatform {
     autostart_file: PathBuf,
     /// `<command>` of this running program; `None` when its path has CR, LF, NUL or is not UTF-8.
     command: Option<String>,
+    /// `/sys/class/power_supply` (D.1); tests point it at a fixture folder.
+    power_root: PathBuf,
+    /// Bus addresses (B); tests give private buses.
+    buses: bus::Addresses,
+    /// The threads of the wanted D-Bus topics (B.2); dropping one ends it.
+    topics: Mutex<HashMap<Topic, Vec<bus::Running>>>,
+    /// logind for the whole run (D.2), from `start_system_events`.
+    logind: Mutex<Option<bus::Running>>,
+    /// The sound client (P); `libpulse` is loaded at its first use.
+    sound: crate::sound::Sound,
+    /// S.3: whether `libpulse.so.0` loads, checked once.
+    libpulse: std::sync::OnceLock<bool>,
+    /// D.4: the netlink watch for the whole run, from `start_system_events`; its count goes up on every change.
+    net: Mutex<Option<crate::devices::NetWatch>>,
+    pub(crate) net_changes: Arc<std::sync::atomic::AtomicU64>,
     /// C.1: the write end of the camera watcher's stop pipe while `Privacy` is wanted; dropping it ends the watcher.
     camera_stop: std::sync::Mutex<Option<std::os::fd::OwnedFd>>,
     /// N: the worker of the `Notifications` topic while wanted, and what it keeps per app.
@@ -69,11 +86,19 @@ impl LinuxPlatform {
         command: Option<String>,
     ) -> Self {
         LinuxPlatform {
-            send,
+            send: send.clone(),
             x: None,
             threads: None,
             autostart_file,
             command,
+            power_root: PathBuf::from("/sys/class/power_supply"),
+            buses: bus::Addresses::default(),
+            topics: Mutex::new(HashMap::new()),
+            logind: Mutex::new(None),
+            sound: crate::sound::Sound::new(send.clone(), None),
+            libpulse: std::sync::OnceLock::new(),
+            net: Mutex::new(None),
+            net_changes: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             camera_stop: std::sync::Mutex::new(None),
             notify_stop: std::sync::Mutex::new(None),
             kept: Default::default(),
@@ -86,6 +111,68 @@ impl LinuxPlatform {
         }
     }
 
+    /// For tests: private buses.
+    pub fn with_buses(mut self, buses: bus::Addresses) -> Self {
+        self.bus_addr = buses.session.clone();
+        self.buses = buses;
+        self
+    }
+
+    /// For tests: a private sound server (`unix:<path>`).
+    pub fn with_sound_server(mut self, server: &str) -> Self {
+        self.sound = crate::sound::Sound::new(self.send.clone(), Some(server.to_string()));
+        self
+    }
+
+    /// D.2: logind on the system bus for the whole run; D.4: the netlink socket for the whole run. The program calls
+    /// this right after it makes the platform.
+    pub fn start_system_events(&self) {
+        let h = bus::Logind::new(self.send.clone());
+        *self.logind.lock().unwrap() = Some(bus::run(self.buses.clone(), true, h));
+        let (send, n) = (self.send.clone(), self.net_changes.clone());
+        *self.net.lock().unwrap() = crate::devices::NetWatch::start(
+            crate::devices::netlink_socket(),
+            crate::devices::adapters,
+            move |_| {
+                n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                send(PlatformEvent::NetworkChanged);
+            },
+        );
+    }
+
+    fn has_libpulse(&self) -> bool {
+        *self
+            .libpulse
+            .get_or_init(|| crate::devices::library_loads("libpulse.so.0"))
+    }
+
+    /// A sound effect runs when its capability is not `Missing` (T).
+    fn on_sound(&self, cap: Cap, f: impl FnOnce(&crate::sound::Sound)) -> Done {
+        let mut c = Capabilities::all(Capability::Available);
+        if !self.has_libpulse() {
+            return Err(Unsupported);
+        }
+        self.sound.fix_capabilities(&mut c);
+        if matches!(c.get(cap), Capability::Missing(_)) {
+            return Err(Unsupported);
+        }
+        f(&self.sound);
+        Ok(None)
+    }
+
+    /// An effect that needs the bus runs on its own thread, so the caller never waits for D-Bus (B.5: 5 s a call).
+    fn on_bus(&self, f: impl FnOnce(&bus::Addresses, &EventSender) + Send + 'static) -> Done {
+        let (a, send) = (self.buses.clone(), self.send.clone());
+        std::thread::spawn(move || f(&a, &send));
+        Ok(None)
+    }
+
+    /// For tests: another power supply folder.
+    pub fn with_power_root(mut self, root: PathBuf) -> Self {
+        self.power_root = root;
+        self
+    }
+
     /// `start` (S.1, T): after `check_display` the program calls this; it opens the backend's own X connection and
     /// starts the system events thread. `display` `None` reads `DISPLAY`.
     pub fn start(send: EventSender, threads: Arc<dyn Threads>, display: Option<&str>) -> Self {
@@ -95,6 +182,7 @@ impl LinuxPlatform {
             x.spawn(&*threads);
         }
         p.threads = Some(threads);
+        p.start_system_events();
         for (cap, v) in p.capabilities().iter() {
             (p.send)(PlatformEvent::Capability(cap, v));
         }
@@ -500,17 +588,45 @@ fn passwd() -> Option<(String, String)> {
     Some((s(pw.pw_name), s(pw.pw_gecos)))
 }
 
-macro_rules! unsupported {
-    ($($t:ident),*) => { $(impl $t for LinuxPlatform {})* };
+// P.3 to P.9: each effect is handed to the sound client, which answers on the library thread.
+impl AudioControl for LinuxPlatform {
+    fn set_volume(&self, level: f32) -> Done {
+        self.on_sound(Cap::Volume, |s| s.set_volume(level))
+    }
+    fn set_mute(&self, on: bool) -> Done {
+        self.on_sound(Cap::Volume, |s| s.set_mute(on))
+    }
+    fn set_app_volume(&self, app: String, level: f32) -> Done {
+        self.on_sound(Cap::AppVolume, |s| s.set_app_volume(app, level))
+    }
+    fn set_app_mute(&self, app: String, on: bool) -> Done {
+        self.on_sound(Cap::AppVolume, |s| s.set_app_mute(app, on))
+    }
+    /// Always carried out; without library or server the answer is an empty list (P.3).
+    fn read_outputs(&self) -> Done {
+        self.sound.read_outputs();
+        Ok(None)
+    }
+    fn choose_output(&self, op: OpId, id: String) -> Done {
+        self.on_sound(Cap::ChooseOutput, |s| s.choose_output(op, id))
+    }
+    fn mute_mic(&self, op: OpId, on: bool) -> Done {
+        self.on_sound(Cap::MicMute, |s| s.mute_mic(op, on))
+    }
 }
-unsupported!(
-    MediaControl,
-    AudioControl,
-    Power,
-    Bluetooth,
-    Connectivity,
-    Location
-);
+
+impl Power for LinuxPlatform {
+    /// D.1: read on every `ReadPower`, on the calling thread (a few small files).
+    fn read_power(&self) -> Done {
+        let p = sys::battery(&self.power_root);
+        (self.send)(PlatformEvent::Power {
+            percent: p.percent,
+            charging: p.charging,
+            on_mains: p.on_mains,
+        });
+        Ok(None)
+    }
+}
 
 /// K.10: on the system events thread until the drag ends.
 impl DragDrop for LinuxPlatform {
@@ -634,9 +750,16 @@ impl Topics for LinuxPlatform {
             }
             Topic::CapsLock => self.on_x(Cap::CapsLock, move |x| x.want_caps(on)),
             Topic::Clipboard => self.on_x(Cap::Clipboard, move |x| x.watch_clipboard(on)),
-            Topic::Privacy => self.want_camera(on),
+            Topic::Privacy => {
+                self.sound.want(topic, on);
+                self.want_camera(on)
+            }
+            Topic::Volume | Topic::AppVolume | Topic::Loudness | Topic::Dictation => {
+                self.sound.want(topic, on);
+                Ok(None)
+            }
             Topic::Notifications => self.want_notifications(on),
-            _ => Ok(None),
+            _ => self.want_bus(topic, on),
         }
     }
 }
@@ -661,20 +784,33 @@ impl Keyboard for LinuxPlatform {
 
 /// C.5: the camera of `OpenCallDevices`; microphone and speakers are group 3's (P) and answer `Failed` here.
 impl AudioStreams for LinuxPlatform {
+    /// C.5: the camera here; microphone and speakers go to the sound client (P.8).
     fn open_call_devices(&self, op: OpId, devices: Vec<CallDevice>, _queues: CallQueues) -> Done {
-        for d in devices {
-            if d != CallDevice::Camera {
-                (self.send)(PlatformEvent::CallDevice(op, d, CallDeviceResult::Failed));
-                continue;
-            }
+        let (cams, sound): (Vec<_>, Vec<_>) =
+            devices.into_iter().partition(|d| *d == CallDevice::Camera);
+        for d in cams {
             let r = self.open_camera(op);
             (self.send)(PlatformEvent::CallDevice(op, d, r));
+        }
+        if !sound.is_empty()
+            && self
+                .on_sound(Cap::Calls, |s| s.open_calls(op, sound.clone()))
+                .is_err()
+        {
+            for d in sound {
+                (self.send)(PlatformEvent::CallDevice(op, d, CallDeviceResult::Failed));
+            }
         }
         Ok(None)
     }
     fn close_call_devices(&self, devices: Vec<CallDevice>) -> Done {
-        if devices.contains(&CallDevice::Camera) {
+        let (cams, sound): (Vec<_>, Vec<_>) =
+            devices.into_iter().partition(|d| *d == CallDevice::Camera);
+        if !cams.is_empty() {
             *self.camera.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+        if !sound.is_empty() {
+            let _ = self.on_sound(Cap::Calls, |s| s.close_calls(sound));
         }
         Ok(None)
     }
@@ -779,6 +915,91 @@ impl Capture for LinuxPlatform {
     }
 }
 
+impl LinuxPlatform {
+    /// B.2: a D-Bus topic starts its thread when wanted and ends it when unwanted; other topics are accepted (A.4).
+    fn want_bus(&self, topic: Topic, on: bool) -> Done {
+        let mut t = self.topics.lock().unwrap();
+        if !on {
+            t.remove(&topic); // dropping the threads ends them
+            return Ok(None);
+        }
+        if t.contains_key(&topic) {
+            return Ok(None);
+        }
+        let (a, send) = (self.buses.clone(), self.send.clone());
+        let started = match topic {
+            Topic::Media => vec![bus::run(a, false, bus::Players::new(send))],
+            Topic::Bluetooth => vec![bus::run(a, true, bus::Bluetooth::new(send))],
+            Topic::Connectivity => vec![bus::run(
+                a,
+                true,
+                bus::Online::new(send, self.net_changes.clone()),
+            )],
+            // D.1: read on every `ReadPower`; UPower's signal is not needed for that.
+            _ => return Ok(None),
+        };
+        t.insert(topic, started);
+        Ok(None)
+    }
+}
+
+impl MediaControl for LinuxPlatform {
+    fn media_command(&self, op: OpId, player: String, command: MediaCommand) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, false, |c| bus::command(c, &player, command)).unwrap_or(false);
+            send(PlatformEvent::MediaCommandDone(op, ok));
+        })
+    }
+    fn read_cover(&self, op: OpId, player: String) -> Done {
+        self.on_bus(move |a, send| {
+            let url = bus::once(a, false, |c| bus::art_url(c, &player)).flatten();
+            let bytes = url.and_then(|u| match media::cover_address(&u) {
+                media::CoverAddress::File(p) => crate::devices::read_cover_file(&p),
+                media::CoverAddress::Data(b) => Some(b),
+                media::CoverAddress::Https(_) | media::CoverAddress::None => None,
+            });
+            send(PlatformEvent::Cover(op, bytes));
+        })
+    }
+    fn raise_player(&self, op: OpId, player: String) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, false, |c| bus::raise(c, &player)).unwrap_or(false);
+            send(PlatformEvent::PlayerRaised(op, ok));
+        })
+    }
+}
+
+impl Bluetooth for LinuxPlatform {
+    fn read_bluetooth(&self, op: OpId) -> Done {
+        self.on_bus(move |a, send| send(bus::read_bluetooth(a, op)))
+    }
+    fn set_radio(&self, op: OpId, on: bool) -> Done {
+        self.on_bus(move |a, send| {
+            let ok = bus::once(a, true, |c| bus::bt_set_radio(c, on)).unwrap_or(false);
+            send(PlatformEvent::RadioDone(op, ok));
+        })
+    }
+    fn connect_device(&self, op: OpId, id: String, on: bool) -> Done {
+        self.on_bus(move |a, send| {
+            send(PlatformEvent::ConnectDone(op, bus::bt_connect(a, &id, on)))
+        })
+    }
+}
+
+// D.5 `ReadLink` is not built: it answers Unsupported (docs/findings-pkg-1-3-g2.md).
+impl Connectivity for LinuxPlatform {}
+
+impl Location for LinuxPlatform {
+    fn ask_position(&self, op: OpId) -> Done {
+        self.on_bus(move |a, send| {
+            send(match bus::position(a, std::time::Duration::from_secs(12)) {
+                Ok((lat, lon)) => PlatformEvent::PositionFound(op, lat, lon),
+                Err(f) => PlatformEvent::PositionFailed(op, f),
+            })
+        })
+    }
+}
+
 impl Autostart for LinuxPlatform {
     fn autostart(&self, op: OpId, on: bool) -> Done {
         let r = self.autostart_write(on).map(|_| on);
@@ -792,6 +1013,10 @@ impl Autostart for LinuxPlatform {
 }
 
 impl Plain for LinuxPlatform {
+    /// D.4: the adapter list, also handed to `holm-net` for the nearby broadcast.
+    fn adapters(&self) -> Vec<Adapter> {
+        crate::devices::adapters()
+    }
     // seal, open_sealed, open_foreign: the defaults answer NoSystemSeal (F.7); holm-data seals with secret.key.
     fn user_name(&self) -> Option<String> {
         passwd().map(|(login, gecos)| sys::user_name(&gecos, &login))
@@ -838,6 +1063,14 @@ impl Platform for LinuxPlatform {
     fn capabilities(&self) -> Capabilities {
         let mut c = Capabilities::all(NOT_BUILT);
         c.set(Cap::Autostart, Capability::Available);
+        c.set(
+            Cap::Battery,
+            if crate::devices::has_battery(&self.power_root) {
+                Capability::Available
+            } else {
+                Capability::Missing("no battery")
+            },
+        );
         if let Some(x) = &self.x {
             let f = x.found;
             let probe = caps::Probe {
@@ -901,6 +1134,47 @@ impl Platform for LinuxPlatform {
             },
         );
         c.set(Cap::Secrets, Capability::Missing("secret.key is used"));
+        // S.3: the D-Bus rows from the cheap checks; Online is always there (D.4).
+        let env = |k| std::env::var(k).ok();
+        let system_bus = self.buses.system.is_some()
+            || crate::devices::system_bus(Path::new("/run/dbus/system_bus_socket"));
+        let probe = caps::Probe {
+            session_bus: self.buses.session.is_some()
+                || crate::devices::session_bus(
+                    env("DBUS_SESSION_BUS_ADDRESS").as_deref(),
+                    env("XDG_RUNTIME_DIR").as_deref(),
+                ),
+            system_bus,
+            bluetooth_adapter: crate::devices::bluetooth_adapter(
+                system_bus,
+                Path::new("/sys/class/bluetooth"),
+            ),
+            libpulse: self.has_libpulse(),
+            handy: crate::devices::handy(&env("PATH").unwrap_or_default()),
+            ..Default::default()
+        };
+        let table = caps::capabilities(&probe);
+        for k in [
+            Cap::Music,
+            Cap::BadgeCounts,
+            Cap::Sleep,
+            Cap::BluetoothBatteries,
+            Cap::BluetoothRadio,
+            Cap::Location,
+            Cap::Online,
+            Cap::Volume,
+            Cap::AppVolume,
+            Cap::Loudness,
+            Cap::Outputs,
+            Cap::ChooseOutput,
+            Cap::MicMute,
+            Cap::Calls,
+            Cap::CallSound,
+            Cap::Dictation,
+        ] {
+            c.set(k, table.get(k));
+        }
+        self.sound.fix_capabilities(&mut c);
         // K.11: the portal is asked only when a dialog opens; a session bus is the cheap check (S.3).
         c.set(
             Cap::FileChooser,
@@ -968,15 +1242,25 @@ mod tests {
             "a second want starts no second watcher"
         );
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while got.lock().unwrap().is_empty() && std::time::Instant::now() < end {
+        while !got
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Camera(_)))
+            && std::time::Instant::now() < end
+        {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(p.want(Topic::Privacy, false), Ok(None));
         assert!(p.camera_stop.lock().unwrap().is_none());
         std::thread::sleep(std::time::Duration::from_millis(300));
+        // The sound client's microphone list also answers `Privacy`; only the camera lists count here.
         let g = got.lock().unwrap();
-        assert_eq!(g.len(), 1, "one list, from one watcher");
-        assert!(matches!(g[0], PlatformEvent::Camera(_)));
+        let cams: Vec<_> = g
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::Camera(_)))
+            .collect();
+        assert_eq!(cams.len(), 1, "one list, from one watcher");
     }
 
     #[test]
@@ -1110,9 +1394,58 @@ mod tests {
     fn missing_capability_answers_unsupported() {
         let (p, _) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
         let c = p.capabilities();
-        assert_eq!(c.get(Cap::Volume), NOT_BUILT);
+        assert_eq!(c.get(Cap::ForeignDb), NOT_BUILT);
         assert_eq!(c.get(Cap::Autostart), Capability::Available);
-        assert_eq!(p.read_power(), Err(Unsupported));
-        assert_eq!(p.set_volume(0.5), Err(Unsupported));
+        assert_eq!(p.read_link(op(1)), Err(Unsupported));
+        assert_eq!(p.grab_screen(op(2), ScreenId::default()), Err(Unsupported));
+    }
+
+    #[test]
+    fn lnx_018_read_power_from_folder_and_capability() {
+        let d = sys::temp("power");
+        let (p, got) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
+        let p = p.with_power_root(d.clone());
+        assert_eq!(
+            p.capabilities().get(Cap::Battery),
+            Capability::Missing("no battery")
+        );
+        assert_eq!(p.read_power(), Ok(None));
+        std::fs::create_dir(d.join("BAT0")).unwrap();
+        for (f, v) in [
+            ("type", "Battery"),
+            ("capacity", "41"),
+            ("status", "Charging"),
+        ] {
+            std::fs::write(d.join("BAT0").join(f), v).unwrap();
+        }
+        assert_eq!(p.capabilities().get(Cap::Battery), Capability::Available);
+        assert_eq!(p.read_power(), Ok(None));
+        let got = got.lock().unwrap();
+        assert!(matches!(
+            got[0],
+            PlatformEvent::Power {
+                percent: None,
+                charging: false,
+                on_mains: true
+            }
+        ));
+        assert!(matches!(
+            got[1],
+            PlatformEvent::Power {
+                percent: Some(41),
+                charging: true,
+                on_mains: true
+            }
+        ));
+    }
+
+    #[test]
+    fn lnx_018_real_sys_folder_answers() {
+        let (p, got) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
+        assert_eq!(p.read_power(), Ok(None));
+        let want = sys::battery(Path::new("/sys/class/power_supply"));
+        assert!(
+            matches!(&got.lock().unwrap()[0], PlatformEvent::Power { percent, .. } if *percent == want.percent)
+        );
     }
 }
