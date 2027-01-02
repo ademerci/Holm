@@ -1,6 +1,7 @@
 //! `friends.md` part 2: profile F1 to F3 (with F5/F6 in `holm-social`), "added you" sending R9, the device id V1,
 //! the account merge V6 and presence asking O2, O5 to O7.
 
+use super::route;
 use super::*;
 use holm_social::friends::{Doing, activity, clean_profile, profile_hash};
 use holm_wire::note::{Activity, Profile};
@@ -143,7 +144,14 @@ impl State {
             }
             Event::AskFriend(key) => self.ping(c, &key, false),
             Event::TellWaiting(key) => {
-                if self.may_talk() && self.friend(&key).is_some() {
+                let now = secs(c);
+                let u = self.b().unheard.iter().find(|u| u.key == key);
+                if self.may_talk() && self.friend(&key).is_some() && route::waiting_may_go(u, now) {
+                    let u = self.unheard_mut(&key);
+                    u.waiting.retain(|t| now - *t < 86_400);
+                    u.waiting.push(now);
+                    u.waiting_unheard += 1;
+                    self.save(c, None);
                     self.send(c, &key, Kind::Waiting, None, None, Post::Plain);
                 }
             }
@@ -379,19 +387,22 @@ impl State {
         self.device_id(c);
         let post = c.next_op();
         self.posts.insert(post, Post::Plain);
-        c.emit(Effect::SendNote {
-            post,
-            to: own,
-            kind: Kind::Device,
-            request: None,
-            accepted: None,
-            card: None,
-            proof: None,
-            profile: None,
-            activity: None,
-            count: None,
-            hello: true,
-        });
+        self.out(
+            c,
+            Effect::SendNote {
+                post,
+                to: own,
+                kind: Kind::Device,
+                request: None,
+                accepted: None,
+                card: None,
+                proof: None,
+                profile: None,
+                activity: None,
+                count: None,
+                hello: true,
+            },
+        );
     }
 
     /// V1: `DeviceId` (32 lower-case hex from the call's seed) before the first note to an own computer.
@@ -501,6 +512,11 @@ impl State {
             .filter(|(k, _)| k == key)
             .map(|(_, w)| *w)
             .collect();
+        // P3: both owed kinds are of the class `card`.
+        let u = self.b().unheard.iter().find(|u| u.key == key);
+        if !route::card_may_go(u, secs(c)) {
+            return;
+        }
         for w in items {
             if !self.share.sending.insert((key.to_string(), w)) {
                 continue;
@@ -517,19 +533,22 @@ impl State {
                             hash: Some(hash),
                         },
                     );
-                    c.emit(Effect::SendNote {
-                        post,
-                        to: key.to_string(),
-                        kind: Kind::Profile,
-                        request: None,
-                        accepted: None,
-                        card: None,
-                        proof: None,
-                        profile: Some(Box::new(p)),
-                        activity: None,
-                        count: None,
-                        hello: false,
-                    });
+                    self.out(
+                        c,
+                        Effect::SendNote {
+                            post,
+                            to: key.to_string(),
+                            kind: Kind::Profile,
+                            request: None,
+                            accepted: None,
+                            card: None,
+                            proof: None,
+                            profile: Some(Box::new(p)),
+                            activity: None,
+                            count: None,
+                            hello: false,
+                        },
+                    );
                 }
                 Owe::InboxMove => {
                     self.posts.insert(
@@ -541,19 +560,22 @@ impl State {
                         },
                     );
                     // R9: `added` with `C` = own long code; the relay area fills `C` (`relay.md` P1).
-                    c.emit(Effect::SendNote {
-                        post,
-                        to: key.to_string(),
-                        kind: Kind::Added,
-                        request: None,
-                        accepted: None,
-                        card: None,
-                        proof: None,
-                        profile: None,
-                        activity: None,
-                        count: None,
-                        hello: false,
-                    });
+                    self.out(
+                        c,
+                        Effect::SendNote {
+                            post,
+                            to: key.to_string(),
+                            kind: Kind::Added,
+                            request: None,
+                            accepted: None,
+                            card: None,
+                            proof: None,
+                            profile: None,
+                            activity: None,
+                            count: None,
+                            hello: false,
+                        },
+                    );
                 }
             }
         }
@@ -572,6 +594,9 @@ impl State {
         if !ok || self.loaded.is_none() {
             return;
         }
+        let now = secs(c);
+        self.unheard_mut(&key).card += 1;
+        self.unheard_mut(&key).last_card = now;
         let b = self.bm();
         b.owed.retain(|(k, w)| !(*k == key && *w == what));
         if let (Some(h), Some(f)) = (hash, b.friends.iter_mut().find(|f| f.key == key)) {

@@ -1655,3 +1655,373 @@ fn more_than_20_friends_are_asked_10_per_30_s_o5() {
     h.at(30);
     assert_eq!(sent(&h.timer(TimerKey::PingRound), Kind::Ping).len(), 11);
 }
+
+// ---- Part 3: servers S1 to S8, K1, pace P1 to P5, cards N1, N3, N4, `FriendsView` ----
+
+/// The old standard-base64 spelling of a key (K1 reads both).
+fn std_spelling(k: &str) -> String {
+    k.replace('-', "+").replace('_', "/")
+}
+
+#[test]
+fn double_friend_in_two_spellings_leaves_one_and_invalid_key_is_kept_k1() {
+    // FRD-027: empty and double entries go (the last stays), the own card goes, an invalid key stays in the file.
+    let mut b = book();
+    b.friends = vec![
+        Friend {
+            key: std_spelling(K[FRIEND]),
+            name: "Old".into(),
+            ..Friend::default()
+        },
+        Friend {
+            key: K[OWN].into(),
+            name: "Me".into(),
+            ..Friend::default()
+        },
+        Friend {
+            key: "not a key".into(),
+            name: "Broken".into(),
+            ..Friend::default()
+        },
+        Friend::default(),
+        Friend {
+            key: K[FRIEND].into(),
+            name: "New".into(),
+            ..Friend::default()
+        },
+    ];
+    b.blocked = vec![
+        (std_spelling(K[STRANGER]), "Max".into()),
+        (K[STRANGER].into(), "Max".into()),
+        ("junk".into(), "X".into()),
+    ];
+    b.own_server = Some("http://plain.example".into());
+    assert!(tidy(&mut b, 1));
+    let names: Vec<_> = b.friends.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["Broken", "New"]);
+    assert_eq!(b.friends[1].key, K[FRIEND]);
+    assert_eq!(
+        b.blocked,
+        vec![(K[STRANGER].to_string(), "Max".to_string())]
+    );
+    assert_eq!(b.own_server, None, "unsafe FriendsServer cleared");
+    assert!(b.friends_relay);
+    assert!(!tidy(&mut b, 1), "a second run changes nothing");
+}
+
+#[test]
+fn k1_runs_only_with_the_write_permit_open() {
+    let mut h = H::new();
+    let mut b = book();
+    b.friends.push(b.friends[0].clone());
+    h.ev(Event::Loaded(Box::new(b)));
+    assert_eq!(h.friends().len(), 2, "no tidying before the permit");
+    let e = h.ev(Event::PermitOpen);
+    assert_eq!(h.friends().len(), 1);
+    assert!(e.contains(&Effect::SaveSettings));
+}
+
+#[test]
+fn routes_of_s1_s2_s6_s7_fork_host_refused_default_never_ntfy() {
+    // FRD-007, FRD-009, FRD-011, FRD-026, FRD-032.
+    let mut b = book();
+    let ok = INBOX;
+    assert_eq!(
+        route(&b, None, ok),
+        Route::Relay(ok.into()),
+        "no server: relay"
+    );
+    assert_eq!(
+        route(&b, Some(NTFY), ok),
+        Route::Relay(ok.into()),
+        "ntfy.sh off: relay"
+    );
+    assert_eq!(
+        route(&b, Some("https://relay.holmnotch.ch/"), ok),
+        Route::Relay(ok.into())
+    );
+    assert_eq!(
+        route(&b, None, "wnf-ok"),
+        Route::NewCode,
+        "`wnf-ok`: nothing sent"
+    );
+    assert_eq!(route(&b, Some("https://evil.example"), ok), Route::Refused);
+    for fork in [
+        "https://holynotch.example",
+        "https://elifox.ch",
+        "https://a.62-83-85-236.sslip.io",
+    ] {
+        assert_eq!(route(&b, Some(fork), ok), Route::Refused, "{fork}");
+    }
+    assert_eq!(card_server(&b), RELAY, "S8: the first card names the relay");
+    b.own_server = Some("https://own.example".into());
+    assert_eq!(card_server(&b), "https://own.example");
+    assert_eq!(
+        route(&b, Some("https://own.example"), "any_name-1"),
+        Route::Own("https://own.example".into(), "any_name-1".into())
+    );
+    b.own_server = Some("https://relay.holmnotch.ch:443".into());
+    assert_eq!(card_server(&b), RELAY, "the relay's host counts as not set");
+    b.own_server = Some("https://elifox.ch".into());
+    assert_eq!(own_server(&b), None);
+    b.legacy_ntfy = true;
+    assert_eq!(
+        route(&b, Some(NTFY), "Old_inbox"),
+        Route::Ntfy("Old_inbox".into())
+    );
+    assert!(ntfy_again(&b, Kind::Profile, true));
+    assert!(
+        !ntfy_again(&b, Kind::Request, true),
+        "requests never go twice"
+    );
+    assert!(!ntfy_again(&b, Kind::Files, true));
+    b.legacy_ntfy = false;
+    assert!(!ntfy_again(&b, Kind::Profile, true));
+}
+
+#[test]
+fn friend_returns_after_two_held_card_notes_next_waits_the_full_spacing_p3() {
+    let mut h = H::loaded();
+    let now = h.secs();
+    h.s.bm().unheard.push(Unheard {
+        key: K[FRIEND].into(),
+        card: 2,
+        last_card: now,
+        ..Unheard::default()
+    });
+    let (_, e) = h.note(FRIEND, Kind::Here, Body::default());
+    assert!(sent(&e, Kind::Profile).is_empty(), "held by the pace");
+    assert_eq!(h.s.b().unheard[0].card, 0, "count cleared when heard");
+    h.at(150);
+    assert!(sent(&h.timer(TimerKey::Paced), Kind::Profile).is_empty());
+    h.at(60);
+    let p = sent(&h.timer(TimerKey::Paced), Kind::Profile);
+    assert_eq!(p.len(), 1, "goes after 200 s plus the reserve");
+    posted(&mut h, p[0].0, Posted::Posted);
+    assert_eq!(h.s.b().unheard[0].card, 1, "counts on `Posted`");
+}
+
+#[test]
+fn at_most_two_card_notes_to_a_friend_not_heard_p3() {
+    let now = 1_000_000;
+    let u = |card, last_card| Unheard {
+        card,
+        last_card,
+        ..Unheard::default()
+    };
+    assert!(route::card_may_go(None, now));
+    assert!(route::card_may_go(Some(&u(1, now)), now));
+    assert!(!route::card_may_go(Some(&u(2, now)), now));
+    assert!(
+        route::card_may_go(Some(&u(2, now - 7 * 86_400 - 1)), now),
+        "lapses after 7 days"
+    );
+}
+
+#[test]
+fn waiting_once_per_6_h_and_4_per_24_h_survive_a_restart_p5() {
+    let mut h = H::loaded();
+    let mut count = 0;
+    for _ in 0..12 {
+        count += sent(&h.ev(Event::TellWaiting(K[FRIEND].into())), Kind::Waiting).len();
+        h.at(3_600);
+    }
+    assert_eq!(count, 2, "one every 6 h over 12 h");
+    // Restart: the times are in the Book (`Unheard`).
+    let b = h.s.b().clone();
+    let mut h2 = H::new();
+    h2.now = h.now;
+    h2.ev(Event::Loaded(Box::new(b)));
+    h2.ev(Event::IdentityRead(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    }));
+    let mut n = 0;
+    for _ in 0..24 {
+        n += sent(&h2.ev(Event::TellWaiting(K[FRIEND].into())), Kind::Waiting).len();
+        h2.at(3_600);
+    }
+    assert!(
+        n <= 4,
+        "never more than 4 within a day, also after a restart: {n}"
+    );
+    assert!(h2.s.b().unheard[0].waiting_unheard >= 4);
+    // Heard after four unheard: cleared; the next `here` waits its spacing and is thrown away.
+    h2.note(FRIEND, Kind::Here, Body::default());
+    assert_eq!(h2.s.b().unheard[0].waiting_unheard, 0);
+}
+
+#[test]
+fn request_during_full_screen_opens_when_it_ends_n1() {
+    // FRD-029.
+    let mut h = H::loaded();
+    let (_, e) = h.note(STRANGER, Kind::Request, request(STRANGER, "r1", "Max"));
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::Card { id, .. } if id == "r1"))
+    );
+    h.ev(Event::NotchCardRefused {
+        id: "r1".into(),
+        silenced: true,
+    });
+    let e = h.ev(Event::NotchCanShow(true));
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::Card { id, .. } if id == "r1"))
+    );
+    assert!(
+        !h.ev(Event::NotchCanShow(true))
+            .iter()
+            .any(|x| matches!(x, Effect::Card { .. })),
+        "asked once more only"
+    );
+    // A card refused for another reason is not asked again.
+    h.ev(Event::NotchCardRefused {
+        id: "r1".into(),
+        silenced: false,
+    });
+    assert!(h.ev(Event::NotchCanShow(true)).is_empty());
+    // Buttons by number: 0 = *Accept*.
+    let e = h.ui(Intent::CardButton {
+        id: "r1".into(),
+        button: 0,
+    });
+    assert_eq!(sent(&e, Kind::Response).len(), 1);
+}
+
+#[test]
+fn copied_code_offered_once_and_cancel_leaves_no_friendship_n3_n4() {
+    // FRD-030, T6.
+    let mut h = H::loaded();
+    let code = long_code(STRANGER, "Max");
+    assert!(
+        h.ev(Event::ClipboardCopy {
+            seq: 1,
+            text: code.clone()
+        })
+        .is_empty(),
+        "notch can't show"
+    );
+    h.ev(Event::NotchCanShow(true));
+    let own = long_code(OWN, "Me");
+    assert!(
+        h.ev(Event::ClipboardCopy { seq: 2, text: own }).is_empty(),
+        "own code: nothing"
+    );
+    assert!(
+        h.ev(Event::ClipboardCopy {
+            seq: 3,
+            text: "hello there".into()
+        })
+        .is_empty()
+    );
+    let friend = long_code(FRIEND, "Lena");
+    assert!(
+        h.ev(Event::ClipboardCopy {
+            seq: 4,
+            text: friend
+        })
+        .is_empty(),
+        "friend: nothing"
+    );
+    let e = h.ev(Event::ClipboardCopy {
+        seq: 5,
+        text: code.clone(),
+    });
+    assert!(e.iter().any(|x| matches!(x, Effect::Card { id, text, .. } if id == "copied:5" && text.starts_with("Add Max"))));
+    h.ui(Intent::CardButton {
+        id: "copied:5".into(),
+        button: 1,
+    });
+    assert!(
+        h.ev(Event::ClipboardCopy {
+            seq: 6,
+            text: code.clone()
+        })
+        .is_empty(),
+        "the code offered last: skipped"
+    );
+    // Another code, *Add*, then *Cancel* while the request is still posting.
+    let other = long_code(3, "Ana");
+    h.ev(Event::ClipboardCopy {
+        seq: 7,
+        text: other,
+    });
+    let e = h.ui(Intent::CardButton {
+        id: "copied:7".into(),
+        button: 0,
+    });
+    let r = sent(&e, Kind::Request);
+    assert_eq!(r.len(), 1);
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::Card { text, .. } if text.starts_with("Asking Ana")))
+    );
+    let e = h.ui(Intent::CardButton {
+        id: "copied:7".into(),
+        button: 0,
+    });
+    assert!(e.contains(&Effect::CardDone("copied:7".into())));
+    let e = posted(&mut h, r[0].0, Posted::Posted);
+    let w = sent(&e, Kind::CancelRequest);
+    assert_eq!(w.len(), 1, "withdrawn once posted");
+    posted(&mut h, w[0].0, Posted::Posted);
+    assert!(h.s.b().outgoing.is_empty());
+    assert!(!h.friends().contains(&K[3].to_string()));
+}
+
+#[test]
+fn inbox_move_announced_once_then_friends_relay_set_s5() {
+    // FRD-010: an identity from old settings without `InboxMove`.
+    let mut h = H::new();
+    let mut b = book();
+    b.owed.clear();
+    b.friends[0].profile_sent = None;
+    h.ev(Event::Loaded(Box::new(b)));
+    h.ev(Event::PermitOpen);
+    h.ev(Event::IdentityRead(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    }));
+    assert!(h.s.b().inbox_move);
+    assert!(
+        h.s.b()
+            .owed
+            .contains(&(K[FRIEND].to_string(), Owe::InboxMove))
+    );
+    assert!(!h.s.b().friends_relay, "set only after `Written`");
+    let e = h.ev(Event::Written);
+    assert!(h.s.b().friends_relay);
+    assert!(e.contains(&Effect::SaveSettings));
+    // A fresh identity (made here) has `InboxMove` already: nothing owed.
+    let mut h = H::new();
+    let mut b = book();
+    b.inbox_move = true;
+    b.friends_relay = true;
+    h.ev(Event::Loaded(Box::new(b)));
+    h.ev(Event::PermitOpen);
+    h.ev(Event::IdentityRead(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    }));
+    assert!(!h.s.b().owed.iter().any(|(_, w)| *w == Owe::InboxMove));
+}
+
+#[test]
+fn friends_view_lists_requests_offers_and_blocked() {
+    let mut h = H::loaded();
+    h.note(
+        STRANGER,
+        Kind::Request,
+        request(STRANGER, "r1", "Lena Hoffmann"),
+    );
+    h.s.bm().blocked.push((K[3].into(), "Bo".into()));
+    let v = view(&h.s, h.secs(), true, true).unwrap();
+    let add = v.add.unwrap();
+    assert_eq!(add.state, holm_view::friends::AddState::Ready);
+    assert_eq!(add.incoming.len(), 1);
+    assert_eq!(add.incoming[0].face.initials, "LH");
+    assert_eq!(v.blocked.unwrap()[0].name, "Bo");
+    assert!(view(&h.s, h.secs(), false, false).unwrap().add.is_none());
+    assert!(view(&H::new().s, 0, true, true).is_none());
+}

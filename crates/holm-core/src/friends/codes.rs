@@ -233,6 +233,7 @@ impl State {
         }
         self.codes.key = Some((key, inbox));
         self.profile_check(c, None);
+        self.inbox_move(c);
         for w in std::mem::take(&mut self.codes.wishes) {
             match w {
                 Wish::Intent(i) => self.intent(c, i),

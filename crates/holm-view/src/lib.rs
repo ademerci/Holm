@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 pub mod fields;
+pub mod friends;
 pub mod hub;
 pub mod motion;
 

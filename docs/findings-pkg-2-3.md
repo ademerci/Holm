@@ -144,3 +144,33 @@ applies, `Z` kept, all null with sharing off), O7 (ask at open, online again 90 
 21. **Not built here:** OwnCard, `KeptChanged`, `ProfilePictureSaved`, the colour click-back (view), shrinking an old
     picture over 1500 bytes before sending (it is left out instead), V2 hello on relay connect and `DeviceHello`
     repeat, S1 to S8, K1, N1, N3, N4, P1 to P5.
+
+## Round 9: servers, start tidying, pace, cards, view (part 3 of 3)
+
+Built in `holm-core/src/friends/route.rs` and `cards.rs` (tests in `friends/tests.rs`: ten new, FRD-007, FRD-009
+to FRD-011, FRD-026, FRD-027, FRD-029, FRD-030, FRD-031 parts, FRD-032 parts), and `holm-view/src/friends.rs`:
+S1/S2/S6/S7 as `route()` (relay, own server, ntfy.sh only with `AllowLegacyNtfy`, `wnf-` check gives `NewCode`, fork
+and other servers refused), S4 `own_server` (the relay's or ntfy.sh's host counts as not set), S6 `ntfy_again`, S8
+`card_server`; K1 `tidy` (after `PermitOpen` and `Loaded`: double entries in both key spellings, own card, blocked
+keys canonical and once, unsafe `FriendsServer` cleared with `FriendsRelay` true, invalid keys kept); S5 once after
+K1 and the identity `Loaded` (`inbox-move` owed to all or to cards without server, `FriendsRelay` only after
+`Written`); P1 in one place (`out`: classes of L3, answers, `removed` never held, a withdrawal takes a stranger token,
+held `ping`/`here` thrown away, the rest posted at `at` by `TimerKey::Paced`); P3 (2 `card` notes to a friend not
+heard, 7 days lapse, `Pacer::heard` before clearing); P4 "no" into the pace; P5 (`waiting` 6 h / 4 per 24 h from
+`Unheard` in the Book, `talk` after four unheard); N1 (silenced request card asked again on `NotchCanShow(true)`,
+buttons by number); N3 (invite code with `HOLM`, else long code; own, friend, blocked and the last offered skipped;
+only while the notch can show); N4 (*Cancel* drops the attempt first; a posted request is withdrawn, one still
+posting is withdrawn on `Posted`); `FriendsView` with `add` (state, busy, offers, incoming with R4 warning, sent) and
+`blocked`.
+
+22. **S1/S2 are not enforced in this area:** the relay area builds and routes notes (`relay.md` P1) and must call
+    `friends::route` for the receiver; friends made by *Accept* carry no inbox in the Book yet (`InRequest` has none).
+    The "{name} must send you a new code." line is for the relay area to show on `Route::NewCode`.
+23. **`safe_server` keeps only HTTPS and S7** of 6.4 (item 14: `check_server` is in `holm-net`); a `shortcut:` marks it.
+24. **P4 times are in memory only** (`holm3.json` last 24 h not written), and "Sending in {n} s" is the transfer area's.
+25. **N3/N4 results** come as the field's `Typed` lines, not as the same card `id` (5 s result card); the 50 s
+    re-ask of "Asking…" and the 2 min wait are not built. `HideInvites` (S5, C1) is not kept.
+26. **`FriendsView` members not built:** `active` (the `ActiveView` effect stands in), `profile`, `identity` (the
+    `IdentityPage` effect), `question` (the `Question` effect), and the code fields of `add` (the `CodeView` effect).
+27. **Tests not written:** the 2.10.1 reference-side rows (FRD-003, FRD-008, FRD-010 both directions, FRD-031 with
+    2.10.1) and quiet hours of FRD-029 (the notch cards' rule).

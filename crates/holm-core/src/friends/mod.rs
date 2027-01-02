@@ -2,15 +2,19 @@
 //! presence, devices). Built: the door and its tickets (D1 to D5, G2), received notes, the user's answers, R8,
 //! identity and codes (`codes.rs`), profile, R9, V1, V6 and presence asking (`share.rs`). Open: `docs/findings-pkg-2-3.md`.
 
+mod cards;
 mod codes;
+mod route;
 mod share;
 #[cfg(test)]
 mod tests;
 
+pub use cards::view;
 pub use codes::{Choice, CodeView, Fetched, IdPage, IdRead, IdState, Why};
 use codes::{Codes, invite_result};
 use holm_social::friends::Doing;
 use holm_wire::note::{Activity, Profile};
+pub use route::{NTFY, Route, Unheard, card_server, ntfy_again, own_server, route, tidy};
 use share::Share;
 pub use share::{ActiveRow, Merged, Owe, PICTURE_MAX, PictureChoice, Shrunk};
 
@@ -74,6 +78,13 @@ pub struct Book {
     pub own_picture: Option<Vec<u8>>,
     /// P3 `Owed` items of this area's kinds (`Item` null).
     pub owed: Vec<(String, Owe)>,
+    /// S6 `AllowLegacyNtfy`.
+    pub legacy_ntfy: bool,
+    /// S5 `FriendsRelay` (`settings.json`) and `InboxMove` (`holm3.json`).
+    pub friends_relay: bool,
+    pub inbox_move: bool,
+    /// P3, P5 `Unheard` (`holm3.json`).
+    pub unheard: Vec<Unheard>,
 }
 
 /// `PostAnswer.answer` (`relay.md`).
@@ -127,6 +138,11 @@ pub enum Intent {
     },
     /// O7: *Active now* opened or closed.
     ActiveNow(bool),
+    /// N1: `CardAnswered(id, button)` of a friend card.
+    CardButton {
+        id: String,
+        button: u8,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -220,6 +236,18 @@ pub enum Event {
     Doing(Doing),
     ShareActivity(bool),
     FriendsMerged(Box<Merged>),
+    /// K1: the write permit of `storage.md` S3 is `Open`.
+    PermitOpen,
+    /// N1: `CardRefused` of `notch-cards.md` for a friend card; `silenced` for full screen or hidden.
+    NotchCardRefused {
+        id: String,
+        silenced: bool,
+    },
+    /// N3: `ClipboardCopy(seq, text)`.
+    ClipboardCopy {
+        seq: u64,
+        text: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -382,6 +410,8 @@ pub enum TimerKey {
     OwedAsk,
     PingRound,
     ActiveRound,
+    /// P1: notes held by the pace.
+    Paced,
 }
 
 impl Event {
@@ -479,6 +509,14 @@ pub struct State {
     typed: Option<(String, String, bool, bool)>,
     codes: Codes,
     share: Share,
+    /// P1 to P5: the sending pace, and the notes it holds with their time.
+    pace: holm_social::pacing::Pace,
+    paced: Vec<(i64, Effect)>,
+    /// K1, S5.
+    permit_open: bool,
+    tidied: bool,
+    s5_written: bool,
+    cards: cards::Cards,
 }
 
 fn secs(c: &C) -> i64 {
@@ -612,19 +650,22 @@ impl State {
         }
         let post = c.next_op();
         self.posts.insert(post, why);
-        c.emit(Effect::SendNote {
-            post,
-            to: to.to_string(),
-            kind,
-            request,
-            accepted,
-            card: None,
-            proof: None,
-            profile: None,
-            activity: activity.map(Box::new),
-            count,
-            hello: false,
-        });
+        self.out(
+            c,
+            Effect::SendNote {
+                post,
+                to: to.to_string(),
+                kind,
+                request,
+                accepted,
+                card: None,
+                proof: None,
+                profile: None,
+                activity: activity.map(Box::new),
+                count,
+                hello: false,
+            },
+        );
     }
 
     fn requests_changed(&self, c: &mut C) {
@@ -638,7 +679,14 @@ impl State {
                 for t in std::mem::take(&mut self.after_write) {
                     c.emit(Effect::NoteDone(t));
                 }
+                self.s5_after_write(c);
             }
+            Event::PermitOpen => {
+                self.permit_open = true;
+                self.tidy_once(c);
+            }
+            Event::NotchCardRefused { id, silenced } => self.card_refused(id, silenced),
+            Event::ClipboardCopy { seq, text } => self.copied(c, seq, &text),
             Event::NoteToDoor { note, body } => self.note(c, *note, *body),
             Event::PostAnswer { post, answer } => self.post_answer(c, post, answer),
             Event::Ui(Intent::IdentityChoice(ch)) => self.identity_intent(c, ch),
@@ -660,8 +708,16 @@ impl State {
                     c.emit(Effect::DeviceGone(id));
                 }
             }
-            Event::OfferDeclined(k) => self.gate.declined(&k, secs(c)),
-            Event::NotchCanShow(b) => self.can_show = b,
+            Event::OfferDeclined(k) => {
+                self.gate.declined(&k, secs(c));
+                self.pace.no(&k, secs(c));
+            }
+            Event::NotchCanShow(b) => {
+                self.can_show = b;
+                if b {
+                    self.silenced_again(c);
+                }
+            }
             Event::WavesSwitch(on) => {
                 if let Some(b) = self.loaded.as_mut() {
                     b.waves = on;
@@ -689,6 +745,7 @@ impl State {
         self.expire_lists(c);
         self.requests_changed(c);
         self.profile_check(c, None);
+        self.tidy_once(c);
         // *State*: held notes run through the door again, in arrival order.
         for (n, body) in std::mem::take(&mut self.held) {
             self.note(c, n, body);
@@ -840,6 +897,7 @@ impl State {
         if let Some(t) = self.presence.next_end() {
             c.arm(TimerKey::PresenceEnd, at_secs(c, t));
         }
+        self.heard_pace(c, key);
         self.flush(c, key);
     }
 
@@ -1110,6 +1168,7 @@ impl State {
     fn intent(&mut self, c: &mut C, i: Intent) {
         match i {
             Intent::AddCode(text) => self.add_code(c, &text),
+            Intent::CardButton { id, button } => self.card_button(c, id, button),
             Intent::Accept(id) => self.answer(c, id, true),
             Intent::Decline(id) => self.answer(c, id, false),
             Intent::Withdraw(id) => {
@@ -1283,19 +1342,22 @@ impl State {
                 new,
             },
         );
-        c.emit(Effect::SendNote {
-            post,
-            to: key,
-            kind: Kind::Request,
-            request: Some(id),
-            accepted: None,
-            card: Some(Box::new(card)),
-            proof,
-            profile: None,
-            activity: None,
-            count: None,
-            hello: false,
-        });
+        self.out(
+            c,
+            Effect::SendNote {
+                post,
+                to: key,
+                kind: Kind::Request,
+                request: Some(id),
+                accepted: None,
+                card: Some(Box::new(card)),
+                proof,
+                profile: None,
+                activity: None,
+                count: None,
+                hello: false,
+            },
+        );
     }
 
     fn ask(&mut self, c: &mut C, a: Ask, title: String, text: String) {
@@ -1467,6 +1529,9 @@ impl State {
                     if let Some(o) = b.outgoing.iter_mut().find(|o| o.id == id) {
                         o.state = OutState::Sent;
                     }
+                    if self.cancel_posted(c, &id) {
+                        return;
+                    }
                     if let Some(t) = self.typed.as_mut().filter(|t| t.0 == id) {
                         t.2 = true;
                         c.arm(TimerKey::RequestTimeout, at_secs(c, secs(c) + 25));
@@ -1501,6 +1566,7 @@ impl State {
                 }
             }
             TimerKey::GateRelease => self.gate_release(c),
+            TimerKey::Paced => self.paced_due(c),
             TimerKey::AskDue
             | TimerKey::WaitAsk
             | TimerKey::OwedAsk
