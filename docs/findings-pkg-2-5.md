@@ -23,7 +23,7 @@ re-exports them (channel 2).
 | `used` set (M.10, channel 7.5.3) and M.7 receiver's 10 s first-message retry | `holm-net` `beam::Used`, `meet_as_receiver` | loopback: silent partner then a talking one (two tries, full 10 s), past the wait → `NobodyCame { reached_relay: true }`, used secret dials nothing |
 
 | Nearby threads (N.1 to N.7): UDP schedule (`query`, 900 ms, every 30 s), `hello` answers, `Peers` on change, rename (`bye`, new `Id`), `bye` at stop; TCP accept with the gate of 2.6, key exchange and Offer within 20 s, `take`/`drop_conn`/`declined`; the sender's `dial` within 8 s | `holm-net` `nearby` | gate unit test; loopback: schedule, rename, bye, N1 answer and table, Offer with equal check codes, drop closes without Answer, invalid first frame, 60 s pause, 4 silent connections then a real sender after 20 s (`tests/nearby.rs`) |
-| Packer (P.1 to P.3, P.6, P.7, R.8): list, folder plan with cleaned and de-duplicated entry names, links skipped, empty folders kept, limits 32 levels / 10,000 files / 10 GiB (exactly allowed), ZIP names, text file, start clean-up, dangerous check. **Writing the ZIP is not built** (finding 13) | `holm-net` `packer` | `tests/packer.rs`: `Trip/a/b.jpg` with a link left out, colliding names, 32 levels, 10,000 files, names, list, text bytes and clean-up, check on `setup.exe`, `README`, renamed program, deleted file, both orders |
+| Packer (P.1 to P.3, P.6, P.7, R.8): list, folder plan with cleaned and de-duplicated entry names, links skipped, empty folders kept, limits 32 levels / 10,000 files / 10 GiB (exactly allowed), ZIP names, text file, start clean-up, dangerous check; writing the ZIP (`packer::pack`, `zip` 9.10.1 with only `deflate`, finding 13) | `holm-net` `packer` | `tests/packer.rs`: the parked ZIP tests of `feature/rust-pkg-2-5-zip` (fastest deflate, times outside 1980 to 2107 become now, a failing file left out whole, cancel deletes the partial ZIP, an existing file never overwritten), `Trip/a/b.jpg` with a link left out, colliding names, 32 levels, 10,000 files, names, list, text bytes and clean-up, check on `setup.exe`, `README`, renamed program, deleted file, both orders |
 
 | Rest of the Desk, receiving side (R.1 to R.8, A, K, M.6/M.7 as shown): note age and clock, own repeats 45 s, gate with `CallsBusy`, card before `Start`, question with warnings, chime and 60 s, accept guard 600 ms, R.5 Downloads / free space / `Partial` before the yes, saved card after `Ended` and `Checked` in either order, automatic noes and `declines` (2, shared by `TakeDecline`/`ReturnDecline`), missed lines, code offer and code by hand | `holm-social` `beam::desk` | event lists on fake time (`tests/desk.rs`): a met try without an Offer shows nothing and ends "X is gone" (M.7, F12), the Offer after a retry asks once, code `NobodyCame` true/false, K.2/K.3, two noes then a closed LAN connection, missed lines on `NotchCanShow(true)` |
 | Sender's side (S.1 to S.9, C.1, state table *Outgoing transfer*): cards, spacing, own repeat, code, LAN with the S.4 fallback to exactly one friend, early relay close and 90 s as nobody came, `06` on cancel after the Offer, shrunk file named, `HM-P01` for messages out of order, achievements | `holm-social` `beam::send` | every phase as event lists on fake time (`tests/send.rs`) |
@@ -47,14 +47,6 @@ re-exports them (channel 2).
 
 ## Not built
 
-- **Writing the ZIP (finding 13).** Built and tested on the parked branch `feature/rust-pkg-2-5-zip` (`packer::pack`:
-  fastest deflate, times outside 1980 to 2107 become now, a file failing is left out whole, cancel deletes the partial
-  ZIP, an existing file is never overwritten), but **`zip` 8.6.0 fails `cargo deny`**: RUSTSEC-2026-0367, -0368, -0369,
-  -0429, -0545, -0546, -0547 (patched only from 9.0.0) and -0548 (from 9.0.5). No advisory may be ignored. On crates.io,
-  `zeroize` is optional in every `zip` 9.0.0 to 9.4.1 and required with `derive` from 9.4.2. Tried locally: 9.4.1 with
-  `deflate` passes `cargo deny` (advisories, bans, licences, sources ok) but its `deflate` feature also pulls `zopfli`
-  (and `bumpalo`, `log`, `simd-adler32`), and its writer API differs (the parked tests do not compile unchanged).
-  The planner decides: `zip` 9.4.1 (with `deflate-flate2` instead of `deflate`?) in the O1 row, or another way.
 - The `Partial` entry of a receive link (H.10, written before the first yes) and the question card itself are the
   Desk's; the `PhoneInbox` takes the folder and token it was opened with and blocks on an `Ask` callback. The worker
   that carries the core's Beam effects to these parts is still not there (`holm` has no workers yet), so
@@ -94,7 +86,7 @@ re-exports them (channel 2).
     (or clone) a plain `Connection`; tests dial by hand.
 12. **10 GiB folder limit** is tested only by code reading (a 10 GiB test folder is too big for CI); levels and files
     are tested exactly.
-13. **`zip` 9.10 cannot be added.** It depends on `zeroize` with `derive` unconditionally, which pulls a second `syn`
-    (cargo deny `bans` fails; `crates.md` O1 row `zeroize` forbids `derive` for that reason). So the Packer plans
-    each ZIP (names, limits, left-out count) but does not write it; cancel, progress, entry times and a file failing
-    halfway come with the writer. The planner decides: a D1 row for `syn` 2, another `zip` version, or another crate.
+13. **ZIP writing built with `zip` 9.10.1** (planner answer, `crates.md` O1), default features off, only `deflate`.
+    `cargo deny check` passes (advisories, bans, licences, sources) with it in the real lockfile, and the workspace
+    tests (with the D1 skip test) pass. Its `deflate` also locks `zopfli`, `bumpalo`, `simd-adler32` and `nix` 0.32;
+    only 9.x API change met: `file_names()` yields `Result`s (test adjusted). Not checked: other 9.x versions.

@@ -1,7 +1,8 @@
 //! The Packer (`transfer.md` P, R.8; tests BEA-015, BEA-016, BEA-031).
 
 use holm_net::packer::{
-    PackError, check, clean_partial, empty_folder, list, plan_folder, write_text, zip_names,
+    PackEnd, PackError, check, clean_partial, empty_folder, list, pack, plan_folder, write_text,
+    zip_names,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -200,4 +201,83 @@ fn clean_partial_deletes_only_its_helpers() {
     left.sort();
     assert_eq!(left, ["a.jpg", "c.0123456789ac.tmp", "d.0123456789ab.tmp"]);
     let _ = fs::remove_dir_all(&t);
+}
+
+/// P.2 writing: every planned entry with its bytes, empty folders kept, a file gone before packing left out whole,
+/// a date before 1980 becomes now, progress reaches the total.
+#[test]
+fn pack_writes_the_planned_zip() {
+    use std::io::Read;
+    use std::sync::atomic::AtomicBool;
+    let t = temp("pack");
+    let trip = t.join("Trip");
+    fs::create_dir_all(trip.join("a")).unwrap();
+    fs::create_dir_all(trip.join("empty")).unwrap();
+    fs::write(trip.join("a/b.jpg"), b"jpeg bytes").unwrap();
+    fs::write(trip.join("c.txt"), vec![b'c'; 200_000]).unwrap();
+    fs::write(trip.join("gone.txt"), b"x").unwrap();
+    let old = fs::File::options()
+        .write(true)
+        .open(trip.join("c.txt"))
+        .unwrap();
+    old.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(86_400))
+        .unwrap();
+    drop(old);
+    let plan = plan_folder(&trip, "Trip").unwrap();
+    fs::remove_file(trip.join("gone.txt")).unwrap();
+    let out = t.join("Trip.zip");
+    let mut last = (0, 0);
+    let end = pack(&plan, &out, &AtomicBool::new(false), &|_| 0, &mut |d, n| {
+        last = (d, n)
+    });
+    assert!(matches!(end, PackEnd::Done { left_out: 1 }), "{end:?}");
+    assert_eq!(last, (200_010, 200_011), "bytes read of the planned total");
+    let mut z = zip::ZipArchive::new(fs::File::open(&out).unwrap()).unwrap();
+    let mut got: Vec<String> = z.file_names().map(|n| n.unwrap().into_owned()).collect();
+    got.sort();
+    assert_eq!(
+        got,
+        [
+            "Trip/",
+            "Trip/a/",
+            "Trip/a/b.jpg",
+            "Trip/c.txt",
+            "Trip/empty/"
+        ]
+    );
+    let mut s = Vec::new();
+    z.by_name("Trip/a/b.jpg")
+        .unwrap()
+        .read_to_end(&mut s)
+        .unwrap();
+    assert_eq!(s, b"jpeg bytes");
+    let c = z.by_name("Trip/c.txt").unwrap();
+    assert_eq!(c.compression(), zip::CompressionMethod::Deflated);
+    assert!(c.compressed_size() < 200_000);
+    assert!(
+        c.last_modified().unwrap().year() >= 2026,
+        "1970 becomes now"
+    );
+}
+
+/// *Cancel* while packing deletes the partial ZIP; an existing ZIP of the same name is never overwritten.
+#[test]
+fn pack_cancel_deletes_the_partial_zip() {
+    use std::sync::atomic::AtomicBool;
+    let t = temp("cancel");
+    let f = t.join("F");
+    fs::create_dir_all(&f).unwrap();
+    fs::write(f.join("big.bin"), vec![1u8; 300_000]).unwrap();
+    let plan = plan_folder(&f, "F").unwrap();
+    let out = t.join("F.zip");
+    let cancel = AtomicBool::new(false);
+    let end = pack(&plan, &out, &cancel, &|_| 0, &mut |_, _| {
+        cancel.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    assert!(matches!(end, PackEnd::Cancelled));
+    assert!(!out.exists());
+    fs::write(&out, b"mine").unwrap();
+    let end = pack(&plan, &out, &AtomicBool::new(false), &|_| 0, &mut |_, _| {});
+    assert!(matches!(end, PackEnd::Failed(_)));
+    assert_eq!(fs::read(&out).unwrap(), b"mine");
 }
