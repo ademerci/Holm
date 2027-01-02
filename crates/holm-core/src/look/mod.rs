@@ -10,6 +10,8 @@ use holm_tools::weather::Kind;
 use holm_view::design::{self, Argb, Design};
 use std::path::PathBuf;
 
+pub mod decor;
+
 /// `formats-neighbours.md` 4.4 step 1.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReadFail {
@@ -74,6 +76,8 @@ pub enum Event {
         op: OpId,
         ok: bool,
     },
+    /// Verity, greeting and winter (`winter-and-verity.md`).
+    Decor(decor::In),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -100,6 +104,10 @@ pub enum Raised {
     },
     RestartFailed,
     SettingsChanged(&'static str),
+    /// `Counted(name, n)` for `hub.md` (V1).
+    Counted(&'static str, u32),
+    /// `WinterColours` for `media.md` (W9).
+    WinterColours(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,7 +129,11 @@ pub enum Effect {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum TimerKey {}
+pub enum TimerKey {
+    VerityTick,
+    DecorStep,
+    DecorFrame,
+}
 
 impl Event {
     pub fn answer(&self) -> Option<Answer> {
@@ -219,6 +231,7 @@ pub struct State {
     clipboard: Option<OpId>,
     restart: Option<OpId>,
     restarted: bool,
+    pub decor: decor::Decor,
 }
 
 type C<'a> = Ctx<'a, Effect, TimerKey>;
@@ -237,7 +250,12 @@ impl State {
 
     pub fn handle(&mut self, c: &mut C, input: Input<'_, Event, TimerKey>) {
         match input {
+            Input::Own(Event::Decor(e)) => self.decor.handle(c, e),
             Input::Own(e) => self.event(c, e),
+            Input::Timer(k) => self.decor.timer(c, k),
+            Input::System(SystemEvent::Resumed { .. } | SystemEvent::ClockChanged) => {
+                self.decor.handle(c, decor::In::Resumed)
+            }
             Input::System(SystemEvent::WorkerDied { ops, .. }) => self.worker_died(ops),
             Input::System(SystemEvent::WorkerBack(WorkerId::Disk)) if self.load_open => {
                 c.emit(Effect::LoadDesigns)
@@ -597,3 +615,6 @@ pub fn next_sky_step(minute: u32) -> u32 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod decor_tests;
