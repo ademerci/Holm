@@ -7,7 +7,7 @@ mod gifs;
 mod tests;
 mod view;
 
-pub use gifs::{GifState, Search};
+pub use gifs::{GifState, Search, job};
 pub use view::{BoxState, Bubble, Open, Panel, Row, View};
 
 use crate::common::{Answer, Ctx, Input, Mono, OpId};
@@ -235,6 +235,14 @@ pub enum Intent {
         emoji: String,
     },
     ResetQuickReactions,
+    /// P6: the "+" of a 1:1 chat (CHT-032).
+    PickFiles {
+        chat: String,
+    },
+    /// P3: *Copy* in the safety number window (CHT-031).
+    CopySafetyNumber {
+        chat: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -293,6 +301,8 @@ pub enum Event {
         id: String,
     },
     AnimationsInForce(bool),
+    /// Beam's fact `Busy(bool)` (`transfer.md`): the slot is not free.
+    BeamBusy(bool),
     /// The settings snapshot: `AirDrop` (Beam), `ChatPopups`, `QuickReactions`, `RecentGifs`, `GifSearchKey`.
     Settings {
         beam: bool,
@@ -378,6 +388,8 @@ pub enum Effect {
     /// `GroupsChanged(membership)`: group id, member keys, left.
     GroupsChanged(Vec<(String, Vec<String>, bool)>),
     OpenWindow(String),
+    /// `transfer.md`'s intent `PickFiles { to: friend }` (P6, CHT-032).
+    PickFiles(String),
     Card {
         id: String,
         chat: String,
@@ -588,6 +600,8 @@ pub struct State {
     last_post: HashMap<String, i64>,
     heard_at: HashMap<String, i64>,
     beam: bool,
+    /// Beam's slot is not free (`Busy`, P6).
+    beam_busy: bool,
     popups: bool,
     quick: Vec<String>,
     id_count: u64,
@@ -788,6 +802,7 @@ impl State {
             Event::GifSearched { op, result } => self.gifs.searched(c, op, result),
             Event::PlainGif { op, found } => self.gifs.plain(c, op, found),
             Event::GifChecked { op, ok } => self.gifs.checked(c, op, ok),
+            Event::BeamBusy(b) => self.beam_busy = b,
             Event::ClipboardWritten { op, ok } => {
                 if self.clip_ops.remove(&op) && !ok {
                     c.emit(Effect::Line("Nothing was copied".into()));
@@ -3054,6 +3069,26 @@ impl State {
             Intent::ResetQuickReactions => {
                 self.quick = reactions::quick(&[]);
                 c.emit(Effect::SaveQuick(self.quick.clone()));
+            }
+            // No "+" in groups (CHT-032).
+            Intent::PickFiles { chat } if is_group(&chat) => {}
+            Intent::PickFiles { .. } if !self.beam => {
+                c.emit(Effect::Line("Turn on Beam to send files".into()))
+            }
+            Intent::PickFiles { .. } if self.beam_busy => {
+                c.emit(Effect::Line("Wait until the current task finishes".into()))
+            }
+            Intent::PickFiles { chat } => {
+                if self.friend(&chat).is_some() {
+                    c.emit(Effect::PickFiles(chat));
+                }
+            }
+            Intent::CopySafetyNumber { chat } => {
+                if let Some(text) = view::safety(self, &chat) {
+                    let op = c.next_op();
+                    self.clip_ops.insert(op);
+                    c.emit(Effect::Clipboard { op, text });
+                }
             }
         }
     }

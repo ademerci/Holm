@@ -1712,3 +1712,229 @@ fn without_the_key_no_plain_gif_is_sealed() {
             .any(|e| matches!(e, Effect::NextPlainGif { .. }))
     );
 }
+
+// ---------------------------------------------------------------------- F3, F4: the job walks first (CHT-023)
+
+/// A 1 × 1 GIF with one picture.
+const ONE_PIXEL: &[u8] = &[
+    b'G', b'I', b'F', b'8', b'9', b'a', 1, 0, 1, 0, 0, 0, 0, 0x2C, 0, 0, 0, 0, 1, 0, 1, 0, 0, 2, 2,
+    0x44, 0x01, 0, 0x3B,
+];
+
+#[test]
+fn the_decode_and_check_jobs_answer_with_the_walk() {
+    let op = OpId(7);
+    let good = |e: Effect| job(&e);
+    assert_eq!(
+        good(Effect::Decode {
+            op,
+            bytes: ONE_PIXEL.to_vec(),
+            first_only: true
+        }),
+        Some(Event::GifDecoded { op, ok: true })
+    );
+    assert_eq!(
+        good(Effect::CheckGif {
+            op,
+            bytes: ONE_PIXEL.to_vec()
+        }),
+        Some(Event::GifChecked { op, ok: true })
+    );
+    // Not `GIF8`, and a cut header: refused before any decoder.
+    for bad in [b"PNG\x89 not a gif".to_vec(), ONE_PIXEL[..10].to_vec()] {
+        assert_eq!(
+            good(Effect::CheckGif {
+                op,
+                bytes: bad.clone()
+            }),
+            Some(Event::GifChecked { op, ok: false })
+        );
+        assert_eq!(
+            good(Effect::Decode {
+                op,
+                bytes: bad,
+                first_only: false
+            }),
+            Some(Event::GifDecoded { op, ok: false })
+        );
+    }
+    assert_eq!(good(Effect::CardDone("x".into())), None);
+}
+
+#[test]
+fn a_plain_gif_answered_by_the_job_is_sealed_and_a_bad_one_deleted() {
+    let mut h = H::ready();
+    h.run(Input::Fact(&crate::facts::Fact::PermitOpen));
+    let ask = |h: &H| {
+        h.log.iter().rev().find_map(|e| match e {
+            Effect::NextPlainGif { op, .. } => Some(*op),
+            _ => None,
+        })
+    };
+    for (name, bytes, sealed) in [
+        ("A.gif", ONE_PIXEL.to_vec(), true),
+        ("B.gif", b"GIF89a".to_vec(), false),
+    ] {
+        let op = ask(&h).expect("asked");
+        h.log.clear();
+        h.ev(Event::PlainGif {
+            op,
+            found: Some((name.into(), bytes)),
+        });
+        let check = h
+            .log
+            .iter()
+            .find(|e| matches!(e, Effect::CheckGif { .. }))
+            .cloned()
+            .expect("check ordered");
+        let answer = job(&check).expect("answered");
+        h.ev(answer);
+        let got_sealed = h
+            .log
+            .iter()
+            .any(|e| matches!(e, Effect::SealGif { name: n, .. } if n == name));
+        let got_deleted = h.log.contains(&Effect::DeleteGif { name: name.into() });
+        assert_eq!((got_sealed, got_deleted), (sealed, !sealed), "{name}");
+    }
+}
+
+// ---------------------------------------------------------------------- P3, P6 (CHT-031 to CHT-033)
+
+#[test]
+fn the_safety_number_is_the_same_on_both_sides_and_for_a_group_in_any_order() {
+    let mut h = H::ready();
+    open_ben(&mut h);
+    let o = h.view().open.expect("open");
+    let mine = o.safety.clone().expect("number");
+    assert_eq!(
+        Some(mine.clone()),
+        holm_data::chats::safety_number(K[BEN], K[ME])
+    );
+    let lines: Vec<&str> = mine.split('\n').collect();
+    assert_eq!(lines.len(), 2);
+    for l in lines {
+        let groups: Vec<&str> = l.split(' ').collect();
+        assert_eq!(groups.len(), 6);
+        assert!(
+            groups
+                .iter()
+                .all(|g| g.len() == 5 && g.bytes().all(|b| b.is_ascii_digit()))
+        );
+    }
+    assert!(o.can_verify && o.files);
+    h.ui(Intent::CopySafetyNumber {
+        chat: K[BEN].into(),
+    });
+    assert!(
+        h.log
+            .iter()
+            .any(|e| matches!(e, Effect::Clipboard { text, .. } if *text == mine))
+    );
+
+    let g = h.new_group("Trip", &[BEN, CAT]);
+    let chat = format!("group:{g}");
+    let one = view::safety(&h.s, &chat).expect("group number");
+    let gr = h.s.book.0.groups.iter_mut().find(|x| x.id == g).unwrap();
+    gr.members.reverse();
+    assert_eq!(view::safety(&h.s, &chat), Some(one.clone()));
+    // Another list gives another number (CHT-031 edge case).
+    let gr = h.s.book.0.groups.iter_mut().find(|x| x.id == g).unwrap();
+    gr.members.retain(|m| m.key != K[CAT]);
+    assert_ne!(view::safety(&h.s, &chat), Some(one));
+}
+
+#[test]
+fn the_plus_asks_beam_for_files_and_not_in_a_group() {
+    let mut h = H::ready();
+    h.ui(Intent::PickFiles {
+        chat: K[BEN].into(),
+    });
+    assert_eq!(h.log, vec![Effect::PickFiles(K[BEN].into())]);
+    h.log.clear();
+    let g = h.new_group("Trip", &[BEN]);
+    h.log.clear();
+    h.ui(Intent::PickFiles {
+        chat: format!("group:{g}"),
+    });
+    assert!(
+        !h.log
+            .iter()
+            .any(|e| matches!(e, Effect::PickFiles(_) | Effect::Line(_)))
+    );
+    open_ben(&mut h);
+    assert!(h.view().open.unwrap().files);
+    h.ui(Intent::Open {
+        chat: format!("group:{g}"),
+    });
+    let o = h.view().open.unwrap();
+    assert!(!o.files && !o.can_verify);
+
+    h.log.clear();
+    h.ev(Event::BeamBusy(true));
+    h.ui(Intent::PickFiles {
+        chat: K[BEN].into(),
+    });
+    assert_eq!(
+        h.log,
+        vec![Effect::Line("Wait until the current task finishes".into())]
+    );
+    h.ev(Event::BeamBusy(false));
+    h.log.clear();
+    h.ev(Event::Settings {
+        beam: false,
+        popups: true,
+        quick: Vec::new(),
+        recent_gifs: Vec::new(),
+        gif_key: None,
+    });
+    h.log.clear();
+    h.ui(Intent::PickFiles {
+        chat: K[BEN].into(),
+    });
+    assert_eq!(
+        h.log,
+        vec![Effect::Line("Turn on Beam to send files".into())]
+    );
+    // Nothing of it stands in the conversation (CHT-032).
+    assert!(h.chat(K[BEN]).is_empty());
+}
+
+#[test]
+fn chats_opens_the_page_at_the_wanted_conversation() {
+    let mut h = H::ready();
+    h.ev(Event::OpenWindow(Some(K[CAT].into())));
+    h.ev(Event::PageShown);
+    assert_eq!(h.view().open.map(|o| o.chat), Some(K[CAT].to_owned()));
+}
+
+// ---------------------------------------------------------------------- O7 (CHT-011)
+
+#[test]
+fn a_message_that_waits_eight_days_still_gets_its_own_copy() {
+    let mut h = H::ready();
+    let mut s = snapshot();
+    s.copies = true;
+    h.ev(Event::FriendsChanged(Box::new(s)));
+    h.net = Net::Silent;
+    h.send(BEN, "hi");
+    h.settle();
+    let op = h.posts()[0].0;
+    let at = h.secs() + 8 * 86_400;
+    h.ev(Event::Later { op, at });
+    let m = h.chat(K[BEN]).pop().unwrap();
+    assert_eq!(h.state_of(K[BEN], &m.id), Own::Held);
+    assert!(!h.posts().iter().any(|p| p.1 == OWN));
+    h.net = Net::Accept;
+    h.tick(8 * 86_400 + 1);
+    h.settle();
+    let m = h.chat(K[BEN]).pop().unwrap();
+    assert_eq!(h.state_of(K[BEN], &m.id), Own::Sent);
+    let copy = h
+        .posts()
+        .into_iter()
+        .find(|p| p.1 == OWN)
+        .expect("own copy sent");
+    assert_eq!(copy.2.c.as_deref(), Some(K[BEN]));
+    // Its age counts from when the server took the message, so it is not past the 7 days.
+    assert!(h.secs() - copy.2.t <= 604_800);
+}

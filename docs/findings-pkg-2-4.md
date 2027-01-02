@@ -92,3 +92,28 @@ Gaps of round 3:
 10. **CHT-023 walk built:** `holm_wire::chat::gif_walk` (`formats-neighbours.md` 8.2) with GF1 to GF6, 60 pictures of
     1024 × 1024 on a 0 × 0 canvas (38 kept), a cut second picture and a non-`GIF8` file (`holm-wire/tests/gif_walk.rs`).
     Not yet called by the `Decode`/`CheckGif` job, which no crate answers yet.
+
+Round 4:
+
+- **F3/F4 wired to the walk:** `holm_core::chat::job` answers `Decode` and `CheckGif` with `holm_wire::chat::gif_walk`
+  (`GifDecoded`/`GifChecked`, `ok` false when the walk refuses). Tests: `the_decode_and_check_jobs_answer_with_the_walk`,
+  `a_plain_gif_answered_by_the_job_is_sealed_and_a_bad_one_deleted`.
+- **CHT-031:** the open chat's view carries `safety` (F14 of `holm-crypto`, re-exported by `holm-data::chats`, as
+  crates.md rule 2 asks), `can_verify` (1:1 with a friend) and *Copy* (`Intent::CopySafetyNumber`). The group number is
+  taken over the member list with myself, the same in any order. Test:
+  `the_safety_number_is_the_same_on_both_sides_and_for_a_group_in_any_order`.
+- **CHT-032:** `Intent::PickFiles` gives `Effect::PickFiles(friend)` (`transfer.md`'s `PickFiles { to }`), nothing in a
+  group (`files` false in the view), "Turn on Beam to send files", and "Wait until the current task finishes" while
+  Beam's fact `Busy(true)` stands (`Event::BeamBusy`). Test: `the_plus_asks_beam_for_files_and_not_in_a_group`.
+- **CHT-033:** `chats_opens_the_page_at_the_wanted_conversation` (`OpenWindow` then `PageShown`).
+- **CHT-011, 8 days:** `a_message_that_waits_eight_days_still_gets_its_own_copy`.
+
+Gaps of round 4:
+
+11. **Still not built:** CHT-013 against recorded 2.10.1 receiver rules and CHT-041 read by 2.10.1 code in CI, and
+    CHT-031 "same digits as recorded 2.10.1" beyond the Y vectors of `holm-crypto`: they need recordings of old Holm,
+    which the docs do not hold (and the rules forbid taking them from old code). A planner must supply recordings.
+12. **CHT-034/CHT-035:** chat shows nothing of *Send later* (P7); the queue and its lines are `transfer.md`'s and are
+    tested there. *Mark verified* (the green lock and its date) is `friends.md`'s state; chat only offers it.
+13. **Routing:** `BeamBusy` and `PickFiles` are chat's own event and effect until the core routes Beam's `Busy` fact and
+    Beam's intent (gap 1). `Decode` answers only the walk's verdict; the pixel decoder of F3 (16 MB, 440 px) is open.

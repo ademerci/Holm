@@ -73,6 +73,12 @@ pub struct Open {
     pub has_earlier: bool,
     pub panel: Option<Panel>,
     pub empty: Option<String>,
+    /// P3: the 60 digits in two lines of six groups of five (CHT-031).
+    pub safety: Option<String>,
+    /// *Mark verified* is offered: one friend, not a group.
+    pub can_verify: bool,
+    /// The "+" for files (P6, CHT-032): 1:1 only.
+    pub files: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -311,6 +317,22 @@ fn open(s: &State, chat: &str) -> Open {
         has_earlier: start > 0,
         panel,
         empty,
+        safety: safety(s, chat),
+        can_verify: !group && s.friend(chat).is_some(),
+        files: !group,
+    }
+}
+
+/// P3: `crypto.md` F14 for a friend, or over the member list of a group (with myself), whatever its order.
+pub fn safety(s: &State, chat: &str) -> Option<String> {
+    let own = &s.snap.as_ref()?.own_key;
+    if is_group(chat) {
+        let g = s.group(group_id(chat))?;
+        let mut keys: Vec<&str> = g.members.iter().map(|m| m.key.as_str()).collect();
+        keys.push(own);
+        holm_data::chats::group_safety_number(&g.id, &keys)
+    } else {
+        holm_data::chats::safety_number(own, &s.friend(chat)?.key)
     }
 }
 

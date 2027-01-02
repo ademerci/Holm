@@ -4,6 +4,8 @@
 use crate::doc::Damaged;
 use holm_base::json::{Encoder, Node, Record, Refused, Source, Value, Writer, kind, parse};
 use holm_crypto::KeyText;
+/// CHT-031: the safety numbers of `crypto.md` F14, for the chat page (P3).
+pub use holm_crypto::{group_safety_number, safety_number};
 
 pub const MAX_MESSAGES: usize = 300;
 pub const MAX_GROUPS: usize = 64;

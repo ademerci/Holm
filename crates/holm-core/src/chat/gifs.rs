@@ -1,9 +1,27 @@
 //! Gifs (`chat.md` F1, F2, F4, F5, F6, *GIF picture*, *GIF search*): what the core decides. The walk and the
 //! decode (F3) run in the job that answers `Decode`; the fetch with its redirect and address rules in the dialler.
 
-use super::{C, Effect, TimerKey, after_ms};
+use super::{C, Effect, Event, TimerKey, after_ms};
 use crate::common::OpId;
 use std::collections::HashMap;
+
+/// The job side of F3 and F4: `Decode` and `CheckGif` go through the walk of `formats-neighbours.md` 8.2
+/// (`holm_wire::chat::gif_walk`) before anything else; a refused walk answers `ok` false.
+/// shortcut: `Decode` answers the walk's verdict only; the pixel decoder with the 16 MB and 440 px rules of F3 is the
+/// UI side's and not built yet.
+pub fn job(e: &Effect) -> Option<Event> {
+    match e {
+        Effect::Decode { op, bytes, .. } => Some(Event::GifDecoded {
+            op: *op,
+            ok: holm_wire::chat::gif_walk(bytes).is_some(),
+        }),
+        Effect::CheckGif { op, bytes } => Some(Event::GifChecked {
+            op: *op,
+            ok: holm_wire::chat::gif_walk(bytes).is_some(),
+        }),
+        _ => None,
+    }
+}
 
 /// `RecentGifs` (F1).
 const RECENT: usize = 24;
