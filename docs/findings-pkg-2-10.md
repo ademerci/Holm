@@ -80,3 +80,15 @@ Built:
 Still open (part 2): the `LogDelta` merge into `LogState` and the Claude estimate ring, Codex/Antigravity stale rules,
 Cursor's `CursorSummary` follow-up and its AI-017 reasons (the Cursor "answered" text is marked `shortcut:`), desktop
 and `agy` follow-ups, the page and button views, `AiWorking` from sessions.
+
+## Round 8 (builder part 2: program jobs)
+
+- `holm/src/jobs.rs`: `focumon` runs `outside`'s `Listen`/`StopListening` with `holm_net::focumon::Listener`
+  (`ListenerUp`, `ListenerBusy`, `FocumonStatus`; a second `Listen` starts nothing; stop drops and closes the port),
+  tested on loopback port 0 (TLB-024 from the program's side). `Listener::start_on` is public for that.
+- `read_logs` runs `ai`'s `ReadLogs` over the listed files with 9.2: read only, positions kept per file, too old or
+  no longer listed files forgotten, a read error keeps the old position. Cursor has no log and reads nothing.
+- AI-006 (60, 300, 90) and the twin rule without a reset stay pinned by `round_3_window_names_and_twins`.
+
+Still open: the program has no core loop yet (wave 4), so `main` does not call these jobs; `jobs.rs` allows dead code
+until then (marked `shortcut:`). Deltas are not yet merged into `LogState` (the core's part).
