@@ -215,6 +215,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `windows-core` | not read | not read | platform-windows (windows) | on | — | the COM callbacks (`IMMNotificationClient` and others) are written with its `implement` macro |
 | `x11rb` | 0.14.0 | 2026-07-16 | platform-linux (linux) | off | shape, xfixes, xkb, shm, randr, composite, xinput | `xinput`: click watch (LNX-010) |
 | `zbus` | 6.12.0 | 2027-01-01 | platform-linux (linux) | on | — | its own executor, no `tokio`; 6, not 5: zbus 5's `zvariant`, `zvariant_derive` and `zbus_names` are unmaintained (RUSTSEC-2026-0370 to 0372) |
+| `zruntime` | 0.3.1 | not read | platform-linux (linux) | off | runtime | the executor `zbus` 6 runs on; a topic's messages are forwarded by a task on it, because only one thread at a time can drive it in `block_on` (builder 1.3b) |
 | `rustix` | 1.1.7 | 2026-12-22 | platform-linux (linux) | on | fs, event, net, process, mm, time | `mm`: shared memory pictures; `time`: `timerfd` |
 | `rustix` | 1.1.7 | 2026-12-22 | net (linux) | on | event, net | `poll` for the relay loop |
 | `libc` | 0.2 | not read | platform-linux (linux) | on | — | `localtime_r`, `tzset`, `getpwuid_r`, `gethostname`, `getifaddrs`, `sigaction`, `newlocale`, `nl_langinfo_l`, `freelocale` |
@@ -317,7 +318,7 @@ crate by a path without `fontique`, is `forbidden in tree`. The other rows are e
 | `windows-collections` | fontique | part of the `windows` family (0.3.2) |
 | `windows-future` | fontique | part of the `windows` family (0.3.2) |
 | `windows-numerics` | fontique | part of the `windows` family (0.3.1) |
-| `windows-sys` | winit | older than other crates ask for |
+| `windows-sys` | winit, socket2, rustls-platform-verifier, zbus | 0.61 through `socket2` and `rustls-platform-verifier`, 0.101 through `zbus` 6 (its Windows half, never built for Holm's Windows program; `cargo deny` checks every target) |
 | `windows-link` | windows-sys | `windows-sys` 0.61 (through `socket2` and `rustls-platform-verifier`) asks for 0.2; O1's `windows` 0.101 asks for 0.100. Kept over moving O1 to `windows` 0.62, which would undo the backends' API (planner, 2027-01-01); goes when `windows-sys` moves to the `windows-link` of O1's `windows` |
 | `x11rb` | winit | winit 0.30 asks for an older `x11rb` than O1 |
 | `x11rb-protocol` | winit | with `x11rb` |

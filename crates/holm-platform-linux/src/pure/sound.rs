@@ -212,6 +212,31 @@ pub fn recorder(o: &SourceOutput, own_pid: u32) -> Option<(String, String)> {
     Some((program_name(name_src), program_key(key_src)))
 }
 
+/// P.5: the root mean square of one fragment of `s16le` samples, 0 to 1.
+pub fn rms(samples: &[i16]) -> f32 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum: f64 = samples.iter().map(|&x| (x as f64 / 32768.0).powi(2)).sum();
+    ((sum / samples.len() as f64).sqrt() as f32).min(1.0)
+}
+
+/// P.3: the pause before connect try `n` (0 is the first retry): 2, 4, 8, 16, then 30 s for ever.
+pub fn reconnect_pause(n: u32) -> u64 {
+    [2, 4, 8, 16].get(n as usize).copied().unwrap_or(30)
+}
+
+/// P.9: a call stream that failed, by the `libpulse` error number: access denied, no device, busy, else failed.
+pub fn call_failure(errno: i32) -> holm_platform::CallDeviceResult {
+    use holm_platform::CallDeviceResult::*;
+    match errno {
+        1 => Blocked, // PA_ERR_ACCESS
+        5 => Missing, // PA_ERR_NOENTITY
+        26 => InUse,  // PA_ERR_BUSY
+        _ => Failed,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +381,20 @@ mod tests {
         p.media_name = Some("Peak detect".into());
         assert_eq!(recorder(&p, 1), None);
         assert_eq!(recorder(&o("a", "a"), 5), None);
+    }
+
+    #[test]
+    fn loudness_rms_and_pauses_and_call_failures() {
+        assert_eq!(rms(&[]), 0.0);
+        assert_eq!(rms(&[0; 80]), 0.0);
+        assert!((rms(&[16384; 80]) - 0.5).abs() < 1e-6);
+        assert!((rms(&[i16::MIN; 80]) - 1.0).abs() < 1e-6);
+        let p: Vec<u64> = (0..7).map(reconnect_pause).collect();
+        assert_eq!(p, [2, 4, 8, 16, 30, 30, 30]);
+        use holm_platform::CallDeviceResult::*;
+        assert_eq!(call_failure(1), Blocked);
+        assert_eq!(call_failure(5), Missing);
+        assert_eq!(call_failure(26), InUse);
+        assert_eq!(call_failure(6), Failed);
     }
 }
