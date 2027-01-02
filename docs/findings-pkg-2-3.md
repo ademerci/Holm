@@ -214,3 +214,5 @@ stay as before. Item 26 is closed; left as gaps:
     F6's badge table is empty (item 19); achievement counts are not received by this area.
 31. **Button words** "Make new" (I3), "Not ready, trying again…" and the empty title on "Refreshes every few
     minutes." are *text wanted*; the Active-now strip label of an unknown kind never shows (filtered out in O7).
+32. **Review fix:** `AddState::NoIdentity` now carries `{ line, try_again }` as *Views* says, taken from the identity
+    page (`line: None` before one shows).

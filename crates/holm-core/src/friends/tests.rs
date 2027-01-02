@@ -946,6 +946,24 @@ fn background_needs_make_nothing_and_a_failed_make_stores_nothing() {
     let e = h.ev(Event::IdentityFailed { op });
     assert_eq!(e, vec![Effect::IdentityPage(IdPage::Failed)]);
     assert_eq!(h.s.identity(), IdState::Absent);
+    // The add page's state carries the failure line and *Try again*.
+    let v = view(
+        &h.s,
+        h.secs(),
+        Pages {
+            add: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let holm_view::friends::AddState::NoIdentity {
+        line: Some(line),
+        try_again: true,
+    } = v.add.unwrap().state
+    else {
+        panic!("no failure line");
+    };
+    assert_eq!(line.tone, holm_view::friends::Tone::Bad);
     // A save that fails leaves `Absent` too, and the waiting wave is dropped.
     let e = h.ui(Intent::Wave(K[FRIEND].into()));
     let op = make_op(&e);

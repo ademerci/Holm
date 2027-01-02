@@ -7,10 +7,14 @@ pub struct Face {
     pub colour: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AddState {
     NeedsBeam,
-    NoIdentity,
+    /// The identity page's line (`None` before one shows) and whether *Try again* shows.
+    NoIdentity {
+        line: Option<Line>,
+        try_again: bool,
+    },
     Ready,
 }
 

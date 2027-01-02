@@ -577,7 +577,18 @@ pub fn view(s: &State, now: i64, p: Pages) -> Option<v::FriendsView> {
         } else if s.codes.state == IdState::Loaded {
             v::AddState::Ready
         } else {
-            v::AddState::NoIdentity
+            let page = identity(s);
+            v::AddState::NoIdentity {
+                try_again: page.as_ref().is_some_and(|p| p.retry),
+                line: page.map(|p| v::Line {
+                    text: p.message,
+                    tone: if p.retry {
+                        v::Tone::Bad
+                    } else {
+                        v::Tone::Plain
+                    },
+                }),
+            }
         },
         busy: s.typed.is_some() || s.codes.attempt.is_some(),
         offers: b
