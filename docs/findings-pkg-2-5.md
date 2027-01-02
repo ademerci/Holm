@@ -25,11 +25,14 @@ re-exports them (channel 2).
 | Nearby threads (N.1 to N.7): UDP schedule (`query`, 900 ms, every 30 s), `hello` answers, `Peers` on change, rename (`bye`, new `Id`), `bye` at stop; TCP accept with the gate of 2.6, key exchange and Offer within 20 s, `take`/`drop_conn`/`declined`; the sender's `dial` within 8 s | `holm-net` `nearby` | gate unit test; loopback: schedule, rename, bye, N1 answer and table, Offer with equal check codes, drop closes without Answer, invalid first frame, 60 s pause, 4 silent connections then a real sender after 20 s (`tests/nearby.rs`) |
 | Packer (P.1 to P.3, P.6, P.7, R.8): list, folder plan with cleaned and de-duplicated entry names, links skipped, empty folders kept, limits 32 levels / 10,000 files / 10 GiB (exactly allowed), ZIP names, text file, start clean-up, dangerous check. **Writing the ZIP is not built** (finding 13) | `holm-net` `packer` | `tests/packer.rs`: `Trip/a/b.jpg` with a link left out, colliding names, 32 levels, 10,000 files, names, list, text bytes and clean-up, check on `setup.exe`, `README`, renamed program, deleted file, both orders |
 
+| Rest of the Desk, receiving side (R.1 to R.8, A, K, M.6/M.7 as shown): note age and clock, own repeats 45 s, gate with `CallsBusy`, card before `Start`, question with warnings, chime and 60 s, accept guard 600 ms, R.5 Downloads / free space / `Partial` before the yes, saved card after `Ended` and `Checked` in either order, automatic noes and `declines` (2, shared by `TakeDecline`/`ReturnDecline`), missed lines, code offer and code by hand | `holm-social` `beam::desk` | event lists on fake time (`tests/desk.rs`): a met try without an Offer shows nothing and ends "X is gone" (M.7, F12), the Offer after a retry asks once, code `NobodyCame` true/false, K.2/K.3, two noes then a closed LAN connection, missed lines on `NotchCanShow(true)` |
+| Wiring to the core | `holm-core` area `beam` | the Desk's events in, its outputs as effects, `QuestionEnd` as a core timer, `PermitOpen` fact (unit test through `Ctx`) |
+
 ## Not built (left for a follow-up package)
 
-- The rest of the Desk: question, cards, automatic noes and the `declines` count, missed lines, repeats, codes, and
-  the card texts of L.5/L.6 beyond the row lines. The Slot's outputs are named effects; wiring them to the Session,
-  Packer and `notch-cards.md` is not done.
+- The sender's side of the Desk on cards (S, L.5/L.6 card texts beyond the row lines), and the Session, Packer and
+  `notch-cards.md` workers answering the Desk's effects: the Desk numbers its Sessions itself, not as core `OpId`s
+  (marked `shortcut:` in `holm-core` `beam`).
 - Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the
   open connection needs the dialler's `closer`), and the wiring of `Dialler::dial(Transit | OwnTransit)` as `connect`.
 - The phone link (H) and the switch (O); wiring Nearby's `Offer` and the Packer to the Desk and Session.

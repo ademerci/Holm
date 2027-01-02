@@ -2,6 +2,7 @@
 //! The Desk only decides; `Out` carries what the core asks of the Session, the disk and `friends.md`. Time is UTC
 //! ticks (100 ns) of the caller's clock, so tests run on fake time.
 
+pub mod desk;
 pub mod phone;
 pub mod share;
 pub mod slot;
