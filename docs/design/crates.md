@@ -224,7 +224,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `parley` | 0.14.0 | 2026-12-02 | ui | on | — | `fontique` is used through it |
 | `taffy` | 0.17.0 | 2026-12-16 | ui | on | — |  |
 | `accesskit` | 0.25.2 | 2026-10-25 | ui | on | — |  |
-| `accesskit_winit` | 0.34.3 | 2026-12-06 | ui | on | — | `async-io` on Linux, no `tokio` |
+| `accesskit_winit` | 0.34.3 | 2026-12-06 | ui | off | rwh_06 | default off: its defaults turn on `winit/wayland` (O1: no Wayland) and `accesskit_unix`, which pulls `zbus` 5 with the unmaintained `zvariant`, `zvariant_derive`, `zbus_names` (RUSTSEC-2026-0370 to 0372). The Linux reader adapter waits until `accesskit_unix` moves to `zbus` 6 (planner, 2027-01-02) |
 | `vello_cpu` | 0.5.0 | 2026-12-07 | ui | on | png | chosen painter (prototype part D) |
 | `tiny-skia` | 0.12.0 | 2026-02-02 | ui | on | — | fallback of the painter |
 | `winresource` | 0.1.34 | 2026-10-12 | holm (build windows) | on | — |  |
@@ -314,12 +314,19 @@ crate by a path without `fontique`, is `forbidden in tree`. The other rows are e
 | `windows-core` | fontique | part of the `windows` family |
 | `windows-result` | fontique | part of the `windows` family |
 | `windows-strings` | fontique | part of the `windows` family |
+| `windows-collections` | fontique | part of the `windows` family (0.3.2) |
+| `windows-future` | fontique | part of the `windows` family (0.3.2) |
+| `windows-numerics` | fontique | part of the `windows` family (0.3.1) |
 | `windows-sys` | winit | older than other crates ask for |
 | `windows-link` | windows-sys | `windows-sys` 0.61 (through `socket2` and `rustls-platform-verifier`) asks for 0.2; O1's `windows` 0.101 asks for 0.100. Kept over moving O1 to `windows` 0.62, which would undo the backends' API (planner, 2027-01-01); goes when `windows-sys` moves to the `windows-link` of O1's `windows` |
 | `x11rb` | winit | winit 0.30 asks for an older `x11rb` than O1 |
 | `x11rb-protocol` | winit | with `x11rb` |
 | `rustix` | winit | the same for `rustix` |
 | `linux-raw-sys` | winit | with `rustix` |
+| `libloading` | winit, fontique | 0.8.9 through `dlib` (`xkbcommon-dl`, fontconfig); O1 names 0.9 |
+| `syn` | fontique, winit | 2.0.119 for `windows-implement`, `windows-interface` (the `windows` 0.62 family) and `thiserror-impl` 1; the rest of the tree is on 3 |
+| `thiserror` | winit | 1.0.69 through `calloop` (x11 backend); O1 names 2 |
+| `thiserror-impl` | winit | with `thiserror` |
 
 ### Table L1: licences
 
