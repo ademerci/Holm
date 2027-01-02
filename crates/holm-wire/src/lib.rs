@@ -2,6 +2,7 @@
 //! fills the sealed notes (`formats-notes.md`), the group list parts, the long friend code as a note reads it
 //! (`formats-identity.md` 6.3) and the relay protocol (`formats-relay.md`).
 
+pub mod chat;
 pub mod code;
 pub mod focumon;
 pub mod group;

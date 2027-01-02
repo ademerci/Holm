@@ -63,19 +63,37 @@ impl Bucket {
         self.since = now;
     }
 
+    /// At most `max` tokens from `now` on; the refill keeps its schedule.
+    pub fn limit(&mut self, max: u32, now: i64) {
+        self.refill(now);
+        self.tokens = self.tokens.min(max);
+    }
+
+    /// Tokens there at `now`.
+    pub fn left(&mut self, now: i64) -> u32 {
+        self.refill(now);
+        self.tokens
+    }
+
     pub fn give_back(&mut self) {
         self.tokens = (self.tokens + 1).min(self.cap);
     }
 }
 
-/// Receiving classes of table L2 owned by `friends.md`. Chat's classes (`msg`, `group`, `small`, `list`) are
-/// `chat.md`'s rows of the same table and are added by its package.
+/// Receiving classes of table L2: `friends.md`'s rows and chat's (`chat.md` *Sender gate*). A group list counts
+/// once however many parts it has and arrives at once, so `group-invite` is `Free` here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Class {
     Offer,
     Card,
     Talk,
     Stranger,
+    /// `chat` (`chat.md` *Sender gate*, *Limits*: 10, then one per 3 s).
+    Msg,
+    /// `group-chat`, all shared groups together: 12, then one per 2 s.
+    Group,
+    /// `react`, `chat-edit`, `group-react`, `group-chat-edit`, `group-leave`: 15, then one per 2 s.
+    Small,
     /// `response`, `removed`, `wave`, a matching `cancel-request`, a right proof.
     Free,
 }
@@ -85,6 +103,9 @@ fn friend_bucket(class: Class, now: i64) -> Option<Bucket> {
         Class::Offer => Some(Bucket::new(2, 30, now)),
         Class::Card => Some(Bucket::new(2, 200, now)),
         Class::Talk => Some(Bucket::new(4, 5, now)),
+        Class::Msg => Some(Bucket::new(10, 3, now)),
+        Class::Group => Some(Bucket::new(12, 2, now)),
+        Class::Small => Some(Bucket::new(15, 2, now)),
         Class::Stranger | Class::Free => None,
     }
 }
@@ -130,6 +151,14 @@ pub enum Verdict {
 }
 
 const LINE: usize = 300;
+
+/// Classes whose notes above the rate wait in the sender's line instead of being dropped.
+fn delays(class: Class) -> bool {
+    matches!(
+        class,
+        Class::Card | Class::Msg | Class::Group | Class::Small
+    )
+}
 const SENDERS: usize = 512;
 const TEN_MIN: i64 = 600;
 const SILENCE: [i64; 3] = [300, 1800, 86_400];
@@ -164,7 +193,8 @@ impl Quiet {
 struct Sender {
     buckets: HashMap<Class, Bucket>,
     line: VecDeque<u64>,
-    cards: VecDeque<u64>,
+    /// Notes delayed by their class bucket, in arrival order (G2; chat rows of `chat.md` *Sender gate*).
+    cards: VecDeque<(Class, u64)>,
     violations: VecDeque<i64>,
     silenced_until: i64,
     silence_step: usize,
@@ -368,8 +398,8 @@ impl Gate {
             return Verdict::Pass;
         };
         // A card note waits behind an earlier waiting card note, so order holds.
-        if class == Class::Card && !s.cards.is_empty() {
-            return self.wait(key, ticket, now);
+        if delays(class) && s.cards.iter().any(|(c, _)| *c == class) {
+            return self.wait(key, class, ticket, now);
         }
         if s.buckets.entry(class).or_insert(b).take(now) {
             if class == Class::Offer {
@@ -378,7 +408,7 @@ impl Gate {
             return Verdict::Pass;
         }
         match class {
-            Class::Card => self.wait(key, ticket, now),
+            c if delays(c) => self.wait(key, c, ticket, now),
             _ => {
                 self.violate(key, now);
                 Verdict::Drop
@@ -386,55 +416,67 @@ impl Gate {
         }
     }
 
-    fn wait(&mut self, key: &str, ticket: u64, now: i64) -> Verdict {
+    fn wait(&mut self, key: &str, class: Class, ticket: u64, now: i64) -> Verdict {
         let s = self.sender(key, now);
         if s.line.len() + s.cards.len() >= LINE {
             self.violate(key, now);
             return Verdict::Held;
         }
-        s.cards.push_back(ticket);
+        s.cards.push_back((class, ticket));
         Verdict::Wait
     }
 
-    /// `GateRelease(sender)`: the tickets of waiting `card` notes that have a token now, in order. Each goes
-    /// through D2 and D3 again (G2).
+    /// `GateRelease(sender)`: the tickets of waiting notes that have a token now, in order within each class. Each
+    /// goes through D2 and D3 again (G2).
     pub fn release(&mut self, sender: &str, now: i64) -> Vec<u64> {
         let Some(s) = self.senders.get_mut(sender) else {
             return Vec::new();
         };
         let mut out = Vec::new();
-        while !s.cards.is_empty() {
-            let b = s
-                .buckets
-                .entry(Class::Card)
-                .or_insert_with(|| Bucket::new(2, 200, now));
-            if !b.take(now) {
-                break;
+        let mut blocked: Vec<Class> = Vec::new();
+        let mut keep = VecDeque::new();
+        for (class, ticket) in s.cards.drain(..) {
+            let b = s.buckets.entry(class).or_insert_with(|| {
+                friend_bucket(class, now).expect("delayed classes have a bucket")
+            });
+            if !blocked.contains(&class) && b.take(now) {
+                out.push(ticket);
+            } else {
+                blocked.push(class);
+                keep.push_back((class, ticket));
             }
-            out.extend(s.cards.pop_front());
         }
+        s.cards = keep;
         out
     }
 
     /// When the next waiting note of `sender` can go, for the timer `GateRelease`.
     pub fn release_at(&mut self, sender: &str, now: i64) -> Option<i64> {
         let s = self.senders.get_mut(sender)?;
-        if s.cards.is_empty() {
-            return None;
-        }
-        Some(
-            s.buckets
-                .entry(Class::Card)
-                .or_insert_with(|| Bucket::new(2, 200, now))
-                .next_at(now),
-        )
+        let classes: Vec<Class> = s.cards.iter().map(|(c, _)| *c).collect();
+        classes
+            .into_iter()
+            .map(|c| {
+                s.buckets
+                    .entry(c)
+                    .or_insert_with(|| {
+                        friend_bucket(c, now).expect("delayed classes have a bucket")
+                    })
+                    .next_at(now)
+            })
+            .min()
     }
 
     /// B1: a removed friend's waiting notes are released through D2 and D3.
     pub fn drain(&mut self, sender: &str) -> Vec<u64> {
         self.senders
             .get_mut(sender)
-            .map(|s| s.line.drain(..).chain(s.cards.drain(..)).collect())
+            .map(|s| {
+                s.line
+                    .drain(..)
+                    .chain(s.cards.drain(..).map(|(_, t)| t))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }

@@ -99,6 +99,20 @@ fn is_group(kind: Kind) -> bool {
 }
 
 /// The receiving class of table L2 for the friends' kinds (chat's kinds pass here and are gated by `chat.md`).
+/// Chat's receiving rows (`chat.md` *Sender gate*).
+pub fn chat_class(kind: Kind) -> Class {
+    match kind {
+        Kind::Chat => Class::Msg,
+        Kind::GroupChat => Class::Group,
+        Kind::React
+        | Kind::ChatEdit
+        | Kind::GroupReact
+        | Kind::GroupChatEdit
+        | Kind::GroupLeave => Class::Small,
+        _ => Class::Free,
+    }
+}
+
 pub fn class_of(kind: Kind, from: From, cancel_matches: bool) -> Class {
     match kind {
         Kind::Files | Kind::Stream | Kind::VideoCall => Class::Offer,
@@ -173,7 +187,7 @@ pub fn door(gate: &mut Gate, known: &Known, now: i64, note: &NoteIn) -> Result<D
         .request_id
         .as_ref()
         .is_some_and(|r| known.requests.get(r) == Some(&note.sender));
-    // Group kinds of a member who is not a friend are treated like a friend's (G2); chat gates their rows.
+    // Group kinds of a member who is not a friend are treated like a friend's (G2), by chat's rows.
     let (gate_from, class) =
         if is_group(note.kind) || matches!(note.kind, Kind::Chat | Kind::React | Kind::ChatEdit) {
             (
@@ -182,7 +196,7 @@ pub fn door(gate: &mut Gate, known: &Known, now: i64, note: &NoteIn) -> Result<D
                 } else {
                     from
                 },
-                Class::Free,
+                chat_class(note.kind),
             )
         } else {
             (from, class_of(note.kind, from, cancel_matches))

@@ -2,6 +2,7 @@
 //! folder by itself: every function gets its path from the caller (`storage.md` S2, step 4).
 
 pub mod aside;
+pub mod chats;
 pub mod doc;
 pub mod first;
 pub mod folder;
