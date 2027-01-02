@@ -45,12 +45,8 @@ pub struct Control {
     pub rect: (f64, f64, f64, f64),
 }
 
-/// `{0}` and `{1}` of a catalogue text.
-pub fn fill(text: &str, args: &[&str]) -> String {
-    args.iter().enumerate().fold(text.to_string(), |t, (i, a)| {
-        t.replace(&format!("{{{i}}}"), a)
-    })
-}
+/// Fills `{0}`, `{1}` of a catalogue text.
+pub use holm_view::catalogue::fill;
 
 /// The name of a control (6.2): fixed, else label, else tooltip, else the view model's name.
 pub fn name(c: &Control) -> Option<&str> {
@@ -97,7 +93,6 @@ pub fn tree(
     window: &str,
     controls: &[Control],
     focused: Option<u32>,
-    tr: &dyn Fn(&str) -> String,
 ) -> Result<TreeUpdate, Vec<u32>> {
     let unnamed: Vec<u32> = controls
         .iter()
@@ -112,7 +107,7 @@ pub fn tree(
     root.set_children(controls.iter().map(|c| node_id(c.id)).collect::<Vec<_>>());
     let mut nodes = vec![(ROOT, root)];
     for c in controls {
-        nodes.push((node_id(c.id), node(c, tr)));
+        nodes.push((node_id(c.id), node(c)));
     }
     Ok(TreeUpdate {
         nodes,
@@ -122,7 +117,7 @@ pub fn tree(
     })
 }
 
-fn node(c: &Control, tr: &dyn Fn(&str) -> String) -> Node {
+fn node(c: &Control) -> Node {
     let role = match c.kind.unwrap_or(Kind::Button) {
         Kind::Button | Kind::Row | Kind::SidebarEntry => Role::Button,
         Kind::Slider => Role::Slider,
@@ -144,7 +139,8 @@ fn node(c: &Control, tr: &dyn Fn(&str) -> String) -> Node {
     if let Some(v) = c.value {
         n.set_numeric_value(v as f64);
         let pct = format!("{}", (v * 100.0).round() as i32);
-        n.set_value(fill(&tr("{0}%"), &[&pct]));
+        // Percentages are `24%` in every language (step 2.6).
+        n.set_value(format!("{pct}%"));
     }
     if let Some(on) = c.on {
         n.set_toggled(if on { Toggled::True } else { Toggled::False });
@@ -225,15 +221,9 @@ mod tests {
         s.to_string()
     }
 
+    /// The real German catalogue (T5 translated names).
     fn de(s: &str) -> String {
-        match s {
-            "Play" => "Wiedergabe",
-            "Pause" => "Pause",
-            "Volume" => "Lautstärke",
-            "{0}%" => "{0} %",
-            other => other,
-        }
-        .to_string()
+        holm_view::catalogue::Catalogue::load("de").t(s).to_string()
     }
 
     /// The media part of the notch self-test view model: every control as the UI names it.
@@ -301,25 +291,26 @@ mod tests {
     fn t5_every_control_named_play_and_volume() {
         for tr in [&en as &dyn Fn(&str) -> String, &de] {
             for playing in [false, true] {
-                let t =
-                    tree("Holm", &notch(playing, tr), None, tr).expect("every control has a name");
+                let t = tree("Holm", &notch(playing, tr), None).expect("every control has a name");
                 let play = label(&t, 21).label().unwrap();
                 assert_eq!(play, play_name(playing, tr));
                 let vol = label(&t, 30);
                 assert_eq!(vol.label(), Some(tr("Volume").as_str()));
-                assert_eq!(vol.value(), Some(fill(&tr("{0}%"), &["42"]).as_str()));
+                assert_eq!(vol.value(), Some("42%"));
             }
         }
         assert_eq!(
-            label(&tree("Holm", &notch(true, &en), None, &en).unwrap(), 21).label(),
+            label(&tree("Holm", &notch(true, &en), None).unwrap(), 21).label(),
             Some("Pause")
         );
         assert_eq!(
-            label(&tree("Holm", &notch(false, &de), None, &de).unwrap(), 21).label(),
+            label(&tree("Holm", &notch(false, &de), None).unwrap(), 21).label(),
             Some("Wiedergabe")
         );
+        assert_eq!(de("Volume"), "Lautstärke");
+        assert_eq!(de("Output device"), "Ausgabegerät");
         // The output button's device name differs from its name, so it is the description.
-        let t = tree("Holm", &notch(true, &en), None, &en).unwrap();
+        let t = tree("Holm", &notch(true, &en), None).unwrap();
         assert_eq!(label(&t, 31).description(), Some("Speakers (USB)"));
         assert_eq!(label(&t, 0).description(), None);
     }
@@ -332,7 +323,7 @@ mod tests {
             label: Some("  ".into()),
             ..Control::default()
         });
-        assert_eq!(tree("Holm", &v, None, &en).unwrap_err(), vec![99]);
+        assert_eq!(tree("Holm", &v, None).unwrap_err(), vec![99]);
     }
 
     #[test]
@@ -347,14 +338,14 @@ mod tests {
         let order = [5];
         let mut f = Focus::default();
         f.tab(&order, false);
-        let before = tree("Holm", &v, Some(5), &en).unwrap();
+        let before = tree("Holm", &v, Some(5)).unwrap();
         assert_eq!(label(&before, 5).toggled(), Some(Toggled::False));
         assert_eq!(label(&before, 5).label(), Some("Animations"));
         assert_eq!(before.focus, node_id(5));
         let hit = key_act(&f, &v, ActKey::Space).unwrap();
         let s = v.iter_mut().find(|c| c.id == hit).unwrap();
         s.on = s.on.map(|o| !o);
-        let after = tree("Holm", &v, Some(5), &en).unwrap();
+        let after = tree("Holm", &v, Some(5)).unwrap();
         assert_eq!(label(&after, 5).toggled(), Some(Toggled::True));
         assert_eq!(label(&after, 5).label(), Some("Animations"));
     }
@@ -378,7 +369,7 @@ mod tests {
                 ..Control::default()
             },
         ];
-        let t = tree("Holm", &v, None, &en).unwrap();
+        let t = tree("Holm", &v, None).unwrap();
         let under = |x: f64, y: f64| {
             t.nodes.iter().skip(1).find(|(_, n)| {
                 n.bounds()
@@ -399,7 +390,7 @@ mod tests {
                 on: Some(on),
                 ..Control::default()
             }];
-            let n = label(&tree("Holm", &s, None, &en).unwrap(), 5).clone();
+            let n = label(&tree("Holm", &s, None).unwrap(), 5).clone();
             assert_eq!(n.role(), Role::Switch);
             assert_eq!(
                 n.toggled(),

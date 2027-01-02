@@ -139,6 +139,35 @@ mod tests {
         }
     }
 
+    /// T15, Arabic part: Arabic text is laid out right to left inside a left-to-right line, in logical order.
+    #[test]
+    fn t15_arabic_keeps_its_order() {
+        let mut f = Fonts::default();
+        let text = "Holm مرحبا";
+        let l = f.layout(text, "IBM Plex Mono", 16.0);
+        let mut runs = Vec::new();
+        for line in l.lines() {
+            for item in line.items() {
+                if let PositionedLayoutItem::GlyphRun(g) = item {
+                    let r = g.run();
+                    runs.push((r.is_rtl(), r.text_range()));
+                }
+            }
+        }
+        let arabic = text.find('م').unwrap();
+        assert!(
+            runs.iter().any(|(rtl, r)| *rtl && r.start >= arabic),
+            "{runs:?}"
+        );
+        assert!(
+            runs.iter().any(|(rtl, r)| !*rtl && r.start == 0),
+            "{runs:?}"
+        );
+        // Visual order: the Latin run stands left of the Arabic one.
+        let first = runs.first().unwrap();
+        assert!(!first.0);
+    }
+
     /// An emoji font the system has installed (Windows always has Segoe UI Emoji, 5.7).
     fn has_emoji_font(f: &mut Fonts) -> bool {
         let known = [

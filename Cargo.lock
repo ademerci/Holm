@@ -931,6 +931,7 @@ name = "holm-view"
 version = "0.0.0"
 dependencies = [
  "holm-base",
+ "serde_json",
 ]
 
 [[package]]

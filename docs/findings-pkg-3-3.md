@@ -39,6 +39,31 @@ Builder, wave 3. Source: `docs/design/widgets-and-text.md` only. Painter: `vello
   would make a missing library stop the program. Planner: an O1 row `fontique` 0.14.0, ui, Linux only, feature
   `fontconfig-dlopen` (or another choice); then part 2 adds it and Linux goes green.
 
+## Part 3 (planner decisions of 2027-01-02 applied)
+
+- `fontique` 0.14.0 (Linux only, `fontconfig-dlopen`) is in `holm-ui`: fontconfig is opened at run time, the Linux
+  build needs no `fontconfig.pc`. `accesskit_winit` 0.34.3 (default off, `rwh_06`) is back with `reader.rs` and the
+  `reader_window` test; `cargo deny check` and `xtask edges` pass, no skip added.
+- Catalogue (step 2) in `holm-view::catalogue`: the five files of tag `v2.10.1` copied under `assets/lang/`, parse
+  (byte order mark accepted), lookup with English fallback, `fill` (`{0}` and `{0:N0}`), `holes`, the day and month
+  table (38 entries per language), `WIDGET_TEXTS` (this area's list). Tests: T3 (every listed text in all five, same
+  holes in every entry), same keys in all five, fallback, fill, dates.
+- New texts added to all five files (conflict 2), written by this builder, not yet reviewed by a speaker: "Play",
+  "Pause", "Next", "Previous", "Volume", "Output device".
+- Percentages of reader values are `42%` in every language (2.6), no longer a catalogue template.
+- T5 translated names use the real German catalogue ("Wiedergabe", "Lautstärke").
+- T15 Arabic part (`fonts::tests::t15_arabic_keeps_its_order`): Arabic is a right-to-left run in logical order.
+- Linux CI installs `libxkbcommon-x11-0` (winit opens it at run time; every desktop has it) and
+  `fonts-noto-color-emoji` (T12 then checks emoji on Linux too).
+
+### Still open
+
+- T2 (start page, timer menu, display list built with `de`): those views are not in `holm-view` yet; their packages
+  add their texts to the catalogue and T2 then runs over them.
+- New texts of `first-start.md`, `look.md`, `notifications.md`, `relay.md` (2.7, 2.8): added by the packages that
+  show them (conflict 2); the relay texts await the owner's wording.
+- T15 real input methods (German and Japanese on both systems) and T14 (Narrator, Orca): by hand, once per release.
+
 ## Self-test pictures (rendered headless with `vello_cpu`, scale 2)
 
 Made by `HOLM_UI_PICTURES=<dir> cargo test -p holm-ui selftest_pictures`.

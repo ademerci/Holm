@@ -55,7 +55,7 @@ impl ApplicationHandler<Event> for App {
         if reply == Reply::SendTree {
             let controls = self.controls.clone();
             self.bridge.update(ev.window_id, move || {
-                tree("Holm", &controls, None, &|s| s.to_string()).expect("named")
+                tree("Holm", &controls, None).expect("named")
             });
         }
         self.replies.push(reply);
