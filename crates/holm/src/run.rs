@@ -117,7 +117,8 @@ impl Runner {
                 | Effect::Dialog(_)
                 | Effect::CloseMenu
                 | Effect::NotchStartFailed { .. }
-                | Effect::Set(_)) => views.push(later),
+                | Effect::Set(_)
+                | Effect::Cards(_)) => views.push(later),
             }
         }
         (views, back)

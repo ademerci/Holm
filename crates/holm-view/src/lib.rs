@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+pub mod cards;
 pub mod catalogue;
 pub mod design;
 pub mod fields;
@@ -11,6 +12,9 @@ pub mod hotkey;
 pub mod hub;
 pub mod motion;
 pub mod placement;
+
+#[cfg(test)]
+mod cards_tests;
 
 #[cfg(test)]
 mod placement_tests;
