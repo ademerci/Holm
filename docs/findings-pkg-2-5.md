@@ -36,6 +36,8 @@ re-exports them (channel 2).
   `shortcut:` in `holm-core` `beam`), and `beam::send::Outgoing` is not yet wired into `holm-core`.
 - Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the open connection needs the dialler's
   `closer`), and `Dialler::dial(Transit | OwnTransit)` as `connect`; Nearby's sender dial (finding 11).
+- The write stall of S.7 (transfer.md line 390): a write that moves no byte for 90 s ending as `HM-R03`. No timer
+  for it exists yet in `beam::send` or the transport; it needs the worker that drives the channel writes.
 - Writing the ZIP (finding 13) and the phone receive link's `/ask` and upload.
 - Card text of the BEA-026 wait (S.2 names no words): built as "Waiting to send to X / Holm sends it in a moment".
   A shrunk file (S.7, open point 1): built as "<file> changed while it was sent". Planner please confirm both.
