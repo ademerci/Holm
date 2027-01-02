@@ -889,3 +889,16 @@ fn frames_at_rest() {
     }
     assert!(hopped, "hops first after 3 to 9 s");
 }
+
+#[test]
+fn non_finite_places_are_dropped() {
+    let mut t = T::on(at(2026, 12, 10, 12, 0, 0));
+    let before = t.view();
+    t.ev(In::Pointer(Pointer::Pressed(f32::NAN, 0.0)));
+    t.ev(In::Pointer(Pointer::Moved(Some((f32::INFINITY, 5.0)))));
+    t.ev(In::Floor(Some(Floor {
+        width: f32::NAN,
+        controls: vec![],
+    })));
+    assert_eq!(t.view(), before);
+}

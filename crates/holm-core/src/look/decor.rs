@@ -353,8 +353,21 @@ pub enum In {
     ProfileName(Option<String>),
 }
 
-// Layout px and pointer places are finite numbers from the UI; the core's `Event` needs `Eq`.
+// The core's `Event` needs `Eq`; `Decor::handle` drops any `In` carrying a non-finite number, so none is kept.
 impl Eq for In {}
+
+impl In {
+    fn finite(&self) -> bool {
+        let ok = |v: &[f32]| v.iter().all(|x| x.is_finite());
+        match self {
+            In::Floor(Some(f)) => ok(&[f.width]) && f.controls.iter().all(|&(a, b)| ok(&[a, b])),
+            In::Pointer(Pointer::Moved(Some((x, y)))) | In::Pointer(Pointer::Pressed(x, y)) => {
+                ok(&[*x, *y])
+            }
+            _ => true,
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Cookie {
@@ -431,6 +444,9 @@ fn mono(now: Now) -> u64 {
 
 impl Decor {
     pub fn handle(&mut self, c: &mut C, e: In) {
+        if !e.finite() {
+            return; // a NaN or infinite place would poison Verity's body for good
+        }
         let now = c.now;
         match e {
             In::Started {
