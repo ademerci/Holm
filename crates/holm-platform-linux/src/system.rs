@@ -113,6 +113,7 @@ impl LinuxPlatform {
 
     /// For tests: private buses.
     pub fn with_buses(mut self, buses: bus::Addresses) -> Self {
+        self.bus_addr = buses.session.clone();
         self.buses = buses;
         self
     }
@@ -1241,15 +1242,25 @@ mod tests {
             "a second want starts no second watcher"
         );
         let end = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while got.lock().unwrap().is_empty() && std::time::Instant::now() < end {
+        while !got
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Camera(_)))
+            && std::time::Instant::now() < end
+        {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(p.want(Topic::Privacy, false), Ok(None));
         assert!(p.camera_stop.lock().unwrap().is_none());
         std::thread::sleep(std::time::Duration::from_millis(300));
+        // The sound client's microphone list also answers `Privacy`; only the camera lists count here.
         let g = got.lock().unwrap();
-        assert_eq!(g.len(), 1, "one list, from one watcher");
-        assert!(matches!(g[0], PlatformEvent::Camera(_)));
+        let cams: Vec<_> = g
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::Camera(_)))
+            .collect();
+        assert_eq!(cams.len(), 1, "one list, from one watcher");
     }
 
     #[test]
@@ -1383,7 +1394,7 @@ mod tests {
     fn missing_capability_answers_unsupported() {
         let (p, _) = platform(PathBuf::from("/nonexistent/holm.desktop"), "/x");
         let c = p.capabilities();
-        assert_eq!(c.get(Cap::CameraMonitor), NOT_BUILT);
+        assert_eq!(c.get(Cap::ForeignDb), NOT_BUILT);
         assert_eq!(c.get(Cap::Autostart), Capability::Available);
         assert_eq!(p.read_link(op(1)), Err(Unsupported));
         assert_eq!(p.grab_screen(op(2), ScreenId::default()), Err(Unsupported));
