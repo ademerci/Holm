@@ -2,6 +2,7 @@
 //! `friends` area and the shared folders `inbox` (the door) and `pacing` (gate and pace) of `friends.md`.
 
 pub mod calls;
+pub mod beam;
 pub mod friends;
 pub mod inbox;
 pub mod pacing;

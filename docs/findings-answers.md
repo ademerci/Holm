@@ -37,7 +37,27 @@ Settled 2026-12-31 from the design documents. A question not listed here stays o
   the matching ids or whose name is the same. Percent alone never makes a twin. A test pins a named window without
   reset next to an item of the same kind (one limit) and next to an item of another kind with the same percent (two).
 
+## Package 2.5 (Beam), settled 2027-01-02
+
+- **8: Slot cells.** Accepted as built, the narrowest reading of the table. *Free* × incoming offer: R.2 decides; a LAN
+  connection R.2 refuses is closed (A.1), a relay offer gets an automatic no. *Meeting* × incoming offer: only a LAN
+  offer while the slot is a LAN receive in *Meeting* is closed (transfer 2.6); in every other busy cell an automatic
+  no. *Deciding* receiver × wait timer has no action (the question ends by `QuestionEnd`, not by the meeting wait):
+  dropped and counted late. *Completing* × Beam off: the renames finish, then the slot is Free once `Ended` and
+  `Checked` have both come (R.7). The Desk's event lists (`holm-social/tests/desk.rs`) pin the receiver's side.
+- **9: "drop beside" in click mode.** D.7 wins: in click mode a click beside the chips does nothing and the view stays
+  open; the table's *drop beside chips* cell (Closed with the D.6 text) is the drag mode only. There is no drop in
+  click mode, so the two texts do not conflict.
+
 ## Round 4 (settled 2027-01-02): packages 2.5 and 2.6
+
+### Package 2.4 (chat), round 2
+
+- **5 Heard while capped.** Confirmed as built (`Bucket::limit`): at most capacity minus `unheard` tokens, the refill keeps
+  its schedule. The last four of 15 messages to an offline friend taking over a minute after `FriendHeard` is the meant
+  pace; the 300 s wait of the test stays.
+- **6 Long cluster.** Accepted as built: after the cut at 500 UTF-16 units the rest of the cluster is split again by the
+  ordinary rule, so the last piece may reach 1500 bytes; the test stays.
 
 ### Package 2.5 (Beam)
 
@@ -53,8 +73,9 @@ Settled 2026-12-31 from the design documents. A question not listed here stays o
   socket (in `holm-net`, `TcpStream::try_clone`), so `LanDial` keeps going through the dialler (test T1 unchanged).
 - **12 10 GiB limit.** Accepted: levels and files tested exactly; the byte limit is a constant the test reads, with a
   test at the limit through a smaller constant only if the Packer takes its limits as a value.
-- **13 ZIP writing.** `zip` is pinned to 8.6.0 (O1 row): in 8.x `zeroize` is optional and stays off, so no `syn` 2 and no
-  D1 row. The Packer writes the ZIPs with the `deflate` feature; cancel, progress, entry times and a file failing
+- **13 ZIP writing.** `zip` is pinned to 9.10.1 (O1 row, planner 2027-01-02): 8.6.0 fails `cargo deny` with eight
+  advisories that 9.10.1 fixes. Its `zeroize_derive` uses the `syn` 2.0.119 already in D1, so the `syn` row gains `zip`
+  and no third version comes in; `aes-crypto` stays off. The Packer writes the ZIPs with the `deflate` feature; cancel, progress, entry times and a file failing
   halfway come with it.
 - **S.2 card (BEA-026 wait):** "Waiting to send to X" / "Holm sends it in a moment": confirmed.
 - **S.7 shrunk file:** "<file> changed while it was sent": confirmed.

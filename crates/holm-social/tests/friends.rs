@@ -611,3 +611,31 @@ fn typed_codes_in_the_order_of_c5() {
     );
     assert_eq!(Copied::Busy.line(), "The clipboard is busy, try again");
 }
+
+#[test]
+fn profile_text_is_cleaned_and_cut_f1() {
+    use holm_social::friends::clean_profile;
+    let (n, s) = clean_profile("  Lena\u{202E}  ", &"s".repeat(70));
+    assert_eq!(n, "Lena");
+    assert_eq!(s.len(), 60);
+    // 40 clusters of two UTF-16 units each are cut to 40 units, between whole characters.
+    let (n, _) = clean_profile(&"\u{1F600}".repeat(40), "");
+    assert_eq!(n.encode_utf16().count(), 40);
+    assert_eq!(n.chars().count(), 20);
+}
+
+#[test]
+fn badge_table_keys_are_valid_f6() {
+    use holm_social::friends::{BADGES, badge};
+    for (k, _) in BADGES {
+        assert!(
+            holm_wire::KeyText::parse(k).is_ok(),
+            "badge key {k} is not valid"
+        );
+    }
+    assert_eq!(
+        badge("Admin", BADGES),
+        None,
+        "a name without a key gets no badge"
+    );
+}

@@ -14,5 +14,7 @@ pub use codes::{
     Copied, FEEDBACK_SECS, Outcome, Typed, can_add, invite_message, long_result, typed,
 };
 pub use devices::{Device, Devices};
-pub use face::{COLOURS, default_face, profile_hash, short_key};
-pub use presence::{Limiter, Presence, is_sign_of_life};
+pub use face::{
+    BADGES, Badge, COLOURS, badge, clean_profile, default_face, profile_hash, short_key,
+};
+pub use presence::{Doing, Limiter, Presence, activity, is_sign_of_life};

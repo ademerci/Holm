@@ -1,5 +1,6 @@
 //! `holm-tools`: pure functions of the tools and of the notifications (`notifications.md` *State*).
 
+pub mod achievements;
 pub mod ai_usage;
 pub mod calculator;
 pub mod clipboard;
