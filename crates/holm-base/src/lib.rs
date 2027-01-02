@@ -10,6 +10,7 @@ pub mod msg;
 pub mod number;
 pub mod picture;
 pub mod safety;
+pub mod screen;
 pub mod text;
 pub mod time;
 pub mod url;
