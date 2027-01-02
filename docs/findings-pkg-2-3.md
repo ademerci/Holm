@@ -117,3 +117,30 @@ Tests: eight in `friends/tests.rs` (FRD-001 to FRD-003, C2, C6, C9).
     and `TakeIdentity` (V6, later part), another key found by a re-read while `Loaded` (A.7 step 3), `InboxMove.HideInvites`
     (S5) in C1, the status number of *Reasons* (post answers carry none), *Cancel* of N4, C7/C8 matching against the
     revoked list (the list is kept in memory for it). `Posted::Later` now carries the relay's `at` (C2 needs it).
+
+## Round 8: profile, "added you", device id, merge, asking (part 2 of 3)
+
+Built in `holm-core/src/friends/share.rs` (tests in `friends/tests.rs`: eight new, FRD-010, FRD-013 to FRD-016,
+FRD-031 parts) and `holm-social` (`clean_profile` F1, `Badge`/`badge` F6, `Doing`/`activity` O6, `Presence::last`
+and `next_ask`): F1 (clean and cut, empty name sends the account name), F2 in the handler (job `ShrinkPicture`,
+candidate numbers from 1, `Use(n)` only for the last candidate, dropped on `HubClosed`, size and unreadable texts),
+F3 (`Owed` `profile` checked at load, identity `Loaded`, `ApplyProfile`, a friend added or sending their profile;
+the note made from the current profile when it goes; `ProfileSent` only on `Posted`; a picture over 1500 bytes is
+not sent), R9 (`Owed` `inbox-move` → `added`; the relay area fills `C`), V1 (`DeviceId` from the call's seed before
+the first note to an own computer, saved), V6 (`FriendsMerged`: identity taken clears incoming and fetches 7 days,
+added entries checked by key and inbox name, `tell` owes `inbox-move`, removed without `FriendRemoved`,
+`FriendsChanged`, quiet `FriendsCount`), O2 (share view first 8, `WantsToKnow` with the 15 min / hourly schedule,
+relay reconnect, `AskFriend`, `TellWaiting`, `OwedAsk` every 6 min, once-a-minute held asks sent later,
+`after_run`, `DevicesWanted`, only with Beam on and the identity `Loaded`), O5 (10 per 30 s above 20), O6 (first that
+applies, `Z` kept, all null with sharing off), O7 (ask at open, online again 90 s after, offline in rounds,
+`ActiveView` every minute, unknown `Y` shown as just online, closing cancels).
+
+18. **P3 pacing is simplified:** owed items go when the friend is heard (or at once when online), one in flight per
+    item. The paced queue of P1 to P5 stays open (part 3).
+19. **F6's table is empty** (`BADGES`, `shortcut:` comment): the six keys are still not in `docs/` (item 6). The
+    "all keys valid" test runs over the table and passes vacuously until they land.
+20. **O6 `{time}`** is written `m:ss` or `h:mm:ss`; `friends.md` gives no format (*text wanted*). The picture texts
+    for "nothing fits" are *text wanted* too.
+21. **Not built here:** OwnCard, `KeptChanged`, `ProfilePictureSaved`, the colour click-back (view), shrinking an old
+    picture over 1500 bytes before sending (it is left out instead), V2 hello on relay connect and `DeviceHello`
+    repeat, S1 to S8, K1, N1, N3, N4, P1 to P5.

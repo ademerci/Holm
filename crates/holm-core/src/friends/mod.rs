@@ -1,14 +1,18 @@
 //! Area `friends` (`friends.md`): the event handler around the pure parts of `holm-social` (door, gate, Book,
-//! presence, devices). Built: the door and its tickets (D1 to D5, G2 with `GateRelease`), received notes (R3, R4,
-//! R6, R7, R10, B1, F4, O1 to O4, W2, V2 to V4, D4 routing), the user's answers (R5, R6, B1 to B4, W1, R10
-//! *Add back*), R8 and the load state. Identity, codes, profile sending and card buttons: `docs/findings-pkg-2-3.md`.
+//! presence, devices). Built: the door and its tickets (D1 to D5, G2), received notes, the user's answers, R8,
+//! identity and codes (`codes.rs`), profile, R9, V1, V6 and presence asking (`share.rs`). Open: `docs/findings-pkg-2-3.md`.
 
 mod codes;
+mod share;
 #[cfg(test)]
 mod tests;
 
 pub use codes::{Choice, CodeView, Fetched, IdPage, IdRead, IdState, Why};
 use codes::{Codes, invite_result};
+use holm_social::friends::Doing;
+use holm_wire::note::{Activity, Profile};
+use share::Share;
+pub use share::{ActiveRow, Merged, Owe, PICTURE_MAX, PictureChoice, Shrunk};
 
 use crate::common::{Answer, Ctx, Input, Mono, OpId};
 use crate::scheduler::Due;
@@ -20,7 +24,7 @@ use holm_social::inbox::{Door, Known, NoteIn, door, fresh};
 use holm_social::pacing::{From, Gate, Proof};
 use holm_wire::code::FriendCard;
 use holm_wire::note::{Body, Kind, age};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 /// S2, S8.
 pub const RELAY: &str = "https://relay.holmnotch.ch";
@@ -39,6 +43,8 @@ pub struct Friend {
     pub status: Option<String>,
     pub colour: Option<String>,
     pub picture: Option<Vec<u8>>,
+    /// F3 `ProfileSent`.
+    pub profile_sent: Option<String>,
 }
 
 /// The friends part of `settings.json` and `holm3.json` as the disk hands it (`Data::Loaded`).
@@ -62,6 +68,12 @@ pub struct Book {
     /// `ProfileName` and the computer account's name for C9.
     pub own_name: String,
     pub account_name: String,
+    /// F1: `ProfileStatus`, `ProfileColor`, `ProfilePicture`.
+    pub own_status: Option<String>,
+    pub own_colour: Option<String>,
+    pub own_picture: Option<Vec<u8>>,
+    /// P3 `Owed` items of this area's kinds (`Item` null).
+    pub owed: Vec<(String, Owe)>,
 }
 
 /// `PostAnswer.answer` (`relay.md`).
@@ -104,6 +116,17 @@ pub enum Intent {
     /// C2: *Revoke and renew* reads *Try again* while there is no code.
     TryAgain,
     IdentityChoice(Choice),
+    /// F2: the file the picker gave.
+    PickPicture(String),
+    /// F1: `ProfileApplied(ProfileDraft)`.
+    ApplyProfile {
+        picture: Option<PictureChoice>,
+        name: String,
+        status: String,
+        colour: Option<String>,
+    },
+    /// O7: *Active now* opened or closed.
+    ActiveNow(bool),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -175,6 +198,28 @@ pub enum Event {
         op: OpId,
         ok: bool,
     },
+    PictureShrunk {
+        op: OpId,
+        result: Shrunk,
+    },
+    /// `HubWindow(Closed)`: the candidate picture goes (F2).
+    HubClosed,
+    ShareViewOpened,
+    DevicesWanted,
+    /// The relay connected again (O2).
+    RelayConnected,
+    WantsToKnow {
+        key: String,
+        waiting: bool,
+        after_run: bool,
+    },
+    /// `transfer.md`: `AskFriend(key)` and `TellWaiting(key)` (O2, P5).
+    AskFriend(String),
+    TellWaiting(String),
+    /// O6: what this computer is doing.
+    Doing(Doing),
+    ShareActivity(bool),
+    FriendsMerged(Box<Merged>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -200,6 +245,13 @@ pub enum Effect {
         card: Option<Box<FriendCard>>,
         /// C6: `X`, the proof of the invite code.
         proof: Option<String>,
+        /// F3: the profile of a `profile` note.
+        profile: Option<Box<Profile>>,
+        /// O6: `Y`, `V`, `W`, `Z` of `ping` and `here`, and `Q`.
+        activity: Option<Box<Activity>>,
+        count: Option<i32>,
+        /// V2, V3: `H` = true of a `device` note.
+        hello: bool,
     },
     /// `Disk::Load(Identity)` again (`Disk::Retry`).
     RetryIdentity,
@@ -288,6 +340,28 @@ pub enum Effect {
     Log {
         code: &'static str,
     },
+    /// F2: `Job` that reads, checks and shrinks the chosen picture.
+    ShrinkPicture {
+        op: OpId,
+        path: String,
+    },
+    /// F2: the profile view's `candidate`.
+    Candidate {
+        number: u32,
+        pixels: u64,
+    },
+    PictureText(String),
+    /// O7: *Active now* rebuilt.
+    ActiveView(Vec<ActiveRow>),
+    /// V6: the last 7 days of the inbox (`relay.md`).
+    FetchInbox {
+        days: u32,
+    },
+    FriendsChanged,
+    FriendsCount {
+        n: usize,
+        quiet: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -303,6 +377,11 @@ pub enum TimerKey {
     CardLookupAgain,
     FeedbackBack,
     Repost,
+    AskDue,
+    WaitAsk,
+    OwedAsk,
+    PingRound,
+    ActiveRound,
 }
 
 impl Event {
@@ -354,6 +433,12 @@ enum Post {
         name: String,
         new: bool,
     },
+    /// F3, R9.
+    Owed {
+        key: String,
+        what: Owe,
+        hash: Option<String>,
+    },
     Plain,
 }
 
@@ -393,6 +478,7 @@ pub struct State {
     /// whether it came from an invite code.
     typed: Option<(String, String, bool, bool)>,
     codes: Codes,
+    share: Share,
 }
 
 fn secs(c: &C) -> i64 {
@@ -516,6 +602,14 @@ impl State {
         accepted: Option<bool>,
         why: Post,
     ) {
+        let (activity, count) = if matches!(kind, Kind::Ping | Kind::Here) {
+            self.shared(c)
+        } else {
+            (None, None)
+        };
+        if kind == Kind::Device {
+            self.device_id(c);
+        }
         let post = c.next_op();
         self.posts.insert(post, why);
         c.emit(Effect::SendNote {
@@ -526,6 +620,10 @@ impl State {
             accepted,
             card: None,
             proof: None,
+            profile: None,
+            activity: activity.map(Box::new),
+            count,
+            hello: false,
         });
     }
 
@@ -553,6 +651,7 @@ impl State {
             Event::ChatHeard(k) | Event::CallHeard(k) => self.heard(c, &k),
             Event::SendFailed(k) => {
                 if self.presence.failed(&k, secs(c)) {
+                    self.share.theirs.remove(&k);
                     c.emit(Effect::FriendOffline(k));
                 }
             }
@@ -568,7 +667,11 @@ impl State {
                     b.waves = on;
                 }
             }
-            other => self.codes_event(c, other),
+            other => {
+                if let Some(o) = self.share_event(c, other) {
+                    self.codes_event(c, o);
+                }
+            }
         }
     }
 
@@ -585,6 +688,7 @@ impl State {
         );
         self.expire_lists(c);
         self.requests_changed(c);
+        self.profile_check(c, None);
         // *State*: held notes run through the door again, in arrival order.
         for (n, body) in std::mem::take(&mut self.held) {
             self.note(c, n, body);
@@ -686,6 +790,12 @@ impl State {
         if !fresh(n.kind, now, n.t, n.relay_age) {
             return nothing(c, from, t);
         }
+        if from == From::Friend && matches!(n.kind, Kind::Ping | Kind::Here) {
+            match &body.activity {
+                Some(a) => self.share.theirs.insert(n.sender.clone(), a.clone()),
+                None => self.share.theirs.remove(&n.sender),
+            };
+        }
         if from == From::Friend && is_sign_of_life(n.kind, age(now, n.t, n.relay_age), n.waited) {
             self.heard(c, &n.sender);
         }
@@ -730,6 +840,7 @@ impl State {
         if let Some(t) = self.presence.next_end() {
             c.arm(TimerKey::PresenceEnd, at_secs(c, t));
         }
+        self.flush(c, key);
     }
 
     fn device(&mut self, c: &mut C, n: &NoteIn, body: &Body) {
@@ -871,6 +982,7 @@ impl State {
                 });
             }
             b.offers.retain(|o| o.key != n.sender);
+            self.profile_check(c, Some(&n.sender));
         }
         if let Some((_, tname, true, inv)) = self.typed.take_if(|t| t.0 == *r) {
             // C10: within the 25 s the result stands under the field, not as a line.
@@ -977,6 +1089,7 @@ impl State {
             f.picture = p.picture.clone();
         }
         self.save(c, Some(n.ticket));
+        self.profile_check(c, Some(&n.sender));
     }
 
     /// B1: what this area holds for a friend goes (requests, presence); waiting notes pass D2 and D3 again.
@@ -986,6 +1099,7 @@ impl State {
         b.outgoing.retain(|o| o.key != key);
         self.incoming.drop_key(key);
         self.presence.forget(key);
+        self.forget_owed(key);
         for t in self.gate.drain(key) {
             if let Some((n, body)) = self.waiting.remove(&t) {
                 self.again(c, n, body);
@@ -1032,6 +1146,7 @@ impl State {
                     line(c, format!("{name} is now a friend"), Tone::Good);
                 }
                 self.save(c, None);
+                self.profile_check(c, Some(&key));
             }
             Intent::Remove(key) => {
                 if let Some(f) = self.friend(&key) {
@@ -1072,6 +1187,9 @@ impl State {
             | Intent::RevokeAndRenew
             | Intent::TryAgain
             | Intent::IdentityChoice(_) => self.codes_intent(c, i),
+            Intent::PickPicture(_) | Intent::ApplyProfile { .. } | Intent::ActiveNow(_) => {
+                self.share_intent(c, i)
+            }
             Intent::Wave(key) => {
                 let Some(name) = self.friend(&key).map(|f| f.name.clone()) else {
                     return;
@@ -1173,6 +1291,10 @@ impl State {
             accepted: None,
             card: Some(Box::new(card)),
             proof,
+            profile: None,
+            activity: None,
+            count: None,
+            hello: false,
         });
     }
 
@@ -1268,6 +1390,7 @@ impl State {
         };
         let ok = answer == Posted::Posted;
         match p {
+            Post::Owed { key, what, hash } => self.owed_answer(c, key, what, hash, ok),
             Post::Answer { id, yes } => {
                 // R5: an answer whose entry is gone when the answer comes does nothing.
                 let Some(i) = self.incoming.list.iter().position(|r| r.id == id) else {
@@ -1290,6 +1413,7 @@ impl State {
                         });
                     }
                     line(c, format!("You and {} are now friends", r.name), Tone::Good);
+                    self.profile_check(c, Some(&r.key));
                 } else {
                     line(c, format!("Declined {}'s request", r.name), Tone::Plain);
                 }
@@ -1369,6 +1493,7 @@ impl State {
         match k {
             TimerKey::PresenceEnd => {
                 for key in self.presence.expire(now) {
+                    self.share.theirs.remove(&key);
                     c.emit(Effect::FriendOffline(key));
                 }
                 if let Some(t) = self.presence.next_end() {
@@ -1376,6 +1501,11 @@ impl State {
                 }
             }
             TimerKey::GateRelease => self.gate_release(c),
+            TimerKey::AskDue
+            | TimerKey::WaitAsk
+            | TimerKey::OwedAsk
+            | TimerKey::PingRound
+            | TimerKey::ActiveRound => self.share_timer(c, k),
             TimerKey::IdentityRetry
             | TimerKey::InviteRenew
             | TimerKey::CardLookupAgain

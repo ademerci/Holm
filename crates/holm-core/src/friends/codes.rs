@@ -232,6 +232,7 @@ impl State {
             b.own_key = key.clone();
         }
         self.codes.key = Some((key, inbox));
+        self.profile_check(c, None);
         for w in std::mem::take(&mut self.codes.wishes) {
             match w {
                 Wish::Intent(i) => self.intent(c, i),

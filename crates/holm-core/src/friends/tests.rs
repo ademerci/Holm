@@ -512,7 +512,9 @@ fn ping_answers_and_presence_runs_out_after_two_minutes() {
     let (t, e) = h.note(FRIEND, Kind::Ping, Body::default());
     assert!(e.contains(&Effect::FriendOnline(K[FRIEND].into())));
     assert!(e.contains(&Effect::NoteDone(t)));
-    assert_eq!(H::posts(&e).len(), 1);
+    // `here`, and the owed profile (F3) now that the friend is heard.
+    let kinds: Vec<Kind> = H::posts(&e).into_iter().map(|p| p.1).collect();
+    assert_eq!(kinds, vec![Kind::Profile, Kind::Here]);
     h.at(5);
     assert!(H::posts(&h.note(FRIEND, Kind::Ping, Body::default()).1).is_empty());
     let (t, e) = h.note(STRANGER, Kind::Ping, Body::default());
@@ -1277,4 +1279,379 @@ fn own_long_code_names_the_relay_c9() {
     let c = holm_wire::code::read(&text, &|_| true).unwrap();
     assert_eq!(c.key.as_str(), K[OWN]);
     assert_eq!(c.server.as_deref(), Some(RELAY));
+}
+
+// ---- Part 2: profile, "added you" sending, device id, account merge, presence asking ----
+
+fn sent(e: &[Effect], kind: Kind) -> Vec<(OpId, String)> {
+    e.iter()
+        .filter_map(|x| match x {
+            Effect::SendNote {
+                post, to, kind: k, ..
+            } if *k == kind => Some((*post, to.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+fn posted(h: &mut H, post: OpId, answer: Posted) -> Vec<Effect> {
+    h.ev(Event::PostAnswer { post, answer })
+}
+
+#[test]
+fn profile_edits_are_owed_and_the_last_one_is_sent_f3() {
+    // FRD-016, FRD-031: owed at load; sent when the friend is heard; `ProfileSent` only on `Posted`; a new edit owes again.
+    let mut h = H::loaded();
+    assert_eq!(h.s.b().owed, vec![(K[FRIEND].to_string(), Owe::Profile)]);
+    for name in ["A", "B", "Carla"] {
+        h.ui(Intent::ApplyProfile {
+            picture: None,
+            name: format!("  {name}  "),
+            status: "busy".into(),
+            colour: None,
+        });
+    }
+    assert_eq!(h.s.b().owed.len(), 1, "three edits owe one item");
+    let (_, e) = h.note(FRIEND, Kind::Here, Body::default());
+    let p = sent(&e, Kind::Profile);
+    assert_eq!(p.len(), 1);
+    let prof = e.iter().find_map(|x| match x {
+        Effect::SendNote {
+            profile: Some(p), ..
+        } => Some(p.clone()),
+        _ => None,
+    });
+    assert_eq!(
+        prof.unwrap().name.as_deref(),
+        Some("Carla"),
+        "the last edit goes"
+    );
+    // Failure keeps it owed; a second ping sends it again.
+    posted(&mut h, p[0].0, Posted::Failed);
+    assert!(h.s.friend(K[FRIEND]).unwrap().profile_sent.is_none());
+    h.at(20);
+    let (_, e) = h.note(FRIEND, Kind::Here, Body::default());
+    let p = sent(&e, Kind::Profile);
+    posted(&mut h, p[0].0, Posted::Posted);
+    assert!(h.s.b().owed.is_empty());
+    assert!(h.s.friend(K[FRIEND]).unwrap().profile_sent.is_some());
+    h.at(20);
+    assert!(
+        sent(
+            &h.note(FRIEND, Kind::Here, Body::default()).1,
+            Kind::Profile
+        )
+        .is_empty()
+    );
+    h.ui(Intent::ApplyProfile {
+        picture: None,
+        name: "Carla".into(),
+        status: "free".into(),
+        colour: None,
+    });
+    assert_eq!(h.s.b().owed.len(), 1, "a changed profile is owed again");
+}
+
+#[test]
+fn picture_candidates_and_texts_f2() {
+    let mut h = H::loaded();
+    let e = h.ui(Intent::PickPicture("a.png".into()));
+    let op = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ShrinkPicture { op, .. } => Some(*op),
+            _ => None,
+        })
+        .unwrap();
+    let e = h.ev(Event::PictureShrunk {
+        op,
+        result: Shrunk::TooLarge { size: 9_437_184 },
+    });
+    assert_eq!(
+        e,
+        vec![Effect::PictureText(
+            "The picture is too large (9.0 MB). Choose one under 8 MB and 8192 pixels.".into()
+        )]
+    );
+    let pick = |h: &mut H, bytes: Vec<u8>| {
+        let op = h
+            .ui(Intent::PickPicture("b.png".into()))
+            .iter()
+            .find_map(|x| match x {
+                Effect::ShrinkPicture { op, .. } => Some(*op),
+                _ => None,
+            })
+            .unwrap();
+        h.ev(Event::PictureShrunk {
+            op,
+            result: Shrunk::Fits { bytes, pixels: 7 },
+        })
+    };
+    assert_eq!(
+        pick(&mut h, vec![1]),
+        vec![Effect::Candidate {
+            number: 1,
+            pixels: 7
+        }]
+    );
+    pick(&mut h, vec![2]);
+    let apply = |h: &mut H, p| {
+        h.ui(Intent::ApplyProfile {
+            picture: Some(p),
+            name: "Me".into(),
+            status: String::new(),
+            colour: None,
+        })
+    };
+    apply(&mut h, PictureChoice::Use(1));
+    assert_eq!(
+        h.s.b().own_picture,
+        None,
+        "an older number leaves the picture"
+    );
+    apply(&mut h, PictureChoice::Use(2));
+    assert_eq!(h.s.b().own_picture, Some(vec![2]));
+    h.ev(Event::HubClosed);
+    apply(&mut h, PictureChoice::Remove);
+    assert_eq!(h.s.b().own_picture, None);
+    // A picture over 1500 bytes is not sent.
+    h.s.bm().own_picture = Some(vec![0; PICTURE_MAX + 1]);
+    assert_eq!(h.s.own_profile().0.picture, None);
+}
+
+#[test]
+fn account_merge_tells_only_the_listed_friends_r9_v6() {
+    // FRD-010: identity taken clears incoming requests and fetches 7 days; `tell` gets one "added you" each.
+    let mut h = H::loaded();
+    h.note(STRANGER, Kind::Request, request(STRANGER, "r1", "Max"));
+    assert_eq!(h.incoming(), 1);
+    let e = h.ev(Event::FriendsMerged(Box::new(Merged {
+        identity_taken: true,
+        added: vec![
+            Friend {
+                key: K[3].into(),
+                name: "Ada".into(),
+                inbox: INBOX.into(),
+                ..Friend::default()
+            },
+            Friend {
+                key: "not a key".into(),
+                name: "Bad".into(),
+                inbox: INBOX.into(),
+                ..Friend::default()
+            },
+        ],
+        removed: vec![],
+        updated: vec![],
+        tell: vec![K[3].into()],
+    })));
+    assert_eq!(h.incoming(), 0);
+    assert!(e.contains(&Effect::FetchInbox { days: 7 }));
+    assert!(e.contains(&Effect::FriendsCount { n: 2, quiet: true }));
+    assert!(!e.iter().any(|x| matches!(x, Effect::FriendRemoved { .. })));
+    assert!(h.s.b().owed.contains(&(K[3].to_string(), Owe::InboxMove)));
+    assert!(
+        !h.s.b()
+            .owed
+            .contains(&(K[FRIEND].to_string(), Owe::InboxMove))
+    );
+    let (_, e) = h.note(3, Kind::Here, Body::default());
+    let a = sent(&e, Kind::Added);
+    assert_eq!(a.len(), 1);
+    posted(&mut h, a[0].0, Posted::Posted);
+    assert!(!h.s.b().owed.contains(&(K[3].to_string(), Owe::InboxMove)));
+    // Removed by the merge: nothing sent, no `FriendRemoved`, owed items gone.
+    let e = h.ev(Event::FriendsMerged(Box::new(Merged {
+        removed: vec![K[3].into()],
+        ..Merged::default()
+    })));
+    assert!(h.s.friend(K[3]).is_none());
+    assert!(h.s.b().owed.iter().all(|(k, _)| k != K[3]));
+    assert!(H::posts(&e).is_empty());
+}
+
+#[test]
+fn device_id_is_made_before_the_first_device_note_v1() {
+    let mut h = H::new();
+    let mut b = book();
+    b.device_id = None;
+    h.ev(Event::Loaded(Box::new(b)));
+    h.ev(Event::IdentityRead(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    }));
+    assert!(
+        h.s.b().device_id.is_none(),
+        "nothing is made before it is needed"
+    );
+    let e = h.ev(Event::DevicesWanted);
+    let id = h.s.b().device_id.clone().unwrap();
+    assert_eq!(id.len(), 32);
+    assert!(
+        id.bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    );
+    assert!(e.contains(&Effect::SaveSettings));
+    assert!(e.iter().any(|x| matches!(
+        x,
+        Effect::SendNote {
+            kind: Kind::Device,
+            hello: true,
+            ..
+        }
+    )));
+}
+
+#[test]
+fn asking_once_a_minute_held_asks_go_later_o2() {
+    // FRD-013: share view asks the first 8; a second ask within a minute waits, is not dropped.
+    let mut h = H::loaded();
+    let e = h.ev(Event::ShareViewOpened);
+    assert_eq!(
+        sent(&e, Kind::Ping),
+        vec![(sent(&e, Kind::Ping)[0].0, K[FRIEND].into())]
+    );
+    h.at(10);
+    let e = h.ev(Event::WantsToKnow {
+        key: K[FRIEND].into(),
+        waiting: false,
+        after_run: false,
+    });
+    assert!(sent(&e, Kind::Ping).is_empty());
+    h.at(50);
+    assert_eq!(sent(&h.timer(TimerKey::AskDue), Kind::Ping).len(), 1);
+    // `after_run` is not held back.
+    let e = h.ev(Event::WantsToKnow {
+        key: K[FRIEND].into(),
+        waiting: false,
+        after_run: true,
+    });
+    assert_eq!(sent(&e, Kind::Ping).len(), 1);
+    // Beam off: nobody is asked.
+    h.s.bm().beam_off = true;
+    h.at(120);
+    assert!(sent(&h.ev(Event::AskFriend(K[FRIEND].into())), Kind::Ping).is_empty());
+}
+
+#[test]
+fn chat_waits_asks_every_15_minutes_then_hourly_o2() {
+    let mut h = H::loaded();
+    h.ev(Event::WantsToKnow {
+        key: K[FRIEND].into(),
+        waiting: true,
+        after_run: false,
+    });
+    let mut asks = 0;
+    for _ in 0..(3 * 60) {
+        h.at(60);
+        let e = h.timer(TimerKey::WaitAsk);
+        asks += sent(&e, Kind::Ping).len();
+    }
+    // 8 in the first 2 hours (at 15, 30, ..., 120 min) and 1 in the third hour.
+    assert_eq!(asks, 8 + 1);
+    h.ev(Event::WantsToKnow {
+        key: K[FRIEND].into(),
+        waiting: false,
+        after_run: false,
+    });
+    h.at(3600);
+    assert!(sent(&h.timer(TimerKey::WaitAsk), Kind::Ping).is_empty());
+}
+
+#[test]
+fn shared_activity_and_active_now_o6_o7() {
+    // FRD-014: sharing off sends no activity and no count; on: the first that applies, start kept.
+    let mut h = H::loaded();
+    h.ev(Event::Doing(Doing {
+        music: Some(("Song".into(), "Band".into())),
+        achievements: 4,
+        ..Doing::default()
+    }));
+    let e = h.ev(Event::AskFriend(K[FRIEND].into()));
+    assert!(e.iter().any(|x| matches!(
+        x,
+        Effect::SendNote {
+            kind: Kind::Ping,
+            activity: None,
+            count: None,
+            ..
+        }
+    )));
+    h.ev(Event::ShareActivity(true));
+    h.at(60);
+    let e = h.ev(Event::AskFriend(K[FRIEND].into()));
+    let a = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::SendNote {
+                activity: Some(a),
+                count: Some(4),
+                ..
+            } => Some(a.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!((a.kind.as_str(), a.title.as_str()), ("music", "Song"));
+    let start = a.start;
+    h.at(60);
+    let e = h.ev(Event::AskFriend(K[FRIEND].into()));
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::SendNote { activity: Some(a), .. } if a.start == start))
+    );
+    // FRD-015: *Active now* asks at open; the friend's activity shows; closing asks nobody.
+    h.at(60);
+    let body = Body {
+        activity: Some(Activity {
+            kind: "game".into(),
+            title: "Doom".into(),
+            detail: None,
+            start: 0,
+        }),
+        ..Body::default()
+    };
+    h.note(FRIEND, Kind::Here, body);
+    let e = h.ui(Intent::ActiveNow(true));
+    assert_eq!(sent(&e, Kind::Ping).len(), 1);
+    let row = e
+        .iter()
+        .find_map(|x| match x {
+            Effect::ActiveView(r) => Some(r[0].clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(row.online && row.activity.unwrap().title == "Doom");
+    h.at(95);
+    assert_eq!(
+        sent(&h.timer(TimerKey::PingRound), Kind::Ping).len(),
+        1,
+        "asked again 90 s after"
+    );
+    h.ui(Intent::ActiveNow(false));
+    h.at(300);
+    assert!(sent(&h.timer(TimerKey::PingRound), Kind::Ping).is_empty());
+}
+
+#[test]
+fn more_than_20_friends_are_asked_10_per_30_s_o5() {
+    let mut h = H::new();
+    let mut b = book();
+    for i in 0..30 {
+        b.friends.push(Friend {
+            key: format!("k{i}"),
+            name: format!("F{i}"),
+            ..Friend::default()
+        });
+    }
+    h.ev(Event::Loaded(Box::new(b)));
+    h.ev(Event::IdentityRead(IdRead::Opened {
+        key: K[OWN].into(),
+        inbox: INBOX.into(),
+    }));
+    let e = h.ui(Intent::ActiveNow(true));
+    assert_eq!(sent(&e, Kind::Ping).len(), 10);
+    h.at(30);
+    assert_eq!(sent(&h.timer(TimerKey::PingRound), Kind::Ping).len(), 10);
+    h.at(30);
+    assert_eq!(sent(&h.timer(TimerKey::PingRound), Kind::Ping).len(), 11);
 }

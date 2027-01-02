@@ -132,3 +132,115 @@ impl Limiter {
         }
     }
 }
+
+impl Presence {
+    /// O7: the time of the last sign of life of a friend who is online.
+    pub fn last(&self, key: &str, now: i64) -> Option<i64> {
+        self.last.get(key).copied().filter(|t| now - t < ONLINE)
+    }
+}
+
+/// O6: what this computer is doing, as the areas report it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Doing {
+    /// Streaming the screen to this many friends.
+    pub streaming_to: Option<usize>,
+    /// A call in another app (its name); counts only with the switch *Calls*.
+    pub call_app: Option<String>,
+    pub calls_switch: bool,
+    /// A full-screen program in front that is not a browser nor a listed player (program name).
+    pub game: Option<String>,
+    /// Music playing: (title, artist or else the player).
+    pub music: Option<(String, String)>,
+    /// A running timer's end (wall seconds).
+    pub timer_ends: Option<i64>,
+    pub achievements: i32,
+}
+
+/// O6: `Y`, `V`, `W` of the own activity (`Z` is kept by the caller), the first that applies.
+pub fn activity(d: &Doing, now: i64) -> Option<(String, String, Option<String>)> {
+    let cut = |s: &str| holm_base::text::clusters(s).take(80).collect::<String>();
+    if let Some(n) = d.streaming_to {
+        let to = if n == 1 {
+            "to one friend".to_string()
+        } else {
+            format!("to {n} friends")
+        };
+        return Some(("stream".into(), "Streaming their screen".into(), Some(to)));
+    }
+    if let Some(app) = d.call_app.as_ref().filter(|_| d.calls_switch) {
+        return Some(("call".into(), "In a call".into(), Some(cut(app))));
+    }
+    if let Some(g) = &d.game {
+        let mut cs = g.chars();
+        let g = cs
+            .next()
+            .map(|f| f.to_uppercase().chain(cs).collect::<String>())
+            .unwrap_or_default();
+        return Some(("game".into(), cut(&g), None));
+    }
+    if let Some((title, by)) = &d.music {
+        return Some(("music".into(), cut(title), Some(cut(by))));
+    }
+    if let Some(end) = d.timer_ends.filter(|e| *e > now) {
+        let left = end - now;
+        let time = if left >= 3600 {
+            format!("{}:{:02}:{:02}", left / 3600, left / 60 % 60, left % 60)
+        } else {
+            format!("{}:{:02}", left / 60, left % 60)
+        };
+        return Some((
+            "timer".into(),
+            "On a timer".into(),
+            Some(format!("{time} left")),
+        ));
+    }
+    None
+}
+
+impl Presence {
+    /// O2: when the once-a-minute rule next allows asking this friend.
+    pub fn next_ask(&self, key: &str) -> Option<i64> {
+        self.asked.get(key).map(|t| t + 60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn activity_takes_the_first_that_applies_o6() {
+        let mut d = Doing {
+            music: Some(("Song".into(), "Band".into())),
+            game: Some("doom".into()),
+            timer_ends: Some(100),
+            ..Doing::default()
+        };
+        assert_eq!(
+            activity(&d, 0).unwrap(),
+            ("game".into(), "Doom".into(), None)
+        );
+        d.call_app = Some("Teams".into());
+        assert_eq!(
+            activity(&d, 0).unwrap().0,
+            "game",
+            "a call needs the switch Calls"
+        );
+        d.calls_switch = true;
+        assert_eq!(activity(&d, 0).unwrap().1, "In a call");
+        d.streaming_to = Some(1);
+        assert_eq!(activity(&d, 0).unwrap().2.as_deref(), Some("to one friend"));
+        let t = Doing {
+            timer_ends: Some(125),
+            ..Doing::default()
+        };
+        assert_eq!(activity(&t, 0).unwrap().2.as_deref(), Some("2:05 left"));
+        assert_eq!(activity(&t, 125), None, "a finished timer doesn't count");
+        let long = Doing {
+            music: Some(("x".repeat(100), "y".into())),
+            ..Doing::default()
+        };
+        assert_eq!(activity(&long, 0).unwrap().1.len(), 80);
+    }
+}
