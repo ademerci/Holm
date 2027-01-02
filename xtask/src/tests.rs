@@ -350,6 +350,14 @@ fn second_windows_version_without_fontique() {
         Vec::<String>::new(),
         "through fontique the old version is allowed"
     );
+    f.outside("accesskit_windows", "0.1.0", vec![d("windows@0.62.2")]);
+    f.deps("holm")
+        .push(D("accesskit_windows", "", None, "*", true, &[]));
+    // accesskit_windows is not in this fake's O1; only the windows rule is checked here
+    assert!(
+        !f.check().iter().any(|l| l.contains("forbidden in tree")),
+        "accesskit_windows is the second allowed path"
+    );
     f.outside("helper", "1.0.0", vec![d("windows@0.62.2")]);
     f.deps("holm").push(D("helper", "", None, "*", true, &[]));
     has(
