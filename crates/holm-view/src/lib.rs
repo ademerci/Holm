@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 pub mod fields;
+pub mod hotkey;
 pub mod hub;
 pub mod motion;
 pub mod placement;
@@ -14,6 +15,9 @@ mod placement_tests;
 
 #[cfg(test)]
 mod motion_tests;
+
+#[cfg(test)]
+mod hotkey_tests;
 
 #[cfg(test)]
 mod tests;

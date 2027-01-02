@@ -240,15 +240,7 @@ pub enum Button {
     Right,
 }
 
-/// `crates.md`: the shortcut; `key` is one of A to Z, 0 to 9, F1 to F12, Space.
-#[derive(Clone, Debug, PartialEq, Eq, Default)]
-pub struct HotKeyCombo {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub win: bool,
-    pub key: String,
-}
+pub use holm_base::screen::HotKeyCombo;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum Backdrop {

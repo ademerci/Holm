@@ -61,6 +61,8 @@ pub enum Fact {
     PermitOpen,
     /// The file tidying ran; (send-queue item id, new path) of moved files (`first-start.md` P2, step 9).
     TidyDone(Vec<(String, String)>),
+    /// A fact of `overlay-window.md` *Effects out*.
+    Overlay(crate::overlay::OverlayFact),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -75,6 +77,7 @@ impl Fact {
             Fact::OpenSettings,
             Fact::PermitOpen,
             Fact::TidyDone(Vec::new()),
+            Fact::Overlay(crate::overlay::OverlayFact::ClickOutside),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -95,6 +98,7 @@ impl Fact {
                 AreaId::Update,
             ],
             Fact::TidyDone(_) => &[AreaId::Beam],
+            Fact::Overlay(f) => f.hearers(),
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }
