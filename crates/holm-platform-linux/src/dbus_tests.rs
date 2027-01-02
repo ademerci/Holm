@@ -13,7 +13,7 @@ use holm_base::msg::OpId;
 use holm_platform::*;
 use zbus::{Connection, ObjectPath, OwnedObjectPath, OwnedVariant, Variant, block_on, interface};
 
-use crate::bus::{self, Addresses};
+use crate::dbus::{self as bus, Addresses};
 use crate::pure::sys;
 use crate::system::LinuxPlatform;
 

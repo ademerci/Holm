@@ -100,3 +100,14 @@ except with `CI` set. The Linux CI job now installs `pulseaudio` and `pulseaudio
 11. **Who runs sound effects.** Every sound effect returns `Ok(None)` (done on the `libpulse` thread, T); a row that is
     `Missing` answers `Err(Unsupported)`, also `Missing("no sound server")` after a failed try, as T says for `Missing`.
     `ReadOutputs` (needs none) always runs and answers an empty list without library or server.
+
+## Merge with group 1 (feature/rust-app, 2027-01-02)
+
+- Both groups wrote `src/bus.rs`. Group 1's stays `bus` (notifications, portal, screen pictures); group 2's is now `dbus`
+  (media, Bluetooth, connectivity, logind, location), its tests `dbus_tests`.
+- `Notifications` topic, `Notifications` trait and the `Notifications` / `NotificationTexts` capabilities: group 1's worker is
+  used. Group 2's `dbus::Monitor` and `dbus::BadgeWatch` are kept and tested but no longer started. Gap for the planner: keep
+  one of the two and delete the other.
+- `Privacy` starts both the camera watch (group 1, C.1) and the microphone watch (sound client).
+- `OpenCallDevices`: the camera goes to group 1's camera session; microphone and speakers go to the sound client, which does
+  not yet use the call's `CallQueues` (gap, package 2.6).

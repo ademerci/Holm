@@ -6,15 +6,23 @@
 
 #[cfg(target_os = "linux")]
 pub mod bus;
+#[cfg(target_os = "linux")]
+pub mod cam;
+#[cfg(target_os = "linux")]
+pub mod dbus;
 #[cfg(all(test, target_os = "linux"))]
-mod bus_tests;
+mod dbus_tests;
 #[cfg(target_os = "linux")]
 pub mod devices;
 #[cfg(target_os = "linux")]
 pub mod drives;
+#[cfg(target_os = "linux")]
+pub mod portal;
 pub mod pure;
 #[cfg(target_os = "linux")]
 pub mod sense;
+#[cfg(target_os = "linux")]
+pub mod shot;
 #[cfg(target_os = "linux")]
 pub mod sound;
 #[cfg(all(test, target_os = "linux"))]

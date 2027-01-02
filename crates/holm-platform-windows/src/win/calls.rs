@@ -38,7 +38,7 @@ use windows::core::{PCWSTR, PWSTR, w};
 use crate::pure::power::RawPower;
 use crate::pure::shell::PathFacts;
 
-fn wide(s: &str) -> Vec<u16> {
+pub fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
@@ -416,4 +416,186 @@ pub fn clipboard_owner() -> Option<String> {
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(w, Some(&mut pid)) };
     (pid != 0).then(|| process_name(pid)).flatten()
+}
+
+/// A `REG_QWORD` under `HKCU`.
+pub fn reg_get_qword(key: &str, name: &str) -> Option<u64> {
+    use windows::Win32::System::Registry::RRF_RT_REG_QWORD;
+    let b = hkcu_value(key, name, RRF_RT_REG_QWORD)?;
+    Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?))
+}
+
+/// The names of the subkeys of a key under `HKCU`; empty if it cannot be opened.
+pub fn reg_subkeys(key: &str) -> Vec<String> {
+    use windows::Win32::System::Registry::{
+        HKEY, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+    };
+    let k = wide(key);
+    let mut h = HKEY::default();
+    if unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(k.as_ptr()),
+            None,
+            KEY_READ,
+            &mut h,
+        )
+    }
+    .is_err()
+    {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    for i in 0.. {
+        let mut name = [0u16; 512];
+        let mut n = name.len() as u32;
+        if unsafe {
+            RegEnumKeyExW(
+                h,
+                i,
+                Some(PWSTR(name.as_mut_ptr())),
+                &mut n,
+                None,
+                None,
+                None,
+                None,
+            )
+        }
+        .is_err()
+        {
+            break;
+        }
+        out.push(String::from_utf16_lossy(&name[..n as usize]));
+    }
+    unsafe {
+        let _ = RegCloseKey(h);
+    }
+    out
+}
+
+/// Every running process: id and file name (`chrome.exe`).
+pub fn processes() -> Vec<(u32, String)> {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Diagnostics::ToolHelp::{
+        CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+        TH32CS_SNAPPROCESS,
+    };
+    let Ok(snap) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return Vec::new();
+    };
+    let mut e = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut out = Vec::new();
+    let mut ok = unsafe { Process32FirstW(snap, &mut e) }.is_ok();
+    while ok {
+        let end = e
+            .szExeFile
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(e.szExeFile.len());
+        out.push((
+            e.th32ProcessID,
+            String::from_utf16_lossy(&e.szExeFile[..end]),
+        ));
+        ok = unsafe { Process32NextW(snap, &mut e) }.is_ok();
+    }
+    unsafe {
+        let _ = CloseHandle(snap);
+    }
+    out
+}
+
+/// Whether a process with this program name (without `.exe`, any case) runs.
+pub fn runs(program: &str) -> bool {
+    processes()
+        .iter()
+        .any(|(_, f)| crate::pure::front::program_name(f).eq_ignore_ascii_case(program))
+}
+
+/// Full path and creation time (Windows file time) of a process.
+pub fn process_path_and_start(pid: u32) -> Option<(String, u64)> {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{
+        GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+    let h = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let mut buf = [0u16; 1024];
+    let mut n = buf.len() as u32;
+    let path = unsafe {
+        QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, PWSTR(buf.as_mut_ptr()), &mut n)
+    }
+    .ok()
+    .map(|_| String::from_utf16_lossy(&buf[..n as usize]));
+    let (mut c, mut x, mut k, mut u) = (
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+        FILETIME::default(),
+    );
+    let times = unsafe { GetProcessTimes(h, &mut c, &mut x, &mut k, &mut u) }.is_ok();
+    unsafe {
+        let _ = CloseHandle(h);
+    }
+    Some((
+        path?,
+        times
+            .then_some(((c.dwHighDateTime as u64) << 32) | c.dwLowDateTime as u64)
+            .filter(|&t| t > 0)?,
+    ))
+}
+
+/// The current wall time as a Windows file time.
+pub fn now_filetime() -> u64 {
+    let ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    (ms + 11_644_473_600_000) * 10_000
+}
+
+/// The `FileDescription` of a program file, first language of its version block.
+pub fn file_description(path: &str) -> Option<String> {
+    use windows::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
+    };
+    let p = wide(path);
+    let size = unsafe { GetFileVersionInfoSizeW(PCWSTR(p.as_ptr()), None) };
+    if size == 0 {
+        return None;
+    }
+    let mut block = vec![0u8; size as usize];
+    unsafe { GetFileVersionInfoW(PCWSTR(p.as_ptr()), None, size, block.as_mut_ptr().cast()) }
+        .ok()?;
+    let query = |sub: &str| -> Option<(*mut c_void, u32)> {
+        let s = wide(sub);
+        let (mut ptr, mut len) = (std::ptr::null_mut(), 0u32);
+        unsafe {
+            VerQueryValueW(
+                block.as_ptr().cast(),
+                PCWSTR(s.as_ptr()),
+                &mut ptr,
+                &mut len,
+            )
+        }
+        .as_bool()
+        .then_some((ptr, len))
+    };
+    let (t, tl) = query(r"\VarFileInfo\Translation")?;
+    if tl < 4 {
+        return None;
+    }
+    let lang = unsafe { std::slice::from_raw_parts(t as *const u16, 2) };
+    let (d, dl) = query(&format!(
+        r"\StringFileInfo\{:04x}{:04x}\FileDescription",
+        lang[0], lang[1]
+    ))?;
+    let text = unsafe { std::slice::from_raw_parts(d as *const u16, dl as usize) };
+    let s = String::from_utf16_lossy(text)
+        .trim_end_matches('\0')
+        .trim()
+        .to_string();
+    (!s.is_empty()).then_some(s)
 }

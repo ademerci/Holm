@@ -130,6 +130,48 @@ pub fn needs_timer(records: &[Record]) -> bool {
     records.iter().any(Record::in_use)
 }
 
+/// What the camera monitor has named in this run: program names and package family names, lower case.
+#[derive(Default)]
+pub struct Named {
+    programs: std::collections::HashSet<String>,
+    families: std::collections::HashSet<String>,
+}
+
+/// Camera (C.17): the monitor's list, plus every open record whose program the monitor has never named in this run.
+/// A package record whose family the monitor has seen counts as named and gives its earlier "since" to that
+/// process's entry. Entries are `(entry, package family)`.
+pub fn camera_list(
+    monitor: Vec<(InUse, Option<String>)>,
+    records: Vec<(InUse, Option<String>)>,
+    named: &mut Named,
+) -> Vec<InUse> {
+    for (e, fam) in &monitor {
+        if !e.key.is_empty() {
+            named.programs.insert(e.key.to_lowercase());
+        }
+        if let Some(f) = fam {
+            named.families.insert(f.to_lowercase());
+        }
+    }
+    let mut out: Vec<(InUse, Option<String>)> = monitor;
+    for (r, fam) in records {
+        match fam.map(|f| f.to_lowercase()) {
+            Some(f) if named.families.contains(&f) => {
+                for (e, _) in out
+                    .iter_mut()
+                    .filter(|(_, g)| g.as_deref().is_some_and(|g| g.eq_ignore_ascii_case(&f)))
+                {
+                    e.since = e.since.min(r.since);
+                }
+            }
+            Some(_) => out.push((r, None)),
+            None if named.programs.contains(&r.key.to_lowercase()) => {}
+            None => out.push((r, None)),
+        }
+    }
+    out.into_iter().map(|(e, _)| e).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -215,5 +257,56 @@ mod tests {
         let m = merge(vec![e(20), e(10)], &[]);
         assert_eq!(m, vec![e(10)]);
         assert_eq!(merge(vec![e(30)], &m), vec![e(10)]);
+    }
+
+    fn e(key: &str, since: i64) -> InUse {
+        InUse {
+            name: key.to_string(),
+            key: key.to_string(),
+            since: Wall(since),
+        }
+    }
+
+    #[test]
+    fn camera_monitor_list_plus_records_it_never_named() {
+        let mut named = Named::default();
+        let fam = Some("Microsoft.WindowsCamera_8wekyb3d8bbwe".to_string());
+        let out = camera_list(
+            vec![
+                (e("zoom.exe", 50), None),
+                (e("WindowsCamera.exe", 40), fam.clone()),
+            ],
+            vec![
+                (e("zoom.exe", 10), None),
+                (e("oldcam.exe", 20), None),
+                (e("Microsoft.WindowsCamera", 5), fam.clone()),
+                (e("Other.App", 7), Some("Other.App_x".into())),
+            ],
+            &mut named,
+        );
+        let keys: Vec<(&str, i64)> = out.iter().map(|i| (i.key.as_str(), i.since.0)).collect();
+        assert_eq!(
+            keys,
+            vec![
+                ("zoom.exe", 50),
+                ("WindowsCamera.exe", 5),
+                ("oldcam.exe", 20),
+                ("Other.App", 7)
+            ]
+        );
+        // Named once in this run stays named when the monitor no longer lists it.
+        let out = camera_list(vec![], vec![(e("zoom.exe", 10), None)], &mut named);
+        assert!(out.is_empty());
+    }
+
+    #[test]
+    fn an_unreadable_camera_program_is_listed_but_never_names_records() {
+        let mut named = Named::default();
+        let out = camera_list(
+            vec![(e("", 1), None)],
+            vec![(e("a.exe", 2), None)],
+            &mut named,
+        );
+        assert_eq!(out.len(), 2);
     }
 }

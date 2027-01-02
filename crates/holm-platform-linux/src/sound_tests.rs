@@ -474,6 +474,7 @@ fn lnx_030_call_streams_with_phone_role() {
             CallDevice::Speakers,
             CallDevice::Camera,
         ],
+        holm_base::msg::CallQueues::default(),
     )
     .unwrap();
     for d in [CallDevice::Microphone, CallDevice::Speakers] {

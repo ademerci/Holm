@@ -1,8 +1,8 @@
 //! Shared message types of `docs/design/events-and-effects.md` (*State*, *Not in this document*).
 
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 /// Milliseconds since the start of the program, from a clock that also counts sleep.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Default)]
@@ -93,6 +93,59 @@ impl<T> Bounded<T> {
     }
 }
 
+/// What the camera thread calls with each newest frame: top-down BGRA, width, height (`streams-and-calls.md`).
+pub type FrameSink = Arc<dyn Fn(&[u8], u32, u32) + Send + Sync>;
+
+/// Microphone blocks: 160 samples, 16 kHz mono 16-bit (10 ms).
+pub const MIC_BLOCK: usize = 160;
+
+/// The queues of one call, made by `holm` for a call number and handed to the backend with `OpenCallDevices`
+/// (`streams-and-calls.md`, *What the links and threads do by themselves*). The ends share them through `Arc`.
+#[derive(Clone)]
+pub struct CallQueues {
+    pub number: u32,
+    /// Filled by the microphone thread with blocks of `MIC_BLOCK` samples.
+    pub mic: Arc<Mutex<Bounded<Vec<i16>>>>,
+    /// Pieces of the same format for the speakers thread, which applies the 240 ms and 60 ms rules (S.3).
+    pub speakers: Arc<Mutex<Bounded<Vec<i16>>>>,
+    /// The camera function `holm` puts in; `None` drops the frames.
+    pub camera: Option<FrameSink>,
+}
+
+impl CallQueues {
+    pub fn new(number: u32, camera: Option<FrameSink>) -> Self {
+        // shortcut: the sizes are not named by the documents; 8 blocks (80 ms) and 16 pieces (640 ms) hold more than
+        // the 240 ms the speakers keep. Change them when `streams-and-calls.md` names sizes.
+        Self {
+            number,
+            mic: Arc::new(Mutex::new(Bounded::new(8))),
+            speakers: Arc::new(Mutex::new(Bounded::new(16))),
+            camera,
+        }
+    }
+}
+
+impl Default for CallQueues {
+    fn default() -> Self {
+        Self::new(0, None)
+    }
+}
+
+impl std::fmt::Debug for CallQueues {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "CallQueues({})", self.number)
+    }
+}
+
+impl<T> Bounded<T> {
+    pub fn pop(&mut self) -> Option<T> {
+        self.items.pop_front()
+    }
+    pub fn iter(&self) -> impl Iterator<Item = &T> {
+        self.items.iter()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -104,6 +157,18 @@ mod tests {
         assert_eq!(q.push(2), None);
         assert_eq!(q.push(3), Some(1));
         assert_eq!(q.drain().collect::<Vec<_>>(), vec![2, 3]);
+    }
+
+    #[test]
+    fn call_queues_share_their_ends() {
+        let q = CallQueues::new(7, None);
+        let other = q.clone();
+        other.mic.lock().unwrap().push(vec![0; MIC_BLOCK]);
+        assert_eq!(
+            q.mic.lock().unwrap().pop().map(|b| b.len()),
+            Some(MIC_BLOCK)
+        );
+        assert_eq!(format!("{q:?}"), "CallQueues(7)");
     }
 
     #[test]
