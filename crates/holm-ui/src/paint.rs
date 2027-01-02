@@ -291,7 +291,7 @@ pub fn notch_buffer(
     );
     let mut ctx = RenderContext::new(width.max(1), height.max(1));
     ctx.set_transform(Affine::translate((notch_x, 0.0)) * Affine::scale(scale));
-    ctx.set_paint(AlphaColor::from_rgba8(0, 0, 0, 255));
+    ctx.set_paint(rgba(widgets::BLACK, 0xFF));
     ctx.fill_path(&outline_path(&o));
     let mut pix = Pixmap::new(width.max(1), height.max(1));
     ctx.flush();
