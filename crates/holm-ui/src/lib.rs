@@ -9,6 +9,7 @@
 pub mod a11y;
 pub mod compose;
 pub mod focus;
+pub mod fonts;
 pub mod lang;
 pub mod menu;
 pub mod motion;
@@ -17,6 +18,9 @@ pub mod password;
 pub mod pointer;
 pub mod text;
 pub mod widgets;
+
+// The toolkit of D1: windows and their events come with `add_window` (6.1), not in yet.
+use winit as _;
 
 use std::time::{Duration, Instant};
 

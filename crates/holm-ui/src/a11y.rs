@@ -359,6 +359,55 @@ mod tests {
         assert_eq!(label(&after, 5).label(), Some("Animations"));
     }
 
+    /// T14, the part that runs without a reader: what Narrator and Orca find under the pointer is the node whose
+    /// bounds hold the point (they hit-test the tree), so the notes button must carry its rectangle and its name,
+    /// and "Animations" its on/off. The reading itself is checked by hand once per release on both systems.
+    #[test]
+    fn t14_notes_by_pointer_and_animations_on_off() {
+        let v = vec![
+            Control {
+                id: 0,
+                fixed: Some("Notes".into()),
+                rect: (10.0, 4.0, 42.0, 36.0),
+                ..Control::default()
+            },
+            Control {
+                id: 1,
+                fixed: Some("Reminders".into()),
+                rect: (46.0, 4.0, 78.0, 36.0),
+                ..Control::default()
+            },
+        ];
+        let t = tree("Holm", &v, None, &en).unwrap();
+        let under = |x: f64, y: f64| {
+            t.nodes.iter().skip(1).find(|(_, n)| {
+                n.bounds()
+                    .is_some_and(|b| b.x0 <= x && x < b.x1 && b.y0 <= y && y < b.y1)
+            })
+        };
+        let (_, n) = under(20.0, 20.0).expect("the pointer finds the notes button");
+        assert_eq!(n.label(), Some("Notes"));
+        assert!(
+            under(44.0, 20.0).is_none(),
+            "the gap between buttons is no button"
+        );
+        for on in [false, true] {
+            let s = [Control {
+                id: 5,
+                kind: Some(Kind::Switch),
+                label: Some("Animations".into()),
+                on: Some(on),
+                ..Control::default()
+            }];
+            let n = label(&tree("Holm", &s, None, &en).unwrap(), 5).clone();
+            assert_eq!(n.role(), Role::Switch);
+            assert_eq!(
+                n.toggled(),
+                Some(if on { Toggled::True } else { Toggled::False })
+            );
+        }
+    }
+
     #[test]
     fn t13_notch_by_keyboard_tab_and_enter_open_the_first_tool() {
         let v = notch(false, &en);

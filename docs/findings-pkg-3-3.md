@@ -18,6 +18,21 @@ Builder, wave 3. Source: `docs/design/widgets-and-text.md` only. Painter: `vello
 | UI deadlines (tooltip, submenu, caret) | `lib.rs` `Deadlines::next_deadline` | none at rest |
 | Drawing with `vello_cpu`, headless | `paint.rs` | T8 and T11 on pixels, T9 two identical frames |
 
+## Part 1 of 3 (planner's D1 rows of 2027-01-02)
+
+- `parley` 0.14.0 and `winit` 0.30.13 (default off, `x11`, `rwh_06`) are in `holm-ui`; `deny.toml` skips the sixteen
+  second versions `Cargo.lock` now holds, each a D1 row (`windows-sys` 0.52.0 through `winit` is a third version next
+  to 0.61 and 0.101). `cargo deny check` and `xtask edges` pass.
+- Fonts: Plex Mono, Spectral and Holm Icons with their licence texts copied byte for byte from tag `v2.10.1` into
+  `assets/fonts/`; `fonts.rs` registers them before the system's fonts and lays text out with `parley`.
+- T12 (`fonts::tests`): Plex digits come from the built-in file; Cyrillic never draws a box; emoji draws no box when the
+  system has an emoji font (Windows must have Segoe UI Emoji), else only the emoji may be a box (failure table row 5).
+- T14 (`a11y::tests::t14_…`): the data part (notes button found by its bounds and named, "Animations" a switch with
+  on/off). Reading with Narrator and Orca stays by hand, once per release on both systems.
+- **Still a gap: `accesskit_winit` 0.34.3 (even default off) pulls `accesskit_windows`, which reaches `windows` 0.62.2
+  by a path without `fontique`, so `xtask edges` says `forbidden in tree`. Not added; the rule was not weakened.**
+  Planner: name that path above table D1 (or choose another version); the adapter of 6.1 waits for it.
+
 ## Self-test pictures (rendered headless with `vello_cpu`, scale 2)
 
 Made by `HOLM_UI_PICTURES=<dir> cargo test -p holm-ui selftest_pictures`.
