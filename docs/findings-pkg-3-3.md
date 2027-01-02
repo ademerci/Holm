@@ -61,10 +61,10 @@ Row 5: equaliser with animations off. Row 6: main button, and under the pointer 
    `fontique`). `winit` 0.30.13 and `accesskit_winit` 0.34.3 add `thiserror` and `thiserror-impl` 1.0.69 (via
    `calloop`), `zbus` and `zbus_macros` (an older `zbus` via `accesskit_unix`), besides the D1 rows already there
    (`windows*`, `windows-sys`, `x11rb*`, `rustix`, `linux-raw-sys`). Planner: add these nine rows to D1 (or choose
-   other versions); then this package wires them. Still open until then: `PlainEditor` (selection, word moves, caret,
-   drawing; `text.rs` carries the logic with a `shortcut:` stand-in), fonts (step 5; the files are ready: Plex, Spectral
+   other versions); then this package wires them. Still open until then (`PlainEditor` and `ime_cursor_area` are in `text.rs` since part 2; caret
+   drawing and passing the area to the window wait for `add_window`), fonts (step 5; the files are ready: Plex, Spectral
    and Holm Icons from tag `v2.10.1`, Inter from the `v3.19` release), `add_window` and the adapter (6.1), the
-   `Popups::window` method (needs `winit` types), `ime_cursor_area`, T12, T14 (by hand), the real-system parts of T15
+   `Popups::window` method (needs `winit` types), T12, T14 (by hand), the real-system parts of T15
    (Arabic drawn right to left, real input methods). `accesskit` alone passes `cargo deny` and is in.
 3. **Battery bolt path**: "path in the chapter" is not in `docs/`; a plain bolt stands in (marked `shortcut:` in
    `paint.rs`). The picture comparison of 4.1 will show the difference.

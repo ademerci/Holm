@@ -3,7 +3,7 @@
 //! The state machines S1 (pointer), S2 (focus) and S3 (composition), the widget rules that take numbers from the
 //! design (switch knob, battery, equaliser, slider), the password field, the UI deadlines, the language choice of
 //! step 1, the drawing of the widgets with `vello_cpu`, the reader tree as `accesskit` data, menus and text field logic.
-//! `winit`, `accesskit_winit` and `parley` are not wired yet
+//! `winit` and `accesskit_winit` are not wired yet; text fields use `parley`'s `PlainEditor`
 //! (`docs/findings-pkg-3-3.md`). `motion` holds the animations the UI runs itself (`motion.md` M7.4, M10).
 
 pub mod a11y;
