@@ -26,22 +26,20 @@ Branch `feature/rust-pkg-2-6`, cut from `feature/rust-app`. Documents: `design/s
 Reconnect secrets K1 to K6 are already tested in `holm-crypto` (F15); nothing added there.
 
 | Call Desk, table *Call* (P.1, P.2, P.3 for calls, P.4, M.2, C.1 to C.10, R.6 to R.9, S.8, CAL-001 guard) | `holm-core` `calls` | `cal_012_*`, `c3_*`, `m2_*`, `cal_013_*`, `cal_014_*`, `c6_*`, `cal_015_*`, `accept_opens_*`, `cal_001_*`, `cal_019_*`, `s8_*`, `cal_022_*`, `cal_027_*`, `cal_023_*`, `cal_016_*`, `p2_*`, `p4_*`, `c7_*`, `p1_refusals` |
+| Stream tables *Stream host*, *Viewer on the streamer*, *Stream invitation*, *Watch window* (P.1 and P.2 for streams, H.1 to H.13, G.3, G.5, G.6 effects, V.1 to V.7, R.1 to R.5, P.4, the LIVE badge `Place`/`Show`, H.4 warning); the call Desk now reads asking and invitation from them (the stand-in `InvitationWaits` is gone) | `holm-core` `calls/stream.rs` | `calls::tests::stream::*`: `cal_001_*`, `cal_002_*`, `cal_003_*`, `cal_007_*`, `p4_*`, `r3_*`, `g_*`, `g3_*`, `h4_*`, `h7_*`, `h11_*`, `x25_*`, `p2_stream_note_*` |
+| JPEG encoding (G.5, D1 `jpeg-encoder` 0.7.1 under L1 with IJG) | `holm-media` `encode_picture`, `MAX_FRAME_BYTES` | `encode_round_trip_keeps_size_and_colour` |
 
 ## Not done (package not finished)
 
-1. **The Desk as an event handler: stream tables.** The table *Call* is built in `holm-core/src/calls` (see below). The
-   tables *Stream host*, *Viewer on the streamer*, *Stream invitation* and *Watch window* (steps H, V, R.1 to R.5, G's
-   effects, the LIVE badge window) are not built yet, so the core tests of CAL-001 (watch/not now), CAL-002, CAL-003,
-   CAL-007 and P.4 for streams still wait. The call Desk takes `InvitationWaits(bool)` as a stand-in for them.
-2. **Links, capturer, devices** live in `holm-net` and `holm-platform` (part table of the document), not in this
-   package's crates. The readers and `CallSender` here are what the links run. Link tests over a local relay (CAL-008,
-   009, 012, 016, 023, 029, 030) are not written.
-3. **JPEG encoding** is blocked by licence table L1: D1's `jpeg-encoder` 0.7.1 is `(MIT OR Apache-2.0) AND IJG`, and
-   `cargo deny` refuses IJG. Not added to `deny.toml` (that would weaken the check). The planner must either add IJG to
-   L1 or pick another encoder. Decoding (`zune-jpeg`) is built. The two test pictures in `holm-media/tests/data` were
-   written once by that encoder outside the tree. Self-test pictures: nothing of this package draws yet (the windows
-   are wave 3.8), so no PNGs are attached.
-4. Recorded vectors 9.6 (R1 to R5): missing by the contract itself (`ci.md` job).
+1. **Link tests over a local relay** (CAL-008, 009, 012, 016, 023, 029, 030, and the link half of CAL-002, CAL-006,
+   CAL-024). The viewer, watch and call links live in `holm-net` (part table of the document) and start with the meeter
+   `Transit` of `transfer.md` M, which package 2.5 builds and which is not on `feature/rust-app` yet; `holm-net` may
+   not take `holm-social` or `holm-crypto` (E1), so the links need the program's hand-over functions as well. The readers,
+   `CallSender` and the Desk they drive are built and tested here; X25 is proven at the Desk (`x25_a_17th_watch_is_closed`).
+2. Recorded vectors 9.6 (R1 to R5): missing by the contract itself (`ci.md` job).
+3. The IJG notice in the release licence files (`assets.toml`): no such file exists on `feature/rust-app` yet; the
+   packaging package adds it with the text.
+4. Self-test pictures: nothing of this package draws (the windows are wave 3.8), so no PNGs are attached.
 
 ## Notes and gaps for the planner
 
@@ -60,3 +58,14 @@ Reconnect secrets K1 to K6 are already tested in `holm-crypto` (F15); nothing ad
    as events of this area and the facts it raises (`CallsBusy`, `TakeDecline`, `CallStarted`, ...) leave as
    `Effect::Fact`, as `notify` does, until the core fact table carries them. The pace record (`relay.md` P2) is held in
    the area (`shortcut:` comment) until the relay area shares it. Cards, pop-outs and the call window are own effects.
+7. Stream Desk: a `stream` note without a whole 16-byte secret shows its card (Round 4), but no watch link starts at
+   `CardShown` (the link is marked gone); *Watch* then opens the window straight in *Over* with "Lost connection to
+   {name}'s stream · Error HM-P01 · unexpected data from the other side". No reconnect is tried: every attempt's secret
+   would be made from the same broken one.
+8. H.13 `InCall { app }`: the Desk does not hold the call in another app yet (X.3 is only pure logic in `apps.rs`), so
+   `Activity` is `Streaming` or `None` (`shortcut:` comment in `stream.rs`).
+9. `LinkEnded { end: Lost(kind) }` is built as two ends: `Lost` and `Closed` (kinds `UnexpectedEof`, `ConnectionReset`),
+   which V.2 tells apart. The call Desk treats `Closed` as `Lost`.
+10. M.2 for a viewer with `AddressRefused`: the doc says the viewer shows "Couldn't stream to {name}" in place of the
+    invitation card; built literally. The planner may want a viewer's own text.
+11. `NotchAnchor.scaling` arrives as a percent (`scale_pct`), `Ack.rtt_ms` as whole ms, so the Desk's events keep `Eq`.

@@ -1,6 +1,5 @@
 //! Area `calls` (`docs/design/streams-and-calls.md`): the Desk of the one Holm call (steps P, M, C, R.6 to R.9,
-//! S.8 and the state table *Call*). The stream tables (H, V, R.1 to R.5) are not built yet; see
-//! `docs/findings-pkg-2-6.md`. Facts of other areas that the core fact table does not carry yet arrive as events and
+//! S.8 and the state table *Call*) and, in `stream.rs`, of streams (H, V, R.1 to R.5 and their four tables). Facts of other areas that the core fact table does not carry yet arrive as events and
 //! leave as `Effect::Fact`, as other areas do until their owners are built.
 
 use crate::common::{Answer, Ctx, Input, OpId, SystemEvent};
@@ -8,12 +7,13 @@ use crate::facts::Fact;
 use crate::scheduler::Due;
 use holm_base::msg::{Mono, Wall};
 use holm_social::calls::{
-    AutoAnswer, CallAsk, Refusal, Seen, auto_call_answer, check_call, duration_text, keep_own_call,
-    note_dropped, wait_text,
+    Activity, AutoAnswer, CallAsk, Refusal, Seen, auto_call_answer, check_call, duration_text,
+    keep_own_call, note_dropped, wait_text,
 };
 use holm_social::pacing::{Pace, SendClass};
 use std::collections::{BTreeSet, VecDeque};
 
+mod stream;
 #[cfg(test)]
 mod tests;
 
@@ -39,15 +39,25 @@ pub enum Phase {
     Met,
     Answer(CallAnswer),
     AcceptSent,
+    /// Streamer: the viewer's first message was Watch.
+    Watching {
+        paced: bool,
+    },
+    /// Streamer: the first message was not Watch (X23).
+    NotNow,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkEnd {
     Clean,
     Lost,
+    /// `Lost` with `UnexpectedEof` or `ConnectionReset`: the other side closed without End.
+    Closed,
     Refused,
     Dropped,
-    NobodyCame { reached_relay: bool },
+    NobodyCame {
+        reached_relay: bool,
+    },
     AddressRefused,
 }
 
@@ -156,8 +166,69 @@ pub enum Event {
         sound: bool,
         camera: bool,
     },
-    /// An invitation of this side or a friend's stream invitation waits (stream tables, not built yet).
-    InvitationWaits(bool),
+    // Streams (`stream.rs`).
+    StreamTo(Friend),
+    StopStreaming,
+    StopWatching(u32),
+    ToggleFullScreen(u32),
+    BadgeMeasured {
+        window: u32,
+        width: u32,
+        height: u32,
+    },
+    /// An opened `stream` note; `ticket` is answered with `Done` at once.
+    StreamNote {
+        from: Friend,
+        age_s: i64,
+        secret: Vec<u8>,
+        ticket: u64,
+    },
+    Ack {
+        op: OpId,
+        rtt_ms: u32,
+    },
+    Picture {
+        op: OpId,
+        width: u32,
+        height: u32,
+    },
+    CaptureFailed {
+        op: OpId,
+        kind: CaptureFail,
+    },
+    /// Desktop device px, `[x, y, width, height]`.
+    BlackRects(Vec<[i32; 4]>),
+    NotchScreen(u32),
+    NotchAnchor {
+        cx: i32,
+        top: i32,
+        /// The scaling in percent (100 is 1.0).
+        scale_pct: u32,
+    },
+    ScreenShare(Share),
+    ShareActivity(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureFail {
+    Skipped,
+    NoScreen,
+    TooLarge,
+}
+
+/// The capability `ScreenShare`: `Wayland` is `Limited("X11 windows only")` (H.4); any other limit is `Missing` (G.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Share {
+    #[default]
+    Available,
+    Wayland,
+    Missing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WindowKind {
+    Badge,
+    Viewer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -171,6 +242,10 @@ pub enum Link {
     Call(Role),
     /// One try, meet, send the Decline with this reason byte, shut (C.6).
     AutoNo(u8),
+    /// The same for a stream invitation: one try, meet, send Not now, shut.
+    AutoNotNow,
+    Viewer,
+    Watch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +257,8 @@ pub enum Send {
         mic: bool,
     },
     End,
+    Watch,
+    NotNow,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -208,6 +285,26 @@ pub struct CallView {
     pub lines: Vec<String>,
 }
 
+/// One viewer window of `StreamView`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WatchView {
+    pub window: u32,
+    pub title: String,
+    pub fps: String,
+    /// The text over the picture, empty while pictures show.
+    pub text: String,
+    /// Opacity of the last picture in percent.
+    pub opacity: u8,
+    pub full_screen: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct StreamView {
+    /// Text and tooltip of the badge (H.7), or none.
+    pub badge: Option<(String, String)>,
+    pub windows: Vec<WatchView>,
+}
+
 /// Facts this area raises that the core fact table does not carry yet.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CallFact {
@@ -224,14 +321,22 @@ pub enum CallFact {
     CallsRunning(bool),
     /// `pacing::no` changed the pace record: `Save(Holm3)`.
     SaveHolm3,
+    ShareStarted,
+    ShareEnded,
+    WentLive,
+    StreamedMinutes(u64),
+    FirstPictureWatched,
+    Activity(Activity),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// A `video-call` note, or a `stream` note when `stream`.
     SendNote {
         post: OpId,
         to: Vec<u8>,
         secret: [u8; 16],
+        stream: bool,
     },
     Done(u64),
     Start {
@@ -262,6 +367,19 @@ pub enum Effect {
         ms: u64,
     },
     Fact(CallFact),
+    CaptureStart {
+        op: OpId,
+        screen: u32,
+    },
+    CaptureMask(Vec<[i32; 4]>),
+    CaptureQuality(i32),
+    CaptureStop(OpId),
+    CreateWindow(u32, WindowKind),
+    /// `[x, y, width, height]` in desktop device px.
+    Place(u32, [i32; 4]),
+    Show(u32),
+    SetFullscreen(u32, bool),
+    StreamView(StreamView),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -275,6 +393,13 @@ pub enum TimerKey {
     Devices,
     CloseWindow(u32),
     Second,
+    StreamAskEnd,
+    StreamRepost,
+    InviteEnd,
+    /// R.3: the next attempt of the viewer with this id after the 1 s pause.
+    ViewerRetry(u32),
+    /// R.2: the next attempt of the watch window after the 1 s pause.
+    WatchRetry(u32),
 }
 
 impl Event {
@@ -287,13 +412,18 @@ impl Event {
             Event::LinkEnded { op, .. } => Some(Answer { op, last: true }),
             Event::LinkPhase { op, .. }
             | Event::PeerState { op, .. }
+            | Event::Ack { op, .. }
+            | Event::Picture { op, .. }
+            | Event::CaptureFailed { op, .. }
             | Event::CallDevice(op, ..) => Some(Answer { op, last: false }),
             _ => None,
         }
     }
     pub fn discard(&self) -> Option<Effect> {
         match self {
-            Event::CallNote { ticket, .. } => Some(Effect::Done(*ticket)),
+            Event::CallNote { ticket, .. } | Event::StreamNote { ticket, .. } => {
+                Some(Effect::Done(*ticket))
+            }
             _ => None,
         }
     }
@@ -303,7 +433,9 @@ impl Effect {
     pub fn starts(&self) -> Option<OpId> {
         match *self {
             Effect::SendNote { post, .. } => Some(post),
-            Effect::Start { op, .. } | Effect::OpenCallDevices(op, ..) => Some(op),
+            Effect::Start { op, .. }
+            | Effect::OpenCallDevices(op, ..)
+            | Effect::CaptureStart { op, .. } => Some(op),
             _ => None,
         }
     }
@@ -358,8 +490,8 @@ struct Call {
 /// One "no" waiting for `DeclineGranted` (C.6).
 #[derive(Debug)]
 enum No {
-    Auto { secret: [u8; 16], reason: u8 },
-    Op { op: OpId, reason: u8 },
+    Auto { secret: [u8; 16], link: Link },
+    Op { op: OpId, what: Send },
 }
 
 type C<'a> = Ctx<'a, Effect, TimerKey>;
@@ -375,8 +507,8 @@ pub struct State {
     quiet: bool,
     sound_missing: bool,
     camera_missing: bool,
-    invitation: bool,
     call: Option<Call>,
+    pub(crate) s: stream::Streams,
     next_number: u32,
     next_id: u32,
     seen: Seen,
@@ -401,8 +533,8 @@ impl Default for State {
             quiet: false,
             sound_missing: false,
             camera_missing: false,
-            invitation: false,
             call: None,
+            s: stream::Streams::default(),
             next_number: 1,
             next_id: 1,
             seen: Seen::default(),
@@ -444,7 +576,10 @@ impl State {
             Input::Own(e) => self.event(c, e),
             Input::Timer(k) => self.timer(c, k),
             Input::Fact(Fact::PermitOpen) => self.permit = true,
-            Input::System(SystemEvent::Ending { .. }) => self.stop_all(c, true),
+            Input::System(SystemEvent::Ending { .. }) => {
+                self.stop_all(c, true);
+                self.streams_ending(c);
+            }
             Input::System(SystemEvent::WorkerDied { ops, .. }) => {
                 let k = self.call.as_ref();
                 let mine = k.map_or(Vec::new(), |k| {
@@ -486,7 +621,8 @@ impl State {
             st,
             Some(St::Calling | St::RingingOut | St::RingingIn | St::Accepting | St::BusyHold)
         );
-        let running = st.is_some();
+        let busy = busy || self.s.asking.is_some() || self.s.invite.is_some();
+        let running = st.is_some() || self.s.host.is_some() || self.s.asking.is_some();
         if busy != self.flags.0 {
             c.emit(Effect::Fact(CallFact::CallsBusy(busy)));
         }
@@ -497,6 +633,9 @@ impl State {
     }
 
     fn event(&mut self, c: &mut C, e: Event) {
+        let Some(e) = self.stream_event(c, e) else {
+            return;
+        };
         match e {
             Event::CallFriend(f) => self.call_friend(c, f),
             Event::HangUp => self.cancel_or_hang_up(c),
@@ -547,11 +686,13 @@ impl State {
                 if self.call.as_ref().is_some_and(|k| k.friend.key == key) {
                     self.friend_gone(c);
                 }
+                self.streams_friend_gone(c, Some(&key));
             }
             Event::IdentityChanged => {
                 if self.call.is_some() {
                     self.friend_gone(c);
                 }
+                self.streams_friend_gone(c, None);
             }
             Event::Identity { key, held } => {
                 self.own_key = key;
@@ -562,6 +703,7 @@ impl State {
                 self.beam = on;
                 if !on {
                     self.stop_all(c, false);
+                    self.streams_off(c, false);
                 }
             }
             Event::Busy(b) => self.busy = b,
@@ -569,6 +711,7 @@ impl State {
                 self.update = u;
                 if u {
                     self.stop_all(c, false);
+                    self.streams_off(c, true);
                 }
             }
             Event::QuietHours(q) => self.quiet = q,
@@ -576,7 +719,6 @@ impl State {
                 self.sound_missing = sound;
                 self.camera_missing = camera;
             }
-            Event::InvitationWaits(w) => self.invitation = w,
             _ => {}
         }
     }
@@ -596,7 +738,7 @@ impl State {
             beam_on: self.beam,
             call_exists: self.call.is_some(),
             busy: self.busy,
-            own_invitation_waits: self.invitation,
+            own_invitation_waits: self.s.asking.is_some(),
             update_installs: self.update,
         };
         if let Err(r) = check_call(&ask) {
@@ -623,6 +765,7 @@ impl State {
             post,
             to: f.key.clone(),
             secret,
+            stream: false,
         });
         let id = self.id();
         let number = self.new_number();
@@ -868,13 +1011,19 @@ impl State {
             camera_missing: self.camera_missing,
             call_exists: self.call.is_some(),
             busy: self.busy,
-            own_invitation_waits: self.invitation,
+            own_invitation_waits: self.s.asking.is_some(),
             update_installs: self.update,
-            stream_invitation_waits: self.invitation,
+            stream_invitation_waits: self.s.invite.is_some(),
             card_refused: false,
         });
         if let Some(reason) = auto {
-            self.take_no(c, No::Auto { secret, reason });
+            self.take_no(
+                c,
+                No::Auto {
+                    secret,
+                    link: Link::AutoNo(reason),
+                },
+            );
             return;
         }
         let id = self.id();
@@ -954,11 +1103,11 @@ impl State {
             return;
         };
         match (no, ok) {
-            (No::Auto { secret, reason }, true) => {
+            (No::Auto { secret, link }, true) => {
                 let op = c.next_op();
                 c.emit(Effect::Start {
                     op,
-                    link: Link::AutoNo(reason),
+                    link,
                     secret,
                     attempt: 0,
                     wait_ms: 5 * S,
@@ -966,8 +1115,8 @@ impl State {
                 });
                 self.places.insert(op);
             }
-            (No::Op { op, reason }, true) => {
-                send(c, op, Send::Answer(Some(reason)));
+            (No::Op { op, what }, true) => {
+                send(c, op, what);
                 self.places.insert(op);
             }
             (No::Op { op, .. }, false) => c.cancel(op),
@@ -986,12 +1135,18 @@ impl State {
             c.emit(Effect::CardDone(kind, id));
         }
         match k.op {
-            Some(op) => self.take_no(c, No::Op { op, reason }),
+            Some(op) => self.take_no(
+                c,
+                No::Op {
+                    op,
+                    what: Send::Answer(Some(reason)),
+                },
+            ),
             None => self.take_no(
                 c,
                 No::Auto {
                     secret: k.secret,
-                    reason,
+                    link: Link::AutoNo(reason),
                 },
             ),
         }
@@ -1422,6 +1577,11 @@ impl State {
             }
             TimerKey::CloseWindow(w) => c.emit(Effect::DestroyWindow(w)),
             TimerKey::Second => self.view(c, None),
+            TimerKey::StreamAskEnd
+            | TimerKey::StreamRepost
+            | TimerKey::InviteEnd
+            | TimerKey::ViewerRetry(_)
+            | TimerKey::WatchRetry(_) => self.stream_timer(c, key),
         }
     }
 
@@ -1441,6 +1601,7 @@ impl State {
                 post,
                 to: k.friend.key.clone(),
                 secret: k.secret,
+                stream: false,
             });
         } else if ((at_s - now_s) as u64) * S + (c.now.mono.0 - k.clicked.0) < 70 * S {
             c.arm(TimerKey::Repost, Due::wall(Wall(at_s * 1000), 0));

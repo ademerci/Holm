@@ -111,6 +111,25 @@ pub fn decode_picture(payload: &[u8], receiver: Receiver) -> Result<Bgra, Skip> 
     })
 }
 
+/// G.5: an encoded stream picture of this many bytes or more is not sent.
+pub const MAX_FRAME_BYTES: usize = 1_048_576;
+
+/// Encodes a taken picture as baseline JPEG at `quality` (clamped to 1..100), the encoder of D1 (`jpeg-encoder`).
+pub fn encode_picture(picture: &Bgra, quality: i32) -> Result<Vec<u8>, Skip> {
+    let (Ok(w), Ok(h)) = (u16::try_from(picture.width), u16::try_from(picture.height)) else {
+        return Err(Skip::TooLarge);
+    };
+    if picture.pixels.len() as u64 != u64::from(w) * u64::from(h) * 4 {
+        return Err(Skip::Damaged);
+    }
+    let mut out = Vec::new();
+    let q = quality.clamp(1, 100) as u8;
+    jpeg_encoder::Encoder::new(&mut out, q)
+        .encode(&picture.pixels, w, h, jpeg_encoder::ColorType::Bgra)
+        .map_err(|_| Skip::Damaged)?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -193,5 +212,35 @@ mod tests {
         let wide = decode_picture(WIDE, Receiver::CallSide).unwrap();
         assert_eq!((wide.width, wide.height), (2600, 8));
         assert!(decode_picture(&PLAIN[..PLAIN.len() / 2], Receiver::CallSide).is_err());
+    }
+
+    #[test]
+    fn encode_round_trip_keeps_size_and_colour() {
+        let (w, h) = (64u32, 48u32);
+        let mut pixels = Vec::new();
+        for _ in 0..w * h {
+            pixels.extend([200, 100, 50, 255]);
+        }
+        let p = Bgra {
+            width: w,
+            height: h,
+            pixels,
+        };
+        let jpeg = encode_picture(&p, 60).unwrap();
+        assert!(jpeg.len() < MAX_FRAME_BYTES);
+        assert_eq!(check_picture(&jpeg, Receiver::StreamViewer), Ok((w, h)));
+        let back = decode_picture(&jpeg, Receiver::StreamViewer).unwrap();
+        assert_eq!((back.width, back.height), (w, h));
+        for (a, b) in back.pixels[..3].iter().zip([200u8, 100, 50]) {
+            assert!(a.abs_diff(b) <= 4, "{a} vs {b}");
+        }
+        // Lower quality, smaller file; wrong buffer length is refused.
+        assert!(encode_picture(&p, 30).unwrap().len() <= encode_picture(&p, 75).unwrap().len());
+        let bad = Bgra {
+            width: w,
+            height: h,
+            pixels: vec![0; 3],
+        };
+        assert_eq!(encode_picture(&bad, 60), Err(Skip::Damaged));
     }
 }

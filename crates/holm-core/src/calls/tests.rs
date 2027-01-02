@@ -815,3 +815,6 @@ fn p1_refusals() {
         1
     );
 }
+
+#[path = "stream_tests.rs"]
+mod stream;
