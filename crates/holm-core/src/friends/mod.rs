@@ -9,7 +9,7 @@ mod share;
 #[cfg(test)]
 mod tests;
 
-pub use cards::view;
+pub use cards::{Pages, view};
 pub use codes::{Choice, CodeView, Fetched, IdPage, IdRead, IdState, Why};
 use codes::{Codes, invite_result};
 use holm_social::friends::Doing;
@@ -1242,16 +1242,19 @@ impl State {
                 self.gate.clear(&key);
                 self.save(c, None);
             }
-            Intent::Answer { question, yes } => match self.questions.remove(&question) {
-                Some(Ask::Remove(k)) if yes => self.remove(c, k),
-                Some(Ask::Block(k)) if yes => self.block(c, k),
-                Some(Ask::Unblock(card, proof)) if yes => {
-                    self.intent(c, Intent::Unblock(card.key.as_str().to_owned()));
-                    self.send_request(c, *card, proof);
+            Intent::Answer { question, yes } => {
+                self.cards.asked.remove(&question);
+                match self.questions.remove(&question) {
+                    Some(Ask::Remove(k)) if yes => self.remove(c, k),
+                    Some(Ask::Block(k)) if yes => self.block(c, k),
+                    Some(Ask::Unblock(card, proof)) if yes => {
+                        self.intent(c, Intent::Unblock(card.key.as_str().to_owned()));
+                        self.send_request(c, *card, proof);
+                    }
+                    Some(Ask::MakeNew) if yes => self.make_new_confirmed(c),
+                    _ => {}
                 }
-                Some(Ask::MakeNew) if yes => self.make_new_confirmed(c),
-                _ => {}
-            },
+            }
             Intent::CopyCode
             | Intent::CopyInviteMessage
             | Intent::CopyLongCode
@@ -1376,6 +1379,7 @@ impl State {
         self.next_question += 1;
         let id = self.next_question;
         self.questions.insert(id, a);
+        self.cards.asked.insert(id, (title.clone(), text.clone()));
         c.emit(Effect::Question { id, title, text });
     }
 
@@ -1516,11 +1520,14 @@ impl State {
                 }
                 self.save(c, None);
             }
-            Post::Removed(name) if !ok => c.emit(Effect::Question {
-                id: 0,
-                title: format!("Couldn't notify {name}."),
-                text: "They may still have you as a friend.".into(),
-            }),
+            Post::Removed(name) if !ok => {
+                let (title, text) = (
+                    format!("Couldn't notify {name}."),
+                    "They may still have you as a friend.".to_string(),
+                );
+                self.cards.asked.insert(0, (title.clone(), text.clone()));
+                c.emit(Effect::Question { id: 0, title, text })
+            }
             Post::Wave(key, name) => {
                 let text = if ok {
                     format!("You waved at {name}")

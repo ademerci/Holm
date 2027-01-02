@@ -176,10 +176,20 @@ impl State {
                 self.make_identity(c, false);
             }
             IdState::Opening | IdState::Replacing => self.codes.wishes.push(w),
-            IdState::Busy => c.emit(Effect::IdentityPage(IdPage::NotReady)),
+            IdState::Busy => self.id_page(c, IdPage::NotReady),
             IdState::Unopenable(why) => self.choice_page(c, why),
         }
         false
+    }
+
+    fn id_page(&mut self, c: &mut C, p: IdPage) {
+        self.cards.id_page = Some(p.clone());
+        c.emit(Effect::IdentityPage(p));
+    }
+
+    fn code_view(&mut self, c: &mut C, v: CodeView) {
+        self.cards.code = Some(v.clone());
+        c.emit(Effect::CodeView(v));
     }
 
     pub fn identity(&self) -> IdState {
@@ -190,15 +200,19 @@ impl State {
         self.codes.key.as_ref().map(|k| k.0.clone())
     }
 
-    fn choice_page(&self, c: &mut C, why: Why) {
-        c.emit(Effect::IdentityPage(IdPage::Choice {
-            why,
-            take: self.codes.signed_in
-                && self.codes.account_holds
-                && !why.only_retry()
-                && why != Why::NoKeyFile,
-            make_new: !why.only_retry(),
-        }));
+    fn choice_page(&mut self, c: &mut C, why: Why) {
+        let take = self.codes.signed_in
+            && self.codes.account_holds
+            && !why.only_retry()
+            && why != Why::NoKeyFile;
+        self.id_page(
+            c,
+            IdPage::Choice {
+                why,
+                take,
+                make_new: !why.only_retry(),
+            },
+        );
     }
 
     fn make_identity(&mut self, c: &mut C, replace: bool) {
@@ -207,7 +221,7 @@ impl State {
         self.codes.state = IdState::Replacing;
         self.codes.making = Some((op, replace));
         c.emit(Effect::MakeIdentity { op, replace });
-        c.emit(Effect::IdentityPage(IdPage::Making));
+        self.id_page(c, IdPage::Making);
     }
 
     fn retry_identity(&mut self, c: &mut C) {
@@ -267,7 +281,7 @@ impl State {
                 self.codes.state = IdState::Busy;
                 self.arm_retry(c);
                 if !std::mem::take(&mut self.codes.wishes).is_empty() {
-                    c.emit(Effect::IdentityPage(IdPage::NotReady));
+                    self.id_page(c, IdPage::NotReady);
                 }
             }
             IdRead::Unopenable(why) => {
@@ -290,7 +304,7 @@ impl State {
             self.codes.made = None;
             self.codes.state = self.codes.before;
             self.codes.wishes.clear();
-            c.emit(Effect::IdentityPage(IdPage::Failed));
+            self.id_page(c, IdPage::Failed);
         }
     }
 
@@ -473,12 +487,15 @@ impl State {
         }
         if self.b().beam_off {
             // C2: Beam off makes nothing.
-            return c.emit(Effect::CodeView(CodeView {
-                code: None,
-                expires: None,
-                note: Some("Turn on Beam in Settings to add friends.".into()),
-                making: false,
-            }));
+            return self.code_view(
+                c,
+                CodeView {
+                    code: None,
+                    expires: None,
+                    note: Some("Turn on Beam in Settings to add friends.".into()),
+                    making: false,
+                },
+            );
         }
         if self.need(c, Wish::ShowCode) {
             self.show_code(c);
@@ -499,14 +516,17 @@ impl State {
         }
     }
 
-    fn code_note(&self, c: &mut C, note: Option<String>) {
+    fn code_note(&mut self, c: &mut C, note: Option<String>) {
         let cur = self.current(secs(c));
-        c.emit(Effect::CodeView(CodeView {
-            code: cur.map(|i| i.code.clone()),
-            expires: cur.map(|i| i.expires),
-            note,
-            making: self.codes.invite_job.is_some() && cur.is_none(),
-        }));
+        self.code_view(
+            c,
+            CodeView {
+                code: cur.map(|i| i.code.clone()),
+                expires: cur.map(|i| i.expires),
+                note,
+                making: self.codes.invite_job.is_some() && cur.is_none(),
+            },
+        );
     }
 
     /// C2: the job draws the code, derives its keys and seals the own card; nothing is saved before `Posted`.

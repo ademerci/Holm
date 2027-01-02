@@ -200,3 +200,17 @@ from a card waits 2 min instead of C10's 25 s. Item 25 is closed except `HideInv
 `FriendsRelay` is false, and C1 passes it to `shown_code`, so a code from before the move is honoured but not shown.
 No store glue reads or writes `InboxMove` yet (the flag neither); it must carry `hide_invites` too. Open: item 26 (`FriendsView` members as view members
 instead of effects) and the blocked items of round 10, item 28.
+
+## Round 12: FriendsView members (item 26)
+
+`FriendsView` now has `active`, `profile`, `identity`, `question` and the code fields of `add` (`code`, `under_code`,
+`expires`, `copy_on`, `renew`, `result`, `taken`), built by `view(s, now, Pages)` from what the area last showed
+(tests `friends_view_carries_question_identity_profile_and_active_members`, `since_follows_hub_027`). The effects
+stay as before. Item 26 is closed; left as gaps:
+
+29. **`under_code` holds only a note;** the expiry line of C2 is left to the view from `expires` (it needs the local
+    time zone), so that one text is not finished in the core.
+30. **`Face.picture`, `FriendRow.badge` and `achievements` are not members:** no `PixelsId` type exists yet and
+    F6's badge table is empty (item 19); achievement counts are not received by this area.
+31. **Button words** "Make new" (I3), "Not ready, trying again…" and the empty title on "Refreshes every few
+    minutes." are *text wanted*; the Active-now strip label of an unknown kind never shows (filtered out in O7).

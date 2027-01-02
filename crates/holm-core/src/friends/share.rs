@@ -101,7 +101,11 @@ impl State {
     pub(super) fn share_event(&mut self, c: &mut C, e: Event) -> Option<Event> {
         match e {
             Event::PictureShrunk { op, result } => self.shrunk(c, op, result),
-            Event::HubClosed => self.share.candidate = None,
+            Event::HubClosed => {
+                self.share.candidate = None;
+                self.cards.candidate = None;
+                self.cards.picture_text = None;
+            }
             Event::ShareViewOpened => {
                 let first: Vec<String> = self.keys().into_iter().take(FIRST).collect();
                 for k in first {
@@ -359,11 +363,22 @@ impl State {
         }
     }
 
+    pub(super) fn sharing(&self) -> bool {
+        self.share.share_on
+    }
+
+    fn picture_text(&mut self, c: &mut C, t: String) {
+        self.cards.picture_text = Some(t.clone());
+        c.emit(Effect::PictureText(t));
+    }
+
     fn active_view(&self, c: &mut C) {
-        let now = secs(c);
+        c.emit(Effect::ActiveView(self.active_rows(secs(c))));
+    }
+
+    pub(super) fn active_rows(&self, now: i64) -> Vec<ActiveRow> {
         let known = ["stream", "call", "game", "music", "timer"];
-        let rows = self
-            .loaded
+        self.loaded
             .iter()
             .flat_map(|b| b.friends.iter())
             .map(|f| ActiveRow {
@@ -377,8 +392,7 @@ impl State {
                     .filter(|a| known.contains(&a.kind.as_str()))
                     .cloned(),
             })
-            .collect();
-        c.emit(Effect::ActiveView(rows));
+            .collect()
     }
 
     /// V1, V3: `device` with `H` = true to the own inbox.
@@ -626,25 +640,27 @@ impl State {
             Shrunk::NoFit { bytes, pixels } => (bytes, pixels, false),
             Shrunk::TooLarge { size } => {
                 let mb = size as f64 / 1_048_576.0;
-                return c.emit(Effect::PictureText(format!(
+                return self.picture_text(c, format!(
                     "The picture is too large ({mb:.1} MB). Choose one under 8 MB and 8192 pixels."
-                )));
+                ));
             }
             Shrunk::Unreadable => {
-                return c.emit(Effect::PictureText(
-                    "Holm can't read this picture. Try a JPEG or PNG.".into(),
-                ));
+                return self
+                    .picture_text(c, "Holm can't read this picture. Try a JPEG or PNG.".into());
             }
         };
         self.share.numbers += 1;
         let number = self.share.numbers;
         self.share.candidate = Some((number, bytes));
+        self.cards.candidate = Some((number, pixels));
+        self.cards.picture_text = None;
         c.emit(Effect::Candidate { number, pixels });
         if !fits {
             // *text wanted*
-            c.emit(Effect::PictureText(
+            self.picture_text(
+                c,
                 "This picture is too detailed to send; friends won't see it.".into(),
-            ));
+            );
         }
     }
 

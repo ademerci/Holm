@@ -24,6 +24,14 @@ pub(super) struct Cards {
     cancel: BTreeSet<String>,
     /// N1: the text of the waiting card, asked again every 50 s.
     again: String,
+    /// `FriendsView`: the last page of each kind as its effect went out.
+    pub(super) id_page: Option<IdPage>,
+    pub(super) code: Option<CodeView>,
+    pub(super) result: Option<String>,
+    pub(super) taken: u32,
+    pub(super) asked: BTreeMap<u32, (String, String)>,
+    pub(super) candidate: Option<(u32, u64)>,
+    pub(super) picture_text: Option<String>,
 }
 
 impl Cards {
@@ -327,6 +335,10 @@ impl State {
 
     /// N3, N4: while a card waits, a result meant for the code field ends it as a 5 s result card on the same `id`.
     pub(super) fn typed_out(&mut self, c: &mut C, e: Effect) {
+        if let Effect::Typed { text, taken } = &e {
+            self.cards.result = Some(text.clone());
+            self.cards.taken += u32::from(*taken);
+        }
         if let Effect::Typed { text, .. } = &e
             && let Some((id, ..)) = self.cards.open.take_if(|o| o.2)
         {
@@ -375,11 +387,191 @@ fn face(name: &str, colour: Option<&str>) -> v::Face {
     v::Face { initials, colour }
 }
 
-/// `FriendsView` of the pages that show (`add`, `blocked`); `None` before the Book is loaded.
-pub fn view(s: &State, now: i64, add: bool, blocked: bool) -> Option<v::FriendsView> {
+/// The pages that show; `identity` and `question` show whenever they are open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Pages {
+    pub add: bool,
+    pub active: bool,
+    pub blocked: bool,
+    pub profile: bool,
+}
+
+/// HUB-027 times: "just now", "for {0} min", "for {0} h {1} min"; none if unknown or in the future.
+pub(super) fn since(start: i64, now: i64) -> Option<String> {
+    let m = (now - start) / 60;
+    match () {
+        _ if start <= 0 || start > now => None,
+        _ if m < 1 => Some("just now".into()),
+        _ if m < 60 => Some(format!("for {m} min")),
+        _ => Some(format!("for {} h {} min", m / 60, m % 60)),
+    }
+}
+
+fn active(s: &State, b: &Book, now: i64) -> v::ActiveView {
+    let (headline, subline) = if s.sharing() {
+        (
+            "Friends see you as online",
+            "Friends can see music, games, calls, timers and streams.",
+        )
+    } else {
+        (
+            "You don't share your activity",
+            "Enable Share my activity in Settings › Friends.",
+        )
+    };
+    let mut rows = s.active_rows(now);
+    rows.sort_by_key(|r| r.name.to_lowercase());
+    let mut groups: [(&str, Vec<v::FriendRow>); 3] = [
+        ("Active now", vec![]),
+        ("Online", vec![]),
+        ("Offline", vec![]),
+    ];
+    for r in rows {
+        let f = b.friends.iter().find(|f| f.key == r.key);
+        let status = f.and_then(|f| f.status.clone()).filter(|t| !t.is_empty());
+        let activity = r.activity.as_ref().map(|a| v::ActivityLine {
+            label: match a.kind.as_str() {
+                "stream" => "Live",
+                "call" => "In a call",
+                "game" => "Playing",
+                "music" => "Listening to",
+                _ => "On a timer",
+            }
+            .into(),
+            kind: a.kind.clone(),
+            title: a.title.clone(),
+            detail: a.detail.clone(),
+            since: since(a.start, now),
+        });
+        let g = match (&activity, r.online) {
+            (Some(_), _) => 0,
+            (None, true) => 1,
+            (None, false) => 2,
+        };
+        groups[g].1.push(v::FriendRow {
+            face: face(&r.name, f.and_then(|f| f.colour.as_deref())),
+            status: status.unwrap_or_else(|| if r.online { "Online" } else { "Offline" }.into()),
+            can_stream: activity.as_ref().is_none_or(|a| a.kind != "stream"),
+            activity,
+            name: r.name,
+            key: r.key,
+        });
+    }
+    let empty = if b.friends.is_empty() {
+        Some(v::Empty {
+            title: "No friends yet".into(),
+            text: "Exchange invite codes to see friends here.".into(),
+            add_button: true,
+        })
+    } else if groups[0].1.is_empty() && groups[1].1.is_empty() {
+        Some(v::Empty {
+            title: String::new(),
+            text: "Refreshes every few minutes.".into(),
+            add_button: false,
+        })
+    } else {
+        None
+    };
+    v::ActiveView {
+        headline: headline.into(),
+        subline: subline.into(),
+        groups: groups
+            .into_iter()
+            .filter(|(_, r)| !r.is_empty())
+            .map(|(t, rows)| v::Group {
+                title: format!("{t} — {}", rows.len()),
+                rows,
+            })
+            .collect(),
+        empty,
+    }
+}
+
+fn identity(s: &State) -> Option<v::IdentityView> {
+    if s.codes.state == IdState::Loaded {
+        return None;
+    }
+    let page =
+        |message: &str, cause: Option<&str>, retry, take_account, make_new| v::IdentityView {
+            message: message.into(),
+            cause: cause.map(Into::into),
+            retry,
+            take_account,
+            make_new,
+        };
+    Some(match s.cards.id_page.as_ref()? {
+        IdPage::Making => page("Making your code…", None, false, false, false),
+        IdPage::NotReady => page("Not ready, trying again…", None, false, false, false),
+        // crypto.md W3 (*proposal*).
+        IdPage::Failed => page(
+            "Holm couldn't create your friend identity.",
+            None,
+            true,
+            false,
+            false,
+        ),
+        IdPage::Choice {
+            why,
+            take,
+            make_new,
+        } => page(
+            "Holm can't open your friend identity on this computer.",
+            Some(why.line()),
+            true,
+            *take,
+            *make_new,
+        ),
+    })
+}
+
+fn question(s: &State) -> Option<v::Question> {
+    let (&id, (title, text)) = s.cards.asked.iter().next()?;
+    let yes = match s.questions.get(&id) {
+        Some(Ask::Remove(_)) => "Remove",
+        Some(Ask::Block(_)) => "Block",
+        Some(Ask::Unblock(..)) => "Unblock",
+        // *text wanted*
+        Some(Ask::MakeNew) => "Make new",
+        None => "OK",
+    };
+    Some(v::Question {
+        id,
+        title: title.clone(),
+        text: text.clone(),
+        yes: yes.into(),
+        no: s.questions.contains_key(&id).then(|| "Cancel".into()),
+    })
+}
+
+/// `FriendsView` of the pages that show; `None` before the Book is loaded.
+pub fn view(s: &State, now: i64, p: Pages) -> Option<v::FriendsView> {
     let b = s.loaded.as_ref()?;
+    let (add, blocked) = (p.add, p.blocked);
     let name = |k: &str| s.any_name(k);
+    let cv = s.cards.code.as_ref();
     let add = add.then(|| v::AddView {
+        code: cv.and_then(|c| c.code.clone()),
+        under_code: cv.and_then(|c| c.note.clone()).map(|text| v::Line {
+            text,
+            tone: v::Tone::Plain,
+        }),
+        expires: cv.and_then(|c| c.expires),
+        copy_on: cv.is_some_and(|c| c.code.is_some()),
+        // C2: without a code it reads *Try again*; off while a code is being made or with Beam off.
+        renew: (
+            if cv.is_some_and(|c| c.code.is_none()) {
+                "Try again"
+            } else {
+                "Revoke and renew"
+            }
+            .into(),
+            cv.is_some_and(|c| !c.making) && !b.beam_off,
+        ),
+        result: s.cards.result.clone().map(|text| v::Line {
+            text,
+            tone: v::Tone::Plain,
+        }),
+        taken: s.cards.taken,
         state: if b.beam_off {
             v::AddState::NeedsBeam
         } else if s.codes.state == IdState::Loaded {
@@ -440,5 +632,28 @@ pub fn view(s: &State, now: i64, add: bool, blocked: bool) -> Option<v::FriendsV
             })
             .collect()
     });
-    Some(v::FriendsView { add, blocked })
+    let profile = p.profile.then(|| v::ProfileView {
+        face: face(&b.own_name, b.own_colour.as_deref()),
+        name: b.own_name.clone(),
+        status: b.own_status.clone().unwrap_or_default(),
+        colour: b.own_colour.clone(),
+        has_picture: b.own_picture.is_some(),
+        account_name: b.account_name.clone(),
+        candidate: s
+            .cards
+            .candidate
+            .map(|(number, pixels)| v::Candidate { number, pixels }),
+        note: s.cards.picture_text.clone().map(|text| v::Line {
+            text,
+            tone: v::Tone::Bad,
+        }),
+    });
+    Some(v::FriendsView {
+        add,
+        active: p.active.then(|| active(s, b, now)),
+        blocked,
+        profile,
+        identity: identity(s),
+        question: question(s),
+    })
 }

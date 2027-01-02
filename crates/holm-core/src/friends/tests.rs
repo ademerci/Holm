@@ -2021,14 +2021,38 @@ fn friends_view_lists_requests_offers_and_blocked() {
         request(STRANGER, "r1", "Lena Hoffmann"),
     );
     h.s.bm().blocked.push((K[3].into(), "Bo".into()));
-    let v = view(&h.s, h.secs(), true, true).unwrap();
+    let v = view(
+        &h.s,
+        h.secs(),
+        Pages {
+            add: true,
+            blocked: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     let add = v.add.unwrap();
     assert_eq!(add.state, holm_view::friends::AddState::Ready);
     assert_eq!(add.incoming.len(), 1);
     assert_eq!(add.incoming[0].face.initials, "LH");
     assert_eq!(v.blocked.unwrap()[0].name, "Bo");
-    assert!(view(&h.s, h.secs(), false, false).unwrap().add.is_none());
-    assert!(view(&H::new().s, 0, true, true).is_none());
+    assert!(
+        view(&h.s, h.secs(), Pages::default())
+            .unwrap()
+            .add
+            .is_none()
+    );
+    assert!(
+        view(
+            &H::new().s,
+            0,
+            Pages {
+                add: true,
+                ..Default::default()
+            }
+        )
+        .is_none()
+    );
 }
 
 #[test]
@@ -2058,4 +2082,57 @@ fn asking_card_again_every_50_s_then_result_on_the_same_card_n1_n3() {
     );
     assert!(!e.iter().any(|x| matches!(x, Effect::Typed { .. })));
     assert!(h.timer(TimerKey::CardAgain).is_empty(), "the card ended");
+}
+
+#[test]
+fn friends_view_carries_question_identity_profile_and_active_members() {
+    // Item 26: the pages' members are view members, kept until answered or closed.
+    let mut h = H::loaded();
+    h.ui(Intent::Block(K[FRIEND].into()));
+    let all = Pages {
+        add: true,
+        active: true,
+        blocked: true,
+        profile: true,
+    };
+    let v = view(&h.s, h.secs(), all).unwrap();
+    let q = v.question.unwrap();
+    assert_eq!((q.yes.as_str(), q.no.as_deref()), ("Block", Some("Cancel")));
+    assert!(
+        v.identity.is_none(),
+        "a loaded identity shows no choice page"
+    );
+    let p = v.profile.unwrap();
+    assert!(p.candidate.is_none() && p.note.is_none());
+    let a = v.active.unwrap();
+    assert!(a.empty.is_some() || !a.groups.is_empty());
+    assert!(a.groups.iter().all(|g| g.title.contains(" — ")));
+    h.ui(Intent::Answer {
+        question: q.id,
+        yes: false,
+    });
+    assert!(view(&h.s, h.secs(), all).unwrap().question.is_none());
+
+    let mut h2 = H::new();
+    h2.ev(Event::IdentityRead(IdRead::Unopenable(Why::Seal)));
+    h2.ev(Event::Loaded(Box::new(book())));
+    h2.ev(Event::AddFriendPage(true));
+    let id = view(&h2.s, 0, Pages::default()).unwrap().identity.unwrap();
+    assert_eq!(id.cause.as_deref(), Some(Why::Seal.line()));
+    assert!(id.retry && id.make_new && !id.take_account);
+}
+
+#[test]
+fn since_follows_hub_027() {
+    assert_eq!(super::cards::since(0, 100), None);
+    assert_eq!(super::cards::since(200, 100), None);
+    assert_eq!(super::cards::since(100, 130).as_deref(), Some("just now"));
+    assert_eq!(
+        super::cards::since(100, 100 + 12 * 60).as_deref(),
+        Some("for 12 min")
+    );
+    assert_eq!(
+        super::cards::since(100, 100 + 65 * 60).as_deref(),
+        Some("for 1 h 5 min")
+    );
 }
