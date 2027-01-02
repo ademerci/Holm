@@ -116,6 +116,11 @@ pub enum PlatformEvent {
         point: (i32, i32),
     },
     DragLeft,
+    DropOffered {
+        paths: Vec<PathBuf>,
+        point: (i32, i32),
+        from_holm: bool,
+    },
     DropDone {
         taken: bool,
         accepted: bool,

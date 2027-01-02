@@ -1,6 +1,7 @@
 //! The X half of `platform-linux.md`: S.1 and S.2 (display check, extensions), T (the system events thread with its queue
 //! and wake-up socket), W.1 to W.5 and W.7 (kinds, input shape, keyboard, front window, screens) and K.1 to K.6 (shortcut
-//! with re-grab, Escape, media keys, Caps Lock, click watch, clipboard notice). What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
+//! with re-grab, Escape, media keys, Caps Lock, click watch, clipboard notice), K.7 and K.8 (`clip`) and W.8 (`present`).
+//! What is not built is listed in `docs/findings-pkg-1-3-g1.md`.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read;
@@ -22,7 +23,12 @@ use x11rb::wrapper::ConnectionExt as _;
 
 use crate::pure::{keys, screen};
 
+mod clip;
+mod dnd;
 mod grab;
+mod present;
+pub use clip::DecodePng;
+pub use present::Presented;
 
 /// S.1: the X server cannot be reached, or `libX11.so.6` (which `winit` needs) is missing.
 #[derive(Debug, PartialEq, Eq)]
@@ -52,6 +58,8 @@ pub struct Found {
     pub xkb: bool,
     pub xinput2: bool,
     pub shm: bool,
+    /// MIT-SHM 1.2: `ShmAttachFd` (W.8).
+    pub shm_fd: bool,
     pub randr: bool,
     pub composite: bool,
     pub compositor: bool,
@@ -118,6 +126,12 @@ struct State {
     caps: Option<(u8, bool)>,
     /// K.6: `Want(Clipboard)`.
     clip_watch: bool,
+    /// K.8: the content Holm owns, the `seq` its own notice carries, `INCR` answers on their way.
+    own: Option<clip::Own>,
+    own_notice: Option<u64>,
+    out: Vec<clip::Out>,
+    /// W.8: each Holm window's size from its last `ConfigureNotify`.
+    sizes: HashMap<Window, (u16, u16)>,
     /// W.5: `Want(Front)`, the watched front window and the last value sent.
     front_on: bool,
     watched: Option<Window>,
@@ -125,6 +139,10 @@ struct State {
     /// W.7: screens were asked for once (the first `Want(Front, true)`); the last list.
     screens_on: bool,
     screens: Vec<Screen>,
+    /// K.9: the drag over the notch; K.10: the `text/uri-list` of Holm's drag out, and Escape pressed during it.
+    drag_in: Option<dnd::In>,
+    drag_out: Option<Arc<Vec<u8>>>,
+    drag_cancel: bool,
 }
 
 type Job = Box<dyn FnOnce(&X) + Send>;
@@ -143,6 +161,15 @@ pub struct X {
     ended: AtomicBool,
     /// K.6: the clipboard counter; it belongs to the backend value, so a restarted thread goes on from it.
     pub seq: AtomicU64,
+    /// K.7, K.8: Holm's own hidden window, requestor and owner of the clipboard.
+    hidden: Window,
+    clip: clip::Atoms,
+    dnd: dnd::Atoms,
+    decode_png: Mutex<Option<DecodePng>>,
+    /// W.8: one presenter per window; used by the main thread.
+    pres: Mutex<HashMap<WindowId, present::Pres>>,
+    /// Tests: present with `PutImage` as without MIT-SHM.
+    pub(crate) shm_off: AtomicBool,
 }
 
 fn atom(c: &RustConnection, name: &str) -> Option<Atom> {
@@ -189,6 +216,12 @@ impl X {
                 .ok()
                 .and_then(|r| r.reply().ok())
                 .is_some_and(|r| r.supported);
+        }
+        if f.shm {
+            f.shm_fd = x11rb::protocol::shm::query_version(&conn)
+                .ok()
+                .and_then(|r| r.reply().ok())
+                .is_some_and(|r| (r.major_version, r.minor_version) >= (1, 2));
         }
         if f.randr {
             f.monitors = randr::query_version(&conn, 1, 5)
@@ -257,9 +290,26 @@ impl X {
             .and_then(|r| r.reply().ok())
             .and_then(|r| r.value32().map(|mut v| v.any(|a| a == atoms.active)))
             .unwrap_or(false);
+        let clip = clip::Atoms::new(&conn)?;
+        let dnd = dnd::Atoms::new(&conn)?;
+        let hidden = conn.generate_id().ok()?;
+        conn.create_window(
+            0,
+            hidden,
+            root,
+            -1,
+            -1,
+            1,
+            1,
+            0,
+            WindowClass::INPUT_ONLY,
+            0,
+            &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .ok()?;
         let (wake_w, wake_r) = UnixStream::pair().ok()?;
         wake_r.set_nonblocking(true).ok()?;
-        Some(Arc::new(X {
+        let x = Arc::new(X {
             conn,
             root,
             found: f,
@@ -271,7 +321,16 @@ impl X {
             wake_r: Mutex::new(Some(wake_r)),
             ended: AtomicBool::new(false),
             seq: AtomicU64::new(0),
-        }))
+            hidden,
+            clip,
+            dnd,
+            decode_png: Mutex::new(None),
+            pres: Mutex::new(HashMap::new()),
+            shm_off: AtomicBool::new(false),
+        });
+        // K.9: the proxy window of the notch's drops.
+        x.dnd_mark(x.hidden);
+        Some(x)
     }
 
     /// Puts a request on the system events thread's queue, followed by a byte on the wake-up socket (T).
@@ -388,7 +447,12 @@ impl X {
                         send(PlatformEvent::HotKeyPressed);
                     }
                 } else if hit(&s.escape) {
-                    send(PlatformEvent::EscapePressed);
+                    // K.10: Escape during Holm's drag out cancels it and sends no `EscapePressed`.
+                    if s.drag_out.is_some() {
+                        s.drag_cancel = true;
+                    } else {
+                        send(PlatformEvent::EscapePressed);
+                    }
                 } else if let Some((key, _)) = s.media.iter().find(|(_, g)| g.code == k.detail) {
                     send(PlatformEvent::MediaKey(*key, repeat));
                 }
@@ -436,6 +500,9 @@ impl X {
             }
             Event::ConfigureNotify(c) => {
                 let holm = s.windows.get(&c.window).map(|v| v.0);
+                if holm.is_some() {
+                    s.sizes.insert(c.window, (c.width, c.height));
+                }
                 if let Some(id) = holm
                     && id != WindowId::Notch
                 {
@@ -452,6 +519,35 @@ impl X {
                     drop(s);
                     self.front();
                 }
+            }
+            Event::PropertyNotify(pn)
+                if pn.state == Property::DELETE && clip::sending(&s.out, pn.window, pn.atom) =>
+            {
+                // K.8: a requestor took an `INCR` piece.
+                drop(s);
+                self.next_piece(pn.window, pn.atom);
+            }
+            Event::SelectionRequest(r)
+                if r.owner == self.hidden && r.selection == self.atoms.clipboard =>
+            {
+                drop(s);
+                self.serve(&r);
+            }
+            Event::SelectionRequest(r)
+                if r.owner == self.hidden && r.selection == self.dnd.selection =>
+            {
+                drop(s);
+                self.serve_drag(&r);
+            }
+            Event::ClientMessage(m) if self.dnd.is_drop_in(m.type_) => {
+                drop(s);
+                self.drop_in(&m);
+            }
+            Event::SelectionClear(c)
+                if c.owner == self.hidden && c.selection == self.atoms.clipboard =>
+            {
+                drop(s);
+                self.lost();
             }
             Event::PropertyNotify(pn) => {
                 let a = &self.atoms;
@@ -515,7 +611,11 @@ impl X {
             Event::XfixesSelectionNotify(n)
                 if n.selection == self.atoms.clipboard && s.clip_watch =>
             {
-                let seq = self.seq.fetch_add(1, Ordering::SeqCst) + 1;
+                // K.6: Holm's own write raised `seq` itself; its notice carries that `seq`.
+                let own = (n.owner == self.hidden)
+                    .then(|| s.own_notice.take())
+                    .flatten();
+                let seq = own.unwrap_or_else(|| self.seq.fetch_add(1, Ordering::SeqCst) + 1);
                 send(PlatformEvent::ClipboardChanged { seq, owner: None });
             }
             Event::XinputRawButtonPress(b) if s.clicks => {
@@ -658,7 +758,15 @@ impl X {
                 .and_then(|r| r.reply().ok())
                 .is_some();
         if ok {
-            self.state.lock().unwrap().windows.insert(xid, (id, kind));
+            let size = c.get_geometry(xid).ok().and_then(|r| r.reply().ok());
+            if id == WindowId::Notch {
+                self.dnd_mark(xid);
+            }
+            let mut s = self.state.lock().unwrap();
+            s.windows.insert(xid, (id, kind));
+            if let Some(g) = size {
+                s.sizes.insert(xid, (g.width, g.height));
+            }
         }
         if let Some(op) = op {
             let r = if ok { Ok(()) } else { Err("x error") };
@@ -668,6 +776,11 @@ impl X {
 
     pub fn expect_create(&self, op: OpId, id: WindowId) {
         self.state.lock().unwrap().pending.insert(id, op);
+    }
+
+    /// The X id of a Holm window, for the portal's `parent_window` (K.11).
+    pub fn window_xid(&self, id: WindowId) -> Option<u32> {
+        self.xid(id).map(|(w, _)| w)
     }
 
     fn xid(&self, id: WindowId) -> Option<(Window, WindowKind)> {
@@ -687,8 +800,11 @@ impl X {
             .map(|(x, v)| (*x, *v))
         {
             s.windows.remove(&x);
+            s.sizes.remove(&x);
             s.expected.insert(x);
         }
+        drop(s);
+        self.drop_presenter(id);
     }
 
     /// W.2: four `_NET_WM_STATE` add messages to the root window.
@@ -716,16 +832,33 @@ impl X {
         ids.into_iter().for_each(|id| self.assert_kinds(id));
     }
 
-    /// `Show`: the kinds, then the map. shortcut: maps at once; W.8 maps inside the first present, which comes with the
-    /// presenter.
+    /// `Show`: the kinds, then the map; a notch window without a successful present yet is mapped inside its first
+    /// present (W.8).
     pub fn show(&self, id: WindowId) {
         self.assert_kinds(id);
-        if let Some((x, _)) = self.xid(id) {
+        if let Some((x, kind)) = self.xid(id) {
+            if matches!(kind, WindowKind::Overlay | WindowKind::Badge) {
+                let mut all = self.pres.lock().unwrap();
+                let p = all.entry(id).or_default();
+                if !p.done_once {
+                    p.show_pending = true;
+                    return;
+                }
+            }
             let _ = self.conn.map_window(x);
         }
     }
 
+    /// W.8: the box size of a `Place`, kept at once so the present that follows compares with it.
+    pub fn note_place(&self, id: WindowId, r: Rect) {
+        let size = (r.width.max(1) as u16, r.height.max(1) as u16);
+        self.pres.lock().unwrap().entry(id).or_default().placed = Some(size);
+    }
+
     pub fn hide(&self, id: WindowId) {
+        if let Some(p) = self.pres.lock().unwrap().get_mut(&id) {
+            p.show_pending = false;
+        }
         if let Some((x, _)) = self.xid(id) {
             self.state.lock().unwrap().expected.insert(x);
             let _ = self.conn.unmap_window(x);
@@ -1056,6 +1189,11 @@ impl X {
         self.state.lock().unwrap().caps = now;
     }
 
+    /// `decode_png` given to `start` by the program (`crates.md` rule 5).
+    pub fn set_decode_png(&self, d: DecodePng) {
+        *self.decode_png.lock().unwrap() = Some(d);
+    }
+
     /// K.6 `Want(Clipboard)`: one XFixes selection for `CLIPBOARD` with set-owner; off removes it.
     pub fn watch_clipboard(&self, on: bool) {
         self.state.lock().unwrap().clip_watch = on;
@@ -1231,7 +1369,7 @@ impl X {
     }
 
     /// W.7: the screens by RandR monitors, or one screen of the root window's size.
-    fn screens(&self) -> Vec<Screen> {
+    pub(crate) fn screens(&self) -> Vec<Screen> {
         let c = &self.conn;
         let rm: Vec<u8> = c
             .get_property(
@@ -1979,6 +2117,7 @@ mod tests {
 
     #[test]
     fn lnx_011_one_notice_per_owner_change_and_off() {
+        let _one = clip_lock();
         let (p, rx) = start();
         let (c, _, w) = client();
         let clip = atom(&c, "CLIPBOARD").unwrap();
@@ -2106,6 +2245,731 @@ mod tests {
         p.want(Topic::Front, false).unwrap();
     }
 
+    /// Ends the test program with the test's name if it runs longer than 60 s (a hang shows in the CI log).
+    struct Dog(Arc<AtomicBool>);
+    impl Drop for Dog {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    fn watchdog(name: &'static str) -> Dog {
+        let done = Arc::new(AtomicBool::new(false));
+        let d = done.clone();
+        std::thread::spawn(move || {
+            for _ in 0..60 {
+                std::thread::sleep(Duration::from_secs(1));
+                if d.load(Ordering::SeqCst) {
+                    return;
+                }
+            }
+            use std::io::Write;
+            let _ = writeln!(std::io::stderr(), "watchdog: {name} hangs");
+            std::process::abort();
+        });
+        Dog(done)
+    }
+
+    /// The clipboard tests share Xvfb's one `CLIPBOARD`: one at a time.
+    static CLIP: Mutex<()> = Mutex::new(());
+    fn clip_lock() -> std::sync::MutexGuard<'static, ()> {
+        CLIP.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// A second client that owns `CLIPBOARD` and answers each target in `offer` (none: it never answers).
+    fn foreign_owner(offer: Option<Vec<(&'static str, Vec<u8>)>>) {
+        let (c, _, w) = client();
+        let clip = atom(&c, "CLIPBOARD").unwrap();
+        let targets = atom(&c, "TARGETS").unwrap();
+        let offer: Vec<(Atom, Vec<u8>)> = offer
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(n, v)| (atom(&c, n).unwrap(), v))
+            .collect();
+        c.set_selection_owner(w, clip, x11rb::CURRENT_TIME).unwrap();
+        c.sync().unwrap();
+        let silent = offer.is_empty();
+        std::thread::spawn(move || {
+            while let Ok(e) = c.wait_for_event() {
+                let Event::SelectionRequest(r) = e else {
+                    if matches!(e, Event::SelectionClear(_)) {
+                        return;
+                    }
+                    continue;
+                };
+                if silent {
+                    continue;
+                }
+                let ok = if r.target == targets {
+                    let t: Vec<u32> = offer.iter().map(|o| o.0).chain([targets]).collect();
+                    c.change_property32(
+                        PropMode::REPLACE,
+                        r.requestor,
+                        r.property,
+                        AtomEnum::ATOM,
+                        &t,
+                    )
+                    .unwrap();
+                    true
+                } else if let Some((a, v)) = offer.iter().find(|o| o.0 == r.target) {
+                    c.change_property8(PropMode::REPLACE, r.requestor, r.property, *a, v)
+                        .unwrap();
+                    true
+                } else {
+                    false
+                };
+                let ev = SelectionNotifyEvent {
+                    response_type: SELECTION_NOTIFY_EVENT,
+                    sequence: 0,
+                    time: r.time,
+                    requestor: r.requestor,
+                    selection: r.selection,
+                    target: r.target,
+                    property: if ok { r.property } else { x11rb::NONE },
+                };
+                c.send_event(false, r.requestor, EventMask::NO_EVENT, ev)
+                    .unwrap();
+                c.flush().unwrap();
+            }
+        });
+    }
+
+    /// A second client reads `CLIPBOARD` as `target`: the value, or `None` when refused.
+    fn foreign_read(target: &str) -> Option<Vec<u8>> {
+        let (c, _, w) = client();
+        let clip = atom(&c, "CLIPBOARD").unwrap();
+        let t = atom(&c, target).unwrap();
+        let p = atom(&c, "TEST_READ").unwrap();
+        c.convert_selection(w, clip, t, p, x11rb::CURRENT_TIME)
+            .unwrap();
+        c.flush().unwrap();
+        let end = Instant::now() + Duration::from_secs(5);
+        loop {
+            assert!(
+                Instant::now() < end,
+                "Holm answers a selection request within 5 s"
+            );
+            let Some(e) = c.poll_for_event().unwrap() else {
+                std::thread::sleep(Duration::from_millis(5));
+                continue;
+            };
+            if let Event::SelectionNotify(n) = e {
+                if n.property == x11rb::NONE {
+                    return None;
+                }
+                let r = c
+                    .get_property(true, w, p, AtomEnum::ANY, 0, 1 << 20)
+                    .unwrap()
+                    .reply()
+                    .unwrap();
+                return Some(r.value);
+            }
+        }
+    }
+
+    fn read(
+        p: &LinuxPlatform,
+        rx: &mpsc::Receiver<PlatformEvent>,
+        n: u64,
+        ask: ClipboardAsk,
+    ) -> ClipboardRead {
+        p.read_clipboard(op(n), ask).unwrap();
+        match wait(
+            rx,
+            |e| matches!(e, PlatformEvent::ClipboardRead(o, _) if *o == op(n)),
+        ) {
+            PlatformEvent::ClipboardRead(_, r) => r,
+            _ => unreachable!(),
+        }
+    }
+
+    fn written(
+        p: &LinuxPlatform,
+        rx: &mpsc::Receiver<PlatformEvent>,
+        n: u64,
+        c: ClipboardContent,
+        m: ClipboardMark,
+    ) -> Option<u64> {
+        p.write_clipboard(op(n), c, m).unwrap();
+        match wait(
+            rx,
+            |e| matches!(e, PlatformEvent::ClipboardWritten(o, _) if *o == op(n)),
+        ) {
+            PlatformEvent::ClipboardWritten(_, r) => r,
+            _ => unreachable!(),
+        }
+    }
+
+    fn formats(
+        p: &LinuxPlatform,
+        rx: &mpsc::Receiver<PlatformEvent>,
+        n: u64,
+    ) -> Option<Vec<String>> {
+        p.read_clipboard_formats(op(n)).unwrap();
+        match wait(
+            rx,
+            |e| matches!(e, PlatformEvent::ClipboardFormats(o, _) if *o == op(n)),
+        ) {
+            PlatformEvent::ClipboardFormats(_, r) => r.map(|(names, can)| {
+                assert!(!can, "can_include is none on Linux");
+                names
+            }),
+            _ => unreachable!(),
+        }
+    }
+
+    fn cleared(
+        p: &LinuxPlatform,
+        rx: &mpsc::Receiver<PlatformEvent>,
+        n: u64,
+        if_seq: u64,
+    ) -> ClipboardCleared {
+        p.clear_clipboard(op(n), if_seq).unwrap();
+        match wait(
+            rx,
+            |e| matches!(e, PlatformEvent::ClipboardCleared(o, _) if *o == op(n)),
+        ) {
+            PlatformEvent::ClipboardCleared(_, r) => r,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn clipboard_write_private_mark_read_by_second_client() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_write_private_mark_read_by_second_client");
+        let (p, rx) = start();
+        let text = ClipboardContent::Text("héllo".into());
+        let seq = written(&p, &rx, 1, text, ClipboardMark::Private).expect("Ok(seq)");
+        assert_eq!(seq, p.x.as_ref().unwrap().seq.load(Ordering::SeqCst));
+        assert_eq!(
+            foreign_read("UTF8_STRING").as_deref(),
+            Some("héllo".as_bytes())
+        );
+        assert_eq!(
+            foreign_read("text/plain;charset=utf-8").as_deref(),
+            Some("héllo".as_bytes())
+        );
+        assert_eq!(
+            foreign_read("x-kde-passwordManagerHint").as_deref(),
+            Some(&b"secret"[..])
+        );
+        // The content has no picture or file variant.
+        assert_eq!(foreign_read("image/png"), None);
+        assert_eq!(foreign_read("text/uri-list"), None);
+        let names = formats(&p, &rx, 2).expect("readable");
+        for n in [
+            "TARGETS",
+            "TIMESTAMP",
+            "MULTIPLE",
+            "UTF8_STRING",
+            "x-kde-passwordManagerHint",
+        ] {
+            assert!(names.iter().any(|x| x == n), "{n} in {names:?}");
+        }
+        // TLA-017: a history read sees the hint and asks for nothing; a paste the user asked for reads it.
+        assert_eq!(
+            read(&p, &rx, 3, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Nothing
+        );
+        assert_eq!(
+            read(&p, &rx, 4, ClipboardAsk::PasteText),
+            ClipboardRead::Text("héllo".into())
+        );
+        assert_eq!(
+            read(&p, &rx, 5, ClipboardAsk::Picture),
+            ClipboardRead::Nothing
+        );
+        // Without the mark there is no hint.
+        written(
+            &p,
+            &rx,
+            6,
+            ClipboardContent::Text("plain".into()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_eq!(foreign_read("x-kde-passwordManagerHint"), None);
+        assert_eq!(
+            read(&p, &rx, 7, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Text("plain".into())
+        );
+    }
+
+    #[test]
+    fn clipboard_incr_both_ways() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_incr_both_ways");
+        let (p, rx) = start();
+        // Over one 64 KiB piece: Holm answers by INCR and reads the pieces back.
+        let big: String = (0..700_000)
+            .map(|i| char::from(b'a' + (i % 26) as u8))
+            .collect();
+        written(
+            &p,
+            &rx,
+            1,
+            ClipboardContent::Text(big.clone()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        p.read_clipboard(op(2), ClipboardAsk::TextOrPicture)
+            .unwrap();
+        let mut logs = Vec::new();
+        let got = loop {
+            match rx.recv_timeout(Duration::from_secs(15)).expect("an answer") {
+                PlatformEvent::ClipboardRead(o, r) if o == op(2) => break r,
+                e @ PlatformEvent::Log { .. } => logs.push(e),
+                _ => {}
+            }
+        };
+        match &got {
+            ClipboardRead::Text(t) => assert!(*t == big, "text of {} bytes, {logs:?}", t.len()),
+            other => panic!("{other:?}, {logs:?}"),
+        }
+        // Over the 1 MiB text limit: nothing.
+        let huge = "x".repeat(1024 * 1024 + 1);
+        written(
+            &p,
+            &rx,
+            3,
+            ClipboardContent::Text(huge),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_eq!(
+            read(&p, &rx, 4, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Nothing
+        );
+        // The transfer that was cut off does not stop the next one.
+        written(
+            &p,
+            &rx,
+            5,
+            ClipboardContent::Text("after".into()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_eq!(
+            read(&p, &rx, 6, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Text("after".into())
+        );
+    }
+
+    #[test]
+    fn clipboard_foreign_text_latin1_silent_owner_and_no_owner() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_foreign_text_latin1_silent_owner_and_no_owner");
+        let (p, rx) = start();
+        foreign_owner(Some(vec![("STRING", vec![b'c', b'a', b'f', 0xE9])]));
+        assert_eq!(
+            read(&p, &rx, 1, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Text("café".into())
+        );
+        // UTF8_STRING comes before STRING.
+        foreign_owner(Some(vec![
+            ("STRING", b"latin".to_vec()),
+            ("UTF8_STRING", "ütf".as_bytes().to_vec()),
+        ]));
+        assert_eq!(
+            read(&p, &rx, 2, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Text("ütf".into())
+        );
+        // No usable target.
+        foreign_owner(Some(vec![("application/x-other", b"?".to_vec())]));
+        assert_eq!(
+            read(&p, &rx, 3, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Nothing
+        );
+        // An owner that never answers: Busy after 2 s, and its formats are unreadable, never an empty list.
+        foreign_owner(None);
+        let t = Instant::now();
+        p.read_clipboard(op(4), ClipboardAsk::TextOrPicture)
+            .unwrap();
+        let e = wait_long(
+            &rx,
+            |e| matches!(e, PlatformEvent::ClipboardRead(o, _) if *o == op(4)),
+        );
+        assert_eq!(e, PlatformEvent::ClipboardRead(op(4), ClipboardRead::Busy));
+        assert!(t.elapsed() >= Duration::from_secs(2));
+        p.read_clipboard_formats(op(5)).unwrap();
+        let e = wait_long(
+            &rx,
+            |e| matches!(e, PlatformEvent::ClipboardFormats(o, _) if *o == op(5)),
+        );
+        assert_eq!(e, PlatformEvent::ClipboardFormats(op(5), None));
+        // No owner: nothing, and an empty list.
+        let (c, _, _) = client();
+        let clip = atom(&c, "CLIPBOARD").unwrap();
+        c.set_selection_owner(x11rb::NONE, clip, x11rb::CURRENT_TIME)
+            .unwrap();
+        c.sync().unwrap();
+        assert_eq!(
+            read(&p, &rx, 6, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Nothing
+        );
+        assert_eq!(formats(&p, &rx, 7), Some(Vec::new()));
+    }
+
+    #[test]
+    fn clipboard_picture_file_and_limits() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_picture_file_and_limits");
+        let (p, rx) = start();
+        let decoded = Picture {
+            width: 2,
+            height: 1,
+            bgra: vec![1, 2, 3, 255, 4, 5, 6, 255],
+        };
+        let d = decoded.clone();
+        p.set_decode_png(Arc::new(move |b: &[u8]| {
+            assert_eq!(&b[..8], b"\x89PNG\r\n\x1a\n");
+            Ok(d.clone())
+        }));
+        let png = |w: u32, h: u32| {
+            let mut v = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
+            v.extend(w.to_be_bytes());
+            v.extend(h.to_be_bytes());
+            v.extend([8, 6, 0, 0, 0]);
+            v
+        };
+        let dir = std::env::temp_dir().join(format!("holm-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.png");
+        std::fs::write(&file, png(2, 1)).unwrap();
+        written(
+            &p,
+            &rx,
+            1,
+            ClipboardContent::PictureFile(file.clone()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_eq!(foreign_read("image/png"), Some(png(2, 1)));
+        assert_eq!(foreign_read("UTF8_STRING"), None);
+        assert_eq!(
+            read(&p, &rx, 2, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Picture(decoded)
+        );
+        // A paste the user asked for never reads a picture.
+        assert_eq!(
+            read(&p, &rx, 3, ClipboardAsk::PasteText),
+            ClipboardRead::Nothing
+        );
+        // A side over 16384 is refused on the header, before decoding.
+        std::fs::write(&file, png(16385, 1)).unwrap();
+        written(
+            &p,
+            &rx,
+            4,
+            ClipboardContent::PictureFile(file.clone()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_eq!(
+            read(&p, &rx, 5, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Nothing
+        );
+        // An unreadable file is Busy.
+        let gone = dir.join("missing.png");
+        assert_eq!(
+            written(
+                &p,
+                &rx,
+                6,
+                ClipboardContent::PictureFile(gone),
+                ClipboardMark::None
+            ),
+            None
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clipboard_clear_only_if_unchanged() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_clear_only_if_unchanged");
+        let (p, rx) = start();
+        let (c, _, _) = client();
+        let clip = atom(&c, "CLIPBOARD").unwrap();
+        let owner = || c.get_selection_owner(clip).unwrap().reply().unwrap().owner;
+        let s1 = written(
+            &p,
+            &rx,
+            1,
+            ClipboardContent::Text("one".into()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert_ne!(owner(), x11rb::NONE);
+        assert_eq!(cleared(&p, &rx, 2, s1), ClipboardCleared::Cleared);
+        assert_eq!(owner(), x11rb::NONE);
+        let s2 = written(
+            &p,
+            &rx,
+            3,
+            ClipboardContent::Text("two".into()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        assert!(s2 > s1, "seq never goes back");
+        // Another program takes the clipboard: Holm's SelectionClear moves `seq`, so the clear leaves it alone.
+        foreign_owner(Some(vec![("UTF8_STRING", b"theirs".to_vec())]));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(cleared(&p, &rx, 4, s2), ClipboardCleared::Moved);
+        assert_eq!(
+            read(&p, &rx, 5, ClipboardAsk::TextOrPicture),
+            ClipboardRead::Text("theirs".into())
+        );
+    }
+
+    #[test]
+    fn clipboard_own_write_notice_carries_its_seq() {
+        let _one = clip_lock();
+        let _dog = watchdog("clipboard_own_write_notice_carries_its_seq");
+        let (p, rx) = start();
+        p.want(Topic::Clipboard, true).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let s = written(
+            &p,
+            &rx,
+            1,
+            ClipboardContent::Text("mine".into()),
+            ClipboardMark::None,
+        )
+        .unwrap();
+        let e = wait(&rx, |e| matches!(e, PlatformEvent::ClipboardChanged { .. }));
+        assert_eq!(
+            e,
+            PlatformEvent::ClipboardChanged {
+                seq: s,
+                owner: None
+            }
+        );
+        none_within(&rx, Duration::from_millis(300), |e| {
+            matches!(e, PlatformEvent::ClipboardChanged { .. })
+        });
+    }
+
+    #[track_caller]
+    fn wait_long(
+        rx: &mpsc::Receiver<PlatformEvent>,
+        f: impl Fn(&PlatformEvent) -> bool,
+    ) -> PlatformEvent {
+        let end = Instant::now() + Duration::from_secs(15);
+        loop {
+            let e = rx
+                .recv_timeout(end.saturating_duration_since(Instant::now()))
+                .expect("event within 15 s");
+            if f(&e) {
+                return e;
+            }
+        }
+    }
+
+    /// A 32-bit window as `winit` makes it (see-through), 40 × 20 at (5, 5), not mapped.
+    fn argb_window(c: &RustConnection, root: Window) -> Window {
+        let s = &c.setup().roots[0];
+        let visual = s
+            .allowed_depths
+            .iter()
+            .find(|d| d.depth == 32)
+            .and_then(|d| d.visuals.first())
+            .expect("Xvfb offers a 32-bit visual")
+            .visual_id;
+        let cmap = c.generate_id().unwrap();
+        c.create_colormap(ColormapAlloc::NONE, cmap, root, visual)
+            .unwrap();
+        let w = c.generate_id().unwrap();
+        let aux = CreateWindowAux::new()
+            .border_pixel(0)
+            .colormap(cmap)
+            .override_redirect(1);
+        c.create_window(
+            32,
+            w,
+            root,
+            5,
+            5,
+            40,
+            20,
+            0,
+            WindowClass::INPUT_OUTPUT,
+            visual,
+            &aux,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+        w
+    }
+
+    fn pixel(c: &RustConnection, w: Window, x: i16, y: i16) -> [u8; 4] {
+        let r = c
+            .get_image(ImageFormat::Z_PIXMAP, w, x, y, 1, 1, !0)
+            .unwrap()
+            .reply()
+            .unwrap();
+        [r.data[0], r.data[1], r.data[2], r.data[3]]
+    }
+
+    fn presenter(shm: bool) {
+        let _dog = watchdog(if shm {
+            "presenter_with_mit_shm"
+        } else {
+            "presenter_without_mit_shm"
+        });
+        let (p, rx) = start();
+        let x = p.x.as_ref().unwrap();
+        x.shm_off.store(!shm, Ordering::Relaxed);
+        let (c, root, _) = client();
+        let w = argb_window(&c, root);
+        p.create(op(1), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(w, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        let mapped = || {
+            c.get_window_attributes(w)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .map_state
+                == MapState::VIEWABLE
+        };
+        // Show is kept until the first successful present.
+        p.show(WindowId::Notch).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!mapped(), "not mapped before the first present");
+        // A buffer of 10 × 4 at (8, 6) in the 40 × 20 box; pixels blue first, premultiplied.
+        let area = Rect {
+            x: 8,
+            y: 6,
+            width: 10,
+            height: 4,
+        };
+        let buf: Vec<u8> = [10u8, 20, 30, 255].repeat(40);
+        let whole = Rect {
+            x: 0,
+            y: 0,
+            width: 10,
+            height: 4,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf, area, &[whole]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(mapped(), "mapped inside the first present");
+        assert_eq!(pixel(&c, w, 8, 6), [10, 20, 30, 255]);
+        assert_eq!(pixel(&c, w, 17, 9), [10, 20, 30, 255]);
+        assert_eq!(
+            pixel(&c, w, 7, 6),
+            [0, 0, 0, 0],
+            "outside the buffer see-through"
+        );
+        assert_eq!(pixel(&c, w, 18, 9), [0, 0, 0, 0]);
+        // Only the changed rectangle is taken.
+        let mut buf2 = [1u8, 2, 3, 128].repeat(40);
+        buf2[..4].copy_from_slice(&[9, 9, 9, 9]);
+        let one = Rect {
+            x: 1,
+            y: 1,
+            width: 1,
+            height: 1,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 9, 7), [1, 2, 3, 128]);
+        assert_eq!(
+            pixel(&c, w, 8, 6),
+            [10, 20, 30, 255],
+            "unchanged rectangle kept"
+        );
+        // A new buffer rectangle: the whole buffer is taken and the old area cleared.
+        let area2 = Rect {
+            x: 20,
+            y: 0,
+            width: 10,
+            height: 4,
+        };
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 20, 0), [9, 9, 9, 9]);
+        assert_eq!(pixel(&c, w, 29, 3), [1, 2, 3, 128]);
+        assert_eq!(
+            pixel(&c, w, 9, 7),
+            [0, 0, 0, 0],
+            "the last buffer's area cleared"
+        );
+        // A size not yet applied: another client resizes the window, the box stays 40 × 20.
+        p.place(
+            WindowId::Notch,
+            Rect {
+                x: 5,
+                y: 5,
+                width: 40,
+                height: 20,
+            },
+        )
+        .unwrap();
+        // The backend's own configure of that `Place` comes first.
+        std::thread::sleep(Duration::from_millis(300));
+        c.configure_window(w, &ConfigureWindowAux::new().width(60))
+            .unwrap();
+        c.sync().unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::NotYet
+        );
+        // A buffer of the wrong length fails.
+        p.place(
+            WindowId::Notch,
+            Rect {
+                x: 5,
+                y: 5,
+                width: 60,
+                height: 20,
+            },
+        )
+        .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2[4..], area2, &[one]),
+            Presented::Failed
+        );
+        // The new size makes a new segment and takes the whole buffer.
+        assert_eq!(
+            p.present(WindowId::Notch, &buf2, area2, &[one]),
+            Presented::Done
+        );
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(pixel(&c, w, 29, 3), [1, 2, 3, 128]);
+        assert_eq!(pixel(&c, w, 59, 19), [0, 0, 0, 0]);
+        p.destroy(WindowId::Notch).unwrap();
+    }
+
+    #[test]
+    fn presenter_with_mit_shm() {
+        let (p, _rx) = start();
+        assert!(
+            p.x.as_ref().unwrap().found.shm_fd,
+            "Xvfb offers MIT-SHM 1.2"
+        );
+        drop(p);
+        presenter(true);
+    }
+
+    #[test]
+    fn presenter_without_mit_shm() {
+        presenter(false);
+    }
+
     #[test]
     fn capabilities_follow_the_server() {
         let (p, rx) = start();
@@ -2182,5 +3046,253 @@ mod tests {
         assert_eq!(p.grab_frame(&ScreenId("none".into())), None);
         c.destroy_window(w).unwrap();
         c.sync().unwrap();
+    }
+
+    /// An XDND peer program (K.9, K.10): a mapped window with `XdndAware` 5 that owns `XdndSelection` and offers `list`
+    /// as `text/uri-list`. It forwards every XDND message it gets, accepts each position with copy, and on a drop reads
+    /// the selection, hands it over and answers `XdndFinished` with success.
+    struct Peer {
+        c: Arc<RustConnection>,
+        w: Window,
+        msgs: mpsc::Receiver<(Atom, [u32; 5])>,
+        got: mpsc::Receiver<Vec<u8>>,
+    }
+
+    impl Peer {
+        fn a(&self, name: &str) -> Atom {
+            atom(&self.c, name).unwrap()
+        }
+        /// The next message of type `name` within 5 s; earlier ones are dropped.
+        #[track_caller]
+        fn next(&self, name: &str) -> [u32; 5] {
+            let t = self.a(name);
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let (ty, d) = self
+                    .msgs
+                    .recv_timeout(left)
+                    .expect("XDND message within 5 s");
+                if ty == t {
+                    return d;
+                }
+            }
+        }
+    }
+
+    use std::path::PathBuf;
+
+    fn xdnd_peer(list: &'static [u8], at: (i16, i16, u16, u16)) -> Peer {
+        let (c, root, _) = client();
+        let w = window_at(&c, root, at);
+        let a = |n: &str| atom(&c, n).unwrap();
+        let (sel, uri, prop) = (a("XdndSelection"), a("text/uri-list"), a("PEER_DROP"));
+        let (status, position, dropped, finished, copy) = (
+            a("XdndStatus"),
+            a("XdndPosition"),
+            a("XdndDrop"),
+            a("XdndFinished"),
+            a("XdndActionCopy"),
+        );
+        c.change_property32(PropMode::REPLACE, w, a("XdndAware"), AtomEnum::ATOM, &[5])
+            .unwrap();
+        c.map_window(w).unwrap();
+        c.set_selection_owner(w, sel, x11rb::CURRENT_TIME).unwrap();
+        c.sync().unwrap();
+        let c = Arc::new(c);
+        let (tx, msgs) = mpsc::channel();
+        let (gtx, got) = mpsc::channel();
+        let c2 = c.clone();
+        std::thread::spawn(move || {
+            let mut source = 0;
+            while let Ok(e) = c2.wait_for_event() {
+                match e {
+                    Event::SelectionRequest(r) => {
+                        let ok = r.target == uri
+                            && c2
+                                .change_property8(
+                                    PropMode::REPLACE,
+                                    r.requestor,
+                                    r.property,
+                                    uri,
+                                    list,
+                                )
+                                .is_ok();
+                        let ev = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: r.time,
+                            requestor: r.requestor,
+                            selection: r.selection,
+                            target: r.target,
+                            property: if ok { r.property } else { x11rb::NONE },
+                        };
+                        let _ = c2.send_event(false, r.requestor, EventMask::NO_EVENT, ev);
+                    }
+                    Event::ClientMessage(m) => {
+                        let d = m.data.as_data32();
+                        if m.type_ == position {
+                            let ev = ClientMessageEvent::new(32, d[0], status, [w, 1, 0, 0, copy]);
+                            let _ = c2.send_event(false, d[0], EventMask::NO_EVENT, ev);
+                        } else if m.type_ == dropped {
+                            source = d[0];
+                            let _ = c2.convert_selection(w, sel, uri, prop, x11rb::CURRENT_TIME);
+                        }
+                        let _ = tx.send((m.type_, d));
+                    }
+                    Event::SelectionNotify(n) if n.requestor == w => {
+                        let v = c2
+                            .get_property(true, w, prop, AtomEnum::ANY, 0, 1 << 20)
+                            .ok()
+                            .and_then(|r| r.reply().ok())
+                            .map(|r| r.value)
+                            .unwrap_or_default();
+                        let _ = gtx.send(v);
+                        let ev = ClientMessageEvent::new(32, source, finished, [w, 1, copy, 0, 0]);
+                        let _ = c2.send_event(false, source, EventMask::NO_EVENT, ev);
+                    }
+                    _ => {}
+                }
+                let _ = c2.flush();
+            }
+        });
+        Peer { c, w, msgs, got }
+    }
+
+    #[test]
+    fn k9_drop_in_through_the_proxy() {
+        // Xvfb has one `XdndSelection`: one XDND test at a time (with the pointer tests).
+        let _k = keys_lock();
+        let _d = watchdog("k9_drop_in_through_the_proxy");
+        let (p, rx) = start();
+        let (c, root, _) = client();
+        let notch = window_at(&c, root, (300, 0, 200, 40));
+        c.map_window(notch).unwrap();
+        c.sync().unwrap();
+        p.create(op(40), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(notch, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        let peer = xdnd_peer(
+            b"# from a file manager\r\nfile:///tmp/a%20b\r\nfile:///c\r\n",
+            (0, 400, 40, 40),
+        );
+        // The notch names Holm's proxy window, which names itself and speaks version 5.
+        let prop = |w: Window, name: &str, ty: AtomEnum| {
+            c.get_property(false, w, atom(&c, name).unwrap(), ty, 0, 1)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .value32()
+                .and_then(|mut v| v.next())
+        };
+        let proxy = prop(notch, "XdndProxy", AtomEnum::WINDOW).expect("XdndProxy on the notch");
+        assert_eq!(prop(proxy, "XdndProxy", AtomEnum::WINDOW), Some(proxy));
+        assert_eq!(prop(proxy, "XdndAware", AtomEnum::ATOM), Some(5));
+        let to_holm = |name: &str, d: [u32; 5]| {
+            let ev = ClientMessageEvent::new(32, notch, peer.a(name), d);
+            peer.c
+                .send_event(false, proxy, EventMask::NO_EVENT, ev)
+                .unwrap();
+            peer.c.flush().unwrap();
+        };
+        let copy = peer.a("XdndActionCopy");
+        let paths = vec![PathBuf::from("/tmp/a b"), PathBuf::from("/c")];
+        to_holm(
+            "XdndEnter",
+            [peer.w, 5 << 24, peer.a("text/uri-list"), 0, 0],
+        );
+        to_holm("XdndPosition", [peer.w, 0, (350 << 16) | 20, 0, copy]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DragEntered { .. })),
+            PlatformEvent::DragEntered {
+                paths: paths.clone(),
+                from_holm: false
+            }
+        );
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DragOver { .. })),
+            PlatformEvent::DragOver { point: (50, 20) }
+        );
+        let st = peer.next("XdndStatus");
+        assert_eq!((st[0], st[1] & 1, st[4]), (notch, 1, copy));
+        // A second position: no second enter.
+        to_holm("XdndPosition", [peer.w, 0, (360 << 16) | 25, 0, copy]);
+        assert_eq!(
+            wait(&rx, |e| matches!(
+                e,
+                PlatformEvent::DragOver { .. } | PlatformEvent::DragEntered { .. }
+            )),
+            PlatformEvent::DragOver { point: (60, 25) }
+        );
+        to_holm("XdndDrop", [peer.w, 0, 0, 0, 0]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DropOffered { .. })),
+            PlatformEvent::DropOffered {
+                paths,
+                point: (60, 25),
+                from_holm: false
+            }
+        );
+        let f = peer.next("XdndFinished");
+        assert_eq!((f[0], f[1] & 1), (notch, 1));
+        // A drag that leaves.
+        to_holm(
+            "XdndEnter",
+            [peer.w, 5 << 24, peer.a("text/uri-list"), 0, 0],
+        );
+        to_holm("XdndPosition", [peer.w, 0, (310 << 16) | 5, 0, copy]);
+        wait(&rx, |e| matches!(e, PlatformEvent::DragEntered { .. }));
+        to_holm("XdndLeave", [peer.w, 0, 0, 0, 0]);
+        wait(&rx, |e| *e == PlatformEvent::DragLeft);
+    }
+
+    #[test]
+    fn k10_drag_out_dropped_and_cancelled_by_escape() {
+        let _k = keys_lock();
+        let _d = watchdog("k10_drag_out_dropped_and_cancelled_by_escape");
+        let (p, rx) = start();
+        let peer = xdnd_peer(b"", (600, 300, 200, 100));
+        run("xdotool", &["mousemove", "50", "550", "mousedown", "1"]);
+        p.start_drag(vec![PathBuf::from("/tmp/x y"), PathBuf::from("/tmp/z")])
+            .unwrap();
+        run("xdotool", &["mousemove", "700", "350"]);
+        peer.next("XdndEnter");
+        peer.next("XdndPosition");
+        run("xdotool", &["mouseup", "1"]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DropDone { .. })),
+            PlatformEvent::DropDone {
+                taken: true,
+                accepted: true
+            }
+        );
+        assert_eq!(
+            peer.got.recv_timeout(Duration::from_secs(1)).unwrap(),
+            b"file:///tmp/x%20y\r\nfile:///tmp/z\r\n"
+        );
+        // Escape cancels: a leave to the target, no `EscapePressed`.
+        run("xdotool", &["mousedown", "1"]);
+        p.start_drag(vec![PathBuf::from("/tmp/z")]).unwrap();
+        peer.next("XdndEnter");
+        run("xdotool", &["key", "Escape"]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let done = wait(&rx, |e| {
+            seen.borrow_mut().push(e.clone());
+            matches!(e, PlatformEvent::DropDone { .. })
+        });
+        assert_eq!(
+            done,
+            PlatformEvent::DropDone {
+                taken: false,
+                accepted: false
+            }
+        );
+        peer.next("XdndLeave");
+        run("xdotool", &["mouseup", "1"]);
+        none_within(&rx, Duration::from_millis(300), |e| {
+            *e == PlatformEvent::EscapePressed
+        });
+        assert!(!seen.borrow().contains(&PlatformEvent::EscapePressed));
     }
 }

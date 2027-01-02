@@ -252,6 +252,32 @@ pub fn notify_toast(
     })
 }
 
+/// K.9, K.11: the paths of a `text/uri-list` (or portal answer): `file://` without host, decoded, absolute, without NUL;
+/// comment lines and anything else are left out.
+pub fn uri_paths(list: &[u8]) -> Vec<std::path::PathBuf> {
+    String::from_utf8_lossy(list)
+        .split(['\r', '\n'])
+        .filter(|l| !l.starts_with('#'))
+        .filter_map(|l| match super::media::cover_address(l.trim()) {
+            super::media::CoverAddress::File(p) => Some(p),
+            _ => None,
+        })
+        .collect()
+}
+
+/// K.10: a path as a `file://` address, every byte outside the unreserved set and `/` as `%XX`.
+pub fn path_uri(path: &str) -> String {
+    let mut s = String::from("file://");
+    for b in path.bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~/".contains(&b) {
+            s.push(b as char);
+        } else {
+            s.push_str(&format!("%{b:02X}"));
+        }
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -442,5 +468,22 @@ mod tests {
         assert!(!text_file_ok(&format!("/{}", "a".repeat(4096))));
         assert_eq!(text_lines("  a \n\n b\n"), vec!["a", "b"]);
         assert!(linux_refuses("MS-Settings:display") && !linux_refuses("https://x"));
+    }
+
+    #[test]
+    fn uri_list_both_ways() {
+        let list = b"# comment\r\nfile:///home/u/a%20b.txt\r\nfile://host/x\r\nhttps://e.org/y\r\nfile:///n%00ul\r\nfile:///c\r\n";
+        assert_eq!(
+            uri_paths(list),
+            [
+                std::path::PathBuf::from("/home/u/a b.txt"),
+                std::path::PathBuf::from("/c")
+            ]
+        );
+        assert_eq!(path_uri("/home/u/a b%.txt"), "file:///home/u/a%20b%25.txt");
+        assert_eq!(
+            uri_paths(path_uri("/x/ü #?").as_bytes()),
+            [std::path::PathBuf::from("/x/ü #?")]
+        );
     }
 }

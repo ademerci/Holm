@@ -69,6 +69,26 @@ pub fn opaque(bgra: &mut [u8]) {
     }
 }
 
+/// The list as `ScreensChanged` carries it; an empty name is no name.
+pub fn event(list: Vec<Screen>) -> holm_platform::PlatformEvent {
+    holm_platform::PlatformEvent::ScreensChanged(
+        list.into_iter()
+            .map(|s| holm_platform::Screen {
+                id: s.id,
+                name: Some(s.name).filter(|n| !n.is_empty()),
+                x: s.rect.x,
+                y: s.rect.y,
+                width: s.rect.width,
+                height: s.rect.height,
+                work: s.work,
+                scaling: s.scale as f64,
+                refresh_mhz: s.refresh_mhz,
+                primary: s.primary,
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -137,5 +157,31 @@ mod tests {
         let mut b = [1, 2, 3, 0, 4, 5, 6, 0];
         opaque(&mut b);
         assert_eq!(b, [1, 2, 3, 255, 4, 5, 6, 255]);
+    }
+
+    #[test]
+    fn screens_event_keeps_place_and_drops_empty_names() {
+        let r = Rect {
+            x: -1920,
+            y: 0,
+            width: 1920,
+            height: 1080,
+        };
+        let s = |name: &str| Screen {
+            id: ScreenId("\\\\.\\DISPLAY1".into()),
+            name: name.into(),
+            rect: r,
+            work: Rect { height: 1040, ..r },
+            primary: false,
+            scale: 1.5,
+            refresh_mhz: Some(60_000),
+        };
+        let holm_platform::PlatformEvent::ScreensChanged(v) = event(vec![s("Dell"), s("")]) else {
+            panic!()
+        };
+        assert_eq!((v[0].x, v[0].width, v[0].work.height), (-1920, 1920, 1040));
+        assert_eq!(v[0].name.as_deref(), Some("Dell"));
+        assert_eq!(v[1].name, None);
+        assert_eq!(v[0].scaling, 1.5);
     }
 }
