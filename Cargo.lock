@@ -572,6 +572,7 @@ dependencies = [
  "rustix",
  "x11rb",
  "zbus",
+ "zruntime",
 ]
 
 [[package]]
