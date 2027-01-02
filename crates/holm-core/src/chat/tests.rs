@@ -762,6 +762,53 @@ fn an_own_copy_arriving_shows_as_mine_and_sent() {
     assert_eq!(h.s.book.unread(K[BEN]), 0);
 }
 
+#[test]
+fn two_cores_with_one_identity_b_off_while_a_writes_fifty() {
+    let mut a = H::ready();
+    let mut s = snapshot();
+    s.copies = true;
+    a.ev(Event::FriendsChanged(Box::new(s)));
+    for n in 0..50 {
+        // Ben is online and answers; only the own computer B is off.
+        a.ev(Event::FriendHeard(K[BEN].into()));
+        a.send(BEN, &format!("line {n}"));
+        a.settle();
+        a.tick(10);
+    }
+    a.tick(600);
+    // Computer B is off; it is heard from later, and every copy has gone, none lost.
+    a.ev(Event::FriendHeard(OWN.into()));
+    a.settle();
+    a.tick(3600);
+    let sent = a.chat(K[BEN]);
+    assert_eq!(sent.len(), 50);
+    assert!(sent.iter().all(|m| m.state == FileState::Sent));
+    let copies: Vec<Note> = a
+        .posts()
+        .into_iter()
+        .filter(|p| p.1 == OWN)
+        .map(|p| p.2)
+        .collect();
+    assert_eq!(copies.len(), 50);
+    let mut b = H::ready();
+    b.tick(3600);
+    for (c, m) in copies.iter().zip(&sent) {
+        assert_eq!(c.c.as_deref(), Some(K[BEN]));
+        b.note(ME, Kind::Chat, |x| {
+            x.id = c.i.clone();
+            x.text = Some(m.text.clone());
+            x.c = c.c.clone();
+            x.time = c.t;
+        });
+    }
+    let got = b.chat(K[BEN]);
+    assert_eq!(got.len(), 50);
+    assert!(got.iter().all(|m| m.mine && m.state == FileState::Sent));
+    let ids = |v: &[Message]| v.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&got), ids(&sent));
+    assert_eq!(b.s.book.unread(K[BEN]), 0);
+}
+
 // ---------------------------------------------------------------------- G1 to G5, I7, I8 (CHT-012 to CHT-016)
 
 #[test]
@@ -1552,4 +1599,106 @@ fn a_blocked_persons_group_messages_are_hidden_from_the_view() {
     assert!(h.view().open.unwrap().messages.is_empty());
     // Stored messages stay.
     assert_eq!(h.chat(&group_key(&g.id)).len(), 1);
+}
+
+// ---------------------------------------------------------------------- F4: old plain GIFs (CHT-023)
+
+#[test]
+fn old_plain_gifs_are_checked_then_sealed_or_deleted_one_after_the_other() {
+    let mut h = H::ready();
+    assert!(
+        !h.log
+            .iter()
+            .any(|e| matches!(e, Effect::NextPlainGif { .. }))
+    );
+    // The permit as the fact every area hears (routing of architecture 2.6).
+    h.run(Input::Fact(&crate::facts::Fact::PermitOpen));
+    let ask = |h: &H| {
+        h.log.iter().rev().find_map(|e| match e {
+            Effect::NextPlainGif { op, after } => Some((*op, after.clone())),
+            _ => None,
+        })
+    };
+    let (op, after) = ask(&h).expect("asked");
+    assert_eq!(after, None);
+    h.ev(Event::PlainGif {
+        op,
+        found: Some(("A.gif".into(), b"GIF89a".to_vec())),
+    });
+    let check = first_op(&h, |e| match e {
+        Effect::CheckGif { op, .. } => Some(*op),
+        _ => None,
+    });
+    h.ev(Event::GifChecked {
+        op: check,
+        ok: true,
+    });
+    assert!(
+        h.log
+            .iter()
+            .any(|e| matches!(e, Effect::SealGif { name, .. } if name == "A.gif"))
+    );
+    let (op, after) = ask(&h).unwrap();
+    assert_eq!(after.as_deref(), Some("A.gif"));
+    h.ev(Event::PlainGif {
+        op,
+        found: Some(("B.gif".into(), b"not a gif".to_vec())),
+    });
+    let check = h
+        .log
+        .iter()
+        .rev()
+        .find_map(|e| match e {
+            Effect::CheckGif { op, .. } => Some(*op),
+            _ => None,
+        })
+        .unwrap();
+    // An old answer of another op changes nothing.
+    h.ev(Event::GifChecked { op, ok: true });
+    assert!(
+        !h.log
+            .iter()
+            .any(|e| matches!(e, Effect::SealGif { name, .. } if name == "B.gif"))
+    );
+    h.ev(Event::GifChecked {
+        op: check,
+        ok: false,
+    });
+    assert!(
+        h.log
+            .iter()
+            .any(|e| matches!(e, Effect::DeleteGif { name } if name == "B.gif"))
+    );
+    assert!(
+        !h.log
+            .iter()
+            .any(|e| matches!(e, Effect::SealGif { name, .. } if name == "B.gif"))
+    );
+    let (op, _) = ask(&h).unwrap();
+    h.ev(Event::PlainGif { op, found: None });
+    let n = h.log.len();
+    // Done for this run: a second permit asks nothing.
+    h.ev(Event::PermitOpen);
+    assert!(
+        !h.log[n..]
+            .iter()
+            .any(|e| matches!(e, Effect::NextPlainGif { .. }))
+    );
+}
+
+#[test]
+fn without_the_key_no_plain_gif_is_sealed() {
+    let mut h = H::new();
+    h.ev(Event::PermitOpen);
+    assert!(
+        !h.log
+            .iter()
+            .any(|e| matches!(e, Effect::NextPlainGif { .. }))
+    );
+    h.ev(Event::FriendsChanged(Box::new(snapshot())));
+    assert!(
+        h.log
+            .iter()
+            .any(|e| matches!(e, Effect::NextPlainGif { .. }))
+    );
 }

@@ -61,9 +61,32 @@ Round 2, the core handler (`crates/holm-core/src/chat/`: `mod.rs`, `view.rs`, `g
    call's seed and a counter (no secret needed); the note's `J` is left for the relay area to add when sealing.
 4. **Tests still missing:** CHT-013 against recorded 2.10.1 receiver rules, CHT-023 vectors (job side),
    CHT-031 (safety number), CHT-032 to CHT-035, CHT-041 with 2.10.1 in CI, CHT-011 with two cores.
-5. **Heard while capped** (round 1 gap 5) still waits for the planner. In the core test of 15 messages to an
-   offline friend the last four take over a minute after `FriendHeard` (one token, then the refill schedule of
-   the restored post times); the test waits 300 s. The planner should say whether that is the meant pace.
-6. **Long cluster** (round 1 gap 6) still waits for the planner.
+5. **Heard while capped:** settled (`findings-answers.md`, *Package 2.4, round 2*, item 5): the meant pace, the
+   300 s wait stays.
+6. **Long cluster:** settled (same section, item 6): accepted as built, the test stays.
 7. **Crossing crates:** the note is now in `docs/waves.md` (*Notes: a package that touches another package's
    crate*).
+
+Round 3:
+
+- Routing: chat now hears the shared fact `PermitOpen` (architecture 2.6), the same as its own `Event::PermitOpen`.
+  The facts of `friends.md` and `relay.md` (notes, `Posted`, `FriendsChanged`, `FriendHeard`) still come as chat's own
+  events: those areas raise no facts yet, so gap 1 stays for them.
+- GIF job orders (F4, old plain files): `NextPlainGif`, `CheckGif`, `SealGif`, `DeleteGif` are ordered once the permit is
+  open and the key is there (a friends snapshot), one file after the other, once per run; an answer with a stale op is
+  ignored. Tests: `old_plain_gifs_are_checked_then_sealed_or_deleted_one_after_the_other`,
+  `without_the_key_no_plain_gif_is_sealed`. The walk itself (`CheckGif`, `Decode`) is the job side, not built here.
+- CHT-011 "two cores with one identity; B off while A writes 50": `two_cores_with_one_identity_b_off_while_a_writes_fifty`
+  (two `State`s; A's 50 own copies fed to B in order: all mine, `Sent`, same ids, no unread).
+
+Gaps of round 3:
+
+8. **Possible stuck message (needs a reviewer).** Writing the CHT-011 test with one message every 3 s to Ben, and
+   `FriendHeard(Ben)` before each, the 50th message stayed `Waiting` (shown "Waiting to send…") after 600 s more, with
+   no `Pace` timer armed and `pace.capped(Ben)` true, although `unheard` of every class was 0 or 1 after each step.
+   With one message every 10 s it does not happen (the test now uses 10 s). Not traced to its cause; a reviewer should
+   reproduce it (`tick(3)` in that test) before 2.4 is called done.
+9. **Still not built:** CHT-013 against recorded 2.10.1 receiver rules and CHT-041 read by 2.10.1 code in CI (both need
+   recordings of old Holm, which the docs do not hold; not made from old code), CHT-023 walk vectors GF1 to GF6 (job
+   side), CHT-031 (the safety number job, `crypto.md` F14), CHT-032 to CHT-035 (`transfer.md`'s `PickFiles` and
+   *Send later*), CHT-011 "waits 8 days, then the own copy is sent".

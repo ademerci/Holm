@@ -320,6 +320,16 @@ pub enum Event {
         op: OpId,
         result: Search,
     },
+    /// `DiskEvent::PlainGif`: the next old plain file of `gifs/` (name, bytes), or `None` when none is left (F4).
+    PlainGif {
+        op: OpId,
+        found: Option<(String, Vec<u8>)>,
+    },
+    /// The `CheckGif` job walked the file: `ok` when it is a good GIF (F4).
+    GifChecked {
+        op: OpId,
+        ok: bool,
+    },
     ClipboardWritten {
         op: OpId,
         ok: bool,
@@ -411,6 +421,25 @@ pub enum Effect {
         words: String,
         key: String,
     },
+    /// `Disk::NextPlainGif`: the next file of `gifs/` by name after `after` not starting with `HMG1` (F4).
+    NextPlainGif {
+        op: OpId,
+        after: Option<String>,
+    },
+    /// `Chat::CheckGif`: the walk of `formats-neighbours.md` 8.2 in a job (F4).
+    CheckGif {
+        op: OpId,
+        bytes: Vec<u8>,
+    },
+    /// `Disk::SealGif`: sealed in place under its name.
+    SealGif {
+        name: String,
+        bytes: Vec<u8>,
+    },
+    /// `Disk::DeleteGif`: an old plain file that is not a good GIF.
+    DeleteGif {
+        name: String,
+    },
     /// `Disk::Save(Settings, change)`.
     SaveQuick(Vec<String>),
     SaveRecentGifs(Vec<String>),
@@ -443,6 +472,8 @@ impl Event {
             | Event::GifFetched { op, .. }
             | Event::GifDecoded { op, .. }
             | Event::GifSearched { op, .. }
+            | Event::PlainGif { op, .. }
+            | Event::GifChecked { op, .. }
             | Event::ClipboardWritten { op, .. } => Some(Answer {
                 op: *op,
                 last: true,
@@ -463,7 +494,9 @@ impl Effect {
             | Effect::ReadGif { op, .. }
             | Effect::FetchGif { op, .. }
             | Effect::Decode { op, .. }
-            | Effect::SearchGifs { op, .. } => Some(*op),
+            | Effect::SearchGifs { op, .. }
+            | Effect::NextPlainGif { op, .. }
+            | Effect::CheckGif { op, .. } => Some(*op),
             _ => None,
         }
     }
@@ -581,6 +614,8 @@ pub struct State {
     reacted_ops: HashMap<OpId, String>,
     clip_ops: BTreeSet<OpId>,
     gifs: gifs::Gifs,
+    /// The write permit is open (F4 seals old GIFs only then).
+    permit: bool,
 }
 
 impl State {
@@ -589,6 +624,9 @@ impl State {
             Input::Own(e) => self.event(c, e),
             Input::Timer(k) => self.timer(c, k),
             Input::System(crate::common::SystemEvent::Ending { .. }) => self.ending(c),
+            // Facts other areas raise for chat (architecture 2.6); the rest of `friends.md`'s and `relay.md`'s
+            // facts still come as chat's own events (findings 2.4, gap 1).
+            Input::Fact(crate::facts::Fact::PermitOpen) => self.event(c, Event::PermitOpen),
             Input::System(_) | Input::Fact(_) => {}
         }
         self.after(c);
@@ -596,6 +634,13 @@ impl State {
 
     fn loaded(&self) -> bool {
         self.load == Load::Loaded && self.holm3_read
+    }
+
+    /// F4: old plain GIFs are sealed once the permit is open and the key is there (an identity).
+    fn seal_gifs(&mut self, c: &mut C) {
+        if self.permit && self.snap.is_some() {
+            self.gifs.seal_old(c);
+        }
     }
 
     fn me(&self) -> &str {
@@ -643,9 +688,11 @@ impl State {
                 };
             }
             Event::PermitOpen => {
+                self.permit = true;
                 if self.load == Load::Bad {
                     c.emit(Effect::SetAside);
                 }
+                self.seal_gifs(c);
             }
             Event::SetAsideDone => {
                 if self.load == Load::Bad {
@@ -739,6 +786,8 @@ impl State {
                 self.gifs.decoded(c, op, ok, key);
             }
             Event::GifSearched { op, result } => self.gifs.searched(c, op, result),
+            Event::PlainGif { op, found } => self.gifs.plain(c, op, found),
+            Event::GifChecked { op, ok } => self.gifs.checked(c, op, ok),
             Event::ClipboardWritten { op, ok } => {
                 if self.clip_ops.remove(&op) && !ok {
                     c.emit(Effect::Line("Nothing was copied".into()));
@@ -1278,6 +1327,11 @@ impl State {
     }
 
     fn friends(&mut self, c: &mut C, s: Snapshot) {
+        self.friends_in(c, s);
+        self.seal_gifs(c);
+    }
+
+    fn friends_in(&mut self, c: &mut C, s: Snapshot) {
         let first = self.snap.is_none();
         let gone: Vec<(String, String)> = self
             .snap

@@ -73,6 +73,17 @@ pub struct Gifs {
     refused: bool,
     pub found: Vec<String>,
     pub line: Option<String>,
+    /// F4, old plain files: not started, the `NextPlainGif` asked, the file in the `CheckGif` job, or done.
+    sealing: Sealing,
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Sealing {
+    #[default]
+    Idle,
+    Asking(OpId),
+    Checking(OpId, String, Vec<u8>),
+    Done,
 }
 
 impl Gifs {
@@ -287,5 +298,59 @@ impl Gifs {
             self.search = Searching::Typing(String::new());
             self.search_now(c);
         }
+    }
+}
+
+impl Gifs {
+    /// F4: once the write permit is open and the key is there, old plain files are checked and sealed one after
+    /// the other. Started once per run.
+    pub fn seal_old(&mut self, c: &mut C) {
+        if self.sealing == Sealing::Idle {
+            self.ask_plain(c, None);
+        }
+    }
+
+    fn ask_plain(&mut self, c: &mut C, after: Option<String>) {
+        let op = c.next_op();
+        self.sealing = Sealing::Asking(op);
+        c.emit(Effect::NextPlainGif { op, after });
+    }
+
+    /// `DiskEvent::PlainGif`: the next plain file, or none left.
+    pub fn plain(&mut self, c: &mut C, op: OpId, found: Option<(String, Vec<u8>)>) {
+        if self.sealing != Sealing::Asking(op) {
+            return;
+        }
+        match found {
+            Some((name, bytes)) => {
+                let op = c.next_op();
+                c.emit(Effect::CheckGif {
+                    op,
+                    bytes: bytes.clone(),
+                });
+                self.sealing = Sealing::Checking(op, name, bytes);
+            }
+            None => self.sealing = Sealing::Done,
+        }
+    }
+
+    /// The `CheckGif` job's verdict: a good GIF is sealed in place, another file deleted; then the next one.
+    pub fn checked(&mut self, c: &mut C, op: OpId, ok: bool) {
+        let Sealing::Checking(o, name, bytes) = std::mem::take(&mut self.sealing) else {
+            return;
+        };
+        if o != op {
+            self.sealing = Sealing::Checking(o, name, bytes);
+            return;
+        }
+        c.emit(if ok {
+            Effect::SealGif {
+                name: name.clone(),
+                bytes,
+            }
+        } else {
+            Effect::DeleteGif { name: name.clone() }
+        });
+        self.ask_plain(c, Some(name));
     }
 }
