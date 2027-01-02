@@ -96,7 +96,7 @@ both candidates kept until then (costs a second CI build per change).
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | 3.1 | Overlay window: creation, presenter, input region, several screens | `overlay-window.md` | `holm`, platform crates | 1.2, 1.3 | M | Builder + 2 Reviewers | **yes** (presenter) |
 | 3.2 | Motion: springs, view changes, drawing stops at rest | `motion.md` | `holm-ui`, `holm-view` | 0.7 | S | Builder | partly (logic no, drawing yes) |
-| 3.3 | Widgets and text: widget set, focus, input methods, screen reader, fonts | `widgets-and-text.md` | `holm-ui` | 0.7 | M | Builder | **yes** |
+| 3.3 | Widgets and text: widget set, focus, input methods, screen reader, fonts | `widgets-and-text.md` | `holm-ui`, `holm-view` (catalogue only) | 0.7 | M | Builder | **yes** |
 | 3.4 | Look: designs, colours, contrast, artwork, cover colours, icons | `look.md` | `holm-ui`, `holm-core` | 3.3 | M | Builder | **yes** (colour math no) |
 | 3.5 | Notch cards: which view wins, slots, sizes, closing rule | `notch-cards.md` | `holm-core`, `holm-ui` | 3.1, 3.2, 2.11, 2.12 | M | Builder | **yes** |
 | 3.6 | Winter scenes and Verity | `winter-and-verity.md` | `holm-ui` | 3.4 | M | Builder | **yes** (snow cost was the failing step 4 of the prototype) |
