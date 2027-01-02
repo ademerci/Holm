@@ -12,6 +12,7 @@ struct H {
     t: u64,
     timers: BTreeMap<TimerKey, u64>,
     cancelled: Vec<OpId>,
+    facts: Vec<crate::facts::Fact>,
 }
 
 impl H {
@@ -22,6 +23,7 @@ impl H {
             t: 0,
             timers: BTreeMap::new(),
             cancelled: Vec::new(),
+            facts: Vec::new(),
         };
         h.ev(Event::Settings(s));
         h.sys(SystemEvent::Started);
@@ -34,7 +36,8 @@ impl H {
         };
         let mut c = Ctx::new(AreaId::Outside, now, Seed([1; 32]), &mut self.ops);
         self.st.handle(&mut c, input);
-        let (eff, timers, _) = c.into_parts();
+        let (eff, timers, facts) = c.into_parts();
+        self.facts.extend(facts);
         for (k, d) in timers {
             match d {
                 Some(Due::Once {
@@ -437,14 +440,18 @@ fn focumon_picture_and_chip() {
     assert_eq!(h.st.view.as_ref().unwrap().letter, Some('B'));
     // Chip.
     let out = h.ev(Event::FocumonChip);
-    assert_eq!(out[0], Effect::CloseNotch { stay_closed: false });
-    let Effect::Open(op, ref url) = out[1] else {
+    assert_eq!(
+        h.facts.pop(),
+        Some(Fact::Card(CardFact::CloseNotch { stay_closed: false }))
+    );
+    let Effect::Open(op, ref url) = out[0] else {
         panic!()
     };
     assert_eq!(url, FOCUMON_APP);
+    assert!(h.ev(Event::OpenFailed(op)).is_empty());
     assert_eq!(
-        h.ev(Event::OpenFailed(op)),
-        vec![Effect::ToolLine("Can't open Focumon")]
+        h.facts.pop(),
+        Some(Fact::Card(CardFact::ToolLine("Can't open Focumon")))
     );
 }
 
@@ -453,4 +460,220 @@ fn clock_texts() {
     assert_eq!(clock_text(24 * 60 + 13), "24:13");
     assert_eq!(clock_text(3723), "1:02:03");
     assert_eq!(clock_text(0), "0:00");
+}
+
+// ---------- The other tables, driven by `State::handle` ----------
+
+fn table(out: &[Effect]) -> Vec<(Table, Act)> {
+    out.iter()
+        .filter_map(|e| match e {
+            Effect::Table(t, a) => Some((*t, *a)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn place_field_suggests_after_250_ms_and_drops_a_late_answer() {
+    let mut h = H::new(Settings::default());
+    h.ev(Event::Place(PlaceEv::Key(0)));
+    assert_eq!(
+        table(&h.ev(Event::Place(PlaceEv::Key(1)))),
+        vec![(Table::Place, Act::NotPossible)]
+    );
+    h.st.t.place = Place::Typing;
+    h.ev(Event::Place(PlaceEv::Key(3)));
+    assert_eq!(h.timers.get(&TimerKey::Suggest), Some(&250));
+    let out = h.to(250);
+    let [
+        Effect::PlaceSearch {
+            op,
+            first_only: false,
+        },
+    ] = out[..]
+    else {
+        panic!("{out:?}")
+    };
+    // A key while searching cancels the search; its answer is then dropped.
+    h.ev(Event::Place(PlaceEv::Key(1)));
+    assert_eq!(h.cancelled, vec![op]);
+    assert_eq!(h.st.t.place, Place::Typing);
+    assert!(h.ev(Event::PlaceAnswer(op, true)).is_empty());
+    assert!(!h.timers.contains_key(&TimerKey::Suggest));
+    // Enter with text and no suggestions: count-1 search; its answer chooses the first place.
+    let out = h.ev(Event::Place(PlaceEv::Enter {
+        highlighted: false,
+        suggestions: false,
+        text: 4,
+    }));
+    let [
+        Effect::PlaceSearch {
+            op,
+            first_only: true,
+        },
+    ] = out[..]
+    else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        table(&h.ev(Event::PlaceAnswer(op, true))),
+        vec![(Table::Place, Act::ChooseFirst)]
+    );
+    assert_eq!(h.st.t.place, Place::Closed);
+}
+
+#[test]
+fn position_found_saves_and_loads_the_weather_of_the_new_place() {
+    let mut h = H::new(Settings {
+        weather: true,
+        ..Settings::default()
+    });
+    let out = h.ev(Event::Position(PosEv::Ask));
+    let [Effect::AskPosition(op)] = out[..] else {
+        panic!("{out:?}")
+    };
+    assert!(h.ev(Event::Position(PosEv::Ask)).is_empty());
+    let out = h.ev(Event::PositionFound(op, Some((473_769, 85_417))));
+    assert_eq!(out[0], Effect::Table(Table::Position, Act::SavePosition));
+    assert!(H::gets(&out).len() == 1, "{out:?}");
+    assert_eq!(h.st.t.position, Position::NotAsked);
+    // Invalid, then the field cancels nothing; an asking position is cancelled by the field.
+    let out = h.ev(Event::Position(PosEv::Ask));
+    let [Effect::AskPosition(op)] = out[..] else {
+        panic!()
+    };
+    h.ev(Event::Position(PosEv::PlaceOrField));
+    assert_eq!(h.cancelled.last(), Some(&op));
+    assert!(h.ev(Event::PositionFailed(op)).is_empty());
+    let out = h.ev(Event::Position(PosEv::Ask));
+    let [Effect::AskPosition(op)] = out[..] else {
+        panic!()
+    };
+    assert!(h.ev(Event::PositionFound(op, None)).is_empty());
+    assert_eq!(h.st.t.position, Position::Failed);
+}
+
+#[test]
+fn scan_runs_its_steps_and_a_dead_worker_ends_it() {
+    let mut h = H::new(Settings::default());
+    assert!(h.ev(Event::Scan(ScanEv::ScanQr)).is_empty());
+    assert_eq!(h.timers.get(&TimerKey::ScanDelay), Some(&250));
+    let out = h.to(250);
+    let [Effect::Grab(g)] = out[..] else {
+        panic!("{out:?}")
+    };
+    let out = h.ev(Event::ScanAnswer(g, ScanEv::Grabbed { ok: true }));
+    let [Effect::CreateWindow(w)] = out[..] else {
+        panic!("{out:?}")
+    };
+    assert!(
+        h.ev(Event::ScanAnswer(w, ScanEv::WindowCreated { ok: true }))
+            .is_empty()
+    );
+    assert!(h.ev(Event::Scan(ScanEv::Box { small: true })).is_empty());
+    let out = h.ev(Event::Scan(ScanEv::Box { small: false }));
+    let [Effect::ReadQr(r)] = out[..] else {
+        panic!("{out:?}")
+    };
+    // A stale grab answer is dropped.
+    assert!(h.ev(Event::ScanAnswer(g, ScanEv::QrRead)).is_empty());
+    let out = h.sys(SystemEvent::WorkerDied {
+        worker: WorkerId::Disk,
+        ops: vec![r],
+    });
+    assert_eq!(
+        table(&out),
+        vec![
+            (Table::Scan, Act::Message(tables::NO_QR)),
+            (Table::Scan, Act::End)
+        ]
+    );
+    assert_eq!(h.st.t.scan, Scan::Idle);
+    // Read to the end.
+    h.ev(Event::Scan(ScanEv::ScanQr));
+    let out = h.to(h.t + 250);
+    let [Effect::Grab(g)] = out[..] else { panic!() };
+    let out = h.ev(Event::ScanAnswer(g, ScanEv::Grabbed { ok: true }));
+    let [Effect::CreateWindow(w)] = out[..] else {
+        panic!()
+    };
+    h.ev(Event::ScanAnswer(w, ScanEv::WindowCreated { ok: true }));
+    let out = h.ev(Event::Scan(ScanEv::Box { small: false }));
+    let [Effect::ReadQr(r)] = out[..] else {
+        panic!()
+    };
+    assert_eq!(
+        table(&h.ev(Event::ScanAnswer(r, ScanEv::QrRead))),
+        vec![(Table::Scan, Act::Code), (Table::Scan, Act::End)]
+    );
+    // Ending while grabbing cancels the grab.
+    h.ev(Event::Scan(ScanEv::ScanQr));
+    let out = h.to(h.t + 250);
+    let [Effect::Grab(g)] = out[..] else { panic!() };
+    h.sys(SystemEvent::Ending {
+        reason: crate::common::EndReason::Quit,
+    });
+    assert_eq!(h.cancelled.last(), Some(&g));
+}
+
+#[test]
+fn card_reading_text_and_cancel_on_gone() {
+    let mut h = H::new(Settings::default());
+    let pic = |allowed| {
+        Event::Card(CardEv::Picture {
+            allowed,
+            within_4s: false,
+        })
+    };
+    assert_eq!(table(&h.ev(pic(true))), vec![(Table::Card, Act::CardAsk)]);
+    assert_eq!(
+        table(&h.ev(Event::Card(CardEv::Shown))),
+        vec![(Table::Card, Act::StartTimer4s)]
+    );
+    let out = h.ev(Event::Card(CardEv::CopyText));
+    let [Effect::ReadText(op)] = out[..] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(
+        table(&h.ev(Event::CardText(op))),
+        vec![
+            (Table::Card, Act::ShowText),
+            (Table::Card, Act::StartTimer4s)
+        ]
+    );
+    let out = h.ev(Event::Card(CardEv::CopyText));
+    let [Effect::ReadText(op)] = out[..] else {
+        panic!()
+    };
+    h.ev(Event::Card(CardEv::Gone));
+    assert_eq!(h.cancelled.last(), Some(&op));
+    assert!(h.ev(Event::CardText(op)).is_empty());
+    assert_eq!(h.st.t.card, Card::None);
+}
+
+#[test]
+fn dictation_and_store_pass_their_actions_on() {
+    let mut h = H::new(Settings::default());
+    assert_eq!(
+        table(&h.ev(Event::Dictation(DictEv::SwitchOn(tables::SwitchOn::User)))),
+        vec![(Table::Dictation, Act::FindHandy)]
+    );
+    assert_eq!(
+        table(&h.ev(Event::Dictation(DictEv::HandyFound(false)))),
+        vec![(Table::Dictation, Act::HandyCard)]
+    );
+    assert_eq!(
+        table(&h.ev(Event::Store(StoreEv::Change))),
+        vec![(Table::Store, Act::Refused)]
+    );
+    h.ev(Event::Store(StoreEv::Load));
+    h.ev(Event::Store(StoreEv::Loaded));
+    assert_eq!(
+        table(&h.ev(Event::Store(StoreEv::Change))),
+        vec![(Table::Store, Act::Write)]
+    );
+    assert_eq!(
+        table(&h.ev(Event::Store(StoreEv::Written))),
+        vec![(Table::Store, Act::Refreshed)]
+    );
 }

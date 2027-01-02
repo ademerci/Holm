@@ -61,6 +61,8 @@ pub enum Fact {
     PermitOpen,
     /// The file tidying ran; (send-queue item id, new path) of moved files (`first-start.md` P2, step 9).
     TidyDone(Vec<(String, String)>),
+    /// Facts of `tools-outside.md` and `ai-usage.md`; `notch-cards.md` (in `Overlay`) hears them.
+    Card(CardFact),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -75,6 +77,7 @@ impl Fact {
             Fact::OpenSettings,
             Fact::PermitOpen,
             Fact::TidyDone(Vec::new()),
+            Fact::Card(CardFact::AiWorking(false)),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -95,10 +98,35 @@ impl Fact {
                 AreaId::Update,
             ],
             Fact::TidyDone(_) => &[AreaId::Beam],
+            Fact::Card(_) => &[AreaId::Overlay],
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }
     }
+}
+
+/// Facts the areas `outside` and `ai` send to `notch-cards.md`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CardFact {
+    CloseNotch {
+        stay_closed: bool,
+    },
+    ToolLine(&'static str),
+    /// `Card(AiConsent)` and `CardDone(AiConsent, id)` (`ai-usage.md` step 2).
+    AiConsent,
+    AiConsentDone,
+    /// `SourceChanged(AiRings(..))`; an empty list takes the rings away.
+    AiRings(Vec<RingView>),
+    AiWorking(bool),
+}
+impl Eq for CardFact {}
+
+/// `ai-usage.md` `RingView`; `percent` is the exact value.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RingView {
+    pub tool: &'static str,
+    pub percent: Option<f32>,
+    pub stale: bool,
 }
 
 /// Facts `media.md` sends (*Facts sent*); peeks go to `notch-cards.md`.

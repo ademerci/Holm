@@ -1,17 +1,23 @@
-//! Area `outside` (`docs/design/tools-outside.md`): the *Weather* and *Focumon* state tables. Logic only; the other
-//! tables of the document (place field, position, scan, dictation, screenshot card, code store) are listed as gaps in
-//! `docs/findings-pkg-2-10.md`. Outgoing facts go out as this area's effects until `notch-cards.md` owns them.
+//! Area `outside` (`docs/design/tools-outside.md`): the *Weather* and *Focumon* state tables, and the steps of
+//! `tables` (place field, position, scan, dictation, screenshot card, code store) driven with their operations.
+//! Cards and tool lines go out as `Fact::Card`.
 
 use crate::common::{Answer, Ctx, Input, OpId, SystemEvent, WorkerId};
+use crate::facts::{CardFact, Fact};
 use crate::scheduler::Due;
 use holm_base::msg::Mono;
 pub use holm_wire::focumon::Phase;
+use tables::{
+    Act, Card, CardEv, DictEv, Dictation, Place, PlaceEv, PosEv, Position, Scan, ScanEv, Store,
+    StoreEv,
+};
 
 const MIN: u64 = 60_000;
 const TICK: u64 = 30 * MIN;
 const RETRY: u64 = 5 * MIN;
 const STALE: u64 = 180 * MIN;
 const FOCUMON_STALE: u64 = 150_000;
+const PAUSE: u64 = 250;
 pub const FOCUMON_APP: &str = "https://focumon.com/app";
 
 /// The settings members this area reads (`storage.md` owns them; they come as an event until it is built).
@@ -82,6 +88,31 @@ pub enum Event {
     FocumonChip,
     Opened(OpId),
     OpenFailed(OpId),
+    /// The other state tables (`tables`); their answers carry the operation.
+    Place(PlaceEv),
+    PlaceAnswer(OpId, bool),
+    Position(PosEv),
+    /// `None`: the position was not valid.
+    PositionFound(OpId, Option<(i32, i32)>),
+    PositionFailed(OpId),
+    Scan(ScanEv),
+    /// `Grabbed`, `WindowCreated` or `QrRead`.
+    ScanAnswer(OpId, ScanEv),
+    Dictation(DictEv),
+    Card(CardEv),
+    CardText(OpId),
+    Store(StoreEv),
+}
+
+/// Which table an `Effect::Table` action comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Table {
+    Place,
+    Position,
+    Scan,
+    Dictation,
+    Card,
+    Store,
 }
 
 /// The Focumon view (F3); the UI words the tooltip from name, phase and direction.
@@ -108,15 +139,21 @@ pub enum Effect {
     /// `Session(Listen)` / `Session(StopListening)`.
     Listen,
     StopListening,
-    /// Facts of `notch-cards.md`.
-    CloseNotch {
-        stay_closed: bool,
-    },
-    ToolLine(&'static str),
     FocumonLive(bool),
     Focumon(Option<FocumonView>),
     /// `WeatherNow` (`look.md`), at each change.
     WeatherNow(Option<(u16, bool)>),
+    PlaceSearch {
+        op: OpId,
+        first_only: bool,
+    },
+    AskPosition(OpId),
+    Grab(OpId),
+    CreateWindow(OpId),
+    ReadQr(OpId),
+    ReadText(OpId),
+    /// An action of a table that starts no operation (messages, views, cards, disk, Handy).
+    Table(Table, Act),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -126,6 +163,9 @@ pub enum TimerKey {
     WeatherStale,
     FocumonSecond,
     FocumonStale,
+    /// `Outside(Suggest)` 250 ms and `Outside(ScanDelay)` 250 ms.
+    Suggest,
+    ScanDelay,
 }
 
 impl Event {
@@ -138,7 +178,12 @@ impl Event {
             | PictureDone(op, _)
             | PictureFailed(op)
             | Opened(op)
-            | OpenFailed(op) => Some(Answer { op, last: true }),
+            | OpenFailed(op)
+            | PlaceAnswer(op, _)
+            | PositionFound(op, _)
+            | PositionFailed(op)
+            | ScanAnswer(op, _)
+            | CardText(op) => Some(Answer { op, last: true }),
             _ => None,
         }
     }
@@ -150,7 +195,15 @@ impl Event {
 impl Effect {
     pub fn starts(&self) -> Option<OpId> {
         match *self {
-            Effect::Get { op, .. } | Effect::DecodePicture(op, _) | Effect::Open(op, _) => Some(op),
+            Effect::Get { op, .. }
+            | Effect::DecodePicture(op, _)
+            | Effect::Open(op, _)
+            | Effect::PlaceSearch { op, .. }
+            | Effect::AskPosition(op)
+            | Effect::Grab(op)
+            | Effect::CreateWindow(op)
+            | Effect::ReadQr(op)
+            | Effect::ReadText(op) => Some(op),
             _ => None,
         }
     }
@@ -188,8 +241,40 @@ struct Status {
     picture: Option<u64>,
 }
 
+#[derive(Debug)]
+struct Tables {
+    place: Place,
+    position: Position,
+    scan: Scan,
+    dictation: Dictation,
+    card: Card,
+    store: Store,
+    place_op: Option<OpId>,
+    pos_op: Option<OpId>,
+    scan_op: Option<OpId>,
+    card_op: Option<OpId>,
+}
+
+impl Default for Tables {
+    fn default() -> Self {
+        Self {
+            place: Place::Closed,
+            position: Position::NotAsked,
+            scan: Scan::Idle,
+            dictation: Dictation::Off,
+            card: Card::None,
+            store: Store::NotRead,
+            place_op: None,
+            pos_op: None,
+            scan_op: None,
+            card_op: None,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct State {
+    t: Tables,
     s: Settings,
     started: bool,
     pub weather: WeatherPhase,
@@ -224,7 +309,12 @@ impl State {
             SystemEvent::WorkerBack(WorkerId::Listener) if self.s.focumon && !self.busy => {
                 c.emit(Effect::Listen)
             }
+            SystemEvent::Ending { .. } => self.scan(c, ScanEv::Ending),
             SystemEvent::WorkerDied { ops, .. } => {
+                if self.t.scan_op.is_some_and(|o| ops.contains(&o)) {
+                    self.t.scan_op = None;
+                    self.scan(c, ScanEv::WorkerDied);
+                }
                 for op in ops {
                     if self.weather == WeatherPhase::Loading(*op) {
                         self.weather_failed(c);
@@ -287,16 +377,155 @@ impl State {
             Event::PictureFailed(op) if self.picture_op == Some(op) => self.picture_op = None,
             Event::PictureFetched(..) | Event::PictureDone(..) | Event::PictureFailed(_) => {}
             Event::FocumonChip => {
-                c.emit(Effect::CloseNotch { stay_closed: false });
+                c.raise(Fact::Card(CardFact::CloseNotch { stay_closed: false }));
                 let op = c.next_op();
                 self.open_op = Some(op);
                 c.emit(Effect::Open(op, FOCUMON_APP.into()));
             }
             Event::OpenFailed(op) if self.open_op == Some(op) => {
                 self.open_op = None;
-                c.emit(Effect::ToolLine("Can't open Focumon"));
+                c.raise(Fact::Card(CardFact::ToolLine("Can't open Focumon")));
             }
             Event::Opened(_) | Event::OpenFailed(_) => self.open_op = None,
+            Event::Place(e) => self.place(c, e),
+            Event::PlaceAnswer(op, found) if self.t.place_op == Some(op) => {
+                self.t.place_op = None;
+                self.place(
+                    c,
+                    if found {
+                        PlaceEv::Found
+                    } else {
+                        PlaceEv::Failed
+                    },
+                )
+            }
+            Event::Position(e) => self.position(c, e, None),
+            Event::PositionFound(op, p) if self.t.pos_op == Some(op) => {
+                self.t.pos_op = None;
+                self.position(c, PosEv::Found { valid: p.is_some() }, p)
+            }
+            Event::PositionFailed(op) if self.t.pos_op == Some(op) => {
+                self.t.pos_op = None;
+                self.position(c, PosEv::Failed, None)
+            }
+            Event::Scan(e) => self.scan(c, e),
+            Event::ScanAnswer(op, e) if self.t.scan_op == Some(op) => {
+                self.t.scan_op = None;
+                self.scan(c, e)
+            }
+            Event::Dictation(e) => {
+                let (s, acts) = tables::dictation(self.t.dictation, e);
+                self.t.dictation = s;
+                self.acts(c, Table::Dictation, acts);
+            }
+            Event::Card(e) => self.card(c, e),
+            Event::CardText(op) if self.t.card_op == Some(op) => {
+                self.t.card_op = None;
+                self.card(c, CardEv::TextDone)
+            }
+            Event::Store(e) => {
+                let (s, acts) = tables::store(self.t.store, e);
+                self.t.store = s;
+                self.acts(c, Table::Store, acts);
+            }
+            // Answers of an operation that is no longer the table's: dropped.
+            Event::PlaceAnswer(..)
+            | Event::PositionFound(..)
+            | Event::PositionFailed(_)
+            | Event::ScanAnswer(..)
+            | Event::CardText(_) => {}
+        }
+    }
+
+    // ---- The other tables: each step's actions become effects, operations and timers ----
+
+    fn place(&mut self, c: &mut C, e: PlaceEv) {
+        let (s, acts) = tables::place(self.t.place, e);
+        self.t.place = s;
+        self.acts(c, Table::Place, acts);
+    }
+
+    fn position(&mut self, c: &mut C, e: PosEv, found: Option<(i32, i32)>) {
+        let (s, acts) = tables::position(self.t.position, e);
+        self.t.position = s;
+        for a in acts {
+            match a {
+                Act::Ask => {
+                    let op = c.next_op();
+                    self.t.pos_op = Some(op);
+                    c.emit(Effect::AskPosition(op));
+                }
+                Act::Cancel => cancel(c, &mut self.t.pos_op),
+                Act::Weather => {
+                    if let Some(p) = found {
+                        self.s.place = Some(p);
+                        if self.s.weather && self.started {
+                            self.weather_load(c);
+                        }
+                    }
+                }
+                a => c.emit(Effect::Table(Table::Position, a)),
+            }
+        }
+    }
+
+    fn scan(&mut self, c: &mut C, e: ScanEv) {
+        let (s, acts) = tables::scan(self.t.scan, e);
+        if self.t.scan == Scan::Idle && s == Scan::Waiting {
+            c.arm(TimerKey::ScanDelay, after(c, PAUSE));
+        }
+        if s == Scan::Idle {
+            c.disarm(TimerKey::ScanDelay);
+        }
+        self.t.scan = s;
+        self.acts(c, Table::Scan, acts);
+    }
+
+    fn card(&mut self, c: &mut C, e: CardEv) {
+        let (s, acts) = tables::card(self.t.card, e);
+        self.t.card = s;
+        self.acts(c, Table::Card, acts);
+    }
+
+    fn acts(&mut self, c: &mut C, t: Table, acts: Vec<Act>) {
+        for a in acts {
+            let start = |c: &mut C, slot: &mut Option<OpId>| {
+                let op = c.next_op();
+                *slot = Some(op);
+                op
+            };
+            match (t, a) {
+                (Table::Place, Act::Arm) => c.arm(TimerKey::Suggest, after(c, PAUSE)),
+                (Table::Place, Act::Disarm) => c.disarm(TimerKey::Suggest),
+                (Table::Place, Act::Cancel) => cancel(c, &mut self.t.place_op),
+                (Table::Place, Act::Search { first_only }) => {
+                    let op = start(c, &mut self.t.place_op);
+                    c.emit(Effect::PlaceSearch { op, first_only });
+                }
+                (Table::Scan, Act::Cancel) => cancel(c, &mut self.t.scan_op),
+                (Table::Scan, Act::Grab) => {
+                    let op = start(c, &mut self.t.scan_op);
+                    c.emit(Effect::Grab(op));
+                }
+                (Table::Scan, Act::CreateWindow) => {
+                    let op = start(c, &mut self.t.scan_op);
+                    c.emit(Effect::CreateWindow(op));
+                }
+                (Table::Scan, Act::ReadQr) => {
+                    let op = start(c, &mut self.t.scan_op);
+                    c.emit(Effect::ReadQr(op));
+                }
+                (Table::Scan, Act::End) => {
+                    cancel(c, &mut self.t.scan_op);
+                    c.emit(Effect::Table(t, a));
+                }
+                (Table::Card, Act::Cancel) => cancel(c, &mut self.t.card_op),
+                (Table::Card, Act::ReadText) => {
+                    let op = start(c, &mut self.t.card_op);
+                    c.emit(Effect::ReadText(op));
+                }
+                _ => c.emit(Effect::Table(t, a)),
+            }
         }
     }
 
@@ -320,6 +549,8 @@ impl State {
             }
             TimerKey::FocumonSecond => self.arm_second(c),
             TimerKey::FocumonStale => self.focumon_clear(c),
+            TimerKey::Suggest => self.place(c, PlaceEv::Suggest),
+            TimerKey::ScanDelay => self.scan(c, ScanEv::Delay),
         }
     }
 
@@ -534,6 +765,13 @@ impl State {
             self.weather_now = now;
             c.emit(Effect::WeatherNow(now));
         }
+    }
+}
+
+/// Cancels the table's running operation, if any.
+fn cancel(c: &mut C, slot: &mut Option<OpId>) {
+    if let Some(op) = slot.take() {
+        c.cancel(op);
     }
 }
 

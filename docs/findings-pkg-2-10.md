@@ -59,3 +59,24 @@ Gaps (still open):
    `Mono` on handling, so the time between accept and handling is not counted (at most a few ms).
 5. 9.2: a Gemini `.json` snapshot read whole up to 32 MiB is the caller's (it is not a line log); not written.
 6. The program crate does not yet start the listener or the log jobs.
+
+## Round 7 (builder part 1: wiring)
+
+Built:
+
+- `outside`: `State::handle` drives the six tables of `outside::tables`. Operations with their own effects and stale
+  answers dropped: place search (`PlaceSearch`, `Outside(Suggest)` 250 ms), position (`AskPosition`, the found place
+  loads the weather), scan (`Outside(ScanDelay)` 250 ms, `Grab`, `CreateWindow`, `ReadQr`; `Ending` and `WorkerDied`),
+  card text (`ReadText`). Every other action goes out as `Effect::Table(table, act)` for the owners of cards, Handy,
+  disk and views.
+- `facts::Fact::Card(CardFact)` heard by `Overlay`: `CloseNotch`, `ToolLine`, `AiConsent`, `AiConsentDone`,
+  `AiRings(Vec<RingView>)`, `AiWorking`. `outside` and `ai` no longer send these as own effects.
+- `ai`: `SignIn` and `Answer` carry `SignInResult` and `HttpOutcome`; `VendorRun` (token as `Zeroizing`, wiped with the
+  last answer, switch-off and *Stop here*), the Anthropic 401 re-read in the same pass, refusals 5, 5, 5, 8, 15 minutes
+  with a longer `Retry-After` winning and 200 resetting, Copilot 403/401/404, reasons with texts and
+  `Log::Diag("ai", vendor, number)` only when the number changes; rings of vendors with limits (stale after 10 min,
+  never set to 0), sent at the pass end and for late answers.
+
+Still open (part 2): the `LogDelta` merge into `LogState` and the Claude estimate ring, Codex/Antigravity stale rules,
+Cursor's `CursorSummary` follow-up and its AI-017 reasons (the Cursor "answered" text is marked `shortcut:`), desktop
+and `agy` follow-ups, the page and button views, `AiWorking` from sessions.
