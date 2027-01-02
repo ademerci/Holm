@@ -910,6 +910,7 @@ version = "0.0.0"
 dependencies = [
  "accesskit",
  "accesskit_winit",
+ "fontique",
  "holm-base",
  "holm-view",
  "parley",
