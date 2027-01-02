@@ -231,33 +231,7 @@ pub enum WindowKind {
     Tooltip,
 }
 
-/// A rectangle in device pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub struct Rect {
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-}
-
-/// A screen by the text the backend gives: device name on Windows, output name on Linux.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct ScreenId(pub String);
-
-/// `overlay-window.md` *State*: one screen; place and size in device pixels.
-#[derive(Clone, Debug, PartialEq, Default)]
-pub struct Screen {
-    pub id: ScreenId,
-    pub name: Option<String>,
-    pub x: i32,
-    pub y: i32,
-    pub width: i32,
-    pub height: i32,
-    pub work: Rect,
-    pub scaling: f64,
-    pub refresh_mhz: Option<u32>,
-    pub primary: bool,
-}
+pub use holm_base::screen::{Rect, Screen, ScreenId};
 
 /// The button of a `PointerPressed`: left or right, never the middle one or the wheel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

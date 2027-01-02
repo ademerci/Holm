@@ -22,6 +22,7 @@ mod hook;
 mod loopback;
 mod media;
 mod net;
+mod overlay;
 mod privacy;
 pub mod procs;
 mod sessions;
@@ -31,6 +32,7 @@ mod watch;
 mod winrt;
 
 pub use env::Locale;
+pub use overlay::Presented;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicIsize, Ordering};
@@ -85,6 +87,10 @@ pub struct WindowsPlatform {
     call_stops: Mutex<std::collections::HashMap<CallDevice, calldev::Stop>>,
     #[cfg(test)]
     test_folders: Mutex<Vec<(KnownFolder, PathBuf)>>,
+    /// The attached Holm windows (C.2).
+    wins: Mutex<std::collections::HashMap<WindowId, overlay::Win>>,
+    /// Their presenters, never touched by the subclass procedure.
+    pres: Mutex<std::collections::HashMap<WindowId, overlay::Pres>>,
 }
 
 impl WindowsPlatform {
@@ -135,6 +141,8 @@ impl WindowsPlatform {
             call_stops: Mutex::default(),
             #[cfg(test)]
             test_folders: Mutex::default(),
+            wins: Mutex::default(),
+            pres: Mutex::default(),
         });
         for (cap, value) in p.capabilities().iter() {
             (p.events)(PlatformEvent::Capability(cap, value));
@@ -481,6 +489,46 @@ impl Topics for WindowsPlatform {
 }
 
 impl OverlayWindow for WindowsPlatform {
+    /// C.2: the program makes the window and calls `attach`; it sends `WindowCreated` from that result.
+    fn create(&self, _: OpId, _: WindowId, _: WindowKind) -> Done {
+        Ok(None)
+    }
+    fn show(&self, window: WindowId) -> Done {
+        self.ov_show(window);
+        Ok(None)
+    }
+    fn hide(&self, window: WindowId) -> Done {
+        self.ov_hide(window);
+        Ok(None)
+    }
+    fn reassert_kinds(&self) -> Done {
+        self.ov_reassert();
+        Ok(None)
+    }
+    fn place(&self, window: WindowId, rect: Rect) -> Done {
+        self.ov_place(window, rect);
+        Ok(None)
+    }
+    fn set_hit_rect(&self, window: WindowId, rect: Rect) -> Done {
+        self.ov_hit(window, rect);
+        Ok(None)
+    }
+    fn take_keyboard(&self, window: WindowId) -> Done {
+        self.ov_take(window);
+        Ok(None)
+    }
+    fn give_keyboard(&self, window: WindowId) -> Done {
+        self.ov_give(window);
+        Ok(None)
+    }
+    fn destroy(&self, window: WindowId) -> Done {
+        self.ov_destroy(window);
+        Ok(None)
+    }
+    fn raise(&self, window: WindowId) -> Done {
+        self.ov_raise(window);
+        Ok(None)
+    }
     /// C.3: computed at once, sent only if a field changed.
     fn check_front(&self) -> Done {
         self.send_front();
@@ -984,6 +1032,9 @@ impl Autostart for WindowsPlatform {
 /// The capabilities this package builds; every other name is `Missing` until its trait group is built, so its switch
 /// hides instead of failing (A.4).
 pub const BUILT: &[Cap] = &[
+    Cap::Overlay,
+    Cap::ClickThrough,
+    Cap::Raise,
     Cap::Shell,
     Cap::Autostart,
     Cap::Secrets,
