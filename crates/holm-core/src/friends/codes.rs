@@ -636,10 +636,13 @@ impl State {
     /// C6: an invite code was typed.
     pub(super) fn use_code(&mut self, c: &mut C, code: String) {
         if self.b().beam_off {
-            return c.emit(Effect::Typed {
-                text: "Turn on Beam in Settings to add friends.".into(),
-                taken: false,
-            });
+            return self.typed_out(
+                c,
+                Effect::Typed {
+                    text: "Turn on Beam in Settings to add friends.".into(),
+                    taken: false,
+                },
+            );
         }
         let op = c.next_op();
         self.codes.attempt = Some(Attempt {
@@ -694,10 +697,14 @@ impl State {
             }
             Fetched::Later { .. } | Fetched::Failed => {
                 self.codes.attempt = None;
-                c.emit(Effect::Typed {
-                    text: "Couldn't reach the server. Check your connection and try again.".into(),
-                    taken: false,
-                });
+                self.typed_out(
+                    c,
+                    Effect::Typed {
+                        text: "Couldn't reach the server. Check your connection and try again."
+                            .into(),
+                        taken: false,
+                    },
+                );
             }
         }
     }
@@ -711,7 +718,7 @@ impl State {
             c.arm(TimerKey::CardLookupAgain, at_secs(c, secs(c) + 2));
         } else {
             self.codes.attempt = None;
-            c.emit(Effect::Typed {
+            self.typed_out(c, Effect::Typed {
                 text: "That code doesn't work. It may have run out: ask your friend for a new one."
                     .into(),
                 taken: false,
@@ -724,10 +731,13 @@ impl State {
         let key = card.key.as_str().to_owned();
         let b = self.b();
         if key == b.own_key {
-            return c.emit(Effect::Typed {
-                text: "That's your own code: send it to a friend.".into(),
-                taken: false,
-            });
+            return self.typed_out(
+                c,
+                Effect::Typed {
+                    text: "That's your own code: send it to a friend.".into(),
+                    taken: false,
+                },
+            );
         }
         if b.blocked.iter().any(|(k, _)| *k == key) {
             let title = format!("{} is blocked. Unblock and send a request?", card.name);
@@ -739,10 +749,13 @@ impl State {
             );
         }
         if b.friends.iter().any(|f| f.key == key) {
-            return c.emit(Effect::Typed {
-                text: format!("{} is already your friend.", card.name),
-                taken: false,
-            });
+            return self.typed_out(
+                c,
+                Effect::Typed {
+                    text: format!("{} is already your friend.", card.name),
+                    taken: false,
+                },
+            );
         }
         self.send_request(c, card, Some(proof));
     }

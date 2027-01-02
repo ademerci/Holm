@@ -353,6 +353,11 @@ pub enum Effect {
         warning: bool,
     },
     CardDone(String),
+    /// N1: the result of a card's attempt on the same `id`, no buttons, 5 s.
+    CardResult {
+        id: String,
+        text: String,
+    },
     /// `Popout(FriendLine)`, or `ToolLine` for W1 (`tool`).
     Line {
         text: String,
@@ -412,6 +417,8 @@ pub enum TimerKey {
     ActiveRound,
     /// P1: notes held by the pace.
     Paced,
+    /// N1: "Asking…" / "Adding your friend…" asked again every 50 s.
+    CardAgain,
 }
 
 impl Event {
@@ -1046,14 +1053,17 @@ impl State {
             // C10: within the 25 s the result stands under the field, not as a line.
             c.disarm(TimerKey::RequestTimeout);
             let o = if yes { Outcome::Yes } else { Outcome::No };
-            c.emit(Effect::Typed {
-                text: if inv {
-                    invite_result(&tname, o)
-                } else {
-                    long_result(&tname, o)
+            self.typed_out(
+                c,
+                Effect::Typed {
+                    text: if inv {
+                        invite_result(&tname, o)
+                    } else {
+                        long_result(&tname, o)
+                    },
+                    taken: yes,
                 },
-                taken: yes,
-            });
+            );
         } else if yes {
             line(c, format!("You and {name} are now friends"), Tone::Good);
         } else {
@@ -1289,7 +1299,7 @@ impl State {
             &|k| b.friends.iter().any(|f| f.key == k),
         );
         if let Some(text) = kind.line() {
-            return c.emit(Effect::Typed { text, taken: false });
+            return self.typed_out(c, Effect::Typed { text, taken: false });
         }
         // C6 invite codes: `docs/findings-pkg-2-3.md`.
         match kind {
@@ -1534,7 +1544,13 @@ impl State {
                     }
                     if let Some(t) = self.typed.as_mut().filter(|t| t.0 == id) {
                         t.2 = true;
-                        c.arm(TimerKey::RequestTimeout, at_secs(c, secs(c) + 25));
+                        // C10: 25 s under the field; N3: up to 2 min on a card.
+                        let wait = if self.cards.asking().is_some() {
+                            120
+                        } else {
+                            25
+                        };
+                        c.arm(TimerKey::RequestTimeout, at_secs(c, secs(c) + wait));
                     }
                 } else {
                     if new {
@@ -1543,7 +1559,7 @@ impl State {
                     }
                     self.typed = None;
                     // shortcut: the reason words of *Reasons* (after S8) are not built; one general reason.
-                    c.emit(Effect::Typed {
+                    self.typed_out(c, Effect::Typed {
                         text: format!("Couldn't send the request to {name}. Check your connection and try again."),
                         taken: false,
                     });
@@ -1567,6 +1583,7 @@ impl State {
             }
             TimerKey::GateRelease => self.gate_release(c),
             TimerKey::Paced => self.paced_due(c),
+            TimerKey::CardAgain => self.card_again(c),
             TimerKey::AskDue
             | TimerKey::WaitAsk
             | TimerKey::OwedAsk
@@ -1590,14 +1607,17 @@ impl State {
             TimerKey::RequestTimeout => {
                 if let Some((_, name, true, inv)) = self.typed.take() {
                     let o = Outcome::Waiting;
-                    c.emit(Effect::Typed {
-                        text: if inv {
-                            invite_result(&name, o)
-                        } else {
-                            long_result(&name, o)
+                    self.typed_out(
+                        c,
+                        Effect::Typed {
+                            text: if inv {
+                                invite_result(&name, o)
+                            } else {
+                                long_result(&name, o)
+                            },
+                            taken: true,
                         },
-                        taken: true,
-                    });
+                    );
                 }
             }
         }

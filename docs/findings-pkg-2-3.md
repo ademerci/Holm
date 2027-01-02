@@ -174,3 +174,22 @@ posting is withdrawn on `Posted`); `FriendsView` with `add` (state, busy, offers
     `IdentityPage` effect), `question` (the `Question` effect), and the code fields of `add` (the `CodeView` effect).
 27. **Tests not written:** the 2.10.1 reference-side rows (FRD-003, FRD-008, FRD-010 both directions, FRD-031 with
     2.10.1) and quiet hours of FRD-029 (the notch cards' rule).
+
+## Round 10: card results, re-ask and 2 min wait
+
+Built (test `asking_card_again_every_50_s_then_result_on_the_same_card_n1_n3`): while an N3 card waits, every
+result meant for the code field ends the card as `CardResult` on the same `id` (no buttons, 5 s), "Asking…" /
+"Adding your friend…" is asked again every 50 s (`TimerKey::CardAgain`) until the card ends, and a request sent
+from a card waits 2 min instead of C10's 25 s. Item 25 is closed except `HideInvites`.
+
+28. **Still open, and not closable by this package alone** (for the planner):
+    - S1/S2 enforcement (item 22) needs the relay area's note builder (`relay.md` P1), package of the relay.
+    - `check_server` (items 14, 23) needs moving to `holm-base`, which 2.3 does not own.
+    - P4 on disk (item 24) needs `holm3.json`'s owner to give the 24 h field a place.
+    - F6 (items 6, 19): the six badge keys are still not in `docs/` (the "gap goes back to the planner" rule).
+    - The 2.10.1 reference-side rows FRD-003, FRD-008, FRD-010, FRD-031 need the local 2.10.1 relay harness
+      of `architecture.md` 10.1, which no package has built yet.
+    - Quiet hours of FRD-029 are `notch-cards.md`'s gate; this area asks for every friend card without a quiet
+      check, so the test belongs to the notch-cards package once it exists.
+    - `FriendsView` members `active`, `profile`, `identity`, `question` and the code fields (item 26) still go
+      out as effects; `holm-view`'s page types for them are not defined in `view-models.md` detail enough to fill.

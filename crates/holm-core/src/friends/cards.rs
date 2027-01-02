@@ -22,6 +22,14 @@ pub(super) struct Cards {
     open: Option<(String, Copied, bool)>,
     /// N4: request ids cancelled before their post answered: withdrawn once `Posted`.
     cancel: BTreeSet<String>,
+    /// N1: the text of the waiting card, asked again every 50 s.
+    again: String,
+}
+
+impl Cards {
+    pub(super) fn asking(&self) -> Option<&str> {
+        self.open.as_ref().filter(|o| o.2).map(|o| o.0.as_str())
+    }
 }
 
 impl State {
@@ -273,6 +281,7 @@ impl State {
         if asking || button != 0 {
             // N4: *Cancel* (the only button while asking), or *Not now*.
             if asking {
+                c.disarm(TimerKey::CardAgain);
                 self.cancel_attempt(c);
             }
             self.cards.open = None;
@@ -290,11 +299,42 @@ impl State {
                 format!("Asking {name}…\nWaiting for them to accept or decline")
             }
         };
+        self.cards.again = text.clone();
         c.emit(Effect::Card {
             id,
             text,
             warning: false,
         });
+        // The attempt may have ended at once (a code already known); then nothing waits.
+        if self.cards.asking().is_some() {
+            c.arm(TimerKey::CardAgain, at_secs(c, secs(c) + 50));
+        }
+    }
+
+    /// N1: the waiting card is asked for again with the same `id` while the attempt waits.
+    pub(super) fn card_again(&mut self, c: &mut C) {
+        if let Some(id) = self.cards.asking() {
+            c.emit(Effect::Card {
+                id: id.to_string(),
+                text: self.cards.again.clone(),
+                warning: false,
+            });
+            c.arm(TimerKey::CardAgain, at_secs(c, secs(c) + 50));
+        }
+    }
+
+    /// N3, N4: while a card waits, a result meant for the code field ends it as a 5 s result card on the same `id`.
+    pub(super) fn typed_out(&mut self, c: &mut C, e: Effect) {
+        if let Effect::Typed { text, .. } = &e
+            && let Some((id, ..)) = self.cards.open.take_if(|o| o.2)
+        {
+            c.disarm(TimerKey::CardAgain);
+            return c.emit(Effect::CardResult {
+                id,
+                text: text.clone(),
+            });
+        }
+        c.emit(e)
     }
 
     /// N4: the attempt is cancelled in the core first, so a late answer is dropped; a posted request is withdrawn.

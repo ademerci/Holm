@@ -2025,3 +2025,32 @@ fn friends_view_lists_requests_offers_and_blocked() {
     assert!(view(&h.s, h.secs(), false, false).unwrap().add.is_none());
     assert!(view(&H::new().s, 0, true, true).is_none());
 }
+
+#[test]
+fn asking_card_again_every_50_s_then_result_on_the_same_card_n1_n3() {
+    // FRD-030: "Asking…" is asked again every 50 s, waits up to 2 min, the result comes as a card on the same id.
+    let mut h = H::loaded();
+    h.ev(Event::NotchCanShow(true));
+    h.ev(Event::ClipboardCopy {
+        seq: 9,
+        text: long_code(STRANGER, "Max"),
+    });
+    let e = h.ui(Intent::CardButton {
+        id: "copied:9".into(),
+        button: 0,
+    });
+    let r = sent(&e, Kind::Request);
+    posted(&mut h, r[0].0, Posted::Posted);
+    h.at(50);
+    let e = h.timer(TimerKey::CardAgain);
+    assert!(e.iter().any(|x| matches!(x, Effect::Card { id, text, .. } if id == "copied:9" && text.starts_with("Asking Max"))));
+    h.at(120);
+    let e = h.timer(TimerKey::RequestTimeout);
+    assert!(
+        e.iter()
+            .any(|x| matches!(x, Effect::CardResult { id, .. } if id == "copied:9")),
+        "{e:?}"
+    );
+    assert!(!e.iter().any(|x| matches!(x, Effect::Typed { .. })));
+    assert!(h.timer(TimerKey::CardAgain).is_empty(), "the card ended");
+}
