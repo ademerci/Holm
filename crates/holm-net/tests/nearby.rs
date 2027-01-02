@@ -1,11 +1,33 @@
 //! Nearby threads on loopback only (`transfer.md` N, `formats-transfer.md` 2, 2.6, `formats-channel.md` 6).
 
-use holm_net::nearby::{Config, Event, Nearby, dial};
-use holm_wire::transfer::{Offer, OfferFile, write_offer};
-use std::io::Read;
+use holm_net::nearby::{Config, Event, Nearby};
+use holm_wire::transfer::{
+    Channel, CheckCode, NearbyExchange, Offer, OfferFile, Role, write_offer,
+};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
+
+/// The sender's side of channel 6.2, by hand (the LAN meeter is not built, findings 11).
+fn dial(to: SocketAddrV4) -> Result<(Channel<TcpStream, TcpStream>, CheckCode, TcpStream), ()> {
+    let mut s = TcpStream::connect_timeout(&to.into(), Duration::from_secs(8)).map_err(|_| ())?;
+    s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
+    let (ex, own) = NearbyExchange::start(Role::Initiator).unwrap();
+    s.write_all(&own).map_err(|_| ())?;
+    let mut l = [0u8; 2];
+    s.read_exact(&mut l).map_err(|_| ())?;
+    let mut key = vec![0u8; NearbyExchange::peer_length(l).map_err(|_| ())?];
+    s.read_exact(&mut key).map_err(|_| ())?;
+    let (keys, check) = ex.finish(&key).map_err(|_| ())?;
+    let ch = Channel::new(
+        keys,
+        Role::Initiator,
+        s.try_clone().unwrap(),
+        s.try_clone().unwrap(),
+    );
+    Ok((ch, check, s))
+}
 
 fn free_udp() -> (UdpSocket, u16) {
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -144,7 +166,7 @@ fn closed_without_byte(mut s: TcpStream) -> bool {
     matches!(s.read(&mut b), Ok(0) | Err(_))
 }
 
-fn next_offer(rx: &mpsc::Receiver<Event>) -> (u64, Offer, holm_wire::transfer::CheckCode) {
+fn next_offer(rx: &mpsc::Receiver<Event>) -> (u64, Offer, CheckCode) {
     loop {
         if let Event::Offer {
             conn,

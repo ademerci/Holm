@@ -1,9 +1,9 @@
 //! Nearby (`transfer.md` N, `formats-transfer.md` 2, `formats-channel.md` 6): the UDP thread, the accept thread with
-//! the gate of 2.6, one thread per gated connection (key exchange and Offer within 20 s), and the sender's dial (8 s).
+//! the gate of 2.6, and one thread per gated connection (key exchange and Offer within 20 s).
 
 use holm_base::json::Guid;
 use holm_wire::transfer::{
-    Channel, CheckCode, CryptoError, NEARBY_PORT, NearbyExchange, NearbyTable, Offer, PacketKind,
+    Channel, ChannelKeys, CheckCode, NEARBY_PORT, NearbyExchange, NearbyTable, Offer, PacketKind,
     Peer, Role, is_local_source, random_bytes, read_offer, write_packet,
 };
 use std::collections::HashMap;
@@ -18,7 +18,6 @@ const SECOND_QUERY: Duration = Duration::from_millis(900);
 const EVERY: Duration = Duration::from_secs(30);
 const TICK: Duration = Duration::from_millis(100);
 const RECEIVER_WAIT: Duration = Duration::from_secs(20);
-const SENDER_WAIT: Duration = Duration::from_secs(8);
 const PAUSE: Duration = Duration::from_secs(60);
 const PENDING_MAX: usize = 4;
 
@@ -150,11 +149,11 @@ pub struct Nearby {
     threads: Vec<JoinHandle<()>>,
 }
 
-fn new_id() -> Result<Guid, CryptoError> {
-    let mut b = random_bytes::<16>()?;
+fn new_id() -> Option<Guid> {
+    let mut b = random_bytes::<16>().ok()?;
     b[6] = (b[6] & 0x0F) | 0x40;
     b[8] = (b[8] & 0x3F) | 0x80;
-    Ok(Guid(b))
+    Some(Guid(b))
 }
 
 fn udp_socket(port: u16) -> io::Result<UdpSocket> {
@@ -180,8 +179,9 @@ impl Nearby {
             s.listen(4)?;
             TcpListener::from(s)
         };
+        listener.set_nonblocking(true)?; // polled every 100 ms, so `stop` needs no connection of its own
         let tcp_port = listener.local_addr()?.port();
-        let id = new_id().map_err(|_| io::Error::other("random"))?;
+        let id = new_id().ok_or_else(|| io::Error::other("random"))?;
         let shared = Arc::new(Shared {
             gate: Mutex::default(),
             conns: Mutex::default(),
@@ -250,11 +250,6 @@ impl Nearby {
     pub fn stop(mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
         let _ = self.cmd.send(Cmd::Stop);
-        // Wakes the blocking accept.
-        let _ = TcpStream::connect_timeout(
-            &(Ipv4Addr::LOCALHOST, self.tcp_port).into(),
-            Duration::from_secs(1),
-        );
         for t in self.threads.drain(..) {
             let _ = t.join();
         }
@@ -302,7 +297,7 @@ fn udp_loop(
                         != write_packet(PacketKind::Query, &id, name.as_deref(), port)
                     {
                         send_all(PacketKind::Bye, &id, &name);
-                        let Ok(fresh) = new_id() else { continue };
+                        let Some(fresh) = new_id() else { continue };
                         id = fresh;
                         name = n;
                         table.set_own(id);
@@ -355,15 +350,14 @@ fn udp_loop(
 }
 
 fn accept_loop(listener: TcpListener, sh: &Arc<Shared>) {
-    loop {
-        let r = listener.accept();
-        if sh.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        let Ok((s, from)) = r else {
+    while !sh.stop.load(Ordering::SeqCst) {
+        let Ok((s, from)) = listener.accept() else {
             std::thread::sleep(TICK);
             continue;
         };
+        if s.set_nonblocking(false).is_err() {
+            continue;
+        }
         let accepted = Instant::now();
         let admitted = sh
             .gate
@@ -414,7 +408,7 @@ fn greet(s: TcpStream, until: Instant) -> Option<Greeted> {
         until: deadline.clone(),
     };
     let mut w = s.try_clone().ok()?;
-    let (keys, check) = exchange(&mut r, &mut w, Role::Responder).ok()?;
+    let (keys, check) = exchange(&mut r, &mut w)?;
     let channel = Channel::new(keys, Role::Responder, r, w);
     let offer = read_offer(&channel.receive().ok()?)?;
     Some((
@@ -428,52 +422,15 @@ fn greet(s: TcpStream, until: Instant) -> Option<Greeted> {
     ))
 }
 
-/// Why a dial failed (`formats-channel.md` 6.2): `Failed` is a failed connection (BEA-009), `BadKey` is `HM-P01`,
-/// `Crypto` is `HM-X00`.
-#[derive(Debug, PartialEq, Eq)]
-pub enum DialError {
-    Failed,
-    BadKey,
-    Crypto,
-}
-
-fn exchange<R: Read, W: Write>(
-    r: &mut R,
-    w: &mut W,
-    role: Role,
-) -> Result<(holm_wire::transfer::ChannelKeys, CheckCode), DialError> {
-    let (ex, own) = NearbyExchange::start(role).map_err(|_| DialError::Crypto)?;
-    w.write_all(&own).map_err(|_| DialError::Failed)?;
+/// Steps 1 to 8 of channel 6.2 as the responder; every failure ends this connection only.
+fn exchange<R: Read, W: Write>(r: &mut R, w: &mut W) -> Option<(ChannelKeys, CheckCode)> {
+    let (ex, own) = NearbyExchange::start(Role::Responder).ok()?;
+    w.write_all(&own).ok()?;
     let mut l = [0u8; 2];
-    r.read_exact(&mut l).map_err(|_| DialError::Failed)?;
-    let n = NearbyExchange::peer_length(l).map_err(|_| DialError::BadKey)?;
-    let mut key = vec![0u8; n];
-    r.read_exact(&mut key).map_err(|_| DialError::Failed)?;
-    ex.finish(&key).map_err(|e| match e {
-        CryptoError::BadKey => DialError::BadKey,
-        _ => DialError::Crypto,
-    })
-}
-
-/// The meeter `LanDial`: connect and agree a key within 8 s; the channel is not authenticated (show `check`).
-pub fn dial(
-    to: SocketAddrV4,
-) -> Result<(Channel<TcpStream, TcpStream>, CheckCode, TcpStream), DialError> {
-    let until = Instant::now() + SENDER_WAIT;
-    let s = TcpStream::connect_timeout(&to.into(), SENDER_WAIT).map_err(|_| DialError::Failed)?;
-    let _ = socket2::SockRef::from(&s).set_keepalive(true);
-    let _ = s.set_write_timeout(Some(SENDER_WAIT));
-    let deadline = Arc::new(Mutex::new(Some(until)));
-    let mut r = LanRead {
-        s: s.try_clone().map_err(|_| DialError::Failed)?,
-        until: deadline,
-    };
-    let mut w = s.try_clone().map_err(|_| DialError::Failed)?;
-    let (keys, check) = exchange(&mut r, &mut w, Role::Initiator)?;
-    let _ = s.set_read_timeout(None);
-    let _ = s.set_write_timeout(None);
-    let reader = s.try_clone().map_err(|_| DialError::Failed)?;
-    Ok((Channel::new(keys, Role::Initiator, reader, w), check, s))
+    r.read_exact(&mut l).ok()?;
+    let mut key = vec![0u8; NearbyExchange::peer_length(l).ok()?];
+    r.read_exact(&mut key).ok()?;
+    ex.finish(&key).ok()
 }
 
 #[cfg(test)]

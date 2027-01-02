@@ -1,9 +1,8 @@
 //! The Packer (`transfer.md` P, R.8; tests BEA-015, BEA-016, BEA-031).
 
-use holm_net::packer::{PackError, check, empty_folder, list, pack_folder, write_text, zip_names};
+use holm_net::packer::{PackError, check, empty_folder, list, plan_folder, write_text, zip_names};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
 
 fn temp(tag: &str) -> PathBuf {
     let p = std::env::temp_dir().join(format!("holm-packer-{tag}-{}", std::process::id()));
@@ -12,10 +11,12 @@ fn temp(tag: &str) -> PathBuf {
     p
 }
 
-fn names(zip: &Path) -> Vec<String> {
-    let mut a = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
-    let mut v: Vec<String> = (0..a.len())
-        .map(|i| a.by_index(i).unwrap().name().unwrap().into_owned())
+fn names(f: &Path, top: &str) -> Vec<String> {
+    let mut v: Vec<String> = plan_folder(f, top)
+        .unwrap()
+        .items
+        .into_iter()
+        .map(|i| i.name)
         .collect();
     v.sort();
     v
@@ -30,29 +31,12 @@ fn trip_with_a_link_left_out() {
     fs::write(trip.join("a/b.jpg"), b"jpeg bytes").unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(trip.join("a/b.jpg"), trip.join("link.jpg")).unwrap();
-    let zip = t.join("Trip.zip");
-    let mut seen = 0;
-    let p = pack_folder(
-        &trip,
-        "Trip",
-        &zip,
-        &AtomicBool::new(false),
-        &mut |d, total| {
-            assert!(d <= total);
-            seen = d;
-        },
-    )
-    .unwrap();
-    assert_eq!(p.left_out, 0);
-    assert_eq!(seen, 10);
+    let p = plan_folder(&trip, "Trip").unwrap();
+    assert_eq!((p.left_out, p.total), (0, 10));
     assert_eq!(
-        names(&zip),
+        names(&trip, "Trip"),
         ["Trip/", "Trip/a/", "Trip/a/b.jpg", "Trip/empty/"]
     );
-    let mut a = zip::ZipArchive::new(fs::File::open(&zip).unwrap()).unwrap();
-    let mut s = String::new();
-    std::io::Read::read_to_string(&mut a.by_name("Trip/a/b.jpg").unwrap(), &mut s).unwrap();
-    assert_eq!(s, "jpeg bytes");
     fs::remove_dir_all(&t).unwrap();
 }
 
@@ -65,28 +49,13 @@ fn cleaned_names_that_collide() {
     fs::write(f.join("a\u{202E}.txt"), b"2").unwrap();
     #[cfg(unix)]
     fs::write(f.join("x\\y"), b"3").unwrap();
-    let zip = t.join("F.zip");
-    pack_folder(&f, "F", &zip, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
-    let n = names(&zip);
+    let n = names(&f, "F");
     assert!(
         n.contains(&"F/a.txt".to_owned()) && n.contains(&"F/a (1).txt".to_owned()),
         "{n:?}"
     );
     #[cfg(unix)]
     assert!(n.contains(&"F/x_y".to_owned()), "{n:?}");
-    fs::remove_dir_all(&t).unwrap();
-}
-
-#[test]
-fn cancel_leaves_no_zip() {
-    let t = temp("cancel");
-    let f = t.join("F");
-    fs::create_dir_all(&f).unwrap();
-    fs::write(f.join("a"), b"x").unwrap();
-    let zip = t.join("F.zip");
-    let r = pack_folder(&f, "F", &zip, &AtomicBool::new(true), &mut |_, _| {});
-    assert_eq!(r, Err(PackError::Cancelled));
-    assert!(!zip.exists());
     fs::remove_dir_all(&t).unwrap();
 }
 
@@ -100,13 +69,9 @@ fn thirty_two_levels_exactly() {
     }
     fs::create_dir_all(&deep).unwrap();
     fs::write(deep.join("x"), b"x").unwrap();
-    let zip = t.join("ok.zip");
-    pack_folder(&f, "F", &zip, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    plan_folder(&f, "F").unwrap();
     fs::create_dir(deep.join("33")).unwrap();
-    let zip = t.join("over.zip");
-    let r = pack_folder(&f, "F", &zip, &AtomicBool::new(false), &mut |_, _| {});
-    assert_eq!(r, Err(PackError::Levels));
-    assert!(!zip.exists());
+    assert_eq!(plan_folder(&f, "F"), Err(PackError::Levels));
     fs::remove_dir_all(&t).unwrap();
 }
 
@@ -118,13 +83,9 @@ fn ten_thousand_files_exactly() {
     for i in 0..10_000 {
         fs::write(f.join(i.to_string()), b"").unwrap();
     }
-    let zip = t.join("ok.zip");
-    pack_folder(&f, "F", &zip, &AtomicBool::new(false), &mut |_, _| {}).unwrap();
+    plan_folder(&f, "F").unwrap();
     fs::write(f.join("one more"), b"").unwrap();
-    let zip = t.join("over.zip");
-    let r = pack_folder(&f, "F", &zip, &AtomicBool::new(false), &mut |_, _| {});
-    assert_eq!(r, Err(PackError::Files));
-    assert!(!zip.exists());
+    assert_eq!(plan_folder(&f, "F"), Err(PackError::Files));
     fs::remove_dir_all(&t).unwrap();
 }
 

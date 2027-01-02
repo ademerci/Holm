@@ -1,4 +1,4 @@
-//! The Packer (`transfer.md` P, R.8; `crates.md` E1 rule 7): lists dropped paths, packs folders into ZIPs, writes a
+//! The Packer (`transfer.md` P, R.8; `crates.md` E1 rule 7): lists dropped paths, plans folder ZIPs, writes a
 //! beamed text, empties its temporary folders and runs the dangerous-file check.
 
 use holm_base::safety::{Entry, is_dangerous};
@@ -8,10 +8,6 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use zip::write::SimpleFileOptions;
-use zip::{CompressionMethod, DateTime, ZipWriter};
 
 pub const MAX_LEVELS: usize = 32;
 pub const MAX_FILES: usize = 10_000;
@@ -114,29 +110,29 @@ fn drive_letter(p: &Path) -> Option<String> {
     (c.is_ascii_alphabetic() && s[1..].starts_with(':')).then(|| c.to_string())
 }
 
-/// Why nothing of a folder is sent (F3, F5, *Cancel*).
+/// Why nothing of a folder is sent (F3).
 #[derive(Debug, PartialEq, Eq)]
 pub enum PackError {
     Levels,
     Files,
     Size,
-    Cancelled,
-    /// Writing the ZIP failed (`HM-F01` when the disk is full).
-    Write(io::ErrorKind),
 }
 
-/// A packed folder: how many files or folders were left out (F2).
+/// A folder ready to pack: its entries in order, how many files or folders were left out (F2), the bytes to pack.
 #[derive(Debug, PartialEq, Eq)]
-pub struct Packed {
+pub struct Planned {
+    pub items: Vec<Item>,
     pub left_out: usize,
+    pub total: u64,
 }
 
-struct Item {
-    name: String,
-    path: PathBuf,
-    dir: bool,
-    size: u64,
-    modified: Option<SystemTime>,
+/// One ZIP entry: a folder name ends in `/`.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Item {
+    pub name: String,
+    pub path: PathBuf,
+    pub dir: bool,
+    pub size: u64,
 }
 
 /// One path part of an entry name (P.2).
@@ -204,7 +200,6 @@ fn walk(
                 path: e.path(),
                 dir: true,
                 size: 0,
-                modified: m.modified().ok(),
             });
             let before = *left_out;
             walk(&e.path(), &child, level + 1, items, used, left_out, count)?;
@@ -225,76 +220,21 @@ fn walk(
                 path: e.path(),
                 dir: false,
                 size: m.len(),
-                modified: m.modified().ok(),
             });
         }
     }
     Ok(())
 }
 
-/// Dates before 1980 or after 2107 become now. ZIP times are written in UTC.
-// shortcut: UTC, not local time (no offset reaches the Packer); upgrade if a reviewer wants local ZIP times.
-fn zip_time(t: Option<SystemTime>) -> DateTime {
-    let of = |t: SystemTime| {
-        let s = t.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64;
-        let (days, rem) = (s.div_euclid(86_400), s.rem_euclid(86_400));
-        // Civil from days (Hinnant).
-        let z = days + 719_468;
-        let era = z.div_euclid(146_097);
-        let doe = z - era * 146_097;
-        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
-        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-        let mp = (5 * doy + 2) / 153;
-        let d = doy - (153 * mp + 2) / 5 + 1;
-        let m = if mp < 10 { mp + 3 } else { mp - 9 };
-        let y = yoe + era * 400 + i64::from(m <= 2);
-        if !(1980..=2107).contains(&y) {
-            return None;
-        }
-        DateTime::from_date_and_time(
-            y as u16,
-            m as u8,
-            d as u8,
-            (rem / 3600) as u8,
-            (rem / 60 % 60) as u8,
-            (rem % 60) as u8,
-        )
-        .ok()
-    };
-    t.and_then(of)
-        .or_else(|| of(SystemTime::now()))
-        .unwrap_or_default()
-}
-
-/// P.2: packs `folder` (level 0) into `zip`; `progress(read, total)`. Any error deletes the partial ZIP.
-pub fn pack_folder(
-    folder: &Path,
-    top: &str,
-    zip: &Path,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<Packed, PackError> {
-    let r = pack_inner(folder, top, zip, cancel, progress);
-    if r.is_err() {
-        let _ = fs::remove_file(zip);
-    }
-    r
-}
-
-fn pack_inner(
-    folder: &Path,
-    top: &str,
-    zip: &Path,
-    cancel: &AtomicBool,
-    progress: &mut dyn FnMut(u64, u64),
-) -> Result<Packed, PackError> {
+/// P.2 before packing: the entries of `folder` (level 0, named `top`) with their cleaned, unique names, checked
+/// against the folder limits. Writing the ZIP is not built: `zip` 9.10 pulls a second `syn` (findings 13).
+pub fn plan_folder(folder: &Path, top: &str) -> Result<Planned, PackError> {
     let top = clean_part(top);
     let mut items = vec![Item {
         name: format!("{top}/"),
         path: folder.into(),
         dir: true,
         size: 0,
-        modified: fs::metadata(folder).and_then(|m| m.modified()).ok(),
     }];
     let mut used = HashSet::new();
     let mut left_out = 0;
@@ -308,68 +248,11 @@ fn pack_inner(
         &mut left_out,
         &mut count,
     )?;
-    let total = count.1;
-    let w = |e: io::Error| PackError::Write(e.kind());
-    let out = File::create_new(zip).map_err(w)?;
-    let mut z = ZipWriter::new(io::BufWriter::new(out));
-    let mut done = 0u64;
-    let mut buf = vec![0u8; 64 * 1024];
-    for it in &items {
-        if cancel.load(Ordering::SeqCst) {
-            return Err(PackError::Cancelled);
-        }
-        let o = SimpleFileOptions::default()
-            .compression_method(CompressionMethod::Deflated)
-            .compression_level(Some(1))
-            .last_modified_time(zip_time(it.modified));
-        if it.dir {
-            z.add_directory(it.name.as_str(), o)
-                .map_err(|e| PackError::Write(zip_kind(e)))?;
-            continue;
-        }
-        let Ok(mut f) = File::open(&it.path) else {
-            left_out += 1;
-            continue;
-        };
-        z.start_file(it.name.as_str(), o.large_file(it.size >= u32::MAX as u64))
-            .map_err(|e| PackError::Write(zip_kind(e)))?;
-        let mut ok = true;
-        loop {
-            if cancel.load(Ordering::SeqCst) {
-                return Err(PackError::Cancelled);
-            }
-            let n = match f.read(&mut buf) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    ok = false;
-                    break;
-                }
-            };
-            done += n as u64;
-            if done > MAX_BYTES {
-                return Err(PackError::Size); // grew while packing
-            }
-            z.write_all(&buf[..n]).map_err(w)?;
-            progress(done.min(total), total);
-        }
-        if !ok {
-            z.abort_file().map_err(|e| PackError::Write(zip_kind(e)))?; // a file failing halfway is left out whole
-            left_out += 1;
-        }
-    }
-    let mut inner = z.finish().map_err(|e| PackError::Write(zip_kind(e)))?;
-    inner.flush().map_err(w)?;
-    inner.get_ref().sync_all().map_err(w)?;
-    Ok(Packed { left_out })
-}
-
-fn zip_kind(e: zip::result::ZipError) -> io::ErrorKind {
-    match e {
-        zip::result::ZipError::Io(e) => e.kind(),
-        _ => io::ErrorKind::Other,
-    }
+    Ok(Planned {
+        items,
+        left_out,
+        total: count.1,
+    })
 }
 
 /// P.6: the exact UTF-8 bytes as `beam-<random>.txt` in the temporary folder `Text`.
