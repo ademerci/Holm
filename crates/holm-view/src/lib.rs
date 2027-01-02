@@ -5,6 +5,7 @@
 use std::sync::Arc;
 
 pub mod catalogue;
+pub mod decor;
 pub mod design;
 pub mod fields;
 pub mod hotkey;

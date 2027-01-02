@@ -8,6 +8,7 @@
 
 pub mod a11y;
 pub mod compose;
+pub mod decor;
 pub mod focus;
 pub mod fonts;
 pub mod hub;
