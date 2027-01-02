@@ -71,6 +71,8 @@ pub struct CallSender {
     /// The first message of the running call was read on this connection (4.3 step 4).
     heard: bool,
     last_done: u64,
+    /// When the send now being written began (4.4: over 8 s means the connection is lost).
+    sending: Option<u64>,
 }
 
 impl CallSender {
@@ -132,6 +134,19 @@ impl CallSender {
     /// The next message to write, in the order State, Receipt, Sound, Video, then Alive after 2 s of nothing.
     /// `now` is when the send begins; call `sent(now)` when it has finished.
     pub fn next(&mut self, now: u64) -> Option<Vec<u8>> {
+        let m = self.pick(now);
+        if m.is_some() {
+            self.sending = Some(now);
+        }
+        m
+    }
+
+    /// A send that has taken more than 8 s by `now`: the connection is lost (4.4, X33).
+    pub fn send_overdue(&self, now: u64) -> bool {
+        self.sending.is_some_and(|t| now.saturating_sub(t) > 8000)
+    }
+
+    fn pick(&mut self, now: u64) -> Option<Vec<u8>> {
         if !self.devices_ready {
             return None;
         }
@@ -158,6 +173,7 @@ impl CallSender {
     /// A send finished at `now` (the 2 s Alive clock counts from here).
     pub fn sent(&mut self, now: u64) {
         self.last_done = now;
+        self.sending = None;
     }
 }
 

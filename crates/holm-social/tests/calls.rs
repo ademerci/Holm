@@ -580,3 +580,15 @@ fn cal_026_app_calls() {
     assert_eq!(linux_name("teams-for-linux"), "Teams");
     assert_eq!(pick(&[r("Holm", 0)]), None);
 }
+
+#[test]
+fn x33_call_send_over_8_s_is_lost() {
+    let mut s = CallSender::default();
+    s.devices_ready(0);
+    s.set_state(false, true);
+    assert!(s.next(1000).is_some());
+    assert!(!s.send_overdue(9000), "8 s exactly still waits");
+    assert!(s.send_overdue(9001));
+    s.sent(9000);
+    assert!(!s.send_overdue(20_000), "nothing being written");
+}

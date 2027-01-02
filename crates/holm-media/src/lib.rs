@@ -79,6 +79,38 @@ pub fn check_picture(payload: &[u8], receiver: Receiver) -> Result<(u32, u32), S
     Ok((w, h))
 }
 
+/// A decoded picture: top-down BGRA, four bytes a pixel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Bgra {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+/// Decodes a received picture (6.3): the header check first, so no pixel memory is taken for a picture over the
+/// receiver's limits; a picture that does not decode, or decodes to another size than its header said, is skipped.
+pub fn decode_picture(payload: &[u8], receiver: Receiver) -> Result<Bgra, Skip> {
+    use zune_jpeg::zune_core::{
+        bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions,
+    };
+    let (width, height) = check_picture(payload, receiver)?;
+    let (side, _) = receiver.limits();
+    let options = DecoderOptions::default()
+        .set_max_width(side as usize)
+        .set_max_height(side as usize)
+        .jpeg_set_out_colorspace(ColorSpace::BGRA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(ZCursor::new(payload), options);
+    let pixels = decoder.decode().map_err(|_| Skip::Damaged)?;
+    if pixels.len() as u64 != u64::from(width) * u64::from(height) * 4 {
+        return Err(Skip::Damaged);
+    }
+    Ok(Bgra {
+        width,
+        height,
+        pixels,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,5 +157,41 @@ mod tests {
         cut.truncate(12);
         assert_eq!(jpeg_size(&cut), Err(Skip::Damaged));
         assert_eq!(jpeg_size(&[]), Err(Skip::NotJpeg));
+    }
+
+    // Written once by jpeg-encoder 0.7.1 (quality 75, 4:2:0) from 64x48 of BGRA (200, 100, 50, 255), and 2600x8
+    // black at quality 50; the encoder waits for an L1 row (docs/findings-pkg-2-6.md).
+    const PLAIN: &[u8] = include_bytes!("../tests/data/plain-64x48.jpg");
+    const WIDE: &[u8] = include_bytes!("../tests/data/wide-2600x8.jpg");
+
+    #[test]
+    fn decode_keeps_size_and_colour() {
+        let (w, h) = (64u32, 48u32);
+        let px: Vec<u8> = (0..w * h).flat_map(|_| [200u8, 100, 50, 255]).collect();
+        let jpeg = PLAIN;
+        assert_eq!(jpeg_size(jpeg), Ok((w, h)));
+        // Baseline start-of-frame, three components, luma 2x2 (4:2:0).
+        let sof = jpeg.windows(2).position(|m| m == [0xFF, 0xC0]).unwrap();
+        assert_eq!(jpeg[sof + 9], 3);
+        assert_eq!(jpeg[sof + 11], 0x22);
+        let back = decode_picture(jpeg, Receiver::CallSide).unwrap();
+        assert_eq!(
+            (back.width, back.height, back.pixels.len()),
+            (w, h, px.len())
+        );
+        for (a, b) in back.pixels.iter().zip(&px) {
+            assert!(a.abs_diff(*b) <= 8, "{a} vs {b}");
+        }
+    }
+
+    #[test]
+    fn decode_skips_over_limit_and_truncated() {
+        assert_eq!(
+            decode_picture(WIDE, Receiver::StreamViewer),
+            Err(Skip::TooLarge)
+        );
+        let wide = decode_picture(WIDE, Receiver::CallSide).unwrap();
+        assert_eq!((wide.width, wide.height), (2600, 8));
+        assert!(decode_picture(&PLAIN[..PLAIN.len() / 2], Receiver::CallSide).is_err());
     }
 }

@@ -540,6 +540,7 @@ name = "holm-media"
 version = "0.0.0"
 dependencies = [
  "holm-base",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -1924,4 +1925,19 @@ dependencies = [
  "tracing",
  "windows-sys 0.101.0",
  "zocket",
+]
+
+[[package]]
+name = "zune-core"
+version = "0.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7a0c9618cb48dd637f299644aee840956c4e0a4c758e53740bed4f0a780c595a"
+
+[[package]]
+name = "zune-jpeg"
+version = "0.5.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6eb1cee40a2340f6da285a47e41ff72a40a3a62b23ded56a1612683014489165"
+dependencies = [
+ "zune-core",
 ]
