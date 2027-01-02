@@ -31,7 +31,7 @@ jobs:
       - name: Tools
         run: |
           rustup show active-toolchain || rustup toolchain install
-          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb dbus xdotool x11-xkb-utils pulseaudio pulseaudio-utils; fi
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y xvfb dbus xdotool x11-xkb-utils libxkbcommon-x11-0 fonts-noto-color-emoji pulseaudio pulseaudio-utils; fi
       - name: Fetch crates
         run: cargo fetch --locked
       - name: Format

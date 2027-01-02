@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+pub mod catalogue;
 pub mod fields;
 pub mod hotkey;
 pub mod hub;
