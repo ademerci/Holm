@@ -477,6 +477,89 @@ pub fn codex_line(raw: &str) -> CodexLine {
     out
 }
 
+/// What one Claude line gave (9.3).
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct ClaudeLine {
+    /// The turn is the user's again (a `"type":"user"` line).
+    pub user: bool,
+    pub folder: Option<String>,
+    /// Assistant lines only: `Some(true)` ended, `Some(false)` at work.
+    pub ended: Option<bool>,
+    pub step: Option<String>,
+    /// Message id (if a text), tokens, time in ticks.
+    pub usage: Option<(Option<String>, i64, i64)>,
+}
+
+/// 9.3: the folder of a user line, the raw text after the first `"cwd":"` up to its closing quote within 1023 bytes.
+fn raw_cwd(raw: &str) -> Option<String> {
+    let start = raw.find("\"cwd\":\"")? + 6;
+    let b = raw.as_bytes();
+    let mut i = start + 1;
+    while i < b.len() && i <= start + 1023 {
+        match b[i] {
+            b'\\' => i += 2,
+            b'"' => {
+                let n = json::parse(&b[start..=i], json::Source::File).ok()?;
+                return text(Some(&n)).filter(|t| !t.is_empty()).map(str::to_owned);
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// 9.3: one Claude line (marker checks included).
+pub fn claude_line(raw: &str) -> ClaudeLine {
+    let mut out = ClaudeLine::default();
+    if !raw.contains("\"type\":\"assistant\"") {
+        if raw.contains("\"type\":\"user\"") {
+            out.user = true;
+            out.folder = raw_cwd(raw);
+        }
+        return out;
+    }
+    let Ok(root) = json::parse(raw.as_bytes(), json::Source::File) else {
+        return out;
+    };
+    let Some(msg) = member(&root, "message").filter(|m| is_object(Some(m))) else {
+        return out;
+    };
+    if text(member(&root, "type")) != Some("assistant") {
+        return out;
+    }
+    out.folder = text(member(&root, "cwd"))
+        .filter(|c| !c.is_empty())
+        .map(str::to_owned);
+    out.ended = Some(text(member(msg, "stop_reason")).is_some_and(|r| r != "tool_use"));
+    if let Some(Node {
+        value: Value::List(items),
+        ..
+    }) = member(msg, "content")
+    {
+        for it in items {
+            if text(member(it, "type")) == Some("tool_use")
+                && let Some(name) = text(member(it, "name")).filter(|n| !n.is_empty())
+            {
+                out.step = Some(claude_step(name, member(it, "input")));
+            }
+        }
+    }
+    let usage = member(msg, "usage").filter(|u| is_object(Some(u)));
+    let time = text(member(&root, "timestamp")).and_then(time_text);
+    if let (Some(u), Some(t)) = (usage, time) {
+        let tokens = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "output_tokens",
+        ]
+        .iter()
+        .fold(0i64, |s, k| s.saturating_add(claude_count(member(u, k))));
+        let id = text(member(msg, "id")).map(str::to_owned);
+        out.usage = Some((id, tokens, t));
+    }
+    out
+}
+
 /// 9.3: the step of a Claude `tool_use` item from its `name` and `input`.
 pub fn claude_step(name: &str, input: Option<&Node>) -> String {
     let name = match name.strip_prefix("mcp__") {
@@ -672,6 +755,31 @@ mod tests {
         );
         let meta = codex_line(r#"{"type":"session_meta","payload":{"cwd":"/home/u/p"}}"#);
         assert_eq!(meta.folder.as_deref(), Some("/home/u/p"));
+    }
+
+    #[test]
+    fn claude_lines() {
+        let a = claude_line(
+            r#"{"type":"assistant","cwd":"/p","timestamp":"2026-12-27T09:20:00Z","message":{"id":"m1","stop_reason":"tool_use","content":[{"type":"tool_use","name":"Read","input":{"file_path":"/p/a.rs"}}],"usage":{"input_tokens":100,"cache_creation_input_tokens":20,"cache_read_input_tokens":999,"output_tokens":30}}}"#,
+        );
+        assert_eq!(a.folder.as_deref(), Some("/p"));
+        assert_eq!(a.ended, Some(false));
+        assert_eq!(a.step.as_deref(), Some("Read: a.rs"));
+        assert_eq!(
+            a.usage,
+            Some((Some("m1".into()), 150, t("2026-12-27T09:20:00Z")))
+        );
+        let done = claude_line(r#"{"type":"assistant","message":{"stop_reason":"end_turn"}}"#);
+        assert_eq!((done.ended, done.usage), (Some(true), None));
+        let u = claude_line(r#"{"type":"user","cwd":"C:\\w\\p","message":{}}"#);
+        assert!(u.user);
+        assert_eq!(u.folder.as_deref(), Some("C:\\w\\p"));
+        let long = format!(r#"{{"type":"user","cwd":"{}"}}"#, "a".repeat(1100));
+        assert_eq!(claude_line(&long).folder, None);
+        assert_eq!(
+            claude_line(r#"{"type":"assistant","message":5}"#),
+            ClaudeLine::default()
+        );
     }
 
     #[test]

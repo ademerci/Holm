@@ -15,6 +15,8 @@ struct H {
     cancelled: Vec<OpId>,
     facts: Vec<Fact>,
     logs: Vec<(&'static str, u64)>,
+    /// Wall ms at `t = 0`.
+    wall0: i64,
 }
 
 const AI_CARD: Fact = Fact::Card(CardFact::AiConsent);
@@ -36,6 +38,7 @@ impl H {
             cancelled: Vec::new(),
             facts: Vec::new(),
             logs: Vec::new(),
+            wall0: 0,
         };
         h.run(Input::System(&SystemEvent::Started));
         h
@@ -43,7 +46,7 @@ impl H {
     fn run(&mut self, input: Input<'_, Event, TimerKey>) -> Vec<Effect> {
         let now = Now {
             mono: Mono(self.t),
-            wall: Wall(self.t as i64),
+            wall: Wall(self.wall0 + self.t as i64),
         };
         let mut c = Ctx::new(AreaId::Ai, now, Seed([2; 32]), &mut self.ops);
         self.st.handle(&mut c, input);
@@ -100,7 +103,7 @@ impl H {
         for e in out {
             more.extend(match *e {
                 Effect::FindTools(op) => self.ev(Event::ToolsFound(op, tools.to_vec())),
-                Effect::ReadLogs(op, t) => self.ev(Event::LogsRead(op, t)),
+                Effect::ReadLogs(op, t) => self.ev(Event::LogsRead(op, t, Vec::new(), Vec::new())),
                 Effect::ReadSignIn(op, v) => self.ev(Event::SignIn(op, v, SignInResult::Absent)),
                 Effect::Request(op, v) => self.ev(Event::Answer(op, v, HttpOutcome::Offline)),
                 Effect::AskDesktop(op) => self.ev(Event::DesktopDone(op)),
@@ -319,7 +322,7 @@ fn t30_hung_job_pass_ends_at_60_s_no_second_job_late_answer_stored() {
         Phase::Idle,
         "the hung job is not part of the new pass"
     );
-    h.ev(Event::LogsRead(hung, Tool::Codex));
+    h.ev(Event::LogsRead(hung, Tool::Codex, Vec::new(), Vec::new()));
     assert!(!h.st.pending.contains_key(&hung));
 }
 
@@ -632,4 +635,228 @@ fn sign_in_reasons_and_their_log_numbers() {
     // Switching off wipes the runs; a late answer is dropped.
     h.ev(Event::Switch(false));
     assert!(h.st.runs.is_empty());
+}
+
+// ---- Step 6 and 7: log merge, estimate (T12), Codex limits (T15) ----
+
+/// 2026-12-27 00:00 UTC in wall ms.
+const DAY0: i64 = 1_798_329_600_000;
+const H_MS: i64 = 3_600_000;
+
+fn claude(id: &str, at: &str, tokens: (u32, u32, u32, u32)) -> String {
+    format!(
+        r#"{{"type":"assistant","timestamp":"2026-12-27T{at}:00Z","message":{{"id":"{id}","stop_reason":"end_turn","usage":{{"input_tokens":{},"cache_creation_input_tokens":{},"cache_read_input_tokens":{},"output_tokens":{}}}}}}}"#,
+        tokens.0, tokens.1, tokens.2, tokens.3
+    )
+}
+
+fn delta(path: &str, from_start: bool, lines: Vec<String>) -> LogDelta {
+    LogDelta {
+        path: path.into(),
+        written: DAY0 + 11 * H_MS,
+        subagent: false,
+        from_start,
+        lines,
+    }
+}
+
+/// One pass at 11:00 on 2026-12-27 where `tool`'s logs answer with `deltas` and everything else with nothing.
+fn log_pass(h: &mut H, tool: Tool, deltas: Vec<LogDelta>, gone: Vec<String>) {
+    let t = h.t + 60_000;
+    let out = h.to(t);
+    let mut rest = Vec::new();
+    let mut deltas = Some(deltas);
+    for e in out {
+        match e {
+            Effect::ReadLogs(op, tl) if tl == tool => {
+                h.ev(Event::LogsRead(
+                    op,
+                    tl,
+                    deltas.take().unwrap(),
+                    gone.clone(),
+                ));
+            }
+            e => rest.push(e),
+        }
+    }
+    let more = h.answer_all(&rest, &[tool]);
+    h.answer_all(&more, &[tool]);
+}
+
+fn at_eleven() -> H {
+    let mut h = allowed();
+    h.wall0 = DAY0 + 11 * H_MS - 8_000;
+    h
+}
+
+fn last_rings(h: &H) -> Vec<RingView> {
+    h.facts
+        .iter()
+        .rev()
+        .find_map(|f| match f {
+            Fact::Card(CardFact::AiRings(r)) => Some(r.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn t12_estimate_from_claude_lines_ai1() {
+    let mut h = at_eleven();
+    let lines = vec![
+        claude("a", "09:20", (100, 20, 999, 30)),
+        claude("b", "10:00", (300, 0, 0, 0)),
+        claude("c", "16:30", (1000, 0, 0, 0)),
+    ];
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, lines)],
+        vec![],
+    );
+    let e = h.st.estimate(h.wall0 + h.t as i64).unwrap();
+    assert_eq!((e.tokens, e.busiest), (450, 1000));
+    assert_eq!(e.percent, 0.0); // 450 / 2,000,000
+    assert_eq!(e.reset, Some(wall_ticks(DAY0 + 14 * H_MS)));
+    let r = last_rings(&h);
+    assert_eq!(r.len(), 1);
+    assert_eq!(
+        (r[0].tool, r[0].percent, r[0].stale),
+        ("claude", Some(0.0), false)
+    );
+}
+
+#[test]
+fn claude_log_alone_gives_0_and_gone_removes_it() {
+    let mut h = at_eleven();
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, vec![])],
+        vec![],
+    );
+    let e = h.st.estimate(h.wall0 + h.t as i64).unwrap();
+    assert_eq!((e.percent, e.reset), (0.0, None));
+    log_pass(&mut h, Tool::Claude, vec![], vec!["/c/1.jsonl".into()]);
+    assert!(h.st.estimate(h.wall0 + h.t as i64).is_none());
+    assert!(last_rings(&h).is_empty());
+}
+
+#[test]
+fn reread_replaces_and_known_id_replaces_tokens() {
+    let mut h = at_eleven();
+    let big = |id: &str, n| claude(id, "10:30", (n, 0, 0, 0));
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, vec![big("a", 3_000_000)])],
+        vec![],
+    );
+    // A later line with the same id replaces its tokens (last numbers, first time).
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta(
+            "/c/1.jsonl",
+            false,
+            vec![claude("a", "10:50", (1_000_000, 0, 0, 0))],
+        )],
+        vec![],
+    );
+    let now = h.wall0 + h.t as i64;
+    assert_eq!(h.st.estimate(now).unwrap().tokens, 1_000_000);
+    // From the start: data emptied first, never doubled.
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, vec![big("a", 1_000_000)])],
+        vec![],
+    );
+    let e = h.st.estimate(h.wall0 + h.t as i64).unwrap();
+    assert_eq!((e.tokens, e.percent), (1_000_000, 50.0));
+    let LogData::Claude(l) = &h.st.logs["/c/1.jsonl"].data else {
+        panic!()
+    };
+    assert_eq!(l.entries.len(), 1);
+}
+
+#[test]
+fn over_512_ids_empties_ids_but_keeps_entries() {
+    let mut l = ClaudeLog::default();
+    for i in 0..=MAX_IDS {
+        l.apply(&claude(&format!("m{i}"), "10:00", (1, 0, 0, 0)));
+    }
+    assert_eq!((l.entries.len(), l.ids.len()), (513, 0));
+    // The id is forgotten: the same id makes a new entry.
+    l.apply(&claude("m0", "10:00", (1, 0, 0, 0)));
+    assert_eq!(l.entries.len(), 514);
+}
+
+#[test]
+fn anthropic_answer_replaces_the_estimate_ring() {
+    let mut h = at_eleven();
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, vec![])],
+        vec![],
+    );
+    h.st.usage.entry(Vendor::Claude).or_default().limits = vec![limit(42.0)];
+    h.st.usage.get_mut(&Vendor::Claude).unwrap().reported = Some(Mono(h.t));
+    log_pass(&mut h, Tool::Claude, vec![], vec![]);
+    let r = last_rings(&h);
+    assert_eq!(r.len(), 1);
+    assert_eq!((r[0].tool, r[0].percent), ("claude", Some(42.0)));
+}
+
+fn codex(at: &str, pct: u32) -> String {
+    format!(
+        r#"{{"timestamp":"2026-12-27T{at}:00Z","payload":{{"type":"token_count","rate_limits":{{"primary":{{"used_percent":{pct},"window_minutes":300,"resets_in_seconds":7200}}}}}}}}"#
+    )
+}
+
+#[test]
+fn t15_newest_codex_report_wins_and_goes_stale_after_15_minutes() {
+    let mut h = at_eleven();
+    log_pass(
+        &mut h,
+        Tool::Codex,
+        vec![
+            delta("/x/new.jsonl", true, vec![codex("10:55", 30)]),
+            delta("/x/old.jsonl", true, vec![codex("10:40", 90)]),
+        ],
+        vec![],
+    );
+    let r = last_rings(&h);
+    assert_eq!(
+        (r[0].tool, r[0].percent, r[0].stale),
+        ("codex", Some(30.0), false)
+    );
+    // 11:10 passed: 15 minutes after 10:55, the percentage kept.
+    h.wall0 += 10 * 60_000;
+    log_pass(&mut h, Tool::Codex, vec![], vec![]);
+    let r = last_rings(&h);
+    assert_eq!((r[0].percent, r[0].stale), (Some(30.0), true));
+}
+
+#[test]
+fn logs_older_than_7_days_are_dropped_and_stop_here_forgets() {
+    let mut h = at_eleven();
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta("/c/1.jsonl", true, vec![])],
+        vec![],
+    );
+    h.wall0 += 8 * 24 * H_MS;
+    log_pass(&mut h, Tool::Claude, vec![], vec![]);
+    assert!(h.st.logs.is_empty());
+    let fresh = LogDelta {
+        written: h.wall0 + h.t as i64,
+        ..delta("/x/1", true, vec![codex("10:55", 5)])
+    };
+    log_pass(&mut h, Tool::Codex, vec![fresh], vec![]);
+    assert_eq!(h.st.logs.len(), 1);
+    h.ev(Event::StopHere);
+    assert!(h.st.logs.is_empty());
 }

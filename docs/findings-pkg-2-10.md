@@ -92,3 +92,27 @@ and `agy` follow-ups, the page and button views, `AiWorking` from sessions.
 
 Still open: the program has no core loop yet (wave 4), so `main` does not call these jobs; `jobs.rs` allows dead code
 until then (marked `shortcut:`). Deltas are not yet merged into `LogState` (the core's part).
+
+## Round 9 (log merge and estimate)
+
+Built:
+
+- `holm-tools::ai_usage::claude_line` (9.3): user lines (turn open, folder from the raw `"cwd":"` within 1023 bytes,
+  never a cut one), assistant lines (folder, ended, last step, usage = input + cache creation + output with id and time).
+- `holm-core::ai`: `Event::LogsRead` carries `Vec<LogDelta>` and the gone paths; `LogState` per path with
+  `ClaudeLog` (entries by sequence, ids with the 512 rule, known id replaces tokens and keeps time) and `CodexLog`
+  (folder, step, ended, total, last report). `from_start` empties first; gone paths and states past 7 days are
+  dropped; *Stop here* forgets them. `State::estimate` (AI-003 over all Claude logs, present with a log alone at 0 %)
+  and `State::codex_limits` (newest timed report, stale after 15 min or a passed reset). Rings: Claude's estimate
+  unless Anthropic gave limits, Codex's first limit, then Copilot and Cursor. Tests T12 (AI1 through the core),
+  reread without doubling, id replace, 512 ids, gone, 7-day drop, T15 newest and stale.
+
+Still open:
+
+1. `holm/src/jobs.rs::read_logs` returns `(PathBuf, Delta)`; turning it into `LogDelta` (raw lines as UTF-8 text,
+   `subagent` from `is_subagent_log`) is left to the wave 4 loop that calls it.
+2. Gemini, Antigravity, Copilot and Pi logs (9.5 to 9.8, AI-009 tokens, T17) are ignored by `merge`; their parsers are
+   not written.
+3. Sessions at work (AI-010, T18), Codex tokens of 5 hours, the page and button views, `AiWorking`, Cursor's
+   `CursorSummary` follow-up and desktop/`agy` follow-ups are not built.
+4. `outside`: Weather view text (W1, W5) still not built. No self-test pictures: no view is drawn by this package yet.

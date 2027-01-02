@@ -1,13 +1,14 @@
 //! Area `ai` (`docs/design/ai-usage.md`): consent, phases and the pass cycle (steps 1 to 4), vendor sign-ins,
-//! requests, refusals and reasons (steps 8 and 9, *When something goes wrong*) and the rings. Logic only; the log merge
-//! and the page view are listed as gaps in `docs/findings-pkg-2-10.md`. Cards and rings go out as `Fact::Card`.
+//! requests, refusals and reasons (steps 8 and 9, *When something goes wrong*), the Claude and Codex log merge with
+//! the estimate (steps 6 and 7) and the rings. The page view is a gap in `docs/findings-pkg-2-10.md`. Cards and rings
+//! go out as `Fact::Card`.
 
 use crate::common::{Answer, Ctx, Input, Log, OpId, SystemEffect, SystemEvent};
 use crate::facts::{CardFact, Fact, RingView};
 use crate::scheduler::Due;
 use holm_base::Zeroizing;
 use holm_base::msg::Mono;
-use holm_tools::ai_usage::Limit;
+use holm_tools::ai_usage::{Limit, claude_estimate, claude_line, codex_line};
 use std::collections::{BTreeMap, BTreeSet};
 
 const START_WAIT: u64 = 8_000;
@@ -21,6 +22,136 @@ const MIN: u64 = 60_000;
 const REFUSAL_WAITS: [u64; 5] = [5, 5, 5, 8, 15];
 /// Anthropic, Copilot and Cursor numbers are stale after 10 minutes (step 13).
 const STALE: u64 = 10 * MIN;
+/// Codex limits are stale after 15 minutes (AI-006).
+const CODEX_STALE: i64 = 15 * 60 * TICKS_PER_MS * 1000;
+const TICKS_PER_MS: i64 = 10_000;
+/// Ticks of 1970-01-01.
+const UNIX_TICKS: i64 = 621_355_968_000_000_000;
+const DAY_MS: i64 = 86_400_000;
+/// The 512-id rule of 9.3.
+const MAX_IDS: usize = 512;
+
+/// `LogDelta` of step 6: what the job read from one log since its position.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LogDelta {
+    pub path: String,
+    /// Write time (wall ms): the core drops a state past its tool's age limit.
+    pub written: i64,
+    pub subagent: bool,
+    /// Empties the log's data before the lines are applied.
+    pub from_start: bool,
+    pub lines: Vec<String>,
+}
+
+/// Parsed data of one Claude log (step 6).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ClaudeLog {
+    /// Sequence number → (tokens, time in ticks).
+    pub entries: BTreeMap<u64, (i64, i64)>,
+    ids: BTreeMap<String, u64>,
+    next: u64,
+    pub folder: Option<String>,
+    pub step: Option<String>,
+    pub last_was_user: bool,
+    pub ended: bool,
+}
+
+/// Parsed data of one Codex log (step 6).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CodexLog {
+    pub folder: Option<String>,
+    pub step: Option<String>,
+    pub ended: bool,
+    pub total: Option<i64>,
+    /// The last limit report and its time in ticks.
+    pub limits: Option<(Vec<Limit>, Option<i64>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LogData {
+    Claude(ClaudeLog),
+    Codex(CodexLog),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct LogState {
+    pub tool: Tool,
+    pub written: i64,
+    pub subagent: bool,
+    pub data: LogData,
+}
+
+fn age_limit(t: Tool) -> i64 {
+    match t {
+        Tool::Claude | Tool::Codex => 7 * DAY_MS,
+        _ => DAY_MS,
+    }
+}
+
+fn wall_ticks(wall_ms: i64) -> i64 {
+    UNIX_TICKS + wall_ms * TICKS_PER_MS
+}
+
+impl ClaudeLog {
+    fn apply(&mut self, raw: &str) {
+        let l = claude_line(raw);
+        if self.folder.is_none() {
+            self.folder = l.folder;
+        }
+        if l.user {
+            self.last_was_user = true;
+            self.ended = false;
+            return;
+        }
+        if let Some(e) = l.ended {
+            self.last_was_user = false;
+            self.ended = e;
+        }
+        if l.step.is_some() {
+            self.step = l.step;
+        }
+        let Some((id, tokens, time)) = l.usage else {
+            return;
+        };
+        match id.as_ref().and_then(|i| self.ids.get(i)).copied() {
+            Some(seq) if self.entries.contains_key(&seq) => {
+                self.entries.get_mut(&seq).unwrap().0 = tokens;
+            }
+            _ => {
+                let seq = self.next;
+                self.next += 1;
+                self.entries.insert(seq, (tokens, time));
+                if let Some(i) = id {
+                    self.ids.insert(i, seq);
+                    if self.ids.len() > MAX_IDS {
+                        self.ids.clear();
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl CodexLog {
+    fn apply(&mut self, raw: &str) {
+        let l = codex_line(raw);
+        if self.folder.is_none() {
+            self.folder = l.folder;
+        }
+        if let Some(e) = l.ended {
+            self.ended = e;
+        }
+        if l.step.is_some() {
+            self.step = l.step;
+        }
+        if l.total_tokens.is_some() {
+            self.total = l.total_tokens;
+        }
+        if l.limits.is_some() {
+            self.limits = l.limits;
+        }
+    }
+}
 
 /// What a sign-in read gives (`SignInResult`); the job judged the expiry (steps 8 and 10).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -182,7 +313,8 @@ pub enum Event {
     /// `Loaded(Holm3)`: `Answers["ai-usage"].Yes`, `None` when there is no answer.
     Consent(Option<bool>),
     ToolsFound(OpId, Vec<Tool>),
-    LogsRead(OpId, Tool),
+    /// The deltas of one tool's logs and the paths found too old or gone.
+    LogsRead(OpId, Tool, Vec<LogDelta>, Vec<String>),
     SignIn(OpId, Vendor, SignInResult),
     Answer(OpId, Vendor, HttpOutcome),
     DesktopDone(OpId),
@@ -220,7 +352,7 @@ impl Event {
         use Event::*;
         match *self {
             ToolsFound(op, _)
-            | LogsRead(op, _)
+            | LogsRead(op, ..)
             | SignIn(op, ..)
             | Answer(op, ..)
             | DesktopDone(op) => Some(crate::common::Answer { op, last: true }),
@@ -282,6 +414,8 @@ pub struct State {
     /// The last reason number logged per vendor.
     logged: BTreeMap<Vendor, u64>,
     rings: Option<Vec<RingView>>,
+    /// Per log path: its parsed data (step 6).
+    pub logs: BTreeMap<String, LogState>,
 }
 
 impl State {
@@ -341,7 +475,15 @@ impl State {
                     self.answer_done(c);
                 }
             }
-            Event::LogsRead(op, _) | Event::DesktopDone(op) => {
+            Event::LogsRead(op, tool, deltas, gone) => {
+                if self.answered(op).is_some() {
+                    if matches!(self.phase, Phase::Idle | Phase::Passing) {
+                        self.merge(tool, deltas, gone);
+                    }
+                    self.answer_done(c);
+                }
+            }
+            Event::DesktopDone(op) => {
                 if self.answered(op).is_some() {
                     self.maybe_end(c);
                 }
@@ -387,6 +529,7 @@ impl State {
                     c.emit(Effect::SaveConsent(None));
                     self.present.clear();
                     self.usage.clear();
+                    self.logs.clear();
                     self.logged.clear();
                     self.seen = false;
                     // The card stays away in this run (step 4).
@@ -642,22 +785,112 @@ impl State {
         }
     }
 
-    /// The rings of the vendors with numbers, in the page order; sent when they changed.
-    fn publish(&mut self, c: &mut C) {
-        let now = c.now.mono.0;
-        let rings: Vec<RingView> = VENDORS
-            .iter()
-            .filter_map(|v| {
-                let u = self.usage.get(v)?;
-                let first = u.limits.first()?;
-                let old = u.reported.is_none_or(|at| now >= at.0 + STALE);
-                Some(RingView {
-                    tool: vendor_name(*v),
-                    percent: Some(first.percent as f32),
-                    stale: old,
-                })
+    /// Step 6: deltas replace (from the start) or extend a log's data; gone paths are forgotten. Only Claude and
+    /// Codex logs are kept here (the 24-hour token logs of AI-009 are a gap).
+    fn merge(&mut self, tool: Tool, deltas: Vec<LogDelta>, gone: Vec<String>) {
+        for p in gone {
+            self.logs.remove(&p);
+        }
+        for d in deltas {
+            let fresh = || match tool {
+                Tool::Claude => Some(LogData::Claude(ClaudeLog::default())),
+                Tool::Codex => Some(LogData::Codex(CodexLog::default())),
+                _ => None,
+            };
+            let Some(empty) = fresh() else { continue };
+            let st = self.logs.entry(d.path).or_insert_with(|| LogState {
+                tool,
+                written: d.written,
+                subagent: d.subagent,
+                data: empty.clone(),
+            });
+            st.written = d.written;
+            if d.from_start {
+                st.data = empty;
+            }
+            for line in &d.lines {
+                match &mut st.data {
+                    LogData::Claude(l) => l.apply(line),
+                    LogData::Codex(l) => l.apply(line),
+                }
+            }
+        }
+    }
+
+    /// The Claude estimate (AI-003): `None` without a Claude log of the last 7 days.
+    pub fn estimate(&self, now_wall: i64) -> Option<holm_tools::ai_usage::Estimate> {
+        let mut any = false;
+        let mut entries = Vec::new();
+        for s in self.logs.values() {
+            if let LogData::Claude(l) = &s.data {
+                any = true;
+                entries.extend(l.entries.values().map(|&(n, t)| (t, n)));
+            }
+        }
+        any.then(|| claude_estimate(&entries, wall_ticks(now_wall)))
+    }
+
+    /// AI-006: the newest timed Codex report over all logs, and whether it is stale.
+    pub fn codex_limits(&self, now_wall: i64) -> Option<(&[Limit], bool)> {
+        let (set, at) = self
+            .logs
+            .values()
+            .filter_map(|s| match &s.data {
+                LogData::Codex(CodexLog {
+                    limits: Some((set, Some(at))),
+                    ..
+                }) => Some((set, *at)),
+                _ => None,
             })
-            .collect();
+            .max_by_key(|&(_, at)| at)?;
+        let now = wall_ticks(now_wall);
+        let stale =
+            now >= at + CODEX_STALE || set.iter().any(|l| l.reset.is_some_and(|r| r <= now));
+        Some((set, stale))
+    }
+
+    /// The rings of the tools with numbers, in the page order; sent when they changed.
+    fn publish(&mut self, c: &mut C) {
+        let wall = c.now.wall.0;
+        self.logs
+            .retain(|_, s| wall - s.written <= age_limit(s.tool));
+        let now = c.now.mono.0;
+        let claude_limits = self
+            .usage
+            .get(&Vendor::Claude)
+            .is_some_and(|u| !u.limits.is_empty());
+        let estimate = (!claude_limits)
+            .then(|| self.estimate(wall))
+            .flatten()
+            .map(|e| RingView {
+                tool: "claude",
+                percent: Some(e.percent as f32),
+                stale: false,
+            });
+        let codex = self.codex_limits(wall).and_then(|(set, stale)| {
+            Some(RingView {
+                tool: "codex",
+                percent: Some(set.first()?.percent as f32),
+                stale,
+            })
+        });
+        let vendors = VENDORS.iter().filter_map(|v| {
+            let u = self.usage.get(v)?;
+            let first = u.limits.first()?;
+            let old = u.reported.is_none_or(|at| now >= at.0 + STALE);
+            Some(RingView {
+                tool: vendor_name(*v),
+                percent: Some(first.percent as f32),
+                stale: old,
+            })
+        });
+        let mut rings: Vec<RingView> = estimate.into_iter().chain(codex).chain(vendors).collect();
+        // Claude first, then Codex, then the other vendors (AI-011 order).
+        rings.sort_by_key(|r| {
+            ["claude", "codex", "copilot", "cursor"]
+                .iter()
+                .position(|t| *t == r.tool)
+        });
         if self.rings.as_ref() != Some(&rings) {
             self.rings = Some(rings.clone());
             c.raise(Fact::Card(CardFact::AiRings(rings)));
