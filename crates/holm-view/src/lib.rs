@@ -8,11 +8,19 @@ pub mod catalogue;
 pub mod decor;
 pub mod design;
 pub mod fields;
+pub mod hotkey;
 pub mod hub;
 pub mod motion;
+pub mod placement;
+
+#[cfg(test)]
+mod placement_tests;
 
 #[cfg(test)]
 mod motion_tests;
+
+#[cfg(test)]
+mod hotkey_tests;
 
 #[cfg(test)]
 mod design_tests;
