@@ -860,3 +860,116 @@ fn logs_older_than_7_days_are_dropped_and_stop_here_forgets() {
     h.ev(Event::StopHere);
     assert!(h.st.logs.is_empty());
 }
+
+// ---- Step 7: tokens of 24 hours (AI-009, T17) ----
+
+#[test]
+fn t17_tokens_of_24_hours() {
+    let mut st = at_eleven().st;
+    let now = DAY0 + 11 * H_MS;
+    let t = "2026-12-27T10:00:00Z";
+    let old = "2026-12-25T10:00:00Z";
+    let gem = |id: &str, at: &str, n: u32| {
+        format!(r#"{{"type":"gemini","timestamp":"{at}","id":"{id}","tokens":{{"total":{n}}}}}"#)
+    };
+    let a = gem("a", t, 110);
+    let set = format!(
+        r#"{{"$set":{{"messages":[{a},{}]}}}}"#,
+        gem("old", old, 9999)
+    );
+    st.merge(
+        Tool::Gemini,
+        vec![
+            delta("/g/s.json", true, vec![format!(r#"{{"messages":[{a}]}}"#)]),
+            delta("/g/s.jsonl", true, vec![a.clone(), set]),
+            delta(
+                "/g/t.json",
+                true,
+                vec![format!(r#"{{"messages":[{}]}}"#, gem("b", t, 20))],
+            ),
+        ],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Gemini, now), 130);
+    st.merge(
+        Tool::Gemini,
+        vec![delta("/g/s.jsonl", false, vec![gem("c", t, 13)])],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Gemini, now), 143);
+    // The 25-hour line and a line in the future do not count.
+    st.merge(
+        Tool::Gemini,
+        vec![delta(
+            "/g/u.jsonl",
+            true,
+            vec![
+                gem("d", "2026-12-26T10:00:00Z", 5),
+                gem("e", "2026-12-27T12:00:00Z", 7),
+            ],
+        )],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Gemini, now), 143);
+
+    let ag = |step: u32, kind: &str, src: &str, status: &str, inp: u32| {
+        format!(
+            r#"{{"step_index":{step},"source":"{src}","type":"{kind}","status":"{status}","created_at":"{t}","input_tokens":{inp},"cache_read_tokens":72,"output_tokens":19}}"#
+        )
+    };
+    let step1 = ag(1, "PLANNER_RESPONSE", "MODEL", "DONE", 40);
+    let lines = vec![
+        ag(0, "USER_INPUT", "USER_EXPLICIT", "DONE", 0),
+        step1.clone(),
+        step1.clone(),
+        ag(2, "PLANNER_RESPONSE", "MODEL", "RUNNING", 999),
+    ];
+    st.merge(
+        Tool::Antigravity,
+        vec![delta("/a/x.jsonl", true, lines.clone())],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Antigravity, now), 131);
+    let mut again = lines;
+    again[3] = ag(2, "PLANNER_RESPONSE", "MODEL", "DONE", 908);
+    st.merge(
+        Tool::Antigravity,
+        vec![delta("/a/x.jsonl", true, again.clone())],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Antigravity, now), 1130);
+    // A reread from the start does not double.
+    st.merge(
+        Tool::Antigravity,
+        vec![delta("/a/x.jsonl", true, again)],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Antigravity, now), 1130);
+
+    let cp = |id: &str| {
+        format!(
+            r#"{{"type":"session.usage_record","timestamp":"{t}","id":"{id}","data":{{"usage":{{"inputTokens":500,"outputTokens":40,"cacheReadTokens":100,"accounting":{{"usageId":"stable"}}}}}}}}"#
+        )
+    };
+    let prompt = format!(r#"{{"type":"user.message","timestamp":"{t}","id":"p","data":{{}}}}"#);
+    st.merge(
+        Tool::Copilot,
+        vec![
+            delta("/p/1/events.jsonl", true, vec![prompt, cp("x")]),
+            delta("/p/2/events.jsonl", true, vec![cp("y")]),
+        ],
+        vec![],
+    );
+    assert_eq!(st.tokens_24h(Tool::Copilot, now), 540);
+
+    let pi = vec![
+        format!(
+            r#"{{"type":"message","timestamp":"{t}","id":"1","message":{{"role":"assistant","usage":{{"totalTokens":150}}}}}}"#
+        ),
+        format!(
+            r#"{{"type":"compaction","timestamp":"{t}","id":"2","usage":{{"totalTokens":90}}}}"#
+        ),
+    ];
+    st.merge(Tool::Pi, vec![delta("/pi/s.jsonl", true, pi)], vec![]);
+    assert_eq!(st.tokens_24h(Tool::Pi, now), 240);
+}

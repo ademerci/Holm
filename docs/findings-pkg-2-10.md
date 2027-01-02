@@ -116,3 +116,17 @@ Still open:
 3. Sessions at work (AI-010, T18), Codex tokens of 5 hours, the page and button views, `AiWorking`, Cursor's
    `CursorSummary` follow-up and desktop/`agy` follow-ups are not built.
 4. `outside`: Weather view text (W1, W5) still not built. No self-test pictures: no view is drawn by this package yet.
+
+## Round 8 (AI-009)
+
+Built: 9.5 to 9.8 readers (`holm-tools::ai_usage::token_events`: Gemini `.jsonl` lines and `.json` snapshots,
+Antigravity, Copilot, Pi, marker checks, token counts) and their merge in `holm-core::ai` (`LogData::Tokens`,
+`State::tokens_24h`: later key replaces earlier, each key once over a tool's logs, 24 hours, none in the future).
+Test `t17_tokens_of_24_hours` holds the T17 lines (Gemini 130 then 143, Antigravity 131 then 1130, Copilot 540,
+Pi 240, the 25-hour line, a reread from the start does not double).
+
+Gaps (still open): AI-010/T18 sessions at work and the Codex 5-hour token count; AI page, button and `AiWorking`
+views; Cursor `CursorSummary`, desktop and `agy` follow-ups; `read_logs` output to `LogDelta` in the jobs (and a
+Gemini `.json` handed as one whole-file line up to 32 MiB); Weather view text W1, W5; self-test pictures. Path order
+of the Copilot copy rule uses byte order, not UTF-16 unit order (same for ASCII paths). The 24-hour numbers are
+not shown yet (no view).

@@ -8,7 +8,9 @@ use crate::facts::{CardFact, Fact, RingView};
 use crate::scheduler::Due;
 use holm_base::Zeroizing;
 use holm_base::msg::Mono;
-use holm_tools::ai_usage::{Limit, claude_estimate, claude_line, codex_line};
+use holm_tools::ai_usage::{
+    Limit, TokenTool, claude_estimate, claude_line, codex_line, token_events,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const START_WAIT: u64 = 8_000;
@@ -71,6 +73,8 @@ pub struct CodexLog {
 pub enum LogData {
     Claude(ClaudeLog),
     Codex(CodexLog),
+    /// 9.5 to 9.8: key → (time in ticks, tokens, prompt); a later item with the same key replaces the earlier one.
+    Tokens(BTreeMap<String, (i64, i64, bool)>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -785,8 +789,7 @@ impl State {
         }
     }
 
-    /// Step 6: deltas replace (from the start) or extend a log's data; gone paths are forgotten. Only Claude and
-    /// Codex logs are kept here (the 24-hour token logs of AI-009 are a gap).
+    /// Step 6: deltas replace (from the start) or extend a log's data; gone paths are forgotten.
     fn merge(&mut self, tool: Tool, deltas: Vec<LogDelta>, gone: Vec<String>) {
         for p in gone {
             self.logs.remove(&p);
@@ -795,7 +798,8 @@ impl State {
             let fresh = || match tool {
                 Tool::Claude => Some(LogData::Claude(ClaudeLog::default())),
                 Tool::Codex => Some(LogData::Codex(CodexLog::default())),
-                _ => None,
+                Tool::Cursor => None,
+                _ => Some(LogData::Tokens(BTreeMap::new())),
             };
             let Some(empty) = fresh() else { continue };
             let st = self.logs.entry(d.path).or_insert_with(|| LogState {
@@ -812,6 +816,17 @@ impl State {
                 match &mut st.data {
                     LogData::Claude(l) => l.apply(line),
                     LogData::Codex(l) => l.apply(line),
+                    LogData::Tokens(m) => {
+                        let tt = match tool {
+                            Tool::Gemini => TokenTool::Gemini,
+                            Tool::Antigravity => TokenTool::Antigravity,
+                            Tool::Copilot => TokenTool::Copilot,
+                            _ => TokenTool::Pi,
+                        };
+                        for e in token_events(tt, line) {
+                            m.insert(e.key, (e.time, e.tokens, e.prompt));
+                        }
+                    }
                 }
             }
         }
@@ -828,6 +843,25 @@ impl State {
             }
         }
         any.then(|| claude_estimate(&entries, wall_ticks(now_wall)))
+    }
+
+    /// AI-009: a tool's tokens of the last 24 hours (none in the future); each key once over all its logs, taken
+    /// from the log whose path sorts first (the copies are equal).
+    pub fn tokens_24h(&self, tool: Tool, now_wall: i64) -> i64 {
+        let now = wall_ticks(now_wall);
+        let day = DAY_MS * TICKS_PER_MS;
+        let mut seen = BTreeMap::new();
+        for s in self.logs.values().filter(|s| s.tool == tool) {
+            if let LogData::Tokens(m) = &s.data {
+                for (k, &(t, n, _)) in m {
+                    seen.entry(k).or_insert((t, n));
+                }
+            }
+        }
+        seen.values()
+            .filter(|&&(t, _)| t <= now && t > now - day)
+            .map(|&(_, n)| n)
+            .sum()
     }
 
     /// AI-006: the newest timed Codex report over all logs, and whether it is stale.

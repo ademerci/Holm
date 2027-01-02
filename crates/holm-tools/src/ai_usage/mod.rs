@@ -833,3 +833,170 @@ mod tests {
         }
     }
 }
+
+/// The tools of AI-009 (9.5 to 9.8), whose logs give tokens of 24 hours.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenTool {
+    Gemini,
+    Antigravity,
+    Copilot,
+    Pi,
+}
+
+/// One keyed event of 9.5 to 9.8: `tokens` 0 with `prompt` false is never made.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TokenEvent {
+    pub key: String,
+    /// Ticks.
+    pub time: i64,
+    pub tokens: i64,
+    pub prompt: bool,
+}
+
+/// A *token count* (9.2): a whole number 1 to 2,147,483,647, else 0.
+fn token_count(n: Option<&Node>) -> i64 {
+    whole::<i64>(n)
+        .filter(|v| (1..=i32::MAX as i64).contains(v))
+        .unwrap_or(0)
+}
+
+fn path<'a>(n: &'a Node, names: &[&str]) -> Option<&'a Node> {
+    let mut n = n;
+    for m in names {
+        n = member(n, m)?;
+    }
+    Some(n)
+}
+
+/// 9.5 to 9.8: the events of one line (a Gemini `.json` snapshot is one whole-file line). Marker checks included.
+pub fn token_events(tool: TokenTool, raw: &str) -> Vec<TokenEvent> {
+    let markers: &[&str] = match tool {
+        TokenTool::Copilot => &["\"session.usage_record\"", "\"user.message\""],
+        TokenTool::Antigravity => &["\"PLANNER_RESPONSE\"", "\"USER_INPUT\""],
+        _ => &[],
+    };
+    if !markers.is_empty() && !markers.iter().any(|m| raw.contains(m)) {
+        return Vec::new();
+    }
+    let Ok(root) = json::parse(raw.as_bytes(), json::Source::File) else {
+        return Vec::new();
+    };
+    let time = |n: &Node, m: &str| text(member(n, m)).and_then(time_text);
+    let ev = |key: String, time: i64, tokens: i64, prompt: bool| {
+        (tokens > 0 || prompt).then_some(TokenEvent {
+            key,
+            time,
+            tokens,
+            prompt,
+        })
+    };
+    let mut out = Vec::new();
+    match tool {
+        TokenTool::Gemini => {
+            fn list(n: Option<&Node>) -> Vec<&Node> {
+                match n.map(|n| &n.value) {
+                    Some(Value::List(l)) => l.iter().collect(),
+                    _ => Vec::new(),
+                }
+            }
+            let mut msgs = list(path(&root, &["$set", "messages"]));
+            msgs.extend(list(member(&root, "messages")));
+            msgs.push(&root);
+            for m in msgs {
+                if text(member(m, "type")) != Some("gemini") {
+                    continue;
+                }
+                let (Some(t), Some(id)) = (time(m, "timestamp"), text(member(m, "id"))) else {
+                    continue;
+                };
+                out.extend(ev(
+                    id.to_owned(),
+                    t,
+                    token_count(path(m, &["tokens", "total"])),
+                    false,
+                ));
+            }
+        }
+        TokenTool::Antigravity => {
+            let Some(t) = time(&root, "created_at") else {
+                return out;
+            };
+            let Some(step) =
+                member(&root, "step_index").filter(|s| matches!(s.value, Value::Number))
+            else {
+                return out;
+            };
+            if text(member(&root, "status")) != Some("DONE") {
+                return out;
+            }
+            let key = format!(
+                "{}:{}",
+                step.raw,
+                text(member(&root, "created_at")).unwrap_or("")
+            );
+            match (text(member(&root, "type")), text(member(&root, "source"))) {
+                (Some("USER_INPUT"), Some("USER_EXPLICIT")) => out.extend(ev(key, t, 0, true)),
+                (Some("PLANNER_RESPONSE"), Some("MODEL")) => {
+                    let n = ["input_tokens", "cache_read_tokens", "output_tokens"]
+                        .iter()
+                        .map(|m| token_count(member(&root, m)))
+                        .sum();
+                    out.extend(ev(key, t, n, false));
+                }
+                _ => {}
+            }
+        }
+        TokenTool::Copilot => {
+            let (Some(t), Some(id)) = (time(&root, "timestamp"), text(member(&root, "id"))) else {
+                return out;
+            };
+            match text(member(&root, "type")) {
+                Some("user.message")
+                    if text(path(&root, &["data", "parentAgentTaskId"]))
+                        .is_none_or(str::is_empty) =>
+                {
+                    let k = text(path(&root, &["data", "messageId"])).unwrap_or(id);
+                    out.extend(ev(format!("prompt:{k}"), t, 0, true));
+                }
+                Some("session.usage_record") => {
+                    let u = path(&root, &["data", "usage"]);
+                    let n = u.map_or(0, |u| {
+                        token_count(member(u, "inputTokens"))
+                            + token_count(member(u, "outputTokens"))
+                    });
+                    let k = u
+                        .and_then(|u| text(path(u, &["accounting", "usageId"])))
+                        .unwrap_or(id);
+                    out.extend(ev(format!("usage:{k}"), t, n, false));
+                }
+                _ => {}
+            }
+        }
+        TokenTool::Pi => {
+            let (Some(t), Some(id)) = (time(&root, "timestamp"), text(member(&root, "id"))) else {
+                return out;
+            };
+            let key = id.to_owned();
+            match text(member(&root, "type")) {
+                Some("compaction" | "branch_summary") => out.extend(ev(
+                    key,
+                    t,
+                    token_count(path(&root, &["usage", "totalTokens"])),
+                    false,
+                )),
+                Some("message") => match text(path(&root, &["message", "role"])) {
+                    Some("user") => out.extend(ev(key, t, 0, true)),
+                    Some("assistant") => out.extend(ev(
+                        key,
+                        t,
+                        token_count(path(&root, &["message", "usage", "totalTokens"])),
+                        false,
+                    )),
+                    _ => {}
+                },
+                _ => {}
+            }
+        }
+    }
+    out
+}
