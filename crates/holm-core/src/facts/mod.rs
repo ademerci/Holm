@@ -63,6 +63,8 @@ pub enum Fact {
     TidyDone(Vec<(String, String)>),
     /// Facts of `tools-outside.md` and `ai-usage.md`; `notch-cards.md` (in `Overlay`) hears them.
     Card(CardFact),
+    /// A fact of `overlay-window.md` *Effects out*.
+    Overlay(OverlayFact),
     /// Test only: heard by `System`, which raises it again, to prove the depth limit.
     #[cfg(test)]
     Echo,
@@ -78,6 +80,7 @@ impl Fact {
             Fact::PermitOpen,
             Fact::TidyDone(Vec::new()),
             Fact::Card(CardFact::AiWorking(false)),
+            Fact::Overlay(OverlayFact::ClickOutside),
             #[cfg(test)]
             Fact::Echo,
         ]
@@ -99,6 +102,7 @@ impl Fact {
             ],
             Fact::TidyDone(_) => &[AreaId::Beam],
             Fact::Card(_) => &[AreaId::Overlay],
+            Fact::Overlay(f) => f.hearers(),
             #[cfg(test)]
             Fact::Echo => &[AreaId::System],
         }
@@ -158,4 +162,69 @@ pub enum Peek {
         percent: u8,
         low: bool,
     },
+}
+
+use holm_base::screen::{Rect, ScreenId};
+
+/// A `Request` of `kind: Shortcut` (steps 10, 11).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortcutPeek {
+    pub text: String,
+    pub value: String,
+    pub secs: u32,
+}
+
+/// Facts this document sends (*Effects out*).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OverlayFact {
+    Peek(ShortcutPeek),
+    ShortcutTaken(bool),
+    NotchAnchor {
+        cx: f64,
+        top: i32,
+        scaling: f64,
+    },
+    ScreenMenu(Vec<holm_view::placement::MenuEntry>),
+    NotchScreen {
+        id: ScreenId,
+        rect: Rect,
+        work: Rect,
+        scaling: f64,
+        period_us: Option<u64>,
+        jump: bool,
+    },
+    HubScreen(ScreenId),
+    FrontWindow {
+        fullscreen: bool,
+        program: Option<String>,
+        on_notch_display: bool,
+    },
+    DraggingPosition(bool),
+    Typing(bool),
+    DragStarted,
+    SwallowClick(bool),
+    Lean {
+        target_px: f64,
+    },
+    BlackRects(Vec<Rect>),
+    /// "Click outside" to `notch-cards.md` (step 9).
+    ClickOutside,
+    /// `HotKeyPressed` handed to `notch-cards.md`.
+    HotKey,
+    /// Escape typed while no drag runs: `notch-cards.md` closes the notch (keyboard table).
+    Escape,
+}
+impl Eq for OverlayFact {}
+
+impl OverlayFact {
+    pub fn hearers(&self) -> &'static [AreaId] {
+        use AreaId::*;
+        match self {
+            OverlayFact::NotchAnchor { .. } | OverlayFact::BlackRects(_) => &[Calls],
+            OverlayFact::NotchScreen { .. } => &[Overlay, Tools, Outside, Hub, Calls],
+            OverlayFact::HubScreen(_) => &[Outside],
+            OverlayFact::Typing(_) => &[Overlay, Tools],
+            _ => &[Overlay],
+        }
+    }
 }

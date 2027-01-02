@@ -272,26 +272,70 @@ pub fn parse(bytes: &[u8], source: Source) -> Result<Node, DocFault> {
         }
         Source::Network => bytes,
     };
-    let mut p = Parser { b, i: 0, depth: 0 };
-    p.ws();
-    let n = p.value()?;
-    p.ws();
-    if p.i != b.len() {
-        return Err(DocFault::Syntax(p.i));
+    let mut p = Parser {
+        b,
+        i: 0,
+        depth: 0,
+        max: MAX_DEPTH,
+        design: false,
+    };
+    p.finish()
+}
+
+/// The design reader of `formats-neighbours.md` 2.2 item 1: an already decoded text, comments (`//`, `/* */`)
+/// and a comma at the end allowed, at most 8 levels.
+pub fn parse_design(text: &str) -> Result<Node, DocFault> {
+    let mut p = Parser {
+        b: text.as_bytes(),
+        i: 0,
+        depth: 0,
+        max: 8,
+        design: true,
+    };
+    p.finish()
+}
+
+impl Parser<'_> {
+    fn finish(&mut self) -> Result<Node, DocFault> {
+        let p = self;
+        let b = p.b;
+        p.ws();
+        let n = p.value()?;
+        p.ws();
+        if p.i != b.len() {
+            return Err(DocFault::Syntax(p.i));
+        }
+        Ok(n)
     }
-    Ok(n)
 }
 
 struct Parser<'a> {
     b: &'a [u8],
     i: usize,
     depth: usize,
+    max: usize,
+    /// The design reader: comments and a comma at the end.
+    design: bool,
 }
 
 impl Parser<'_> {
     fn ws(&mut self) {
-        while matches!(self.b.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
-            self.i += 1;
+        loop {
+            while matches!(self.b.get(self.i), Some(b' ' | b'\t' | b'\n' | b'\r')) {
+                self.i += 1;
+            }
+            let rest = &self.b[self.i..];
+            if self.design && rest.starts_with(b"//") {
+                self.i += rest.iter().position(|&c| c == b'\n').unwrap_or(rest.len());
+            } else if self.design && rest.starts_with(b"/*") {
+                // An unclosed comment runs to the end; the value after it is then missing.
+                self.i += rest[2..]
+                    .windows(2)
+                    .position(|w| w == b"*/")
+                    .map_or(rest.len(), |p| p + 4);
+            } else {
+                return;
+            }
         }
     }
     fn err<T>(&self) -> Result<T, DocFault> {
@@ -361,7 +405,7 @@ impl Parser<'_> {
 
     fn nested(&mut self, close: u8, object: bool) -> Result<Value, DocFault> {
         self.depth += 1;
-        if self.depth > MAX_DEPTH {
+        if self.depth > self.max {
             return Err(DocFault::TooDeep);
         }
         self.i += 1;
@@ -390,6 +434,12 @@ impl Parser<'_> {
                 }
                 if !self.eat(b',') {
                     return self.err();
+                }
+                if self.design {
+                    self.ws();
+                    if self.eat(close) {
+                        break;
+                    }
                 }
             }
         }

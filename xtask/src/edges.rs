@@ -374,7 +374,11 @@ fn tree(model: &Model, rules: &Rules) -> Vec<Finding> {
     if let Some(allowed) = allowed {
         for m in &model.members {
             let id = &model.member_ids[&m.name];
-            for (node, path) in walk(model, id, &["fontique".to_string()]) {
+            for (node, path) in walk(
+                model,
+                id,
+                &["fontique".to_string(), "accesskit_windows".to_string()],
+            ) {
                 let (name, version) = &model.nodes[&node];
                 if name == "windows" && !compatible(version, &allowed) {
                     out.push(Finding::new(

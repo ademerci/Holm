@@ -98,6 +98,13 @@ pub fn is_small_letter_unit(unit: u16) -> bool {
     char::from_u32(unit as u32).is_some_and(|c| get_general_category(c) == G::LowercaseLetter)
 }
 
+/// A unit of the general category Cc or Cf (`formats-neighbours.md` 4.5); a surrogate is neither.
+pub fn is_control_or_format_unit(unit: u16) -> bool {
+    use unicode_general_category::{GeneralCategory as G, get_general_category};
+    char::from_u32(unit as u32)
+        .is_some_and(|c| matches!(get_general_category(c), G::Control | G::Format))
+}
+
 /// Units removed by 7.2 rules 3, 4 and 6 (Cf of .NET 10, carried as a table).
 const UNSAFE: &[(u16, u16)] = &[
     (0x00AD, 0x00AD),
