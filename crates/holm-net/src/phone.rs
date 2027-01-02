@@ -1,7 +1,8 @@
 //! The phone link's server (`transfer.md` H.2 to H.6, H.12; BEA-020, BEA-029): one listening thread and one thread
 //! per accepted connection, serving the send page and its files by index, with `Range`. Unencrypted by design (H.13).
-//! shortcut: the receive link's `/ask` and uploads (H.7 to H.10) are not served yet; their rules are
-//! `holm-social::beam::phone` (`Batches`, `Yes`). A receive link is package 2.5 part 3.
+//! A receive link (H.7 to H.12) serves its page and script, holds `/ask` open until the computer answers and takes
+//! uploads; what is asked and what a yes allows is the `Inbox` of the caller (the rules are `holm-social::beam::phone`
+//! `Batches` and `Yes`; saving is R.6 and R.7).
 
 use holm_base::base64::encode_url;
 use holm_wire::transfer::random_bytes;
@@ -22,6 +23,37 @@ const HEAD_MAX: usize = 16 * 1024;
 const HEAD_TIME: Duration = Duration::from_secs(5);
 const WRITE_TIME: Duration = Duration::from_secs(10);
 const TICK: Duration = Duration::from_millis(100);
+/// H.7: the `/ask` body.
+const ASK_MAX: u64 = 64 * 1024;
+/// H.10: an upload that moves nothing this long ends.
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
+/// H.7: the answer body of a refused or failed upload.
+pub const NOT_ACCEPTED: &str = "Not accepted on the computer";
+
+/// The computer's side of a receive link. Every call comes from a connection's thread and may block.
+pub trait Inbox: Send + Sync {
+    /// H.7, H.8: a device posted a batch (`{ count, total, names }`, at most 64 KiB). Blocks until the question is
+    /// answered. Ok: the batch number (200 `{ "batch": n }`); Err: 403, 429 or 507. `left()` turns true when the
+    /// phone closed the request (the Desk withdraws the question, `Left`).
+    fn ask(
+        &self,
+        ip: IpAddr,
+        agent: &str,
+        body: &[u8],
+        left: &dyn Fn() -> bool,
+    ) -> Result<u64, u16>;
+    /// H.9, H.10: an upload of `len` bytes named `name` starts. Ok: where its bytes go. Err: status (403, 410, 507).
+    fn start(
+        &self,
+        ip: IpAddr,
+        batch: u64,
+        index: usize,
+        name: &str,
+        len: u64,
+    ) -> Result<Box<dyn Write + Send>, u16>;
+    /// The upload ended; not `saved`: the inbox removes whatever it wrote and gives the yes back (H.9).
+    fn end(&self, ip: IpAddr, batch: u64, index: usize, name: &str, len: u64, saved: bool);
+}
 
 /// What the link tells the Desk (`PhoneEvent`).
 #[derive(Debug, PartialEq, Eq)]
@@ -129,6 +161,96 @@ pub fn route(
     Ok(Route::File(i, query == "open"))
 }
 
+/// Where a request of a receive link goes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RxRoute {
+    Page,
+    Script,
+    Ask,
+    Up {
+        batch: u64,
+        index: usize,
+        name: String,
+    },
+}
+
+/// H.2 and H.7 for a receive link: the same gate as `route`, then the page, its script, `POST ask` and
+/// `POST up/<batch>/<index>?name=`.
+pub fn route_receive(
+    method: &str,
+    target: &str,
+    host: Option<&str>,
+    origin: Option<&str>,
+    base: &str,
+    token: &str,
+) -> Result<RxRoute, u16> {
+    let rest = target.strip_prefix(&format!("/{token}/")).ok_or(404u16)?;
+    if host != Some(base) {
+        return Err(400);
+    }
+    if method == "POST" && origin.is_some_and(|o| o != format!("http://{base}")) {
+        return Err(403);
+    }
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let get = method == "GET" || method == "HEAD";
+    let num = |t: &str| {
+        (!t.is_empty() && t.len() <= 9 && t.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| t.parse().ok())
+            .flatten()
+    };
+    match (path, get) {
+        ("", true) if query.is_empty() => Ok(RxRoute::Page),
+        ("app.js", true) if query.is_empty() => Ok(RxRoute::Script),
+        ("ask", false) if method == "POST" && query.is_empty() => Ok(RxRoute::Ask),
+        (p, false) if method == "POST" => {
+            let (b, i) = p
+                .strip_prefix("up/")
+                .and_then(|r| r.split_once('/'))
+                .ok_or(404u16)?;
+            let name = query
+                .strip_prefix("name=")
+                .map(holm_base::url::decode_lenient);
+            match (num(b), num(i), name) {
+                (Some(batch), Some(index), Some(name)) if !name.is_empty() => Ok(RxRoute::Up {
+                    batch,
+                    index: index as usize,
+                    name,
+                }),
+                _ => Err(404),
+            }
+        }
+        _ => Err(404),
+    }
+}
+
+/// H.7: the receive page; its script is `app.js` beside it.
+pub fn receive_page() -> String {
+    "<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" \
+     content=\"width=device-width\"><title>Send to your computer</title><script src=\"app.js\" defer></script>\
+     </head><body><h1>Send to your computer</h1><p>Photos, videos and files go to its Downloads folder.</p>\
+     <input type=\"file\" id=\"pick\" multiple hidden><button id=\"choose\">Choose photos or files</button>\
+     <ul id=\"rows\"></ul><p>This page only works on the same Wi-Fi as the computer, and only until you're done \
+     there.</p></body></html>"
+        .to_string()
+}
+
+/// H.7: posts the batch to `ask`, then each file to `up/<batch>/<index>?name=`, one row per file.
+pub const RECEIVE_SCRIPT: &str = r#"const $=i=>document.getElementById(i);
+$('choose').onclick=()=>$('pick').click();
+$('pick').onchange=async()=>{const fs=[...$('pick').files];if(!fs.length)return;
+const rows=fs.map(f=>{const li=document.createElement('li');li.textContent=f.name+' · Waiting for OK on the computer';$('rows').append(li);return li;});
+const say=(i,t)=>rows[i].textContent=fs[i].name+' · '+t;
+const total=fs.reduce((a,f)=>a+f.size,0);const names=fs.length<=32?fs.map(f=>f.name):[fs[0].name];
+let r;try{r=await fetch('ask',{method:'POST',body:JSON.stringify({count:fs.length,total,names})});}catch(e){fs.forEach((_,i)=>say(i,'Not sent. Still on the same Wi-Fi?'));return;}
+if(r.status!==200){const t=r.status===507?'Not enough space on the computer':'Declined on the computer';fs.forEach((_,i)=>say(i,t));return;}
+const {batch}=await r.json();
+for(let i=0;i<fs.length;i++){await new Promise(done=>{const x=new XMLHttpRequest();x.open('POST','up/'+batch+'/'+i+'?name='+encodeURIComponent(fs[i].name));
+x.upload.onprogress=e=>say(i,Math.floor(100*e.loaded/Math.max(e.total,1))+' %');
+x.onload=()=>{say(i,x.status===200?'On the computer ✓':(x.responseText||'Declined on the computer'));done();};
+x.onerror=()=>{say(i,'Not sent. Still on the same Wi-Fi?');done();};x.send(fs[i]);});}
+$('pick').value='';};
+"#;
+
 /// H.4: the inline type for *Open*, by ending (case ignored); `None`: attachment only.
 pub fn open_type(name: &str) -> Option<&'static str> {
     let e = name.rsplit_once('.')?.1.to_ascii_lowercase();
@@ -194,7 +316,10 @@ fn head(status: u16, csp: &str, extra: &str) -> String {
         403 => "Forbidden",
         404 => "Not Found",
         410 => "Gone",
+        411 => "Length Required",
         416 => "Range Not Satisfiable",
+        429 => "Too Many Requests",
+        507 => "Insufficient Storage",
         _ => "Error",
     };
     format!(
@@ -273,6 +398,8 @@ struct Shared {
     seen: Mutex<Vec<IpAddr>>,
     running: Mutex<usize>,
     events: mpsc::Sender<Event>,
+    /// A receive link's computer side; `None` for a send link.
+    inbox: Option<Arc<dyn Inbox>>,
 }
 
 /// An open send link.
@@ -287,6 +414,24 @@ impl Link {
     pub fn open_send(
         ip: Ipv4Addr,
         files: Vec<SendFile>,
+        events: mpsc::Sender<Event>,
+    ) -> io::Result<Link> {
+        Self::open(ip, files, None, events)
+    }
+
+    /// A receive link (H.7 to H.11): no files, the `inbox` decides.
+    pub fn open_receive(
+        ip: Ipv4Addr,
+        inbox: Arc<dyn Inbox>,
+        events: mpsc::Sender<Event>,
+    ) -> io::Result<Link> {
+        Self::open(ip, vec![], Some(inbox), events)
+    }
+
+    fn open(
+        ip: Ipv4Addr,
+        files: Vec<SendFile>,
+        inbox: Option<Arc<dyn Inbox>>,
         events: mpsc::Sender<Event>,
     ) -> io::Result<Link> {
         let token = encode_url(&random_bytes::<16>().map_err(|_| io::Error::other("random"))?);
@@ -306,6 +451,7 @@ impl Link {
             seen: Mutex::new(vec![]),
             running: Mutex::new(0),
             events,
+            inbox,
         });
         let sh = shared.clone();
         let accept = std::thread::Builder::new()
@@ -400,8 +546,8 @@ fn accept_loop(listener: TcpListener, sh: &Arc<Shared>) {
     }
 }
 
-/// H.12: the request head, at most 16 KiB within 5 s.
-fn read_head(s: &mut TcpStream) -> io::Result<String> {
+/// H.12: the request head, at most 16 KiB within 5 s, and the body bytes read with it.
+fn read_head(s: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
     let end = Instant::now() + HEAD_TIME;
     let mut buf = Vec::with_capacity(1024);
     let mut b = [0u8; 1024];
@@ -417,8 +563,10 @@ fn read_head(s: &mut TcpStream) -> io::Result<String> {
         }
         buf.extend_from_slice(&b[..n]);
         if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            let rest = buf.split_off(i + 4);
             buf.truncate(i);
-            return String::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData.into());
+            let h = String::from_utf8(buf).map_err(|_| io::ErrorKind::InvalidData)?;
+            return Ok((h, rest));
         }
         if buf.len() > HEAD_MAX {
             return Err(io::ErrorKind::InvalidData.into());
@@ -429,7 +577,7 @@ fn read_head(s: &mut TcpStream) -> io::Result<String> {
 fn serve(mut s: TcpStream, ip: IpAddr, sh: &Shared) -> io::Result<()> {
     s.set_nonblocking(false)?;
     s.set_write_timeout(Some(WRITE_TIME))?;
-    let h = read_head(&mut s)?;
+    let (h, early) = read_head(&mut s)?;
     let mut lines = h.split("\r\n");
     let mut first = lines.next().unwrap_or("").split(' ');
     let (method, target) = (first.next().unwrap_or(""), first.next().unwrap_or(""));
@@ -440,6 +588,17 @@ fn serve(mut s: TcpStream, ip: IpAddr, sh: &Shared) -> io::Result<()> {
         }
     }
     let get = |k: &str| headers.get(k).map(String::as_str);
+    if let Some(inbox) = &sh.inbox {
+        return serve_receive(
+            &mut s,
+            early,
+            ip,
+            sh,
+            inbox.as_ref(),
+            (method, target),
+            &headers,
+        );
+    }
     let r = route(
         method,
         target,
@@ -485,6 +644,177 @@ fn serve(mut s: TcpStream, ip: IpAddr, sh: &Shared) -> io::Result<()> {
         }
     }
     s.flush()
+}
+
+fn mark_seen(sh: &Shared, ip: IpAddr) {
+    let mut seen = lock(&sh.seen);
+    if !seen.contains(&ip) {
+        seen.push(ip);
+    }
+}
+
+fn answer(s: &mut TcpStream, code: u16, ty: &str, body: &str) -> io::Result<()> {
+    let extra = format!("Content-Type: {ty}\r\nContent-Length: {}\r\n", body.len());
+    s.write_all(head(code, PAGE_CSP, &extra).as_bytes())?;
+    s.write_all(body.as_bytes())?;
+    s.flush()
+}
+
+/// H.7's `Content-Length`: present, readable and no `Transfer-Encoding`; else 411.
+fn body_len(headers: &HashMap<String, String>) -> Result<u64, u16> {
+    if headers.contains_key("transfer-encoding") {
+        return Err(411);
+    }
+    let v = headers.get("content-length").ok_or(411u16)?;
+    if v.is_empty() || !v.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(411);
+    }
+    v.parse().map_err(|_| 411)
+}
+
+fn serve_receive(
+    s: &mut TcpStream,
+    early: Vec<u8>,
+    ip: IpAddr,
+    sh: &Shared,
+    inbox: &dyn Inbox,
+    (method, target): (&str, &str),
+    headers: &HashMap<String, String>,
+) -> io::Result<()> {
+    let get = |k: &str| headers.get(k).map(String::as_str);
+    let r = route_receive(
+        method,
+        target,
+        get("host"),
+        get("origin"),
+        &sh.base,
+        &sh.token,
+    );
+    if r.is_ok() || r == Err(400) || r == Err(403) {
+        mark_seen(sh, ip);
+    }
+    let r = match r {
+        Ok(_) if sh.draining.load(Ordering::SeqCst) || sh.stop.load(Ordering::SeqCst) => Err(404),
+        r => r,
+    };
+    let route = match r {
+        Err(code) => return answer(s, code, "text/plain; charset=utf-8", ""),
+        Ok(r) => r,
+    };
+    let _ = sh.events.send(Event::Visited);
+    match route {
+        RxRoute::Page => answer(s, 200, "text/html; charset=utf-8", &receive_page()),
+        RxRoute::Script => answer(s, 200, "text/javascript; charset=utf-8", RECEIVE_SCRIPT),
+        RxRoute::Ask => {
+            let len = match body_len(headers) {
+                Ok(n) if n <= ASK_MAX => n,
+                Ok(_) => return answer(s, 403, "text/plain; charset=utf-8", NOT_ACCEPTED),
+                Err(c) => return answer(s, c, "text/plain; charset=utf-8", ""),
+            };
+            let mut body = vec![0u8; len as usize];
+            s.set_read_timeout(Some(HEAD_TIME))?;
+            io::Cursor::new(early)
+                .chain(&mut *s)
+                .read_exact(&mut body)?;
+            // The request stays open until the answer; a phone that leaves the page closes it.
+            let probe = s.try_clone()?;
+            let left = move || {
+                let mut b = [0u8; 1];
+                let _ = probe.set_nonblocking(true);
+                let gone = matches!(probe.peek(&mut b), Ok(0))
+                    || matches!(probe.peek(&mut b), Err(e) if e.kind() != io::ErrorKind::WouldBlock);
+                let _ = probe.set_nonblocking(false);
+                gone
+            };
+            match inbox.ask(ip, get("user-agent").unwrap_or(""), &body, &left) {
+                Ok(batch) => answer(
+                    s,
+                    200,
+                    "application/json",
+                    &format!("{{\"batch\":{batch}}}"),
+                ),
+                Err(507) => answer(
+                    s,
+                    507,
+                    "text/plain; charset=utf-8",
+                    "Not enough space on the computer",
+                ),
+                Err(c) => answer(
+                    s,
+                    c,
+                    "text/plain; charset=utf-8",
+                    "Declined on the computer",
+                ),
+            }
+        }
+        RxRoute::Up { batch, index, name } => {
+            let len = match body_len(headers) {
+                Ok(n) => n,
+                Err(c) => return answer(s, c, "text/plain; charset=utf-8", ""),
+            };
+            let mut w = match inbox.start(ip, batch, index, &name, len) {
+                Ok(w) => w,
+                Err(507) => {
+                    return answer(
+                        s,
+                        507,
+                        "text/plain; charset=utf-8",
+                        "Not enough space on the computer",
+                    );
+                }
+                Err(c) => return answer(s, c, "text/plain; charset=utf-8", NOT_ACCEPTED),
+            };
+            *lock(&sh.running) += 1;
+            s.set_read_timeout(Some(UPLOAD_IDLE))?;
+            // Bytes past the length are not read (H.9).
+            let mut src = io::Cursor::new(early).chain(&mut *s).take(len);
+            let mut buf = vec![0u8; 64 * 1024];
+            let mut got = 0u64;
+            let mut fault: Option<io::ErrorKind> = None;
+            let mut wrote_ok = true;
+            while got < len {
+                if sh.stop.load(Ordering::SeqCst) {
+                    fault = Some(io::ErrorKind::Interrupted);
+                    break;
+                }
+                match src.read(&mut buf) {
+                    Ok(0) => {
+                        fault = Some(io::ErrorKind::UnexpectedEof);
+                        break;
+                    }
+                    Ok(n) => {
+                        if let Err(e) = w.write_all(&buf[..n]) {
+                            fault = Some(e.kind());
+                            wrote_ok = false;
+                            break;
+                        }
+                        got += n as u64;
+                    }
+                    Err(e) => {
+                        fault = Some(e.kind());
+                        break;
+                    }
+                }
+            }
+            let flushed = fault.is_none() && w.flush().is_ok();
+            drop(w);
+            *lock(&sh.running) -= 1;
+            inbox.end(ip, batch, index, &name, len, flushed);
+            match (flushed, wrote_ok, fault) {
+                (true, _, _) => answer(s, 200, "text/plain; charset=utf-8", ""),
+                (false, false, Some(io::ErrorKind::StorageFull)) => answer(
+                    s,
+                    507,
+                    "text/plain; charset=utf-8",
+                    "Not enough space on the computer",
+                ),
+                (false, false, _) | (false, true, None) => {
+                    answer(s, 403, "text/plain; charset=utf-8", NOT_ACCEPTED)
+                }
+                _ => Ok(()), // the phone's connection broke: nobody to answer
+            }
+        }
+    }
 }
 
 fn send_file(

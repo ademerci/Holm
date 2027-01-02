@@ -2,6 +2,7 @@
 //! and the conversation of `formats-transfer.md` 4 for both roles over an encrypted channel. Time limits are the
 //! caller's socket timeouts (30 s per message after a yes, 10 s for the Offer).
 
+use crate::dialler::{self, Connection, DialError, Dialler, Service};
 use holm_wire::transfer::{
     ANSWER, AnswerReader, CANCELLED, Channel, DATA, DONE, MAX_PIECE, OFFER, Offer, RECEIVED,
     free_name, greeting, read_answer, read_offer, safe_name, safe_text_name, write_offer,
@@ -12,6 +13,16 @@ use std::path::{Path, PathBuf};
 
 /// One try on the transit relay: greeting, then the answer up to LF. `true` is `ok` (met).
 pub fn meet<S: Read + Write>(s: &mut S, token: &[u8; 32], side: &[u8; 8]) -> bool {
+    meet_until(s, token, side, &|| true)
+}
+
+/// `meet`, but a read that times out asks `stop` and goes on unless it says so.
+fn meet_until<S: Read + Write>(
+    s: &mut S,
+    token: &[u8; 32],
+    side: &[u8; 8],
+    stop: &dyn Fn() -> bool,
+) -> bool {
     if s.write_all(&greeting(token, side))
         .and_then(|_| s.flush())
         .is_err()
@@ -27,6 +38,11 @@ pub fn meet<S: Read + Write>(s: &mut S, token: &[u8; 32], side: &[u8; 8]) -> boo
                     return met;
                 }
             }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                ) && !stop() => {}
             _ => return false,
         }
     }
@@ -293,6 +309,73 @@ pub enum NotMet {
     Cancelled,
 }
 
+/// A connection whose read timeout the meeter can set (M.5: it reads the relay's answer in short steps).
+pub trait ReadTimeout {
+    fn read_timeout(&self, t: Option<std::time::Duration>) -> io::Result<()>;
+}
+
+impl ReadTimeout for std::net::TcpStream {
+    fn read_timeout(&self, t: Option<std::time::Duration>) -> io::Result<()> {
+        self.set_read_timeout(t)
+    }
+}
+
+impl ReadTimeout for Connection {
+    fn read_timeout(&self, t: Option<std::time::Duration>) -> io::Result<()> {
+        self.set_read_timeout(t)
+    }
+}
+
+/// S.7 (*proposal*): a write that moves no byte this long ends the transfer as `HM-R03`. It is the socket's write
+/// timeout, which restarts whenever a byte moves.
+pub const WRITE_STALL: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// M.1 to M.3: `connect` for `meet_within` through the dialler, service `Transit` (default) or `OwnTransit` (a
+/// `Relay` value). Each try dials with the deadline; a nudge or cancel during the dial sets the dial's own cancel
+/// flag (M.5). The connection reads no later than the deadline and writes with `WRITE_STALL`. An address the dialler
+/// refuses is `PermissionDenied` (M.1, not retried).
+pub fn transit_connect<'a>(
+    dialler: &'a Dialler,
+    service: Service,
+    target: dialler::Target,
+    nudge: &'a std::sync::atomic::AtomicBool,
+    cancel: &'a std::sync::atomic::AtomicBool,
+) -> impl FnMut(std::time::Instant) -> io::Result<Connection> + 'a {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+    move |end| {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = AtomicBool::new(false);
+        let r = std::thread::scope(|sc| {
+            sc.spawn(|| {
+                while !done.load(SeqCst) {
+                    if nudge.load(SeqCst) || cancel.load(SeqCst) {
+                        stop.store(true, SeqCst);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+            });
+            let r = dialler.dial(service, &target, Some(end), &stop);
+            done.store(true, SeqCst);
+            r
+        });
+        let c = r.map_err(|e| match e {
+            DialError::NotListed
+            | DialError::PrivateAddress
+            | DialError::NotLocal
+            | DialError::SwitchedOff
+            | DialError::LiveInDevBuild => io::Error::from(io::ErrorKind::PermissionDenied),
+            DialError::Cancelled => io::ErrorKind::Interrupted.into(),
+            e => e.kind().unwrap_or(io::ErrorKind::Other).into(),
+        })?;
+        let left = end.saturating_duration_since(std::time::Instant::now());
+        c.set_read_timeout(Some(left.max(std::time::Duration::from_millis(10))))?;
+        c.set_write_timeout(Some(WRITE_STALL))?;
+        Ok(c)
+    }
+}
+
 /// M.4: pause after a failed try.
 pub const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 
@@ -300,7 +383,7 @@ pub const RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 /// makes one connection (the dialler's `Transit` or `OwnTransit`, with read timeouts no later than the deadline it
 /// gets). `used` is true when the secret is in the Desk's `used` set: nothing is dialled. A `nudge` (M.5) cuts the
 /// pause short; `cancel` ends the loop between tries.
-pub fn meet_within<S: Read + Write>(
+pub fn meet_within<S: Read + Write + ReadTimeout>(
     connect: &mut dyn FnMut(std::time::Instant) -> io::Result<S>,
     token: &[u8; 32],
     side: &[u8; 8],
@@ -326,7 +409,14 @@ pub fn meet_within<S: Read + Write>(
         match connect(end) {
             Ok(mut s) => {
                 reached_relay = true;
-                if meet(&mut s, token, side) {
+                // M.5: a nudge (or cancel) while the try is open ends it; the same side tries again at once. The
+                // answer is read in short steps, as a shut socket does not wake a blocked read on every system.
+                let _ = s.read_timeout(Some(Duration::from_millis(50)));
+                let stop = || nudge.load(SeqCst) || cancel.load(SeqCst) || Instant::now() >= end;
+                let met = meet_until(&mut s, token, side, &stop);
+                let left = end.saturating_duration_since(Instant::now());
+                let _ = s.read_timeout(Some(left.max(Duration::from_millis(10))));
+                if met {
                     return Ok(s);
                 }
             }
@@ -377,7 +467,7 @@ pub const FIRST_MESSAGE: std::time::Duration = std::time::Duration::from_secs(10
 /// `FIRST_MESSAGE` (it may run past the wait). If not, the connection is shut and a new try starts inside the same
 /// wait; a wait that has passed by then is `NobodyCame { reached_relay: true }`.
 #[allow(clippy::too_many_arguments)]
-pub fn meet_as_receiver<S: Read + Write>(
+pub fn meet_as_receiver<S: Read + Write + ReadTimeout>(
     connect: &mut dyn FnMut(std::time::Instant) -> io::Result<S>,
     token: &[u8; 32],
     side: &[u8; 8],

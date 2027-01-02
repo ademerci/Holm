@@ -30,14 +30,17 @@ re-exports them (channel 2).
 | Phone link (H) state table and the send link's server; the switch (O); `Partial` entries | `holm-social` `beam::phone`, `beam::switch`; `holm-net` `phone`; `holm-wire` | `tests/phone.rs` over loopback |
 | Wiring to the core | `holm-core` area `beam` | the Desk's events in, its outputs as effects, `QuestionEnd` as a core timer, `PermitOpen` fact (unit test through `Ctx`) |
 
+| Core ops (round 2): Sessions and checks as core `OpId`s (a Desk Session and its dangerous check are two ops; `Ended`/`Checked` are last answers), `beam::send::Outgoing` wired (`NewSend`, `Send(op, ..)`, timers `Pace`/`OwnRepeat`/`NoAnswer` per op, op forgotten at *Ended*) | `holm-core` `beam` | `question_timer_runs_through_the_core`, `outgoing_runs_on_core_ops` |
+| Meeter M.1 to M.5 (round 2): `transit_connect` dials `Transit`/`OwnTransit` through `Dialler::dial` (deadline, a nudge sets the dial's cancel flag, refused address → not retried); a `Nudge` or cancel during an open try ends it at once (the answer is read in 50 ms steps, because a shut socket does not wake a blocked read on Windows) | `holm-net` `beam` | `nudge_shuts_the_open_try`, `transit_connect_meets_through_the_dialler` (dev dialler on loopback) |
+| S.7 write stall (round 2): `WRITE_STALL` 90 s is the connection's write timeout set by `transit_connect`, restarting whenever a byte moves; a stalled write fails the send (`HM-R03`) | `holm-net` `beam` | `a_write_that_moves_nothing_ends_the_send` (the same path with a 0.5 s timeout) |
+| Phone receive link (round 2): `Link::open_receive`, page and `app.js` (CSP `script-src 'self'`), `POST ask` (at most 64 KiB, held open until answered, `left()` when the phone closes it), `POST up/<batch>/<index>?name=` (411 without a readable `Content-Length` or with `Transfer-Encoding`, only the length is read, 60 s idle, 403 "Not accepted on the computer", 507), the yes and saving delegated to the caller's `Inbox` | `holm-net` `phone` | `receive_routes`, `receive_page_script_ask_and_upload`, `leaving_the_page_withdraws_the_question`, `oversized_ask_is_refused` |
+
 ## Not built (left for a follow-up package)
 
-- The workers answering the Desk's effects on the core's `OpId`s: the Desk numbers its Sessions itself (marked
-  `shortcut:` in `holm-core` `beam`), and `beam::send::Outgoing` is not yet wired into `holm-core`.
-- Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the open connection needs the dialler's
-  `closer`), and `Dialler::dial(Transit | OwnTransit)` as `connect`; Nearby's sender dial (finding 11).
-- The write stall of S.7 (transfer.md line 390): a write that moves no byte for 90 s ending as `HM-R03`. No timer
-  for it exists yet in `beam::send` or the transport; it needs the worker that drives the channel writes.
+- The `Inbox` that joins the receive link to `holm-social::beam::phone` (`Batches`, `Yes`) and R.6/R.7 saving, and
+  the workers that carry the core's Beam effects: the app crate has no workers yet (`holm/src/main.rs` only). holm-net
+  may not depend on holm-social (edges), so this glue belongs to the worker package.
+- Nearby's sender dial (finding 11).
 - Writing the ZIP (finding 13) and the phone receive link's `/ask` and upload.
 - Card text of the BEA-026 wait (S.2 names no words): built as "Waiting to send to X / Holm sends it in a moment".
   A shrunk file (S.7, open point 1): built as "<file> changed while it was sent". Planner please confirm both.

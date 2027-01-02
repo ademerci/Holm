@@ -582,3 +582,168 @@ fn receiver_retries_when_no_first_message_within_10_s() {
         })
     );
 }
+
+/// M.5: a nudge while a try is open (the relay holds it without an answer) shuts that try and dials again at once.
+#[test]
+fn nudge_shuts_the_open_try() {
+    use holm_net::beam::{NotMet, meet_within};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let s2 = seen.clone();
+    thread::spawn(move || {
+        let mut held = vec![];
+        for s in l.incoming().flatten() {
+            s2.fetch_add(1, Ordering::SeqCst);
+            held.push(s); // never answers
+        }
+    });
+    let (n, c) = (
+        Arc::new(AtomicBool::new(false)),
+        Arc::new(AtomicBool::new(false)),
+    );
+    let (n2, c2, s3) = (n.clone(), c.clone(), seen.clone());
+    thread::spawn(move || {
+        while s3.load(Ordering::SeqCst) < 1 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        n2.store(true, Ordering::SeqCst);
+        while s3.load(Ordering::SeqCst) < 2 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        thread::sleep(Duration::from_millis(300));
+        c2.store(true, Ordering::SeqCst);
+    });
+    let t = std::time::Instant::now();
+    let r = meet_within(
+        &mut relay_connect(port),
+        &[9; 32],
+        &[1; 8],
+        Duration::from_secs(20),
+        false,
+        &n,
+        &c,
+    );
+    assert_eq!(r.err(), Some(NotMet::Cancelled));
+    assert_eq!(seen.load(Ordering::SeqCst), 2);
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+}
+
+fn transit_dialler(port: u16) -> holm_net::dialler::Dialler {
+    use holm_net::dialler::{Build, Dialler, Parts, ProxyAnswer, Service, SystemWire};
+    use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::Arc;
+    let d = Dialler::new(Parts {
+        proxy: Arc::new(|_| ProxyAnswer::Direct),
+        interfaces: Arc::new(|| {
+            vec![(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::new(255, 0, 0, 0)),
+            )]
+        }),
+        wire: Arc::new(SystemWire),
+        test_roots: vec![],
+        build: Build::Dev,
+        dev: vec![(Service::Transit, format!("127.0.0.1:{port}"))],
+    })
+    .unwrap();
+    d.set_settings(holm_net::dialler::NetSettings {
+        air_drop: true,
+        ..Default::default()
+    });
+    d
+}
+
+/// M.1 to M.3 through the dialler: the dev transit relay meets; a private address is refused once, not retried.
+#[test]
+fn transit_connect_meets_through_the_dialler() {
+    use holm_net::beam::{NotMet, meet_within, transit_connect};
+    use holm_net::dialler::{Service, Target};
+    use std::sync::atomic::AtomicBool;
+    let relay = test_relay();
+    let d = transit_dialler(relay);
+    let other = thread::spawn(move || {
+        let mut s = TcpStream::connect(("127.0.0.1", relay)).unwrap();
+        assert!(meet(&mut s, &[4; 32], &[2; 8]));
+    });
+    let (n, c) = (AtomicBool::new(false), AtomicBool::new(false));
+    let target = Target::Host {
+        host: "transit.magic-wormhole.io".into(),
+        port: 4001,
+    };
+    let mut connect = transit_connect(&d, Service::Transit, target, &n, &c);
+    let r = meet_within(
+        &mut connect,
+        &[4; 32],
+        &[1; 8],
+        Duration::from_secs(10),
+        false,
+        &n,
+        &c,
+    );
+    assert!(r.is_ok());
+    other.join().unwrap();
+
+    let target = Target::Host {
+        host: "10.1.2.3".into(),
+        port: 4001,
+    };
+    let mut connect = transit_connect(&d, Service::OwnTransit, target, &n, &c);
+    let t = std::time::Instant::now();
+    let r = meet_within(
+        &mut connect,
+        &[4; 32],
+        &[1; 8],
+        Duration::from_secs(10),
+        false,
+        &n,
+        &c,
+    );
+    assert_eq!(r.err(), Some(NotMet::NotAllowed));
+    assert!(t.elapsed() < Duration::from_secs(2));
+}
+
+/// S.7 write stall: after the yes the receiver stops reading; the sender's write timeout (90 s in the app,
+/// `WRITE_STALL`; short here) ends the send as failed (`HM-R03`) instead of hanging.
+#[test]
+fn a_write_that_moves_nothing_ends_the_send() {
+    use holm_net::beam::WRITE_STALL;
+    use holm_wire::transfer::{ANSWER, read_offer};
+    assert_eq!(WRITE_STALL, Duration::from_secs(90));
+    let port = test_relay();
+    let secret = *ShareSecret::random().unwrap().expose();
+    let rx = thread::spawn(move || {
+        let ch = channel(port, secret, Role::Responder);
+        let m = ch.receive().unwrap();
+        assert!(read_offer(&m).is_some());
+        ch.send(&[ANSWER, 1]).unwrap();
+        thread::sleep(Duration::from_secs(8)); // reads nothing more
+        drop(ch);
+    });
+    let keys = channel_keys(ShareSecret::from_bytes(secret).channel()).unwrap();
+    let token = *keys.meeting_token().unwrap();
+    let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
+    assert!(meet(&mut s, &token, &[Role::Initiator as u8; 8]));
+    s.set_write_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let ch = Channel::new(keys, Role::Initiator, s.try_clone().unwrap(), s);
+    let big = 256 * 1024 * 1024;
+    let offer = files_offer(&[("big.bin", &[])], false);
+    let offer = Offer {
+        files: vec![OfferFile {
+            name: offer.files[0].name.clone(),
+            size: big,
+        }],
+        ..offer
+    };
+    let mut zeros = std::io::repeat(0).take(big as u64);
+    let t = std::time::Instant::now();
+    let mut refs: Vec<&mut dyn Read> = vec![&mut zeros];
+    assert_eq!(send(&ch, &offer, &mut refs), End::Failed);
+    assert!(t.elapsed() < Duration::from_secs(7), "{:?}", t.elapsed());
+    rx.join().unwrap();
+}

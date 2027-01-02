@@ -221,3 +221,255 @@ fn four_idle_connections_per_address_before_the_token() {
     link.close();
     let _ = std::fs::remove_dir_all(&t);
 }
+
+/// A computer side for the receive link: answers `/ask` with `yes` after `wait`, allows uploads up to `room` bytes,
+/// and logs what happened.
+struct FakeInbox {
+    yes: bool,
+    wait: Duration,
+    log: std::sync::Mutex<Vec<String>>,
+    saved: std::sync::Mutex<Vec<u8>>,
+}
+
+struct Sink<'a>(&'a FakeInbox);
+
+impl Write for Sink<'static> {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.saved.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl holm_net::phone::Inbox for &'static FakeInbox {
+    fn ask(
+        &self,
+        _: std::net::IpAddr,
+        agent: &str,
+        body: &[u8],
+        left: &dyn Fn() -> bool,
+    ) -> Result<u64, u16> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("ask {agent} {}", String::from_utf8_lossy(body)));
+        let end = std::time::Instant::now() + self.wait;
+        while std::time::Instant::now() < end {
+            if left() {
+                self.log.lock().unwrap().push("left".into());
+                return Err(403);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        if self.yes { Ok(7) } else { Err(403) }
+    }
+    fn start(
+        &self,
+        _: std::net::IpAddr,
+        batch: u64,
+        index: usize,
+        name: &str,
+        len: u64,
+    ) -> Result<Box<dyn Write + Send>, u16> {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("start {batch} {index} {name} {len}"));
+        if name == "nope.exe" {
+            return Err(403);
+        }
+        Ok(Box::new(Sink(self)))
+    }
+    fn end(
+        &self,
+        _: std::net::IpAddr,
+        batch: u64,
+        index: usize,
+        name: &str,
+        len: u64,
+        saved: bool,
+    ) {
+        self.log
+            .lock()
+            .unwrap()
+            .push(format!("end {batch} {index} {name} {len} {saved}"));
+    }
+}
+
+fn inbox(yes: bool, wait: Duration) -> &'static FakeInbox {
+    Box::leak(Box::new(FakeInbox {
+        yes,
+        wait,
+        log: Default::default(),
+        saved: Default::default(),
+    }))
+}
+
+fn open_receive(i: &'static FakeInbox) -> (holm_net::phone::Link, String, String) {
+    let (tx, _rx) = mpsc::channel();
+    std::mem::forget(_rx);
+    let link = Link::open_receive(Ipv4Addr::LOCALHOST, std::sync::Arc::new(i), tx).unwrap();
+    let (base, path) = split(&link.url);
+    (link, base, path)
+}
+
+#[test]
+fn receive_routes() {
+    use holm_net::phone::{RxRoute, route_receive};
+    let b = "192.168.1.2:5000";
+    let r = |m, t, o| route_receive(m, t, Some(b), o, b, "tok");
+    assert_eq!(r("GET", "/tok/", None), Ok(RxRoute::Page));
+    assert_eq!(r("GET", "/tok/app.js", None), Ok(RxRoute::Script));
+    assert_eq!(r("POST", "/tok/ask", None), Ok(RxRoute::Ask));
+    assert_eq!(r("GET", "/tok/ask", None), Err(404));
+    assert_eq!(
+        r(
+            "POST",
+            "/tok/up/3/1?name=a%20b.jpg",
+            Some("http://192.168.1.2:5000")
+        ),
+        Ok(RxRoute::Up {
+            batch: 3,
+            index: 1,
+            name: "a b.jpg".into()
+        })
+    );
+    assert_eq!(
+        r("POST", "/tok/up/3/1?name=a.jpg", Some("http://evil")),
+        Err(403)
+    );
+    assert_eq!(r("POST", "/tok/up/3/1", None), Err(404));
+    assert_eq!(r("POST", "/tok/up/x/1?name=a", None), Err(404));
+    assert_eq!(r("GET", "/tok/f/0", None), Err(404));
+    assert_eq!(
+        route_receive("GET", "/tok/", Some("evil"), None, b, "tok"),
+        Err(400)
+    );
+}
+
+#[test]
+fn receive_page_script_ask_and_upload() {
+    let i = inbox(true, Duration::from_millis(100));
+    let (_link, base, path) = open_receive(i);
+    let (code, head, body) = get(&base, &req("GET", &path, &base, ""));
+    assert_eq!(code, 200);
+    safe_headers(&head);
+    assert!(head.contains("script-src 'self'"));
+    let page = String::from_utf8(body).unwrap();
+    assert!(page.contains("Send to your computer") && page.contains("Choose photos or files"));
+    let (code, _, js) = get(&base, &req("GET", &format!("{path}app.js"), &base, ""));
+    assert_eq!(code, 200);
+    assert!(String::from_utf8(js).unwrap().contains("fetch('ask'"));
+
+    let batch = r#"{"count":1,"total":10,"names":["a.jpg"]}"#;
+    let ask = req(
+        "POST",
+        &format!("{path}ask"),
+        &base,
+        &format!("User-Agent: Phone\r\nContent-Length: {}\r\n", batch.len()),
+    ) + batch;
+    let (code, _, body) = get(&base, &ask);
+    assert_eq!((code, body), (200, br#"{"batch":7}"#.to_vec()));
+
+    // A body longer than its Content-Length saves only the length.
+    let up = req(
+        "POST",
+        &format!("{path}up/7/0?name=a.jpg"),
+        &base,
+        "Content-Length: 10\r\n",
+    ) + "0123456789EXTRA";
+    let (code, _, _) = get(&base, &up);
+    assert_eq!(code, 200);
+    assert_eq!(*i.saved.lock().unwrap(), b"0123456789");
+
+    let chunked = req(
+        "POST",
+        &format!("{path}up/7/0?name=a.jpg"),
+        &base,
+        "Transfer-Encoding: chunked\r\n",
+    );
+    assert_eq!(get(&base, &chunked).0, 411);
+    let none = req("POST", &format!("{path}up/7/0?name=a.jpg"), &base, "");
+    assert_eq!(get(&base, &none).0, 411);
+    let refused = req(
+        "POST",
+        &format!("{path}up/7/1?name=nope.exe"),
+        &base,
+        "Content-Length: 1\r\n",
+    ) + "x";
+    let (code, _, body) = get(&base, &refused);
+    assert_eq!(
+        (code, body),
+        (403, holm_net::phone::NOT_ACCEPTED.as_bytes().to_vec())
+    );
+
+    // An upload that breaks off is not saved.
+    let mut s = TcpStream::connect(&base).unwrap();
+    s.write_all(
+        (req(
+            "POST",
+            &format!("{path}up/7/0?name=a.jpg"),
+            &base,
+            "Content-Length: 10\r\n",
+        ) + "0123")
+            .as_bytes(),
+    )
+    .unwrap();
+    drop(s);
+    std::thread::sleep(Duration::from_millis(500));
+    let log = i.log.lock().unwrap().clone();
+    assert_eq!(
+        log,
+        [
+            format!("ask Phone {batch}"),
+            "start 7 0 a.jpg 10".into(),
+            "end 7 0 a.jpg 10 true".into(),
+            "start 7 1 nope.exe 1".into(),
+            "start 7 0 a.jpg 10".into(),
+            "end 7 0 a.jpg 10 false".into(),
+        ]
+    );
+}
+
+/// H.8: the phone leaving the page closes its `/ask`; the inbox sees `left` and withdraws the question.
+#[test]
+fn leaving_the_page_withdraws_the_question() {
+    let i = inbox(true, Duration::from_secs(10));
+    let (_link, base, path) = open_receive(i);
+    let batch = r#"{"count":1,"total":1,"names":["a"]}"#;
+    let mut s = TcpStream::connect(&base).unwrap();
+    s.write_all(
+        (req(
+            "POST",
+            &format!("{path}ask"),
+            &base,
+            &format!("Content-Length: {}\r\n", batch.len()),
+        ) + batch)
+            .as_bytes(),
+    )
+    .unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    drop(s);
+    let t = std::time::Instant::now();
+    while !i.log.lock().unwrap().contains(&"left".to_string()) {
+        assert!(t.elapsed() < Duration::from_secs(3), "no Left");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// H.7: an `/ask` body over 64 KiB is refused without a question.
+#[test]
+fn oversized_ask_is_refused() {
+    let i = inbox(true, Duration::from_millis(0));
+    let (_link, base, path) = open_receive(i);
+    let ask = req(
+        "POST",
+        &format!("{path}ask"),
+        &base,
+        "Content-Length: 70000\r\n",
+    );
+    assert_eq!(get(&base, &ask).0, 403);
+    assert!(i.log.lock().unwrap().is_empty());
+}
