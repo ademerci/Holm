@@ -198,5 +198,5 @@ from a card waits 2 min instead of C10's 25 s. Item 25 is closed except `HideInv
 
 `InboxMove.HideInvites` (S5, C1) is kept: the Book has `hide_invites` (`InboxMove.At` when set), S5 sets it when
 `FriendsRelay` is false, and C1 passes it to `shown_code`, so a code from before the move is honoured but not shown.
-The store glue writes it with `InboxMove` like the flag. Open: item 26 (`FriendsView` members as view members
+No store glue reads or writes `InboxMove` yet (the flag neither); it must carry `hide_invites` too. Open: item 26 (`FriendsView` members as view members
 instead of effects) and the blocked items of round 10, item 28.
