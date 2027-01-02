@@ -160,7 +160,9 @@ fn udp_socket(port: u16) -> io::Result<UdpSocket> {
     use socket2::{Domain, Protocol, Socket, Type};
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     s.set_reuse_address(true)?;
-    // shortcut: no SO_REUSEPORT on Linux (socket2 would need its `all` feature, not in crates.md O1); findings.
+    // formats-transfer 2.1: a second program may share 47811 on Linux (socket2 `all`, crates.md O1).
+    #[cfg(target_os = "linux")]
+    s.set_reuse_port(true)?;
     s.set_broadcast(true)?;
     s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port).into())?;
     let u: UdpSocket = s.into();
@@ -421,6 +423,46 @@ fn greet(s: TcpStream, until: Instant) -> Option<Greeted> {
         offer,
     ))
 }
+
+/// The sender's channel of a nearby send (`LanDial`).
+pub type DialChannel = Channel<crate::dialler::Connection, crate::dialler::Connection>;
+
+/// S.4 *LAN*, `Start { meeter: LanDial }`: connects through the dialler (service `Nearby`) and runs the key exchange of
+/// channel 6.2 as the initiator, all within 8 s. `None` on any failure (the Desk falls back as S.4 says).
+pub fn lan_dial(
+    dialler: &crate::dialler::Dialler,
+    address: Ipv4Addr,
+    port: u16,
+    cancel: &Arc<AtomicBool>,
+) -> Option<(DialChannel, CheckCode)> {
+    let end = Instant::now() + LAN_DIAL;
+    let target = crate::dialler::Target::Host {
+        host: address.to_string(),
+        port,
+    };
+    let c = dialler
+        .dial(crate::dialler::Service::Nearby, &target, Some(end), cancel)
+        .ok()?;
+    c.set_read_timeout(Some(
+        end.saturating_duration_since(Instant::now())
+            .max(Duration::from_millis(10)),
+    ))
+    .ok()?;
+    c.set_write_timeout(Some(LAN_DIAL)).ok()?;
+    let (mut r, mut w) = c.split().ok()?;
+    let (ex, own) = NearbyExchange::start(Role::Initiator).ok()?;
+    w.write_all(&own).ok()?;
+    let mut l = [0u8; 2];
+    r.read_exact(&mut l).ok()?;
+    let mut key = vec![0u8; NearbyExchange::peer_length(l).ok()?];
+    r.read_exact(&mut key).ok()?;
+    let (keys, check) = ex.finish(&key).ok()?;
+    // the 8 s cover the meeting only; the Session sets its own timeouts for the transfer.
+    r.set_read_timeout(None).ok()?;
+    Some((Channel::new(keys, Role::Initiator, r, w), check))
+}
+
+const LAN_DIAL: Duration = Duration::from_secs(8);
 
 /// Steps 1 to 8 of channel 6.2 as the responder; every failure ends this connection only.
 fn exchange<R: Read, W: Write>(r: &mut R, w: &mut W) -> Option<(ChannelKeys, CheckCode)> {

@@ -9,7 +9,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, TcpStream, UdpSocket};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-/// The sender's side of channel 6.2, by hand (the LAN meeter is not built, findings 11).
+/// The sender's side of channel 6.2, by hand (for connections the tests shape themselves; `lan_dial` is the real one).
 fn dial(to: SocketAddrV4) -> Result<(Channel<TcpStream, TcpStream>, CheckCode, TcpStream), ()> {
     let mut s = TcpStream::connect_timeout(&to.into(), Duration::from_secs(8)).map_err(|_| ())?;
     s.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
@@ -238,5 +238,90 @@ fn silent_connections_fill_four_places_for_20_s() {
     let (ch, _, _s) = dial(to).expect("a place after 20 s");
     ch.send(&write_offer(&offer()).unwrap()).unwrap();
     next_offer(&rx);
+    n.stop();
+}
+
+fn nearby_dialler(air_drop: bool) -> holm_net::dialler::Dialler {
+    use holm_net::dialler::{Build, Dialler, NetSettings, Parts, ProxyAnswer, SystemWire};
+    use std::net::IpAddr;
+    use std::sync::Arc;
+    let d = Dialler::new(Parts {
+        proxy: Arc::new(|_| ProxyAnswer::Direct),
+        interfaces: Arc::new(|| {
+            vec![(
+                IpAddr::V4(Ipv4Addr::LOCALHOST),
+                IpAddr::V4(Ipv4Addr::new(255, 0, 0, 0)),
+            )]
+        }),
+        wire: Arc::new(SystemWire),
+        test_roots: vec![],
+        build: Build::Dev,
+        dev: vec![],
+    })
+    .unwrap();
+    d.set_settings(NetSettings {
+        air_drop,
+        ..Default::default()
+    });
+    d
+}
+
+/// `LanDial` (S.4, planner finding 11): through the dialler's `Nearby` row, split into halves, same check code both
+/// sides; with AirDrop off the dialler refuses and nothing connects.
+#[test]
+fn lan_dial_goes_through_the_dialler() {
+    use holm_net::nearby::lan_dial;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let (n, _peer, _, rx) = start(None);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let d = nearby_dialler(true);
+    let (ch, check) = lan_dial(&d, Ipv4Addr::LOCALHOST, n.tcp_port(), &cancel).expect("met");
+    ch.send(&write_offer(&offer()).unwrap()).unwrap();
+    let (conn, got, their) = next_offer(&rx);
+    assert_eq!(got, offer());
+    assert_eq!(check.text(), their.text());
+    let lan = n.take(conn).unwrap();
+    lan.channel.send(&[7]).unwrap();
+    assert_eq!(ch.receive().unwrap(), vec![7]);
+
+    let off = nearby_dialler(false);
+    assert!(lan_dial(&off, Ipv4Addr::LOCALHOST, n.tcp_port(), &cancel).is_none());
+    n.stop();
+}
+
+/// formats-transfer 6 (planner, 2.5 finding 10): on Linux another program with address and port reuse (as the
+/// runtime of 2.10.1 sets them) and Holm both bind UDP 47811, in both start orders.
+#[cfg(target_os = "linux")]
+#[test]
+fn port_47811_is_shared_in_both_orders() {
+    use holm_wire::transfer::NEARBY_PORT;
+    use socket2::{Domain, Protocol, Socket, Type};
+    use std::net::SocketAddr;
+    let other = || {
+        let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        s.set_reuse_address(true).unwrap();
+        s.set_reuse_port(true).unwrap();
+        s.bind(&SocketAddr::from((Ipv4Addr::UNSPECIFIED, NEARBY_PORT)).into())
+            .map(|_| s)
+    };
+    let holm = || {
+        Nearby::start(
+            Config {
+                udp_port: NEARBY_PORT,
+                to_port: 9,
+                targets: vec![],
+                name: None,
+            },
+            mpsc::channel().0,
+        )
+    };
+    let o = other().expect("other first");
+    let n = holm().expect("Holm second");
+    n.stop();
+    drop(o);
+    let n = holm().expect("Holm first");
+    let o = other().expect("other second");
+    drop(o);
     n.stop();
 }
