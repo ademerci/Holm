@@ -81,11 +81,11 @@ Round 3:
 
 Gaps of round 3:
 
-8. **Possible stuck message (needs a reviewer).** Writing the CHT-011 test with one message every 3 s to Ben, and
-   `FriendHeard(Ben)` before each, the 50th message stayed `Waiting` (shown "Waiting to send…") after 600 s more, with
-   no `Pace` timer armed and `pace.capped(Ben)` true, although `unheard` of every class was 0 or 1 after each step.
-   With one message every 10 s it does not happen (the test now uses 10 s). Not traced to its cause; a reviewer should
-   reproduce it (`tick(3)` in that test) before 2.4 is called done.
+8. **Stuck message: settled by reviewer 1, not a bug.** At one message every 3 s the 5 s `msg` refill (3 s plus
+   the 2 s reserve) falls behind, so a backlog is still waiting when the loop ends. Ben is not heard after the loop,
+   so those posts raise `unheard` to the cap of 10 and the rest wait for Ben, as O3/O4 say (no `Pace` timer while
+   capped, a `WantsToKnow { waiting: true }` is emitted). The CHT-011 test now runs at 3 s, checks that ask, hears
+   Ben and then sees all 50 sent.
 9. **Still not built:** CHT-013 against recorded 2.10.1 receiver rules and CHT-041 read by 2.10.1 code in CI (both need
    recordings of old Holm, which the docs do not hold; not made from old code), CHT-023 walk vectors GF1 to GF6 (job
    side), CHT-031 (the safety number job, `crypto.md` F14), CHT-032 to CHT-035 (`transfer.md`'s `PickFiles` and

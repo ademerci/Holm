@@ -773,8 +773,18 @@ fn two_cores_with_one_identity_b_off_while_a_writes_fifty() {
         a.ev(Event::FriendHeard(K[BEN].into()));
         a.send(BEN, &format!("line {n}"));
         a.settle();
-        a.tick(10);
+        // Every 3 s is faster than the 5 s refill, so a backlog builds; the last ones meet the O4 cap
+        // because Ben is not heard after the loop. That is the rule, not a stuck entry (gap 8).
+        a.tick(3);
     }
+    a.tick(600);
+    assert!(
+        a.log
+            .iter()
+            .any(|e| matches!(e, Effect::WantsToKnow { waiting: true, .. }))
+    );
+    a.ev(Event::FriendHeard(K[BEN].into()));
+    a.settle();
     a.tick(600);
     // Computer B is off; it is heard from later, and every copy has gone, none lost.
     a.ev(Event::FriendHeard(OWN.into()));
