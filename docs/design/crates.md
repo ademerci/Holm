@@ -197,14 +197,14 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `icu_collator` | not read | not read | tools | on | — | built-in data; sorts the codes list (`tools-outside.md` A4); its size is checked against the footprint budget |
 | `gif` | 0.14.2 | 2026-04-09 | media | off | — |  |
 | `zune-jpeg` | 0.5.17 | 2026-12-16 | media | off | — |  |
-| `jpeg-encoder` | 0.7.1 | 2026-07-27 | media | off | — |  |
+| `jpeg-encoder` | 0.7.1 | 2026-07-27 | media | off | — | licence `(MIT OR Apache-2.0) AND IJG`; the one crate under `IJG` (L1) |
 | `png` | 0.18.1 | 2026-02-14 | media, xtask | off | — | `xtask`: picture comparison (`ci.md`) |
 | `image-webp` | not read | not read | media | off | — | covers and the Focumon picture (first frame) |
 | `zune-bmp` | not read | not read | media | off | — | covers (`media.md`) |
 | `qrcode` | 0.15.0 | 2026-11-19 | media | off | — |  |
 | `rqrr` | 0.11.0 | 2026-09-02 | media | off | — |  |
-| `socket2` | not read | not read | net | on | — | TCP keep-alive on the transit and nearby connections (`dialler.md`) |
-| `zip` | 9.10.0 | 2026-12-18 | update, net, xtask | off | deflate | `xtask`: package check. `holm-update` counts and names the entries by walking the central directory itself (`formats-update.md` 4); `zip` only unpacks there |
+| `socket2` | not read | not read | net | on | all | TCP keep-alive on the transit and nearby connections (`dialler.md`); `all` only for `SO_REUSEPORT` on UDP 47811 on Linux (`formats-transfer.md` 2.1; planner, 2027-01-02), no other call of the feature |
+| `zip` | 8.6.0 | 2026-04-25 | update, net, xtask | off | deflate | 8.x, not 9: from 9.10 `zeroize` with `derive` is not optional (a second `syn`; planner, 2027-01-02); `aes-crypto` stays off. `holm-net`: the Packer writes the ZIPs. `xtask`: package check. `holm-update` counts and names the entries by walking the central directory itself (`formats-update.md` 4); `zip` only unpacks there |
 | `rustls` | 0.23.49 | 2026-12-11 | net | off | aws_lc_rs, std, tls12 | never `ring` |
 | `rustls-platform-verifier` | 0.7.1 | 2026-09-24 | net | on | — |  |
 | `ureq` | 3.6.0 | 2026-12-05 | net | off | rustls-no-provider, json | no default TLS provider |
@@ -223,6 +223,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `raw-window-handle` | 0.6 | not read | platform, ui, holm, platform-windows (windows), platform-linux (linux) | on | — |  |
 | `winit` | 0.30.13 | 2026-03-02 | ui, holm | off | x11, rwh_06 | no Wayland |
 | `parley` | 0.14.0 | 2026-12-02 | ui | on | — | `fontique` is used through it |
+| `fontique` | 0.14.0 | not read | ui (linux) | on | fontconfig-dlopen | named only to turn on `fontconfig-dlopen`, the same version `parley` uses: fontconfig is opened at run time, so a missing library hides system fonts instead of stopping the program, and the build needs no `fontconfig.pc` (planner, 2027-01-02) |
 | `taffy` | 0.17.0 | 2026-12-16 | ui | on | — |  |
 | `accesskit` | 0.25.2 | 2026-10-25 | ui | on | — |  |
 | `accesskit_winit` | 0.34.3 | 2026-12-06 | ui | off | rwh_06 | default off: its defaults turn on `winit/wayland` (O1: no Wayland) and `accesskit_unix`, which pulls `zbus` 5 with the unmaintained `zvariant`, `zvariant_derive`, `zbus_names` (RUSTSEC-2026-0370 to 0372). The Linux reader adapter waits until `accesskit_unix` moves to `zbus` 6 (planner, 2027-01-02) |
@@ -306,15 +307,16 @@ included.
 Each row is a second version that an outside crate forces. `deny.toml` skips exactly these; a row is added only with the
 planner's word, and goes when the crate named in `Pulled in by` follows. Holm's own crates name each outside crate in one
 version only (O1). `fontique` (through `parley`) asks for `windows` 0.62.2 (architecture 2.4). That version is reached only
-through `fontique`: in the walk of step 5, a `windows` version outside the compatible range of O1's, reached from an own
-crate by a path without `fontique`, is `forbidden in tree`. The other rows are expected from the toolkit and were not built (see *Guesses*).
+through `fontique` and `accesskit_windows` (through `accesskit_winit` 0.34.3, which asks for the same 0.62; planner,
+2027-01-02): in the walk of step 5, a `windows` version outside the compatible range of O1's, reached from an own
+crate by a path without `fontique` or `accesskit_windows`, is `forbidden in tree`. The other rows are expected from the toolkit and were not built (see *Guesses*).
 
 | Crate | Pulled in by | Notes |
 | --- | --- | --- |
-| `windows` | fontique |  |
-| `windows-core` | fontique | part of the `windows` family |
-| `windows-result` | fontique | part of the `windows` family |
-| `windows-strings` | fontique | part of the `windows` family |
+| `windows` | fontique, accesskit_windows |  |
+| `windows-core` | fontique, accesskit_windows | part of the `windows` family |
+| `windows-result` | fontique, accesskit_windows | part of the `windows` family |
+| `windows-strings` | fontique, accesskit_windows | part of the `windows` family |
 | `windows-collections` | fontique | part of the `windows` family (0.3.2) |
 | `windows-future` | fontique | part of the `windows` family (0.3.2) |
 | `windows-numerics` | fontique | part of the `windows` family (0.3.1) |
@@ -337,7 +339,7 @@ licence field fails.
 
 | Allowed | Notes |
 | --- | --- |
-| `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `MPL-2.0`, `OpenSSL`, `CC0-1.0` | `MPL-2.0` is file-level; no change to our files |
+| `Apache-2.0`, `Apache-2.0 WITH LLVM-exception`, `MIT`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `Zlib`, `Unicode-3.0`, `MPL-2.0`, `OpenSSL`, `CC0-1.0`, `IJG` | `MPL-2.0` is file-level; no change to our files. `IJG` only for `jpeg-encoder` (planner, 2027-01-02): permissive, it asks that the documentation say the program uses work of the Independent JPEG Group, so its text goes into the release licence files (`assets.toml`) |
 
 `cargo-deny` also fails on any advisory of the RustSec database for a crate in `Cargo.lock`, unmaintained ones included, on a
 yanked version, and on two versions of one crate that is not in table D1. Development dependencies count: `deny.toml`

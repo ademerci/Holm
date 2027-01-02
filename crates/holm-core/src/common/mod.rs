@@ -202,3 +202,29 @@ impl<'a, E, K> Ctx<'a, E, K> {
         (self.effects, self.timers, self.facts)
     }
 }
+
+/// The answer of `Silence::decide` (`notch-cards.md` step 15.1).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Show,
+    ShowNoSound,
+    DropCounted,
+    DropUncounted,
+    Wait,
+    Decline,
+    RunOutUnseen,
+}
+
+/// Why a pop-out or card was refused (`notch-cards.md` *Types*).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    Busy,
+    Silenced(Verdict),
+}
+
+/// Who sent a pop-out (`notch-cards.md` *Inputs*): the messenger key's name and the title.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct Sender {
+    pub app: Option<String>,
+    pub title: String,
+}

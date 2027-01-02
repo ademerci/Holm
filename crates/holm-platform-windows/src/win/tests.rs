@@ -1619,3 +1619,191 @@ fn t39_logo_of_unknown_app() {
         crate::pure::logos::Cached::NoLogo
     ));
 }
+
+/// C.2 and `overlay-window.md` step 3: attach, the kept `Show`, region, present with the rim, a move that keeps the
+/// size, `Destroy`, and `WindowLost` for a window destroyed from outside.
+#[test]
+fn c2_overlay_window_present_and_region() {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::Graphics::Gdi::{CreateRectRgn, GDI_REGION_TYPE, GetRgnBox, GetWindowRgn};
+    use windows::Win32::UI::WindowsAndMessaging::*;
+    use windows::core::w;
+    let _d = desktop();
+    let (p, seen) = platform("HolmTestC2");
+    let make = || unsafe {
+        let h = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!("Holm"),
+            WS_POPUP,
+            0,
+            0,
+            10,
+            10,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        h.0 as isize
+    };
+    let hw = |h: isize| windows::Win32::Foundation::HWND(h as *mut _);
+    let rect = |h: isize| {
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(hw(h), &mut r) }.unwrap();
+        (r.left, r.top, r.right - r.left, r.bottom - r.top)
+    };
+    assert_eq!(
+        p.attach(WindowId::Notch, WindowKind::Overlay, 0, None),
+        Err("no window")
+    );
+    let h = make();
+    p.attach(WindowId::Notch, WindowKind::Overlay, h, None)
+        .unwrap();
+    let ex = unsafe { GetWindowLongPtrW(hw(h), GWL_EXSTYLE) } as u32;
+    for s in [
+        WS_EX_LAYERED,
+        WS_EX_TOOLWINDOW,
+        WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST,
+    ] {
+        assert_ne!(ex & s.0, 0, "style {:x}", s.0);
+    }
+    // No place yet: nothing to present into.
+    assert_eq!(
+        p.present(WindowId::Notch, &[], Rect::default(), &[]),
+        super::Presented::Failed
+    );
+    p.show(WindowId::Notch).unwrap();
+    assert!(
+        !unsafe { IsWindowVisible(hw(h)) }.as_bool(),
+        "hidden until the first present"
+    );
+    let bx = Rect {
+        x: 100,
+        y: 50,
+        width: 40,
+        height: 20,
+    };
+    p.place(WindowId::Notch, bx).unwrap();
+    p.set_hit_rect(
+        WindowId::Notch,
+        Rect {
+            x: 4,
+            y: 0,
+            width: 30,
+            height: 12,
+        },
+    )
+    .unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::HitAreaSet(WindowId::Notch, true)
+    });
+    p.set_hit_rect(WindowId::Notch, Rect::default()).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::HitAreaSet(WindowId::Notch, false)
+    });
+    let mut rb = RECT::default();
+    unsafe {
+        let rgn = CreateRectRgn(0, 0, 0, 0);
+        assert_ne!(GetWindowRgn(hw(h), rgn), GDI_REGION_TYPE(0));
+        GetRgnBox(rgn, &mut rb);
+        let _ = windows::Win32::Graphics::Gdi::DeleteObject(rgn.into());
+    }
+    assert_eq!(
+        (rb.left, rb.top, rb.right, rb.bottom),
+        (4, 0, 34, 12),
+        "the refused one kept the old region"
+    );
+    let area = Rect {
+        x: 8,
+        y: 2,
+        width: 10,
+        height: 4,
+    };
+    let buf = [10u8, 20, 30, 255].repeat(40);
+    assert_eq!(
+        p.present(WindowId::Notch, &buf, area, &[]),
+        super::Presented::Done
+    );
+    assert!(
+        unsafe { IsWindowVisible(hw(h)) }.as_bool(),
+        "shown inside the first present"
+    );
+    assert_eq!(rect(h), (100, 50, 40, 20));
+    let (w, _, px) = p.presented_pixels(WindowId::Notch).unwrap();
+    let at = |x: i32, y: i32| px[((y * w + x) * 4) as usize..][..4].to_vec();
+    assert_eq!(at(8, 2), [10, 20, 30, 255]);
+    assert_eq!(at(5, 1), [0, 0, 0, 1], "rim inside the hit rectangle");
+    assert_eq!(at(36, 1), [0, 0, 0, 0]);
+    assert_eq!(
+        p.present(WindowId::Notch, &buf[4..], area, &[]),
+        super::Presented::Failed
+    );
+    // Same size: the window moves at once. A new size waits for the next present.
+    p.place(WindowId::Notch, Rect { x: 130, ..bx }).unwrap();
+    assert_eq!(rect(h), (130, 50, 40, 20));
+    p.place(
+        WindowId::Notch,
+        Rect {
+            x: 130,
+            y: 50,
+            width: 60,
+            height: 24,
+        },
+    )
+    .unwrap();
+    assert_eq!(rect(h), (130, 50, 40, 20));
+    assert_eq!(
+        p.present(WindowId::Notch, &buf, area, &[]),
+        super::Presented::Done
+    );
+    assert_eq!(rect(h), (130, 50, 60, 24));
+    p.hide(WindowId::Notch).unwrap();
+    assert!(!unsafe { IsWindowVisible(hw(h)) }.as_bool());
+    // Asked for: no `WindowLost`.
+    p.destroy(WindowId::Notch).unwrap();
+    unsafe { DestroyWindow(hw(h)) }.unwrap();
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::WindowLost(_)))
+    );
+    // From outside: `WindowLost`.
+    let h2 = make();
+    p.attach(WindowId::Badge, WindowKind::Badge, h2, None)
+        .unwrap();
+    unsafe { DestroyWindow(hw(h2)) }.unwrap();
+    wait(&seen, |e| *e == PlatformEvent::WindowLost(WindowId::Badge));
+    // A Holm window other than the notch reports its bounds.
+    let h3 = make();
+    p.attach(WindowId::Hub, WindowKind::Normal, h3, None)
+        .unwrap();
+    p.place(
+        WindowId::Hub,
+        Rect {
+            x: 20,
+            y: 30,
+            width: 200,
+            height: 100,
+        },
+    )
+    .unwrap();
+    p.show(WindowId::Hub).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::WindowBounds(
+            WindowId::Hub,
+            Some(Rect {
+                x: 20,
+                y: 30,
+                width: 200,
+                height: 100,
+            }),
+        )
+    });
+    p.destroy(WindowId::Hub).unwrap();
+    unsafe { DestroyWindow(hw(h3)) }.unwrap();
+}
