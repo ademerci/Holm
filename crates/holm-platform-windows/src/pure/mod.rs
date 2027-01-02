@@ -19,6 +19,7 @@ pub mod loudness;
 pub mod net;
 pub mod players;
 pub mod power;
+pub mod present;
 pub mod privacy;
 pub mod procs;
 pub mod proxy;

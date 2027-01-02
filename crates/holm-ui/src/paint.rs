@@ -238,6 +238,71 @@ pub fn widget_sheet(p: &Palette) -> Pixmap {
     c.finish()
 }
 
+/// A `motion.md` outline as a path, arcs turned into curves.
+pub fn outline_path(cmds: &[holm_view::motion::Cmd]) -> BezPath {
+    use holm_view::motion::Cmd;
+    use vello_cpu::kurbo::{Arc, Point, SvgArc, Vec2};
+    let mut p = BezPath::new();
+    let mut at = Point::ZERO;
+    for c in cmds {
+        match *c {
+            Cmd::Move(x, y) => p.move_to((x, y)),
+            Cmd::Line(x, y) => p.line_to((x, y)),
+            Cmd::Arc { r, x, y, cw } => {
+                let arc = SvgArc {
+                    from: at,
+                    to: Point::new(x, y),
+                    radii: Vec2::new(r, r),
+                    x_rotation: 0.0,
+                    large_arc: false,
+                    sweep: cw,
+                };
+                match Arc::from_svg_arc(&arc) {
+                    Some(a) => a.to_cubic_beziers(0.05, |p1, p2, p3| p.curve_to(p1, p2, p3)),
+                    None => p.line_to((x, y)),
+                }
+            }
+        }
+        at = match *c {
+            Cmd::Move(x, y) | Cmd::Line(x, y) | Cmd::Arc { x, y, .. } => Point::new(x, y),
+        };
+    }
+    p.close_path();
+    p
+}
+
+/// The notch buffer of `overlay-window.md` step 3: `width` by `height` device px, the shape's outline around `notch_x`
+/// (buffer px) at `scale` device px per shape px, black, as premultiplied BGRA for both presenters.
+pub fn notch_buffer(
+    shape: &holm_view::motion::Shape,
+    notch_x: f64,
+    scale: f64,
+    width: u16,
+    height: u16,
+) -> Vec<u8> {
+    let (o, _) = holm_view::motion::outline(
+        shape.w,
+        shape.h,
+        shape.radius,
+        shape.ear,
+        0.0,
+        shape.lean,
+        1.0,
+    );
+    let mut ctx = RenderContext::new(width.max(1), height.max(1));
+    ctx.set_transform(Affine::translate((notch_x, 0.0)) * Affine::scale(scale));
+    ctx.set_paint(rgba(widgets::BLACK, 0xFF));
+    ctx.fill_path(&outline_path(&o));
+    let mut pix = Pixmap::new(width.max(1), height.max(1));
+    ctx.flush();
+    ctx.render(&mut pix, &mut vello_cpu::Resources::new());
+    let mut v = pix.data_as_u8_slice().to_vec();
+    for px in v.as_chunks_mut::<4>().0 {
+        px.swap(0, 2);
+    }
+    v
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,5 +362,22 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn notch_buffer_is_premultiplied_bgra_around_notch_x() {
+        let shape = holm_view::motion::Shape {
+            w: 150.0,
+            h: 30.0,
+            radius: 15.0,
+            ear: 10.0,
+            scale: 1.0,
+            lean: 0.0,
+        };
+        let v = super::notch_buffer(&shape, 100.0, 1.0, 200, 40);
+        assert_eq!(v.len(), 200 * 40 * 4);
+        let at = |x: usize, y: usize| &v[(y * 200 + x) * 4..(y * 200 + x) * 4 + 4];
+        assert_eq!(at(100, 10), [0, 0, 0, 255], "black and opaque inside");
+        assert_eq!(at(2, 35)[3], 0, "see-through outside");
     }
 }

@@ -10,4 +10,4 @@ pub mod pure;
 mod win;
 
 #[cfg(windows)]
-pub use win::WindowsPlatform;
+pub use win::{Presented, WindowsPlatform};

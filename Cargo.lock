@@ -784,6 +784,7 @@ dependencies = [
  "holm-update",
  "holm-view",
  "holm-wire",
+ "winit",
 ]
 
 [[package]]
