@@ -164,6 +164,8 @@ pub enum SignInResult {
         token: Zeroizing<String>,
         /// Expires within one minute: not sent.
         expired: bool,
+        /// Cursor's account id (step 10), for `CursorSummary`; `None` for the others.
+        account: Option<String>,
     },
     Reason(Reason),
     Absent,
@@ -180,6 +182,44 @@ pub enum HttpOutcome {
     },
 }
 impl Eq for HttpOutcome {}
+
+/// Why the Antigravity desktop app (step 11) or `agy` (step 12) gave no limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgFail {
+    /// Antigravity not present or no descriptor (desktop); writes nothing.
+    NotHere,
+    Refused,
+    Offline,
+    BadAnswer,
+    /// `agy` not found (9.13); writes nothing.
+    NotFound,
+    /// `agy` hung, failed, gave too much or malformed output.
+    Failed,
+}
+
+/// The answer of `AskDesktop` or `RunAgy`: Antigravity's limits, or why there are none.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AgAnswer {
+    Limits(Vec<Limit>),
+    Fail(AgFail),
+}
+impl Eq for AgAnswer {}
+
+/// A session at work (AI-010): newest first in `State::sessions`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Session {
+    pub tool: Tool,
+    /// The last part of the working folder, else "A session".
+    pub project: String,
+    pub step: String,
+    /// Write time of its log (wall ms).
+    pub written: i64,
+}
+
+/// Sessions count as at work while their log changed within 5 minutes (AI-010).
+const AT_WORK: i64 = 5 * 60_000;
+/// Codex tokens are the totals of the logs written in the last 5 hours (9.4).
+const CODEX_TOKENS: i64 = 5 * 3_600_000;
 
 /// A reason of a tool card (*When something goes wrong*); the number is the one `Log::Diag` writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -235,10 +275,10 @@ impl Reason {
             (Reason::Invalid(_), Copilot) => {
                 "Sign-in no longer valid · sign in to Copilot in your editor".into()
             }
+            (Reason::Invalid(_), Cursor) => "Sign-in no longer valid · open Cursor once".into(),
             (Reason::Invalid(_), _) => "Sign-in no longer valid · run claude once".into(),
             (Reason::TooOften(_), _) => "Asked too often · trying again later".into(),
             (Reason::Answered(s), Copilot) => format!("GitHub answered {s}"),
-            // shortcut: AI-017's own reasons for Cursor come with the Cursor follow-up (part 2 of 2.10).
             (Reason::Answered(s), Cursor) => format!("Cursor answered {s}"),
             (Reason::Answered(s), _) => format!("Claude answered {s}"),
             (Reason::NoQuotas, Cursor) => "No usage reported for this plan".into(),
@@ -259,6 +299,9 @@ pub struct Gate {
 struct Run {
     token: Option<Zeroizing<String>>,
     retried: bool,
+    /// Cursor: the account id of the sign-in, and the first answer's reason once `CursorSummary` is asked.
+    account: Option<String>,
+    first: Option<Option<Reason>>,
 }
 
 /// `ToolUsage` of a vendor: kept limits, when they came, the reason.
@@ -306,7 +349,10 @@ pub enum Kind {
     Log(Tool),
     SignIn(Vendor),
     Request(Vendor),
+    /// Cursor's second request (step 10).
+    Summary,
     Desktop,
+    Agy,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -321,7 +367,8 @@ pub enum Event {
     LogsRead(OpId, Tool, Vec<LogDelta>, Vec<String>),
     SignIn(OpId, Vendor, SignInResult),
     Answer(OpId, Vendor, HttpOutcome),
-    DesktopDone(OpId),
+    DesktopDone(OpId, AgAnswer),
+    AgyDone(OpId, AgAnswer),
     /// Facts of `notch-cards.md`.
     PageShown(bool),
     Covered(bool),
@@ -340,7 +387,10 @@ pub enum Effect {
     ReadLogs(OpId, Tool),
     ReadSignIn(OpId, Vendor),
     Request(OpId, Vendor),
+    /// `Request(CursorSummary(account, token))` of step 10; the job takes both from the run.
+    CursorSummary(OpId),
     AskDesktop(OpId),
+    RunAgy(OpId),
     /// `Disk::Save(Holm3)` of `Answers["ai-usage"]`; `None` removes it.
     SaveConsent(Option<bool>),
 }
@@ -359,7 +409,8 @@ impl Event {
             | LogsRead(op, ..)
             | SignIn(op, ..)
             | Answer(op, ..)
-            | DesktopDone(op) => Some(crate::common::Answer { op, last: true }),
+            | DesktopDone(op, _)
+            | AgyDone(op, _) => Some(crate::common::Answer { op, last: true }),
             _ => None,
         }
     }
@@ -376,7 +427,9 @@ impl Effect {
             | ReadLogs(op, _)
             | ReadSignIn(op, _)
             | Request(op, _)
-            | AskDesktop(op) => Some(op),
+            | CursorSummary(op)
+            | AskDesktop(op)
+            | RunAgy(op) => Some(op),
             _ => None,
         }
     }
@@ -413,6 +466,12 @@ pub struct State {
     pub seen: bool,
     pub gates: BTreeMap<Vendor, Gate>,
     desktop_next: Mono,
+    agy_next: Mono,
+    /// Antigravity's limits from the desktop app or `agy` (steps 11 and 12).
+    pub antigravity: Usage,
+    ag_logged: Option<u64>,
+    /// `AiWorking` as last sent.
+    working: bool,
     runs: BTreeMap<Vendor, Run>,
     pub usage: BTreeMap<Vendor, Usage>,
     /// The last reason number logged per vendor.
@@ -474,8 +533,8 @@ impl State {
                 }
             }
             Event::Answer(op, v, o) => {
-                if self.answered(op).is_some() {
-                    self.vendor_answer(c, v, o);
+                if let Some(k) = self.answered(op) {
+                    self.vendor_answer(c, v, o, k == Kind::Summary);
                     self.answer_done(c);
                 }
             }
@@ -487,9 +546,25 @@ impl State {
                     self.answer_done(c);
                 }
             }
-            Event::DesktopDone(op) => {
+            Event::DesktopDone(op, a) => {
                 if self.answered(op).is_some() {
-                    self.maybe_end(c);
+                    if matches!(self.phase, Phase::Idle | Phase::Passing) {
+                        let good = self.antigravity(c, a, false);
+                        self.desktop_next = Mono(c.now.mono.0 + if good { GATE } else { MIN });
+                        if !good && self.passed(c, self.agy_next) {
+                            self.start(c, Kind::Agy);
+                        }
+                    }
+                    self.answer_done(c);
+                }
+            }
+            Event::AgyDone(op, a) => {
+                if self.answered(op).is_some() {
+                    if matches!(self.phase, Phase::Idle | Phase::Passing) {
+                        let good = self.antigravity(c, a, true);
+                        self.agy_next = Mono(c.now.mono.0 + if good { GATE } else { MIN });
+                    }
+                    self.answer_done(c);
                 }
             }
             Event::PageShown(shown) => {
@@ -604,6 +679,7 @@ impl State {
         c.disarm(TimerKey::Pass);
         c.disarm(TimerKey::Card);
         self.rings = None;
+        self.working = false;
         c.raise(Fact::Card(CardFact::AiRings(Vec::new())));
         c.raise(Fact::Card(CardFact::AiWorking(false)));
     }
@@ -632,7 +708,9 @@ impl State {
             Kind::Log(t) => Effect::ReadLogs(op, t),
             Kind::SignIn(v) => Effect::ReadSignIn(op, v),
             Kind::Request(v) => Effect::Request(op, v),
+            Kind::Summary => Effect::CursorSummary(op),
             Kind::Desktop => Effect::AskDesktop(op),
+            Kind::Agy => Effect::RunAgy(op),
         });
     }
 
@@ -699,8 +777,9 @@ impl State {
             SignInResult::Token { expired: true, .. } => {
                 self.last_answer(c, v, Some(Reason::Expired))
             }
-            SignInResult::Token { token, .. } => {
+            SignInResult::Token { token, account, .. } => {
                 let run = self.runs.entry(v).or_default();
+                run.account = account;
                 // Step 9: after a 401 a second request only with a new token.
                 if run.retried && run.token.as_ref() == Some(&token) {
                     return self.last_answer(c, v, Some(Reason::Invalid(401)));
@@ -714,13 +793,44 @@ impl State {
         }
     }
 
-    fn vendor_answer(&mut self, c: &mut C, v: Vendor, o: HttpOutcome) {
+    fn vendor_answer(&mut self, c: &mut C, v: Vendor, o: HttpOutcome, summary: bool) {
         if !matches!(self.phase, Phase::Idle | Phase::Passing) {
             self.runs.remove(&v);
             return;
         }
+        let Some((reason, limits, status)) = self.judge(c, v, o) else {
+            return;
+        };
+        if v != Vendor::Cursor {
+            return self.last_answer(c, v, reason);
+        }
+        let run = self.runs.entry(v).or_default();
+        if !summary {
+            // Step 10: no numbers and no 429 asks the summary, if the account is known.
+            if !limits && status != Some(429) && run.account.is_some() {
+                run.first = Some(reason);
+                return self.start(c, Kind::Summary);
+            }
+            return self.last_answer(c, v, reason);
+        }
+        let reason = match run.first.flatten() {
+            _ if limits => None,
+            None | Some(Reason::NoQuotas) => reason,
+            first => first,
+        };
+        self.last_answer(c, v, reason)
+    }
+
+    /// Step 9: the reason of one answer, whether it brought limits, its status; `None` while Anthropic reads its
+    /// sign-in once more.
+    fn judge(
+        &mut self,
+        c: &mut C,
+        v: Vendor,
+        o: HttpOutcome,
+    ) -> Option<(Option<Reason>, bool, Option<u16>)> {
         let (status, retry_after_s, limits) = match o {
-            HttpOutcome::Offline => return self.last_answer(c, v, Some(Reason::Offline)),
+            HttpOutcome::Offline => return Some((Some(Reason::Offline), false, None)),
             HttpOutcome::Answer {
                 status,
                 retry_after_s,
@@ -731,6 +841,7 @@ impl State {
         if (200..300).contains(&status) {
             gate.refusals = 0;
             let usage = self.usage.entry(v).or_default();
+            let got = limits.as_ref().is_some_and(|l| !l.is_empty());
             let reason = match limits {
                 Some(l) if !l.is_empty() => {
                     usage.limits = l;
@@ -748,7 +859,7 @@ impl State {
                 // Not JSON or not an object: the old reason stays.
                 None => usage.reason,
             };
-            return self.last_answer(c, v, reason);
+            return Some((reason, got, Some(status)));
         }
         let refused = status == 429 || (v == Vendor::Copilot && status == 403);
         if refused {
@@ -757,22 +868,23 @@ impl State {
             let wait =
                 (REFUSAL_WAITS[i] * MIN).max(retry_after_s.unwrap_or(0).saturating_mul(1000));
             gate.next = Mono(c.now.mono.0 + wait);
-            return self.last_answer(c, v, Some(Reason::TooOften(status)));
+            return Some((Some(Reason::TooOften(status)), false, Some(status)));
         }
-        match (v, status) {
+        let reason = match (v, status) {
             (Vendor::Claude, 401) => {
                 let run = self.runs.entry(v).or_default();
-                if run.retried {
-                    self.last_answer(c, v, Some(Reason::Invalid(401)))
-                } else {
+                if !run.retried {
                     // Once more in the same pass, past the gate.
                     run.retried = true;
                     self.start(c, Kind::SignIn(v));
+                    return None;
                 }
+                Reason::Invalid(401)
             }
-            (Vendor::Copilot, 401 | 404) => self.last_answer(c, v, Some(Reason::Invalid(status))),
-            _ => self.last_answer(c, v, Some(Reason::Answered(status))),
-        }
+            (Vendor::Copilot, 401 | 404) | (Vendor::Cursor, 401 | 403) => Reason::Invalid(status),
+            _ => Reason::Answered(status),
+        };
+        Some((Some(reason), false, Some(status)))
     }
 
     /// The vendor's last answer: the run and its token go, the reason is set and logged when its number changed.
@@ -883,6 +995,96 @@ impl State {
         Some((set, stale))
     }
 
+    /// Steps 11 and 12: keeps Antigravity's limits or logs why there are none (8 refused, 9 `agy` failed, only when
+    /// the number changes); true with limits.
+    fn antigravity(&mut self, c: &mut C, a: AgAnswer, agy: bool) -> bool {
+        let f = match a {
+            AgAnswer::Limits(l) if !l.is_empty() => {
+                self.antigravity = Usage {
+                    limits: l,
+                    reported: Some(c.now.mono),
+                    reason: None,
+                };
+                return true;
+            }
+            AgAnswer::Limits(_) => AgFail::BadAnswer,
+            AgAnswer::Fail(f) => f,
+        };
+        let number = match f {
+            AgFail::NotHere | AgFail::NotFound => return false,
+            _ if agy => 9,
+            AgFail::Offline => 3,
+            _ => 8,
+        };
+        if self.ag_logged.replace(number) != Some(number) {
+            c.system(SystemEffect::Log(Log::Diag {
+                area: "ai",
+                what: "antigravity",
+                number,
+            }));
+        }
+        false
+    }
+
+    /// AI-010: Claude and Codex sessions whose log changed within 5 minutes and whose turn has not ended, newest
+    /// first; subagent logs are none.
+    pub fn sessions(&self, now_wall: i64) -> Vec<Session> {
+        let mut v: Vec<Session> = self
+            .logs
+            .values()
+            .filter(|s| !s.subagent && now_wall - s.written <= AT_WORK)
+            .filter_map(|s| {
+                let (tool, folder, step) = match &s.data {
+                    LogData::Claude(l) if !l.ended => (
+                        Tool::Claude,
+                        &l.folder,
+                        l.step.clone().unwrap_or_else(|| {
+                            if l.last_was_user {
+                                "Thinking"
+                            } else {
+                                "Writing"
+                            }
+                            .into()
+                        }),
+                    ),
+                    LogData::Codex(l) if !l.ended => (
+                        Tool::Codex,
+                        &l.folder,
+                        l.step.clone().unwrap_or_else(|| "Working".into()),
+                    ),
+                    _ => return None,
+                };
+                let project = folder
+                    .as_deref()
+                    .map(|f| f.trim_end_matches(['/', '\\']))
+                    .and_then(|f| f.rsplit(['/', '\\']).next())
+                    .filter(|p| !p.is_empty())
+                    .unwrap_or("A session")
+                    .to_string();
+                Some(Session {
+                    tool,
+                    project,
+                    step,
+                    written: s.written,
+                })
+            })
+            .collect();
+        v.sort_by_key(|s| std::cmp::Reverse(s.written));
+        v
+    }
+
+    /// 9.4: the sum of the Codex session totals of the logs written in the last 5 hours.
+    pub fn codex_tokens_5h(&self, now_wall: i64) -> i64 {
+        self.logs
+            .values()
+            .filter(|s| now_wall - s.written <= CODEX_TOKENS)
+            .filter_map(|s| match &s.data {
+                LogData::Codex(l) => l.total,
+                _ => None,
+            })
+            .sum()
+    }
+
     /// The rings of the tools with numbers, in the page order; sent when they changed.
     fn publish(&mut self, c: &mut C) {
         let wall = c.now.wall.0;
@@ -925,9 +1127,21 @@ impl State {
                 .iter()
                 .position(|t| *t == r.tool)
         });
+        let working = self.sessions(wall).iter().any(|s| {
+            let t = if s.tool == Tool::Claude {
+                "claude"
+            } else {
+                "codex"
+            };
+            rings.iter().any(|r| r.tool == t)
+        });
         if self.rings.as_ref() != Some(&rings) {
             self.rings = Some(rings.clone());
             c.raise(Fact::Card(CardFact::AiRings(rings)));
+        }
+        if working != self.working {
+            self.working = working;
+            c.raise(Fact::Card(CardFact::AiWorking(working)));
         }
     }
 

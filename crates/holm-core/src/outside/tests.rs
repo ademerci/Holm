@@ -13,6 +13,7 @@ struct H {
     timers: BTreeMap<TimerKey, u64>,
     cancelled: Vec<OpId>,
     facts: Vec<crate::facts::Fact>,
+    out: Vec<Effect>,
 }
 
 impl H {
@@ -24,6 +25,7 @@ impl H {
             timers: BTreeMap::new(),
             cancelled: Vec::new(),
             facts: Vec::new(),
+            out: Vec::new(),
         };
         h.ev(Event::Settings(s));
         h.sys(SystemEvent::Started);
@@ -59,6 +61,7 @@ impl H {
                 Out::System(_) => {}
             }
         }
+        self.out.extend(own.clone());
         own
     }
     fn ev(&mut self, e: Event) -> Vec<Effect> {
@@ -111,6 +114,7 @@ const NOW: Current = Current {
     degrees: 7,
     code: 3,
     is_day: true,
+    rain: None,
 };
 
 fn weather(place: Option<(i32, i32)>) -> Settings {
@@ -529,7 +533,12 @@ fn position_found_saves_and_loads_the_weather_of_the_new_place() {
         ..Settings::default()
     });
     let out = h.ev(Event::Position(PosEv::Ask));
-    let [Effect::AskPosition(op)] = out[..] else {
+    // W1: asking shows its text.
+    let [
+        Effect::AskPosition(op),
+        Effect::Weather(Some(WeatherText::Line("Finding approximate location…"))),
+    ] = out[..]
+    else {
         panic!("{out:?}")
     };
     assert!(h.ev(Event::Position(PosEv::Ask)).is_empty());
@@ -676,4 +685,59 @@ fn dictation_and_store_pass_their_actions_on() {
         table(&h.ev(Event::Store(StoreEv::Written))),
         vec![(Table::Store, Act::Refreshed)]
     );
+}
+
+#[test]
+fn w1_w5_weather_text() {
+    let text = |h: &H| {
+        h.out.iter().rev().find_map(|e| match e {
+            Effect::Weather(t) => Some(t.clone()),
+            _ => None,
+        })
+    };
+    let mut h = H::new(weather(None));
+    assert_eq!(text(&h), Some(Some(WeatherText::Line("+ Weather"))));
+    let mut h2 = H::new(weather(Some(ZURICH)));
+    assert_eq!(text(&h2), Some(Some(WeatherText::Line("Loading weather…"))));
+    let WeatherPhase::Loading(op) = h2.st.weather else {
+        panic!()
+    };
+    h2.ev(Event::ForecastFailed(op));
+    assert_eq!(
+        text(&h2),
+        Some(Some(WeatherText::Line("Weather unavailable · will retry")))
+    );
+    let op = match h2.to(5 * MIN).iter().find_map(|e| match e {
+        Effect::Get { op, .. } => Some(*op),
+        _ => None,
+    }) {
+        Some(op) => op,
+        None => panic!("retry"),
+    };
+    h2.ev(Event::ForecastDone(
+        op,
+        Some(Current {
+            degrees: 0,
+            code: 61,
+            is_day: false,
+            rain: Some((0, 1_250)),
+        }),
+    ));
+    assert_eq!(
+        text(&h2),
+        Some(Some(WeatherText::Forecast {
+            degrees: "0°".into(),
+            summary: "Light rain",
+            code: 61,
+            is_day: false,
+            rain: Some("Rain now · 1.3 mm in the next hour".into()),
+        }))
+    );
+    // Off: no text.
+    h.ev(Event::Settings(Settings {
+        weather: false,
+        place: None,
+        focumon: false,
+    }));
+    assert_eq!(text(&h), Some(None));
 }

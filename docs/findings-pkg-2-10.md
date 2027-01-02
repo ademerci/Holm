@@ -140,3 +140,36 @@ or not JSON it is left as last counted. Test `gemini_snapshot_job`.
 
 Still open: AI-010/T18 and the Codex 5-hour token count; AI page, button and `AiWorking` views; Cursor
 `CursorSummary`, desktop and `agy` follow-ups; Weather view text W1, W5; self-test pictures (no view drawn yet).
+
+## Round 11 (sessions, follow-ups, weather text)
+
+Built:
+
+- `holm-core::ai`: `State::sessions` (AI-010: Claude and Codex, log written within 5 minutes, turn not ended, newest
+  first, project = last folder part else "A session", step of 9.3/9.4 else "Thinking", "Writing" or "Working";
+  subagent logs are none) and `State::codex_tokens_5h` (9.4). `AiWorking(bool)` is raised when a session of a tool
+  with a ring is at work, and again when that ends. Tests T18 (AI2, AI4 through the core, turn ended), 5 minutes,
+  subagent, Codex 5-hour sum.
+- Cursor follow-up (step 10): `SignInResult::Token` carries `account`; a first answer without limits and not 429,
+  with an account, sends `Effect::CursorSummary`; the first reason is kept unless it was a good answer without
+  numbers; limits from the summary clear it. Cursor 401/403 read "Sign-in no longer valid · open Cursor once"
+  (the `shortcut:` is gone).
+- Antigravity (steps 11 and 12): `DesktopDone(op, AgAnswer)`, `AgyDone(op, AgAnswer)`, `Effect::RunAgy`;
+  `desktop_next` 5 min after limits, 1 min otherwise; `RunAgy` only after a desktop answer without limits and once
+  `agy_next` passed; `agy_next` 5 min after success, 1 min after failure or `NotFound`; `Log::Diag` 8 (3 offline) and
+  9 only when the number changes, `NotHere`/`NotFound` write nothing; old limits kept. Test `t30_desktop_then_agy_follow_ups`.
+- `holm-core::outside`: W1 and W5 as `Effect::Weather(Option<WeatherText>)` (forecast: degrees, summary, icon code,
+  day mark, rain note; else "+ Weather", "Finding approximate location…", "Choose weather city", "Loading weather…",
+  "Weather unavailable · will retry"). `Current` carries the rain (minutes, thousandths of a mm). Test `w1_w5_weather_text`.
+
+Gaps:
+
+1. The city of W5 is not in the core view (the label is not in `outside::Settings`); the painter takes
+   `holm_tools::weather::city` of the saved label.
+2. With a place saved but the weather idle before `Started`, W1 says "Loading weather…" (the document names no text).
+3. Antigravity has no ring and no card reason yet: the rings order of AI-011 in the code is Claude, Codex, Copilot,
+   Cursor; the page (3.8) shows Antigravity's limits from `State::antigravity`.
+4. The jobs of `CursorSummary`, `AskDesktop` and `RunAgy` in `holm` are not written (dialler, `Processes`); the
+   job's ForecastDone does not yet fill `Current::rain` (no forecast job exists in `holm` yet).
+5. Local Windows run: `holm-platform-windows` tests t12_clipboard, t26_grab_screen, folder_watches fail on this
+   desktop (untouched by this package).

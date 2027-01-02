@@ -106,9 +106,24 @@ impl H {
                 Effect::ReadLogs(op, t) => self.ev(Event::LogsRead(op, t, Vec::new(), Vec::new())),
                 Effect::ReadSignIn(op, v) => self.ev(Event::SignIn(op, v, SignInResult::Absent)),
                 Effect::Request(op, v) => self.ev(Event::Answer(op, v, HttpOutcome::Offline)),
-                Effect::AskDesktop(op) => self.ev(Event::DesktopDone(op)),
+                Effect::AskDesktop(op) => {
+                    self.ev(Event::DesktopDone(op, AgAnswer::Fail(AgFail::NotHere)))
+                }
+                Effect::RunAgy(op) => self.ev(Event::AgyDone(op, AgAnswer::Fail(AgFail::NotFound))),
+                Effect::CursorSummary(op) => {
+                    self.ev(Event::Answer(op, Vendor::Cursor, HttpOutcome::Offline))
+                }
                 _ => Vec::new(),
             });
+        }
+        // Follow-ups (`RunAgy` after the desktop app) are answered too; sign-in requests are left to the test.
+        let agy: Vec<Effect> = more
+            .iter()
+            .filter(|e| matches!(e, Effect::RunAgy(_)))
+            .cloned()
+            .collect();
+        if !agy.is_empty() {
+            self.answer_all(&agy, tools);
         }
         more
     }
@@ -123,6 +138,8 @@ fn reads(out: &[Effect]) -> usize {
                     | Effect::ReadSignIn(..)
                     | Effect::Request(..)
                     | Effect::AskDesktop(_)
+                    | Effect::RunAgy(_)
+                    | Effect::CursorSummary(_)
             )
         })
         .count()
@@ -381,6 +398,7 @@ fn token(t: &str) -> SignInResult {
     SignInResult::Token {
         token: Zeroizing::new(t.into()),
         expired: false,
+        account: None,
     }
 }
 
@@ -608,6 +626,7 @@ fn sign_in_reasons_and_their_log_numbers() {
                     SignInResult::Token {
                         token: Zeroizing::new("x".into()),
                         expired: true,
+                        account: None,
                     },
                 ));
             }
@@ -972,4 +991,271 @@ fn t17_tokens_of_24_hours() {
     ];
     st.merge(Tool::Pi, vec![delta("/pi/s.jsonl", true, pi)], vec![]);
     assert_eq!(st.tokens_24h(Tool::Pi, now), 240);
+}
+
+// ---- AI-010 sessions (T18), Codex tokens, AiWorking, Cursor summary, Antigravity follow-ups ----
+
+fn claude_tool(name: &str, input: &str) -> String {
+    format!(
+        r#"{{"type":"assistant","cwd":"C:\\x\\Holm","timestamp":"2026-12-27T10:59:00Z","message":{{"id":"m1","stop_reason":"tool_use","content":[{{"type":"tool_use","name":"{name}","input":{input}}}],"usage":{{"input_tokens":1,"output_tokens":1}}}}}}"#
+    )
+}
+
+fn working(h: &H) -> Option<bool> {
+    h.facts.iter().rev().find_map(|f| match f {
+        Fact::Card(CardFact::AiWorking(w)) => Some(*w),
+        _ => None,
+    })
+}
+
+#[test]
+fn t18_sessions_at_work_ai2_ai4() {
+    let mut h = at_eleven();
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta(
+            "/c/a.jsonl",
+            true,
+            vec![claude_tool(
+                "mcp__srv__search_docs",
+                r#"{"command":"npm test -- --watch=false --reporter dot --bail 1 --verbose"}"#,
+            )],
+        )],
+        vec![],
+    );
+    let s = h.st.sessions(h.wall0 + h.t as i64);
+    assert_eq!(s.len(), 1, "{s:?}");
+    // AI2: the step of the mcp tool, cut to 40 units in the command.
+    assert_eq!(
+        s[0].step,
+        "search_docs: npm test -- --watch=false --reporter do…"
+    );
+    assert_eq!(s[0].project, "Holm");
+    // The Claude ring is there and its session is at work.
+    assert_eq!(working(&h), Some(true));
+
+    // AI4 through the core: Codex's call, newest first.
+    let mut cx = delta(
+        "/x/r.jsonl",
+        true,
+        vec![r#"{"payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"npm test\"]}"}}"#.into()],
+    );
+    cx.written += 1;
+    log_pass(&mut h, Tool::Codex, vec![cx], vec![]);
+    let s = h.st.sessions(h.wall0 + h.t as i64);
+    assert_eq!(
+        (s[0].tool, s[0].step.as_str(), s[0].project.as_str()),
+        (Tool::Codex, "shell: bash -lc npm test", "A session")
+    );
+
+    // The turn ended: not at work.
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta(
+            "/c/a.jsonl",
+            false,
+            vec![claude("m2", "10:59", (1, 0, 0, 1))],
+        )],
+        vec![],
+    );
+    assert!(
+        h.st.sessions(h.wall0 + h.t as i64)
+            .iter()
+            .all(|s| s.tool != Tool::Claude)
+    );
+    assert_eq!(working(&h), Some(false));
+}
+
+#[test]
+fn sessions_stop_after_5_minutes_and_subagents_are_none() {
+    let mut h = at_eleven();
+    let mut sub = delta(
+        "/c/sub.jsonl",
+        true,
+        vec![claude_tool("Bash", r#"{"command":"ls"}"#)],
+    );
+    sub.subagent = true;
+    log_pass(&mut h, Tool::Claude, vec![sub], vec![]);
+    assert!(h.st.sessions(h.wall0 + h.t as i64).is_empty());
+    log_pass(
+        &mut h,
+        Tool::Claude,
+        vec![delta(
+            "/c/a.jsonl",
+            true,
+            vec![r#"{"type":"user","message":{"content":"hi"}}"#.into()],
+        )],
+        vec![],
+    );
+    let w = DAY0 + 11 * H_MS;
+    assert_eq!(h.st.sessions(w)[0].step, "Thinking");
+    assert_eq!(h.st.sessions(w + 5 * 60_000).len(), 1);
+    assert!(h.st.sessions(w + 5 * 60_000 + 1).is_empty());
+}
+
+#[test]
+fn codex_tokens_are_the_totals_of_5_hours() {
+    let mut h = at_eleven();
+    let tc = |n: u32| {
+        format!(
+            r#"{{"payload":{{"type":"token_count","info":{{"total_token_usage":{{"total_tokens":{n}}}}}}}}}"#
+        )
+    };
+    let mut old = delta("/x/old.jsonl", true, vec![tc(500)]);
+    old.written -= 5 * H_MS + 1;
+    log_pass(
+        &mut h,
+        Tool::Codex,
+        vec![
+            delta("/x/a.jsonl", true, vec![tc(100), tc(300)]),
+            delta("/x/b.jsonl", true, vec![tc(40)]),
+            old,
+        ],
+        vec![],
+    );
+    assert_eq!(h.st.codex_tokens_5h(DAY0 + 11 * H_MS), 340);
+}
+
+/// Runs a pass and signs Cursor in with an account; returns the period request.
+fn cursor_request(h: &mut H, t: u64) -> OpId {
+    let s = pass_at(h, t, Vendor::Cursor).unwrap();
+    let out = h.ev(Event::SignIn(
+        s,
+        Vendor::Cursor,
+        SignInResult::Token {
+            token: Zeroizing::new("a.b.c".into()),
+            expired: false,
+            account: Some("user_1".into()),
+        },
+    ));
+    let [Effect::Request(req, Vendor::Cursor)] = out[..] else {
+        panic!("{out:?}")
+    };
+    req
+}
+
+#[test]
+fn cursor_summary_follow_up_and_its_reasons() {
+    let mut h = allowed();
+    // A good answer without numbers asks the summary; its 401 reason is shown.
+    let req = cursor_request(&mut h, 8_000);
+    let out = h.ev(Event::Answer(
+        req,
+        Vendor::Cursor,
+        answer(200, None, Some(vec![])),
+    ));
+    let [Effect::CursorSummary(sum)] = out[..] else {
+        panic!("{out:?}")
+    };
+    h.ev(Event::Answer(sum, Vendor::Cursor, answer(401, None, None)));
+    let r = h.st.usage[&Vendor::Cursor].reason.unwrap();
+    assert_eq!(
+        r.text(Vendor::Cursor),
+        "Sign-in no longer valid · open Cursor once"
+    );
+
+    // A first 403 keeps its reason even if the summary has no numbers.
+    let req = cursor_request(&mut h, 8_000 + 5 * 60_000);
+    let out = h.ev(Event::Answer(req, Vendor::Cursor, answer(403, None, None)));
+    let [Effect::CursorSummary(sum)] = out[..] else {
+        panic!("{out:?}")
+    };
+    h.ev(Event::Answer(sum, Vendor::Cursor, answer(200, None, None)));
+    assert_eq!(
+        h.st.usage[&Vendor::Cursor].reason,
+        Some(Reason::Invalid(403))
+    );
+
+    // Limits from the summary: no reason at all.
+    let req = cursor_request(&mut h, 8_000 + 10 * 60_000);
+    let out = h.ev(Event::Answer(req, Vendor::Cursor, HttpOutcome::Offline));
+    let [Effect::CursorSummary(sum)] = out[..] else {
+        panic!("{out:?}")
+    };
+    h.ev(Event::Answer(
+        sum,
+        Vendor::Cursor,
+        answer(200, None, Some(vec![limit(12.0)])),
+    ));
+    assert_eq!(h.st.usage[&Vendor::Cursor].reason, None);
+    assert_eq!(h.st.usage[&Vendor::Cursor].limits[0].percent, 12.0);
+
+    // A 429 asks no summary.
+    let req = cursor_request(&mut h, 8_000 + 15 * 60_000);
+    let out = h.ev(Event::Answer(req, Vendor::Cursor, answer(429, None, None)));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        h.st.usage[&Vendor::Cursor].reason,
+        Some(Reason::TooOften(429))
+    );
+}
+
+#[test]
+fn cursor_without_account_asks_no_summary() {
+    let mut h = allowed();
+    let s = pass_at(&mut h, 8_000, Vendor::Cursor).unwrap();
+    let out = h.ev(Event::SignIn(s, Vendor::Cursor, token("a.b.c")));
+    let [Effect::Request(req, _)] = out[..] else {
+        panic!()
+    };
+    let out = h.ev(Event::Answer(
+        req,
+        Vendor::Cursor,
+        answer(200, None, Some(vec![])),
+    ));
+    assert!(out.is_empty());
+    assert_eq!(h.st.usage[&Vendor::Cursor].reason, Some(Reason::NoQuotas));
+}
+
+/// Runs a pass at `t` and answers everything but the desktop app, whose op is returned.
+fn desktop_at(h: &mut H, t: u64) -> Option<OpId> {
+    let out = h.to(t);
+    let d = out.iter().find_map(|e| match *e {
+        Effect::AskDesktop(op) => Some(op),
+        _ => None,
+    });
+    let rest: Vec<Effect> = out.into_iter().filter(|e| e.starts() != d).collect();
+    let more = h.answer_all(&rest, &[Tool::Antigravity]);
+    h.answer_all(&more, &[Tool::Antigravity]);
+    d
+}
+
+#[test]
+fn t30_desktop_then_agy_follow_ups() {
+    let mut h = allowed();
+    // A good desktop answer: no agy, and no desktop again for 5 minutes.
+    let d = desktop_at(&mut h, 8_000).unwrap();
+    let out = h.ev(Event::DesktopDone(d, AgAnswer::Limits(vec![limit(40.0)])));
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(h.st.antigravity.limits[0].percent, 40.0);
+    assert!(desktop_at(&mut h, 68_000).is_none());
+    // Due again after 5 minutes; refused: agy runs, and the log gets 8 once.
+    let d = desktop_at(&mut h, 8_000 + 300_000).unwrap();
+    let out = h.ev(Event::DesktopDone(d, AgAnswer::Fail(AgFail::Refused)));
+    let [Effect::RunAgy(agy)] = out[..] else {
+        panic!("{out:?}")
+    };
+    assert!(h.logs.contains(&("antigravity", 8)));
+    // A second pass while agy runs starts no second agy.
+    let d = desktop_at(&mut h, 8_000 + 360_000).unwrap();
+    let out = h.ev(Event::DesktopDone(d, AgAnswer::Fail(AgFail::Refused)));
+    assert!(out.is_empty(), "{out:?}");
+    h.ev(Event::AgyDone(agy, AgAnswer::Fail(AgFail::Failed)));
+    assert!(h.logs.contains(&("antigravity", 9)));
+    // The old limits are kept after failures.
+    assert_eq!(h.st.antigravity.limits[0].percent, 40.0);
+    // agy_next is 1 minute after a failure.
+    let d = desktop_at(&mut h, 8_000 + 420_000).unwrap();
+    let out = h.ev(Event::DesktopDone(d, AgAnswer::Fail(AgFail::NotHere)));
+    let [Effect::RunAgy(agy)] = out[..] else {
+        panic!("{out:?}")
+    };
+    h.ev(Event::AgyDone(agy, AgAnswer::Limits(vec![limit(55.0)])));
+    assert_eq!(h.st.antigravity.limits[0].percent, 55.0);
+    // After agy's success it waits 5 minutes.
+    let d = desktop_at(&mut h, 8_000 + 480_000).unwrap();
+    let out = h.ev(Event::DesktopDone(d, AgAnswer::Fail(AgFail::NotHere)));
+    assert!(out.is_empty(), "{out:?}");
 }

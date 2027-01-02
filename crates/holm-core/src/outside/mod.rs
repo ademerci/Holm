@@ -67,6 +67,23 @@ pub struct Current {
     pub degrees: i32,
     pub code: u16,
     pub is_day: bool,
+    /// The rain of the next hour (6.2): minutes to the first slot and thousandths of a millimetre.
+    pub rain: Option<(i64, i64)>,
+}
+
+/// The weather text of W1 and W5; the painter adds the city (`holm_tools::weather::city` of the saved label).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WeatherText {
+    /// A fresh forecast: degrees ("7°"), summary word, icon code and day mark, rain note.
+    Forecast {
+        degrees: String,
+        summary: &'static str,
+        code: u16,
+        is_day: bool,
+        rain: Option<String>,
+    },
+    /// No fresh forecast: the one text of the open notch (the closed notch shows the clock).
+    Line(&'static str),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,6 +160,8 @@ pub enum Effect {
     Focumon(Option<FocumonView>),
     /// `WeatherNow` (`look.md`), at each change.
     WeatherNow(Option<(u16, bool)>),
+    /// W1: what the weather shows, at each change; `None` with `Weather` off.
+    Weather(Option<WeatherText>),
     PlaceSearch {
         op: OpId,
         first_only: bool,
@@ -280,6 +299,7 @@ pub struct State {
     pub weather: WeatherPhase,
     forecast: Option<Forecast>,
     weather_now: Option<(u16, bool)>,
+    weather_text: Option<WeatherText>,
     busy: bool,
     status: Option<Status>,
     picture_op: Option<OpId>,
@@ -765,6 +785,43 @@ impl State {
             self.weather_now = now;
             c.emit(Effect::WeatherNow(now));
         }
+        let text = self.weather_text();
+        if text != self.weather_text {
+            self.weather_text = text.clone();
+            c.emit(Effect::Weather(text));
+        }
+    }
+
+    /// W1: a fresh forecast (the stale timer drops it after 3 hours), else the one text by place and position.
+    fn weather_text(&self) -> Option<WeatherText> {
+        use holm_tools::weather as w;
+        if !self.s.weather {
+            return None;
+        }
+        if let Some(f) = self.forecast.filter(|f| Some(f.place) == self.s.place) {
+            let n = f.now;
+            return Some(WeatherText::Forecast {
+                degrees: w::degrees(n.degrees as f64),
+                summary: w::summary(n.code as i32, n.is_day),
+                code: n.code,
+                is_day: n.is_day,
+                rain: n.rain.map(|(minutes, milli)| {
+                    w::rain_note(w::Rain {
+                        minutes,
+                        mm: milli as f64 / 1000.0,
+                    })
+                }),
+            });
+        }
+        Some(WeatherText::Line(match (self.s.place, self.t.position) {
+            (None, Position::NotAsked) => "+ Weather",
+            (None, Position::Asking) => "Finding approximate location…",
+            (None, Position::Failed) => "Choose weather city",
+            (Some(_), _) if self.weather == WeatherPhase::Failed => {
+                "Weather unavailable · will retry"
+            }
+            (Some(_), _) => "Loading weather…",
+        }))
     }
 }
 
