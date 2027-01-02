@@ -193,3 +193,10 @@ from a card waits 2 min instead of C10's 25 s. Item 25 is closed except `HideInv
       check, so the test belongs to the notch-cards package once it exists.
     - `FriendsView` members `active`, `profile`, `identity`, `question` and the code fields (item 26) still go
       out as effects; `holm-view`'s page types for them are not defined in `view-models.md` detail enough to fill.
+
+## Round 11: HideInvites
+
+`InboxMove.HideInvites` (S5, C1) is kept: the Book has `hide_invites` (`InboxMove.At` when set), S5 sets it when
+`FriendsRelay` is false, and C1 passes it to `shown_code`, so a code from before the move is honoured but not shown.
+The store glue writes it with `InboxMove` like the flag. Open: item 26 (`FriendsView` members as view members
+instead of effects) and the blocked items of round 10, item 28.

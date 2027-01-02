@@ -1985,6 +1985,10 @@ fn inbox_move_announced_once_then_friends_relay_set_s5() {
     }));
     assert!(h.s.b().inbox_move);
     assert!(
+        h.s.b().hide_invites.is_some(),
+        "`FriendsRelay` false: older codes hidden (C1)"
+    );
+    assert!(
         h.s.b()
             .owed
             .contains(&(K[FRIEND].to_string(), Owe::InboxMove))
@@ -2005,6 +2009,7 @@ fn inbox_move_announced_once_then_friends_relay_set_s5() {
         inbox: INBOX.into(),
     }));
     assert!(!h.s.b().owed.iter().any(|(_, w)| *w == Owe::InboxMove));
+    assert_eq!(h.s.b().hide_invites, None);
 }
 
 #[test]

@@ -168,8 +168,10 @@ impl State {
                 b.owed.push((k, Owe::InboxMove));
             }
         }
-        // shortcut: `HideInvites` (C1) is not kept yet; the relay area's inbox name covers the rest.
         b.inbox_move = true;
+        if all {
+            b.hide_invites = Some(secs(c));
+        }
         self.s5_written = true;
         self.save(c, None);
     }

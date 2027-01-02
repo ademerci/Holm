@@ -463,8 +463,8 @@ impl State {
     }
 
     fn current(&self, now: i64) -> Option<&Invite> {
-        // shortcut: `InboxMove.HideInvites` (S5) is not in the Book yet; no code is hidden by a move.
-        shown_code(&self.loaded.as_ref()?.invites, now, None)
+        let b = self.loaded.as_ref()?;
+        shown_code(&b.invites, now, b.hide_invites)
     }
 
     fn open_page(&mut self, c: &mut C) {

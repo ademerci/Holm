@@ -83,6 +83,8 @@ pub struct Book {
     /// S5 `FriendsRelay` (`settings.json`) and `InboxMove` (`holm3.json`).
     pub friends_relay: bool,
     pub inbox_move: bool,
+    /// `InboxMove.At` (wall seconds) when `InboxMove.HideInvites` is set (S5, C1).
+    pub hide_invites: Option<i64>,
     /// P3, P5 `Unheard` (`holm3.json`).
     pub unheard: Vec<Unheard>,
 }
