@@ -1405,3 +1405,120 @@ fn screen_menu_waits_for_a_closed_menu() {
             .is_empty()
     );
 }
+
+// The "ignored" cells of the window state table, one by one.
+#[test]
+fn window_table_ignored_cells() {
+    let reach = |l: Life| -> H {
+        let mut h = match l {
+            Life::Absent => H::new(),
+            Life::Creating => {
+                let mut h = H::new();
+                h.sys(SystemEvent::Started);
+                h
+            }
+            _ => H::shown(),
+        };
+        match l {
+            Life::HiddenFullscreen => drop(h.ev(Event::Visibility(Vis::HiddenFullscreen))),
+            Life::HiddenByChoice => drop(h.ev(Event::Visibility(Vis::HiddenByChoice))),
+            Life::Recreating => drop(h.ev(Event::WindowLost(WindowId::Notch))),
+            Life::Failed => {
+                h.ev(Event::PresentFailed(WindowId::Notch));
+                let op = h.create_op(WindowId::Notch).unwrap();
+                h.ev(Event::WindowCreated(op, WindowId::Notch, Ok(())));
+                h.ev(Event::PresentFailed(WindowId::Notch));
+            }
+            _ => {}
+        }
+        assert_eq!(h.s.life, l);
+        h
+    };
+    type Cell = fn(&mut H) -> Vec<Effect>;
+    const STALE: OpId = OpId(999_999);
+    let st: Cell = |h| h.sys(SystemEvent::Started);
+    let ok: Cell = |h| h.ev(Event::WindowCreated(STALE, WindowId::Notch, Ok(())));
+    let fail: Cell = |h| h.ev(Event::WindowCreated(STALE, WindowId::Notch, Err("x")));
+    let t: Cell = |h| h.tick(TimerKey::CreateRetry);
+    let lo: Cell = |h| h.ev(Event::WindowLost(WindowId::Notch));
+    let re: Cell = |h| h.sys(SystemEvent::Resumed { slept: false });
+    let cells: &[(Life, &[(&str, Cell)])] = &[
+        (
+            Life::Absent,
+            &[("Ok", ok), ("Fail", fail), ("T", t), ("Lo", lo), ("Re", re)],
+        ),
+        (Life::Creating, &[("St", st), ("Re", re)]),
+        (
+            Life::Shown,
+            &[("St", st), ("Ok", ok), ("Fail", fail), ("T", t)],
+        ),
+        (
+            Life::HiddenFullscreen,
+            &[("St", st), ("Ok", ok), ("Fail", fail), ("T", t)],
+        ),
+        (
+            Life::HiddenByChoice,
+            &[("St", st), ("Ok", ok), ("Fail", fail), ("T", t)],
+        ),
+        (Life::Recreating, &[("St", st), ("Re", re)]),
+        (
+            Life::Failed,
+            &[("St", st), ("Ok", ok), ("Fail", fail), ("T", t), ("Lo", lo)],
+        ),
+    ];
+    for (l, evs) in cells {
+        for (name, e) in evs.iter() {
+            let mut h = reach(*l);
+            let out = e(&mut h);
+            assert!(out.is_empty(), "{l:?} {name}: {out:?}");
+            assert_eq!(h.s.life, *l, "{l:?} {name}");
+        }
+    }
+}
+
+// The "ignored" cells of the shortcut state table in `Off` and `Registered`.
+#[test]
+fn shortcut_table_ignored_cells() {
+    type Cell = fn(&mut H) -> Vec<Effect>;
+    fn rec(h: &mut H, key: &str) -> Vec<Effect> {
+        h.i(Intent::KeyRecorded {
+            ctrl: true,
+            alt: true,
+            shift: false,
+            win: false,
+            key: Some(key.into()),
+        })
+    }
+    let cells: [(&str, Cell); 5] = [
+        ("Registered", |h| {
+            h.ev(Event::HotKeyResult(OpId(999_999), true))
+        }),
+        ("KeyRecorded valid", |h| rec(h, "J")),
+        ("KeyRecorded refused", |h| rec(h, "K")),
+        ("CancelRecording", |h| h.i(Intent::CancelRecording)),
+        ("HotKeyPressed", |h| h.ev(Event::HotKeyPressed)),
+    ];
+    let off = || {
+        H::shown_with(
+            Settings {
+                hot_key: false,
+                ..Settings::default()
+            },
+            one(),
+        )
+    };
+    for (name, e) in cells {
+        let mut h = off();
+        assert_eq!(h.s.shortcut, Shortcut::Off);
+        assert!(e(&mut h).is_empty(), "Off {name}");
+        assert_eq!(h.s.shortcut, Shortcut::Off, "Off {name}");
+        if name == "HotKeyPressed" {
+            continue; // Registered hands it to notch-cards.md
+        }
+        let mut h = H::shown();
+        let before = h.s.shortcut.clone();
+        assert!(matches!(before, Shortcut::Registered(_)));
+        assert!(e(&mut h).is_empty(), "Registered {name}");
+        assert_eq!(h.s.shortcut, before, "Registered {name}");
+    }
+}
