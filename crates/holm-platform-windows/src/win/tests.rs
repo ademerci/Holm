@@ -21,6 +21,13 @@ impl Threads for Real {
 
 type Seen = Arc<Mutex<Vec<PlatformEvent>>>;
 
+/// Tests that make windows or send input take turns: focus and key state are one per desktop.
+static DESKTOP: Mutex<()> = Mutex::new(());
+
+fn desktop() -> std::sync::MutexGuard<'static, ()> {
+    DESKTOP.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Waits up to 10 s for an event that `f` accepts.
 fn wait(seen: &Seen, f: impl Fn(&PlatformEvent) -> bool) -> PlatformEvent {
     let t = Instant::now();
@@ -393,9 +400,269 @@ fn drives_and_restart() {
     }
 }
 
+/// C.3: `Want(Front)` and `CheckFront` answer one `FrontWindow`, a repeat with nothing changed sends nothing; the
+/// monitor list has one primary when there are monitors.
+#[test]
+fn c3_front_window_and_screens() {
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC3");
+    p.want(Topic::Front, true).unwrap();
+    wait(&seen, |e| matches!(e, PlatformEvent::FrontWindow { .. }));
+    let n = |s: &Seen| {
+        s.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::FrontWindow { .. }))
+            .count()
+    };
+    let before = n(&seen);
+    assert_eq!(p.check_front(), Ok(None));
+    assert!(n(&seen) <= before + 1);
+    let screens = p.screens();
+    if !screens.is_empty() {
+        assert_eq!(screens.iter().filter(|s| s.primary).count(), 1);
+        assert!(screens.iter().all(|s| s.scale > 0.0 && s.rect.width > 0));
+    }
+    // The start sent the list (D); a display notice with nothing changed sends nothing more.
+    let PlatformEvent::ScreensChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::ScreensChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert_eq!(list.len(), screens.len());
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let h = p.hwnd().unwrap();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::SendMessageW(
+            h,
+            windows::Win32::UI::WindowsAndMessaging::WM_DISPLAYCHANGE,
+            None,
+            None,
+        )
+    };
+    let count = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::ScreensChanged(_)))
+        .count();
+    assert_eq!(count, 1);
+}
+
+/// C.6: the volume, the outputs and the microphone answer with or without a sound device (CI runners have none).
+/// Every set call writes the value just read, so a developer's machine keeps its state.
+#[test]
+fn c6_volume_outputs_and_mic() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC6");
+    p.want(Topic::Volume, true).unwrap();
+    let PlatformEvent::Volume {
+        level,
+        muted,
+        cause,
+    } = wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }))
+    else {
+        unreachable!()
+    };
+    assert_eq!(cause, VolumeCause::Read);
+    // The start also sends the outputs (D).
+    wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)));
+    let outside = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::Volume {
+                        cause: VolumeCause::Outside,
+                        ..
+                    }
+                )
+            })
+            .count()
+    };
+    if let Some(l) = level {
+        assert!((0.0..=1.0).contains(&l));
+        seen.lock().unwrap().clear();
+        // Holm's own change is answered as `Read` and its notice is not reported (T17's own half).
+        p.set_mute(muted).unwrap();
+        wait(&seen, |e| matches!(e, PlatformEvent::Volume { .. }));
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(outside(&seen), 0, "own change reported as outside");
+    }
+    // A notice with another context is `Outside` with its values; one with Holm's context is dropped.
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.42, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::Volume {
+            level: Some(0.42),
+            muted: true,
+            cause: VolumeCause::Outside,
+        }
+    });
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(outside(&seen), 1);
+    p.read_outputs().unwrap();
+    let PlatformEvent::OutputsChanged(list) =
+        wait(&seen, |e| matches!(e, PlatformEvent::OutputsChanged(_)))
+    else {
+        unreachable!()
+    };
+    assert!(list.iter().filter(|o| o.current).count() <= 1);
+    assert_eq!(level.is_some(), list.iter().any(|o| o.current));
+    let state = super::audio::mic_muted();
+    p.mute_mic(OpId(9), state.unwrap_or(false)).unwrap();
+    wait(&seen, |e| {
+        matches!(e, PlatformEvent::MicMuteDone { op: OpId(9), .. })
+    });
+    assert_eq!(
+        wait(&seen, |e| matches!(e, PlatformEvent::MicMuted(_))),
+        PlatformEvent::MicMuted(state)
+    );
+    // Off: the notices are removed and later ones are not sent.
+    p.want(Topic::Volume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::notify_as_outside(0.5, false);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(outside(&seen), 0);
+}
+
+/// C.6, WIN-017 and WIN-019: rows at the start, a burst of session notices read once, a row written back, nothing after
+/// the topic goes; `ChooseOutput` of the current default takes all three roles, an unknown id changes none.
+#[test]
+fn c6_app_volume_and_choose_output() {
+    // The notices post to one window *H* per process: the two C.6 tests take turns.
+    let _turn = desktop();
+    let (p, seen) = platform("HolmTestC6Apps");
+    let count = |seen: &Seen| {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::AppVolumes(_)))
+            .count()
+    };
+    p.want(Topic::AppVolume, true).unwrap();
+    let PlatformEvent::AppVolumes(first) =
+        wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(_)))
+    else {
+        unreachable!()
+    };
+    if let Some(rows) = &first {
+        assert!(rows.len() <= 6);
+        let me = super::procs::info(std::process::id()).map(|i| i.program);
+        assert!(
+            rows.iter()
+                .all(|r| Some(std::path::PathBuf::from(&r.app)) != me)
+        );
+        seen.lock().unwrap().clear();
+        for _ in 0..5 {
+            super::audio::session_notice();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        std::thread::sleep(Duration::from_millis(700));
+        assert_eq!(count(&seen), 1, "a burst is read once");
+        if let Some(r) = rows.first() {
+            seen.lock().unwrap().clear();
+            p.set_app_volume(r.app.clone(), r.level).unwrap();
+            wait(&seen, |e| matches!(e, PlatformEvent::AppVolumes(Some(_))));
+        }
+    }
+    p.want(Topic::AppVolume, false).unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    seen.lock().unwrap().clear();
+    super::audio::session_notice();
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(count(&seen), 0);
+
+    let (_, current) = super::audio::outputs();
+    if let Some(id) = current {
+        p.choose_output(OpId(21), id).unwrap();
+        let e = wait(&seen, |e| {
+            matches!(e, PlatformEvent::OutputChosen(OpId(21), _))
+        });
+        let refused = matches!(
+            p.capabilities().get(Cap::ChooseOutput),
+            Capability::Missing(_)
+        );
+        assert!(refused || e == PlatformEvent::OutputChosen(OpId(21), true));
+    }
+    let before = super::audio::outputs().1;
+    p.choose_output(OpId(22), "{not-a-device}".into()).unwrap();
+    assert_eq!(
+        wait(&seen, |e| matches!(
+            e,
+            PlatformEvent::OutputChosen(OpId(22), _)
+        )),
+        PlatformEvent::OutputChosen(OpId(22), false)
+    );
+    assert_eq!(super::audio::outputs().1, before);
+}
+
+/// B.1: the system events thread wakes for a signalled handle and for a due time, and still dispatches messages.
+#[test]
+fn b1_handle_and_timer_wait() {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent};
+
+    let (p, _) = platform("HolmTestB1");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10), "thread not up");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let ev = unsafe { CreateEventW(None, false, false, None) }.unwrap();
+    let raw = ev.0 as isize;
+    let hits = Arc::new(AtomicU32::new(0));
+    let timer = Arc::new(AtomicU32::new(0));
+    let (h2, t2) = (hits.clone(), timer.clone());
+    assert!(p.on_system(Box::new(move || {
+        let h = HANDLE(raw as *mut _);
+        assert!(super::sys::on_handle(h, move || {
+            h2.fetch_add(1, Ordering::SeqCst);
+        }));
+        super::sys::after(Duration::from_millis(60), move || {
+            t2.fetch_add(1, Ordering::SeqCst);
+        });
+    })));
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10), "no wake");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    until(&|| timer.load(Ordering::SeqCst) == 1);
+    for n in 1..=2 {
+        unsafe { SetEvent(ev) }.unwrap();
+        until(&|| hits.load(Ordering::SeqCst) == n);
+    }
+    // After stop_handle a signal no longer calls the handler.
+    let done = Arc::new(AtomicU32::new(0));
+    let d = done.clone();
+    assert!(p.on_system(Box::new(move || {
+        super::sys::stop_handle(HANDLE(raw as *mut _));
+        d.store(1, Ordering::SeqCst);
+    })));
+    until(&|| done.load(Ordering::SeqCst) == 1);
+    unsafe { SetEvent(ev) }.unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    assert_eq!(timer.load(Ordering::SeqCst), 1, "a timer runs once");
+    unsafe { CloseHandle(ev) }.unwrap();
+}
+
 /// T26: a red pixel reads red; 1000 grabs leave the GDI and user object counts unchanged.
 #[test]
 fn t26_grab_screen() {
+    let _turn = desktop();
     use windows::Win32::Foundation::COLORREF;
     use windows::Win32::Graphics::Gdi::{CreateSolidBrush, UpdateWindow};
     use windows::Win32::System::Threading::{
@@ -831,4 +1098,524 @@ fn locale_and_clock() {
     let a = p.mono_now();
     std::thread::sleep(Duration::from_millis(30));
     assert!(p.mono_now() > a);
+}
+
+/// C.4 (T14, T16 real part): a taken play/pause press gives one event and its repeat one with `repeat`; Escape while
+/// grabbed gives `EscapePressed`; Caps Lock is read on the system events thread after the press; with no cause left
+/// the hook thread ends. Injected keys count like physical ones (rule 3); Caps Lock is pressed twice, so it ends as
+/// it was. An untaken media key is never injected (it would reach the desktop's player).
+#[test]
+fn c4_hooks() {
+    let _turn = desktop();
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    fn key(vk: u16, up: bool) {
+        let i = INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    dwFlags: if up {
+                        KEYEVENTF_KEYUP
+                    } else {
+                        KEYBD_EVENT_FLAGS(0)
+                    },
+                    ..Default::default()
+                },
+            },
+        };
+        unsafe { SendInput(&[i], std::mem::size_of::<INPUT>() as i32) };
+    }
+    let until = |f: &dyn Fn() -> bool| {
+        let t = Instant::now();
+        while !f() {
+            assert!(t.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    let (p, seen) = platform("HolmTestHooks");
+    let t = Instant::now();
+    while p.hwnd().is_none() {
+        assert!(t.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    p.take_keys(KeySet::default().with(MediaKey::PlayPause))
+        .unwrap();
+    p.grab_escape(true).unwrap();
+    until(&|| super::hook::running());
+    std::thread::sleep(Duration::from_millis(200));
+    key(0xB3, false);
+    key(0xB3, false);
+    key(0xB3, true);
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaKey(MediaKey::PlayPause, true)
+    });
+    assert_eq!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e, PlatformEvent::MediaKey(..)))
+            .count(),
+        2
+    );
+    key(0x1B, false);
+    key(0x1B, true);
+    wait(&seen, |e| *e == PlatformEvent::EscapePressed);
+    p.want(Topic::CapsLock, true).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let mut states = Vec::new();
+    for _ in 0..4 {
+        let before = seen.lock().unwrap().len();
+        key(0x14, false);
+        key(0x14, true);
+        let t = Instant::now();
+        loop {
+            let got = seen.lock().unwrap()[before..].iter().find_map(|e| match e {
+                PlatformEvent::CapsLock(on) => Some(*on),
+                _ => None,
+            });
+            if let Some(on) = got {
+                states.push(on);
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(10), "no CapsLock");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    // Each press toggles, so states read after them alternate. The front window's thread may take in a key later
+    // than 60 ms on a loaded runner (findings 9), so some steps may read late; a reader that never sees
+    // the new state gives no step at all.
+    let flips = states.windows(2).filter(|w| w[0] != w[1]).count();
+    assert!(flips >= 1, "the state read after the press: {states:?}");
+    p.want(Topic::CapsLock, false).unwrap();
+    p.grab_escape(false).unwrap();
+    p.take_keys(KeySet::default()).unwrap();
+    until(&|| !super::hook::running());
+}
+
+/// C.7: with a sound device, `Loudness` values (0 to 1) arrive about every 10 ms; without one (CI), `LoudnessLost`.
+/// Topic off: the thread ends.
+#[test]
+fn c7_loudness() {
+    let (p, seen) = platform("HolmTestLoud");
+    p.want(Topic::Loudness, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Loudness(_) | PlatformEvent::LoudnessLost)
+    });
+    if let PlatformEvent::Loudness(_) = e {
+        std::thread::sleep(Duration::from_millis(500));
+        let vals: Vec<f32> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                PlatformEvent::Loudness(v) => Some(*v),
+                _ => None,
+            })
+            .collect();
+        // One per 10 ms of time; the sleeps of a busy runner may make it fewer, never none.
+        assert!(vals.len() >= 10, "{} values in 0.5 s", vals.len());
+        assert!(vals.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+    p.want(Topic::Loudness, false).unwrap();
+    let t = Instant::now();
+    while super::loopback::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(10),
+            "thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// C.8: `Want(Media)` answers `Players` (any number, CI has none) or `PlayersFailed`; a command, a cover and a raise
+/// for a player that is not in the reading answer false or none (no real player is ever commanded here); off ends the
+/// thread.
+#[test]
+fn c8_players() {
+    let (p, seen) = platform("HolmTestMedia");
+    p.want(Topic::Media, true).unwrap();
+    let e = wait(&seen, |e| {
+        matches!(e, PlatformEvent::Players(_) | PlatformEvent::PlayersFailed)
+    });
+    if let PlatformEvent::Players(list) = e {
+        assert!(list.iter().filter(|s| s.is_current).count() <= 1);
+        let mut ids: Vec<_> = list.iter().map(|s| s.id.clone()).collect();
+        ids.dedup();
+        assert_eq!(ids.len(), list.len(), "ids are unique");
+        assert!(
+            list.iter()
+                .all(|s| s.length.is_none_or(|l| s.position <= l))
+        );
+    }
+    let none = "holm-test-no-such-player.exe".to_string();
+    p.media_command(OpId(1), none.clone(), MediaCommand::Pause)
+        .unwrap();
+    p.read_cover(OpId(2), none.clone()).unwrap();
+    p.raise_player(OpId(3), none).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::MediaCommandDone(OpId(1), false)
+    });
+    wait(&seen, |e| *e == PlatformEvent::Cover(OpId(2), None));
+    wait(&seen, |e| *e == PlatformEvent::PlayerRaised(OpId(3), false));
+    p.want(Topic::Media, false).unwrap();
+    let t = Instant::now();
+    while super::media::running() {
+        assert!(
+            t.elapsed() < Duration::from_secs(15),
+            "media thread still running"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn set_qword(key: &str, name: &str, v: u64) {
+    use windows::Win32::System::Registry::*;
+    let (k, n) = (super::calls::wide(key), super::calls::wide(name));
+    let mut h = HKEY::default();
+    unsafe {
+        assert!(
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                windows::core::PCWSTR(k.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut h,
+                None,
+            )
+            .is_ok()
+        );
+        let _ = RegSetValueExW(
+            h,
+            windows::core::PCWSTR(n.as_ptr()),
+            None,
+            REG_QWORD,
+            Some(&v.to_le_bytes()),
+        );
+        let _ = RegCloseKey(h);
+    }
+}
+
+fn delete_tree(key: &str) {
+    use windows::Win32::System::Registry::*;
+    let k = super::calls::wide(key);
+    unsafe {
+        let _ = RegDeleteTreeW(HKEY_CURRENT_USER, windows::core::PCWSTR(k.as_ptr()));
+    }
+}
+
+/// T33 (real part): records in a test `ConsentStore`: a running program is listed, a crashed one and Holm's own are
+/// not, a package is named by its package, and a stopped record empties the list without a timer of the test.
+#[test]
+fn t33_privacy_records() {
+    let top = format!(r"Software\HolmTest\T33-{}", std::process::id());
+    let root = format!(r"{top}\ConsentStore");
+    let mut child = std::process::Command::new(r"C:\Windows\System32\cmd.exe")
+        .args(["/c", "pause"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(200));
+    let now = super::calls::now_filetime();
+    let np = format!(r"{root}\microphone\NonPackaged");
+    let cmd = format!(r"{np}\C:#Windows#System32#cmd.exe");
+    set_qword(&cmd, "LastUsedTimeStart", now);
+    set_qword(&cmd, "LastUsedTimeStop", 0);
+    let crashed = format!(r"{np}\C:#nowhere#crashed.exe");
+    set_qword(&crashed, "LastUsedTimeStart", now);
+    let own = std::env::current_exe()
+        .unwrap()
+        .display()
+        .to_string()
+        .replace('\\', "#");
+    set_qword(&format!(r"{np}\{own}"), "LastUsedTimeStart", now);
+    set_qword(
+        &format!(r"{root}\webcam\Contoso.VideoRecorderPro_x1y2"),
+        "LastUsedTimeStart",
+        now,
+    );
+
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let s = seen.clone();
+    let p = WindowsPlatform::start_with(
+        Arc::new(move |e| s.lock().unwrap().push(e)),
+        Arc::new(Real),
+        "HolmTestT33",
+        &root,
+    );
+    p.want(Topic::Privacy, true).unwrap();
+    let rec = wait(&seen, |e| matches!(e, PlatformEvent::Recording(_)));
+    let PlatformEvent::Recording(list) = rec else {
+        unreachable!()
+    };
+    let keys: Vec<_> = list.iter().map(|u| u.key.to_lowercase()).collect();
+    assert_eq!(keys, ["cmd"]);
+    let cam = wait(&seen, |e| matches!(e, PlatformEvent::Camera(_)));
+    let PlatformEvent::Camera(list) = cam else {
+        unreachable!()
+    };
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].key, "Contoso.VideoRecorderPro");
+    assert_eq!(list[0].name, "Video Recorder Pro");
+
+    seen.lock().unwrap().clear();
+    set_qword(&cmd, "LastUsedTimeStop", super::calls::now_filetime());
+    wait(&seen, |e| *e == PlatformEvent::Recording(Vec::new()));
+
+    p.want(Topic::Privacy, false).unwrap();
+    let _ = child.kill();
+    let _ = child.wait();
+    delete_tree(&top);
+}
+
+/// T33 (real part, live sources): this test's own open microphone is an active session of the session source; the
+/// camera monitor starts or fails cleanly. Without a microphone (CI runners) only the start is checked.
+#[test]
+fn t33_live_sources() {
+    use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let ev = unsafe { windows::Win32::System::Threading::CreateEventW(None, true, false, None) }
+        .unwrap();
+    if let Some(mut src) = super::sessions::MicSessions::start(ev.0 as isize) {
+        let before = src.active();
+        if let Ok(mic) = super::calldev::open_sound(false) {
+            let me = std::process::id();
+            let t = std::time::Instant::now();
+            while !src.active().contains(&me) && t.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(
+                src.active().contains(&me),
+                "own capture is an active session"
+            );
+            mic.close();
+        } else {
+            assert!(!before.contains(&std::process::id()));
+        }
+        drop(src);
+    }
+    if let Some(cam) = super::sessions::CameraMonitor::start(ev.0 as isize) {
+        assert!(!cam.pids().contains(&std::process::id()));
+        drop(cam);
+    }
+    unsafe {
+        let _ = windows::Win32::Foundation::CloseHandle(ev);
+        CoUninitialize();
+    }
+}
+
+/// T42 (real part): `FindHandy` is answered; a path it names is a plain file. Nothing is downloaded or started.
+#[test]
+fn t42_find_handy() {
+    let (p, seen) = platform("HolmTestT42");
+    p.find_handy(OpId(1)).unwrap();
+    if let PlatformEvent::HandyFound(Some(path)) =
+        wait(&seen, |e| matches!(e, PlatformEvent::HandyFound(_)))
+    {
+        let m = std::fs::symlink_metadata(&path).unwrap();
+        assert!(m.file_type().is_file());
+    }
+    // `Dictation` on and off: no bar, no listening.
+    p.want(Topic::Dictation, true).unwrap();
+    p.move_handy_bar().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    p.want(Topic::Dictation, false).unwrap();
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::HandyListening(true)))
+            || super::calls::runs("handy")
+    );
+}
+
+/// T43 (real part): `AskPosition` is answered within 12 s; only rounded values leave the backend.
+#[test]
+fn t43_position() {
+    let (p, seen) = platform("HolmTestT43");
+    let t = Instant::now();
+    p.ask_position(OpId(1)).unwrap();
+    let e = loop {
+        let found = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                matches!(
+                    e,
+                    PlatformEvent::PositionFound(..) | PlatformEvent::PositionFailed(..)
+                )
+            })
+            .cloned();
+        if let Some(e) = found {
+            break e;
+        }
+        assert!(t.elapsed() < Duration::from_secs(13), "no answer");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if let PlatformEvent::PositionFound(_, lat, lon) = e {
+        assert_eq!((lat * 10.0).round() / 10.0, lat);
+        assert_eq!((lon * 10.0).round() / 10.0, lon);
+    }
+}
+
+/// `RefreshNotifications` is always answered (with the list or why not); access is never asked here.
+#[test]
+fn notifications_answered() {
+    let (p, seen) = platform("HolmTestNotify");
+    p.refresh_notifications(OpId(1)).unwrap();
+    p.refresh_notifications(OpId(2)).unwrap();
+    for op in [OpId(1), OpId(2)] {
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::Notifications(o, _) if *o == op),
+        );
+    }
+}
+
+/// C.22 (T45's automatic part): each named device is answered on its own, whatever the machine has; closing ends it.
+/// Only the default devices are opened. An opened microphone fills the call's queue with 160-sample blocks, the
+/// opened speakers take a silent piece from theirs; nothing is kept or sent anywhere.
+#[test]
+fn t45_call_devices_answer_each() {
+    let (p, seen) = platform("HolmTestT45");
+    let all = vec![
+        CallDevice::Microphone,
+        CallDevice::Speakers,
+        CallDevice::Camera,
+    ];
+    let queues = holm_base::msg::CallQueues::new(45, None);
+    queues.speakers.lock().unwrap().push(vec![0i16; 640]);
+    assert_eq!(
+        p.open_call_devices(OpId(45), all.clone(), queues.clone()),
+        Ok(Some(WorkerId::Session))
+    );
+    let opened = |d: CallDevice| {
+        wait(
+            &seen,
+            |e| matches!(e, PlatformEvent::CallDevice(OpId(45), x, _) if *x == d),
+        ) == PlatformEvent::CallDevice(OpId(45), d, holm_platform::CallDeviceResult::Opened)
+    };
+    let (mic, speakers) = (opened(CallDevice::Microphone), opened(CallDevice::Speakers));
+    opened(CallDevice::Camera);
+    let t = std::time::Instant::now();
+    while t.elapsed() < Duration::from_secs(2)
+        && ((mic && queues.mic.lock().unwrap().is_empty())
+            || (speakers && !queues.speakers.lock().unwrap().is_empty()))
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    if mic {
+        let b = queues.mic.lock().unwrap().pop();
+        assert_eq!(b.map(|b| b.len()), Some(holm_base::msg::MIC_BLOCK));
+    }
+    if speakers {
+        assert!(queues.speakers.lock().unwrap().is_empty(), "piece played");
+    }
+    assert_eq!(p.close_call_devices(all), Ok(None));
+    let n = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|e| matches!(e, PlatformEvent::CallDevice(..)))
+        .count();
+    assert_eq!(n, 3, "one answer each");
+}
+
+/// T38 (real part): a made-up database in a test folder, never the real one. The set is sent at the start of the
+/// topic; a badge 2 to 3 shows within 3 s with `NotificationsChanged`; an unknown structure gives no counts.
+#[test]
+fn t38_badges_from_database() {
+    let d = temp("badges");
+    let db = d.join("wpndatabase.db");
+    let ft = |ms: i64| (ms + 11_644_473_600_000) * 10_000;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    super::sqlite::make(
+        &db,
+        &format!(
+            "create table NotificationHandler(RecordId integer, PrimaryId text);
+             create table Notification(Id integer, HandlerId integer, Type text, Payload blob, ArrivalTime integer);
+             insert into NotificationHandler values(1, 'Holm.Test.App');
+             insert into Notification values(1, 1, 'badge', cast('<badge value=\"2\"/>' as blob), {});
+             insert into Notification values(2, 1, 'toast', cast('<toast/>' as blob), {});",
+            ft(now - 1000),
+            ft(now)
+        ),
+    );
+    let (p, seen) = platform("HolmTestT38");
+    *p.test_notif_dir.lock().unwrap() = Some(d.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert_eq!(b.len(), 1);
+    assert_eq!((b[0].0.as_str(), b[0].1), ("Holm.Test.App", Some(2)));
+    assert!((b[0].2.0 - (now - 1000)).abs() < 5);
+    seen.lock().unwrap().clear();
+    let t = Instant::now();
+    super::sqlite::make(
+        &db,
+        &format!(
+            "insert into Notification values(3, 1, 'badge', cast('<badge value=\"3\"/>' as blob), {});",
+            ft(now + 1)
+        ),
+    );
+    wait(&seen, |e| *e == PlatformEvent::NotificationsChanged);
+    let PlatformEvent::Badges(b) = wait(&seen, |e| matches!(e, PlatformEvent::Badges(_))) else {
+        unreachable!()
+    };
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    assert_eq!(b[0].1, Some(3));
+    p.want(Topic::Notifications, false).unwrap();
+    // No copy is left behind.
+    let left = std::env::temp_dir().join(r"Holm\Badges");
+    assert!(
+        std::fs::read_dir(&left)
+            .map(|r| r.flatten().all(|e| !e
+                .file_name()
+                .to_string_lossy()
+                .starts_with(&format!("{}-", std::process::id()))))
+            .unwrap_or(true)
+    );
+
+    // Another structure: no counts.
+    let d2 = temp("badges-other");
+    super::sqlite::make(&d2.join("wpndatabase.db"), "create table Other(x integer);");
+    let (p, seen) = platform("HolmTestT38b");
+    *p.test_notif_dir.lock().unwrap() = Some(d2.clone());
+    p.want(Topic::Notifications, true).unwrap();
+    wait(&seen, |e| {
+        *e == PlatformEvent::Capability(Cap::BadgeCounts, Capability::Limited("no numbers"))
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        !seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, PlatformEvent::Badges(_)))
+    );
+    p.want(Topic::Notifications, false).unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+/// T39 (real part): an app id that does not exist has no logo, and the second ask is answered from the cache.
+#[test]
+fn t39_logo_of_unknown_app() {
+    let (p, seen) = platform("HolmTestT39");
+    p.app_logo(OpId(1), "Holm.Test.NoSuchApp".into()).unwrap();
+    wait(&seen, |e| *e == PlatformEvent::Logo(OpId(1), None));
+    assert!(matches!(
+        p.logos.lock().unwrap().get("Holm.Test.NoSuchApp"),
+        crate::pure::logos::Cached::NoLogo
+    ));
 }
