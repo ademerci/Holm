@@ -364,7 +364,11 @@ fn pack_into(
             if done > MAX_BYTES {
                 return PackEnd::Refused(PackError::Size);
             }
-            if z.write_all(&buf[..n]).is_err() {
+            if let Err(e) = z.write_all(&buf[..n]) {
+                // F5: a full disk stops the pack (HM-F01), it is not one file failing
+                if e.kind() == io::ErrorKind::StorageFull {
+                    return PackEnd::Failed(e);
+                }
                 // a write error of the entry (a file grown past 4 GiB without ZIP64) counts as the file failing
                 failed = true;
                 break;
