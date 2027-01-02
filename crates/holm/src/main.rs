@@ -22,7 +22,7 @@ use winit::window::{Window, WindowAttributes};
 #[cfg(windows)]
 type Plat = Arc<holm_platform_windows::WindowsPlatform>;
 #[cfg(target_os = "linux")]
-type Plat = holm_platform_linux::system::LinuxPlatform;
+type Plat = Arc<holm_platform_linux::system::LinuxPlatform>;
 
 struct Spawn;
 impl Threads for Spawn {
@@ -39,7 +39,11 @@ fn start_platform(send: EventSender) -> Plat {
     #[cfg(windows)]
     return holm_platform_windows::WindowsPlatform::start(send, Arc::new(Spawn));
     #[cfg(target_os = "linux")]
-    return holm_platform_linux::system::LinuxPlatform::start(send, Arc::new(Spawn), None);
+    return Arc::new(holm_platform_linux::system::LinuxPlatform::start(
+        send,
+        Arc::new(Spawn),
+        None,
+    ));
 }
 
 /// The windows of the program and the calls that hand them to the backend.

@@ -4,6 +4,7 @@
 
 use crate::common::{Answer, Ctx, Input, Log, Mono, OpId, SystemEffect, SystemEvent, WorkerId};
 use crate::facts::Fact;
+pub use crate::facts::{OverlayFact, ShortcutPeek as Peek};
 use crate::scheduler::Due;
 use holm_base::screen::{HotKeyCombo, Rect, Screen, ScreenId};
 use holm_platform::{Button, Cap, Capability, WindowId, WindowKind};
@@ -257,69 +258,6 @@ impl Effect {
             | Effect::RegisterHotKey(op, _)
             | Effect::ExcludeFromCapture(op, ..) => Some(op),
             _ => None,
-        }
-    }
-}
-
-/// A `Request` of `kind: Shortcut` (steps 10, 11).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Peek {
-    pub text: String,
-    pub value: String,
-    pub secs: u32,
-}
-
-/// Facts this document sends (*Effects out*).
-#[derive(Clone, Debug, PartialEq)]
-pub enum OverlayFact {
-    Peek(Peek),
-    ShortcutTaken(bool),
-    NotchAnchor {
-        cx: f64,
-        top: i32,
-        scaling: f64,
-    },
-    ScreenMenu(Vec<placement::MenuEntry>),
-    NotchScreen {
-        id: ScreenId,
-        rect: Rect,
-        work: Rect,
-        scaling: f64,
-        period_us: Option<u64>,
-        jump: bool,
-    },
-    HubScreen(ScreenId),
-    FrontWindow {
-        fullscreen: bool,
-        program: Option<String>,
-        on_notch_display: bool,
-    },
-    DraggingPosition(bool),
-    Typing(bool),
-    DragStarted,
-    SwallowClick(bool),
-    Lean {
-        target_px: f64,
-    },
-    BlackRects(Vec<Rect>),
-    /// "Click outside" to `notch-cards.md` (step 9).
-    ClickOutside,
-    /// `HotKeyPressed` handed to `notch-cards.md`.
-    HotKey,
-    /// Escape typed while no drag runs: `notch-cards.md` closes the notch (keyboard table).
-    Escape,
-}
-impl Eq for OverlayFact {}
-
-impl OverlayFact {
-    pub fn hearers(&self) -> &'static [crate::facts::AreaId] {
-        use crate::facts::AreaId::*;
-        match self {
-            OverlayFact::NotchAnchor { .. } | OverlayFact::BlackRects(_) => &[Calls],
-            OverlayFact::NotchScreen { .. } => &[Overlay, Tools, Outside, Hub, Calls],
-            OverlayFact::HubScreen(_) => &[Outside],
-            OverlayFact::Typing(_) => &[Overlay, Tools],
-            _ => &[Overlay],
         }
     }
 }

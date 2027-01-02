@@ -21,7 +21,7 @@ holm-account = { path = "../holm-account" }
 holm-core = { path = "../holm-core" }
 holm-ui = { path = "../holm-ui" }
 # crates.md D1: X11 only (the overlay runs under XWayland), raw-window-handle 0.6.
-winit = { version = "=0.30.13", default-features = false, features = ["x11", "rwh_06"] }
+winit = { version = "0.30.13", default-features = false, features = ["x11", "rwh_06"] }
 
 [target.'cfg(windows)'.dependencies]
 holm-platform-windows = { path = "../holm-platform-windows" }
