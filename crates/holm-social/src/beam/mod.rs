@@ -4,6 +4,7 @@
 
 pub mod desk;
 pub mod phone;
+pub mod send;
 pub mod share;
 pub mod slot;
 pub mod switch;

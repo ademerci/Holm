@@ -26,17 +26,19 @@ re-exports them (channel 2).
 | Packer (P.1 to P.3, P.6, P.7, R.8): list, folder plan with cleaned and de-duplicated entry names, links skipped, empty folders kept, limits 32 levels / 10,000 files / 10 GiB (exactly allowed), ZIP names, text file, start clean-up, dangerous check. **Writing the ZIP is not built** (finding 13) | `holm-net` `packer` | `tests/packer.rs`: `Trip/a/b.jpg` with a link left out, colliding names, 32 levels, 10,000 files, names, list, text bytes and clean-up, check on `setup.exe`, `README`, renamed program, deleted file, both orders |
 
 | Rest of the Desk, receiving side (R.1 to R.8, A, K, M.6/M.7 as shown): note age and clock, own repeats 45 s, gate with `CallsBusy`, card before `Start`, question with warnings, chime and 60 s, accept guard 600 ms, R.5 Downloads / free space / `Partial` before the yes, saved card after `Ended` and `Checked` in either order, automatic noes and `declines` (2, shared by `TakeDecline`/`ReturnDecline`), missed lines, code offer and code by hand | `holm-social` `beam::desk` | event lists on fake time (`tests/desk.rs`): a met try without an Offer shows nothing and ends "X is gone" (M.7, F12), the Offer after a retry asks once, code `NobodyCame` true/false, K.2/K.3, two noes then a closed LAN connection, missed lines on `NotchCanShow(true)` |
+| Sender's side (S.1 to S.9, C.1, state table *Outgoing transfer*): cards, spacing, own repeat, code, LAN with the S.4 fallback to exactly one friend, early relay close and 90 s as nobody came, `06` on cancel after the Offer, shrunk file named, `HM-P01` for messages out of order, achievements | `holm-social` `beam::send` | every phase as event lists on fake time (`tests/send.rs`) |
+| Phone link (H) state table and the send link's server; the switch (O); `Partial` entries | `holm-social` `beam::phone`, `beam::switch`; `holm-net` `phone`; `holm-wire` | `tests/phone.rs` over loopback |
 | Wiring to the core | `holm-core` area `beam` | the Desk's events in, its outputs as effects, `QuestionEnd` as a core timer, `PermitOpen` fact (unit test through `Ctx`) |
 
 ## Not built (left for a follow-up package)
 
-- The sender's side of the Desk on cards (S, L.5/L.6 card texts beyond the row lines), and the Session, Packer and
-  `notch-cards.md` workers answering the Desk's effects: the Desk numbers its Sessions itself, not as core `OpId`s
-  (marked `shortcut:` in `holm-core` `beam`).
-- Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the
-  open connection needs the dialler's `closer`), and the wiring of `Dialler::dial(Transit | OwnTransit)` as `connect`.
-- The phone link (H) and the switch (O); wiring Nearby's `Offer` and the Packer to the Desk and Session.
-- Progress events, the 30 s / 10 s timeouts (left to the caller's socket timeouts), `Partial` in `holm3.json`.
+- The workers answering the Desk's effects on the core's `OpId`s: the Desk numbers its Sessions itself (marked
+  `shortcut:` in `holm-core` `beam`), and `beam::send::Outgoing` is not yet wired into `holm-core`.
+- Meeter: a `Nudge` during an open try (it only cuts the pause; shutting the open connection needs the dialler's
+  `closer`), and `Dialler::dial(Transit | OwnTransit)` as `connect`; Nearby's sender dial (finding 11).
+- Writing the ZIP (finding 13) and the phone receive link's `/ask` and upload.
+- Card text of the BEA-026 wait (S.2 names no words): built as "Waiting to send to X / Holm sends it in a moment".
+  A shrunk file (S.7, open point 1): built as "<file> changed while it was sent". Planner please confirm both.
 
 ## Gaps and questions for the planner
 
