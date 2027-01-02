@@ -10,7 +10,7 @@ mod trophy;
 mod view;
 
 use crate::common::{Answer, Ctx, Input, Log, OpId, SystemEffect, SystemEvent};
-pub use crate::look::Backdrop;
+pub use holm_platform::Backdrop;
 use crate::scheduler::Due;
 use holm_platform::Rect;
 use holm_tools::achievements::{Fact as Counter, Trophies, Waiting};
