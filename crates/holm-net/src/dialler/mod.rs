@@ -168,6 +168,24 @@ impl Connection {
     pub fn set_write_timeout(&self, t: Option<Duration>) -> io::Result<()> {
         self.tcp().set_write_timeout(t)
     }
+    /// A reader and a writer half over the same socket (planner, finding 11 of 2.5), for the channel of a nearby
+    /// send. Plain connections only: a TLS stream has one state for both directions (`Unsupported`).
+    pub fn split(self) -> io::Result<(Connection, Connection)> {
+        match self.stream {
+            Stream::Plain(t) => {
+                let w = t.try_clone()?;
+                Ok((
+                    Connection {
+                        stream: Stream::Plain(t),
+                    },
+                    Connection {
+                        stream: Stream::Plain(w),
+                    },
+                ))
+            }
+            Stream::Tls(_) => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
 }
 
 impl Read for Connection {

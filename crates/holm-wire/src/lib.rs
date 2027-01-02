@@ -1,6 +1,7 @@
 //! `holm-wire`: the byte formats exchanged with another Holm or the relay. Package 2.1 of `docs/waves.md`
 //! fills the sealed notes (`formats-notes.md`), the group list parts, the long friend code as a note reads it
-//! (`formats-identity.md` 6.3) and the relay protocol (`formats-relay.md`).
+//! (`formats-identity.md` 6.3) and the relay protocol (`formats-relay.md`). Package 2.5 adds the Beam formats
+//! (`formats-transfer.md`, the greeting of `formats-channel.md` 5).
 
 pub mod chat;
 pub mod code;
@@ -8,6 +9,7 @@ pub mod focumon;
 pub mod group;
 pub mod note;
 pub mod relay;
+pub mod transfer;
 
 /// For `holm-social`, which reaches `holm-crypto` only through this crate (`crates.md` conflict 2).
 pub use holm_crypto::{KeyText, find_invite_code, sha256};

@@ -65,6 +65,13 @@ fn days_in_month(y: i64, m: i64) -> i64 {
     }
 }
 
+/// Date and clock time of ticks: year, month, day, hour, minute, second.
+pub fn civil_of(ticks: i64) -> (i64, i64, i64, i64, i64, i64) {
+    let (y, mo, d) = civil_from_days(ticks.div_euclid(TICKS_PER_DAY));
+    let s = ticks.rem_euclid(TICKS_PER_DAY) / TICKS_PER_SECOND;
+    (y, mo, d, s / 3600, s / 60 % 60, s % 60)
+}
+
 /// Ticks to the program clock `Wall` (ms since 1970), rounded towards the past.
 pub fn ticks_to_wall(ticks: i64) -> i64 {
     (ticks - UNIX_TICKS).div_euclid(10_000)

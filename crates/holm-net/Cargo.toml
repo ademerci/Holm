@@ -12,5 +12,7 @@ holm-wire = { path = "../holm-wire" }
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7.1"
 socket2 = { version = "0.6", features = ["all"] }
+# transfer.md P.2: the Packer writes the ZIPs (crates.md O1: 9.x, `deflate` only).
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 # relay.md R2, R3: the follower's WebSocket; TLS is the dialler's stream.
 tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
