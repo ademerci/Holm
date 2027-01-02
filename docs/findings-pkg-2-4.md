@@ -20,29 +20,50 @@ Built, with tests in `crates/holm-social/tests/chat.rs` (fake clock, 24 tests):
 - `pacing`: chat's receiving rows (`msg` 10 then 1/3 s, `group` 12 then 1/2 s, `small` 15 then 1/2 s; lists `Free`),
   delayed in order per class in the sender's line, as finding 5 of package 2.3 asked. `door` now uses them.
 
+Round 2, the core handler (`crates/holm-core/src/chat/`: `mod.rs`, `view.rs`, `gifs.rs`, 55 event-list tests in
+`tests.rs`, fake clock, fake disk, fake relay):
+
+- Book: B1 (load states `Busy`, `Bad`, `Waiting`, set-aside at `PermitOpen`, the side list of 500 held and
+  replayed at `Loaded` without cards, `Sending` read as `Failed`, the "one message couldn't be read" line once,
+  the Outbox rebuilt from `Waiting` and `Owed`, a stop inside G5 finished, `chat-delete` carried out), B2, B3
+  (0.75 s / 1 s save timer, at once after send, retry, leave, remove and `Ending`; `SaveTogether` for G1, G4,
+  G5; tickets `Done` after `Written(Chats)`), B5 (the new-identity line, box off), B6 (remove, block, being
+  removed, `Former`, *Delete chat…*, blocked senders hidden in the view).
+- Outbox: O1 to O8 (waiting for the disk before a message post, the server check and "must send you a new
+  code", the 7-day rule with a fresh 1:1 id, `Later`, the 30 s timer and a late `Posted`, cut off, the pieces of
+  one text failing together, `WantsToKnow` with `waiting` true/false and `after_run`, retry and cancel, edits and
+  reactions with two tries, own copies as echoes once the message is taken, group messages with the `first:`
+  rule, `Partly`, and the "taken" `Waiting` entry). `Unheard` is read and written as chat's part of `holm3.json`
+  (the `Holm3` struct the disk hands over and takes back, like `friends::Book`).
+- Groups G1 to G5 with the CHT-012 colour rule of `docs/features/chat.md` (`group_colour`); Inbox I3 to I9
+  (kinds, strangers dropped, lists put together with 4 / 32 unfinished, 10 minutes, held group messages 64 /
+  10 minutes, every ticket ends in one `Done` or `Drop`).
+- Gifs F1, F2, F4, F6 (store first, `ClickToLoad`, fetch, decode verdict, write to the store with a key,
+  window close frees, 24 in memory, search with 400 ms, key refused, offline line, built-in key not tried after
+  a refusal); Page P1 to P5 (list, search, known, open at 80 / +160, box lines, parts, edit line, header lines,
+  members panel, bubble lines, reactions with names, cards, *Reply*, picture, reaction button and "Reacted",
+  refused card line, `CaughtUp` card, reaction pop-out, `ChatAdded`, clipboard busy line).
+
 ## Gaps
 
-1. **The core handler is not built.** `holm-core/src/chat` is still the empty stub: no `Chat::*` intents, timers,
-   `Disk`/`Relay` effects, views, cards or pop-outs exist, and the facts chat hears (`NoteForArea`, `FriendsChanged`,
-   `FriendHeard`, `RelayState`, `HubWindow`, ...) are still `friends::Effect` variants (2.3 finding 10). So B1 (load
-   states, side list, replay), B3 (save timing, `SaveTogether`, read again and merge), B5, B6, O1 as a whole, O2's
-   wait for the disk and 7-day new id, O4's `WantsToKnow`, O7 building echoes, I5 to I9 tickets, all of Gifs (F2 to F6:
-   fetch, walk, decode, store, play, search) and all of Page (P1 to P7) are not built. The pure parts above are what
-   that handler calls. The planner should give the handler its own package (or a second round of 2.4) once the
-   `Fact` move of 2.3 finding 10 is done.
-2. **Tests not written** (they need item 1, the reference side or a real system): CHT-005 line 2, CHT-006 "8 days
-   later", CHT-009 locked file and two damaged files, CHT-011, CHT-012 colour rule, CHT-013 against recorded 2.10.1
-   rules, CHT-017, CHT-020 "contact nothing", CHT-021 to CHT-035, CHT-038 to CHT-041 with 2.10.1 in CI, and the event
-   list rows (tickets, cards, `CaughtUp`, `waiting: true` asks).
-3. **The CHT-012 colour rule** is named in `docs/features/chat.md` (P2F-001) but its formula is not in `chat.md`;
-   not built.
-4. **`Unheard` in `holm3.json`** has no reader or writer in `holm-data` yet (`storage.md`'s part); `pace::Stored` is
-   the in-memory form it would carry.
-5. **Heard while capped.** The table says "tokens = capacity minus `unheard`, then one per refill time". Read with
-   `Bucket::set_left` (which restarts the refill clock) the test "burst of 10 to an online friend, a minute later 10
-   more: none waits" fails (only 9). Built as "at most capacity minus `unheard` tokens, the refill keeps its
-   schedule" (`Bucket::limit`); the planner should confirm.
-6. **Splitting a long cluster.** After a cut at 500 units, the rest of the same cluster is split again by the
-   ordinary rule, so the last piece may be more than 500 units (up to 1500 bytes). Built so; the test checks it.
-7. **Touching other packages' crates:** `holm-wire` (2.1) gets `chat.rs`, `holm-data` (0.5) gets `chats.rs`, as
-   `chat.md` *Where the code lives* asks; `pacing` and `inbox` (2.3) get chat's classes. Needs the note in `waves.md`.
+1. **Wiring to the other areas.** The handler's inputs and outputs are its own `Event` and `Effect` variants
+   (as `friends` does); the facts of `friends.md`, `relay.md`, `hub.md` and `notch-cards.md` are not yet routed
+   between areas (2.3 finding 10). `NoteForArea` carries only the ticket today; chat's `Event::Note` needs the
+   opened body too.
+2. **Not built here:** F3 (the walk and decode) and the plain-file sealing of F4 run in jobs the core only
+   orders (`Decode`); `CheckGif`, `NextPlainGif`, `SealGif`, `DeleteGif` are not ordered yet. F5 (frame timers)
+   and the GIF previews of the picker belong to the UI side. P3's safety number (`crypto.md` F14 job), P6's
+   `PickFiles` and P7 are other areas'. *Read again* after another program wrote the file (B3, X39) is not
+   built. The side list's 1:1 messages are not shown before the replay (B3 second paragraph).
+3. **Shortcuts in code:** the 24 pictures in memory drop the one shown longest ago even if visible (the view
+   does not report visibility yet); a group member who is not a friend counts as on a trusted server; a member's
+   server in a received list must start with `https://`, the rest is the dialler's check; note ids come from the
+   call's seed and a counter (no secret needed); the note's `J` is left for the relay area to add when sealing.
+4. **Tests still missing:** CHT-013 against recorded 2.10.1 receiver rules, CHT-023 vectors (job side),
+   CHT-031 (safety number), CHT-032 to CHT-035, CHT-041 with 2.10.1 in CI, CHT-011 with two cores.
+5. **Heard while capped** (round 1 gap 5) still waits for the planner. In the core test of 15 messages to an
+   offline friend the last four take over a minute after `FriendHeard` (one token, then the refill schedule of
+   the restored post times); the test waits 300 s. The planner should say whether that is the meant pace.
+6. **Long cluster** (round 1 gap 6) still waits for the planner.
+7. **Crossing crates:** the note is now in `docs/waves.md` (*Notes: a package that touches another package's
+   crate*).

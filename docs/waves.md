@@ -121,6 +121,13 @@ both candidates kept until then (costs a second CI build per change).
 - The risky packages (0.4, 1.4, 2.4, 2.5, 2.8, 3.1) follow the rule of README section 1: two
   reviewers, and the planner writes down what they found.
 
+## Notes: a package that touches another package's crate
+
+- **2.4 (chat)** writes, as `chat.md` *Where the code lives* asks: `holm-wire/src/chat.rs` (cleaning, splitting,
+  GIF links; crate of 2.1), `holm-data/src/chats.rs` (the `chats.json` form; crate of 0.5), chat's receiving
+  classes in `holm-social/src/pacing.rs` and `inbox.rs` (crate parts of 2.3), and the `chat` area of
+  `holm-core` (`holm-core/src/chat/`).
+
 ## Still open
 
 - The painter (`prototype.md` part D); until then wave 3 and 4.1, 4.3 are blocked or double-built.
