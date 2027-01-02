@@ -130,3 +130,13 @@ views; Cursor `CursorSummary`, desktop and `agy` follow-ups; `read_logs` output 
 Gemini `.json` handed as one whole-file line up to 32 MiB); Weather view text W1, W5; self-test pictures. Path order
 of the Copilot copy rule uses byte order, not UTF-16 unit order (same for ASCII paths). The 24-hour numbers are
 not shown yet (no view).
+
+## Round 10 (jobs to LogDelta)
+
+Built: `holm/src/jobs.rs::read_logs` now returns the core's `LogDelta` (raw lines as UTF-8 text, bad bytes U+FFFD;
+`subagent` from `is_subagent_log`; `written`, `from_start` passed on). A Gemini `.json` snapshot is read whole as one
+line from the start (never cut, at most 32 MiB), read again only when length or time changed; over 32 MiB, unreadable
+or not JSON it is left as last counted. Test `gemini_snapshot_job`.
+
+Still open: AI-010/T18 and the Codex 5-hour token count; AI page, button and `AiWorking` views; Cursor
+`CursorSummary`, desktop and `agy` follow-ups; Weather view text W1, W5; self-test pictures (no view drawn yet).

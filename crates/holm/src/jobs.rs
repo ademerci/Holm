@@ -3,12 +3,14 @@
 //! (`formats-neighbours.md` 9.2). The core loop that calls them arrives with wave 4.
 #![cfg_attr(not(test), allow(dead_code))] // shortcut: unused until the wave 4 loop calls these, then drop this line
 
-use holm_core::ai::Tool;
+use holm_core::ai::{LogDelta, Tool};
 use holm_core::outside::{Effect, Event, Shown};
 use holm_net::focumon::Listener;
-use holm_tools::ai_usage::log::{self, Delta, LogTool, Position};
+use holm_tools::ai_usage::is_subagent_log;
+use holm_tools::ai_usage::log::{self, LogTool, Position};
 use std::collections::HashMap;
 use std::fs::File;
+use std::io::Read;
 use std::path::PathBuf;
 use std::time::UNIX_EPOCH;
 
@@ -51,14 +53,18 @@ fn log_tool(t: Tool) -> Option<LogTool> {
     })
 }
 
-/// One `ReadLogs` pass over the files the lister found: each file opened read only (std shares read, write and
-/// delete on Windows), too old ones skipped and their position forgotten, files gone forgotten too.
+/// A Gemini `.json` snapshot is read whole, never cut, only up to this size (9.5).
+const SNAPSHOT_MAX: u64 = 32 * 1024 * 1024;
+
+/// One `ReadLogs` pass over the files the lister found, as the core's `LogDelta`s: each file opened read only
+/// (std shares read, write and delete on Windows), too old ones skipped and their position forgotten, files gone
+/// forgotten too. Raw lines become UTF-8 text (bad bytes U+FFFD).
 pub fn read_logs(
     tool: Tool,
     files: &[PathBuf],
     known: &mut HashMap<PathBuf, Position>,
     now_ms: i64,
-) -> Vec<(PathBuf, Delta)> {
+) -> Vec<LogDelta> {
     let Some(t) = log_tool(tool) else {
         return Vec::new();
     };
@@ -79,10 +85,53 @@ pub fn read_logs(
             known.remove(p);
             continue;
         }
+        let path = p.to_string_lossy().into_owned();
+        let old = known.get(p).copied();
+        if t == LogTool::Gemini
+            && p.extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("json"))
+        {
+            if old.is_some_and(|k| k.length == m.len() && k.written == written) {
+                continue;
+            }
+            // Over 32 MiB, unreadable or not JSON: left as last counted (9.5); a read error tries again next pass.
+            let mut body = Vec::new();
+            if m.len() > SNAPSHOT_MAX || f.read_to_end(&mut body).is_err() {
+                continue;
+            }
+            let position = Position {
+                length: m.len(),
+                written,
+                offset: m.len(),
+            };
+            if holm_base::json::parse(&body, holm_base::json::Source::File).is_err() {
+                known.insert(p.clone(), position);
+                continue;
+            }
+            known.insert(p.clone(), position);
+            out.push(LogDelta {
+                subagent: is_subagent_log(&path),
+                path,
+                written,
+                from_start: true,
+                lines: vec![String::from_utf8_lossy(&body).into_owned()],
+            });
+            continue;
+        }
         // A read error keeps the old position: the next pass tries again.
-        if let Ok(Some(d)) = log::read_log(&mut f, t, m.len(), written, known.get(p).copied()) {
+        if let Ok(Some(d)) = log::read_log(&mut f, t, m.len(), written, old) {
             known.insert(p.clone(), d.position);
-            out.push((p.clone(), d));
+            out.push(LogDelta {
+                subagent: is_subagent_log(&path),
+                path,
+                written,
+                from_start: d.from_start,
+                lines: d
+                    .lines
+                    .iter()
+                    .map(|l| String::from_utf8_lossy(l).into_owned())
+                    .collect(),
+            });
         }
     }
     out
@@ -167,8 +216,9 @@ mod tests {
 
         let d = read_logs(Tool::Claude, &files, &mut known, now());
         assert_eq!(d.len(), 1);
-        assert!(d[0].1.from_start);
-        assert_eq!(d[0].1.lines, vec![b"{\"type\":\"user\"}".to_vec()]);
+        assert!(d[0].from_start);
+        assert_eq!(d[0].lines, vec!["{\"type\":\"user\"}"]);
+        assert!(!d[0].subagent);
         assert!(read_logs(Tool::Claude, &files, &mut known, now()).is_empty());
 
         std::fs::OpenOptions::new()
@@ -181,8 +231,8 @@ mod tests {
         known.get_mut(&p).unwrap().written -= 1;
         let d = read_logs(Tool::Claude, &files, &mut known, now());
         assert_eq!(d.len(), 1);
-        assert!(!d[0].1.from_start);
-        assert_eq!(d[0].1.lines, vec![b"{\"type\":\"assistant\"}".to_vec()]);
+        assert!(!d[0].from_start);
+        assert_eq!(d[0].lines, vec!["{\"type\":\"assistant\"}"]);
 
         // Not written for more than 7 days: skipped and forgotten.
         assert!(read_logs(Tool::Claude, &files, &mut known, now() + 8 * 86_400_000).is_empty());
@@ -191,6 +241,30 @@ mod tests {
         read_logs(Tool::Claude, &files, &mut known, now());
         assert!(read_logs(Tool::Claude, &[], &mut known, now()).is_empty());
         assert!(known.is_empty(), "a file no longer listed is forgotten");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 9.5: a Gemini `.json` snapshot goes to the core whole as one line from the start, read again only when
+    /// changed; not JSON is left as last counted.
+    #[test]
+    fn gemini_snapshot_job() {
+        let dir = std::env::temp_dir().join(format!("holm-gemini-job-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("s.json");
+        let body = "{\"messages\": [\n {\"id\": \"a\"}\n]}\n";
+        std::fs::write(&p, body).unwrap();
+        let files = vec![p.clone()];
+        let mut known = HashMap::new();
+        let d = read_logs(Tool::Gemini, &files, &mut known, now());
+        assert_eq!(d.len(), 1);
+        assert!(d[0].from_start);
+        assert_eq!(d[0].lines, vec![body]);
+        assert!(read_logs(Tool::Gemini, &files, &mut known, now()).is_empty());
+        std::fs::write(&p, "{\"messages\": [").unwrap();
+        assert!(
+            read_logs(Tool::Gemini, &files, &mut known, now()).is_empty(),
+            "not JSON: nothing replaced"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
