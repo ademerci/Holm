@@ -179,6 +179,7 @@ fn kinds(e: &[Effect]) -> Vec<&'static str> {
             Effect::Frame(_) => "Frame",
             Effect::Fade { .. } => "Fade",
             Effect::Dialog(_) => "Dialog",
+            Effect::Cards(_) => "Cards",
         })
         .collect()
 }

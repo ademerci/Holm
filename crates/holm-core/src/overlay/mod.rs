@@ -12,6 +12,16 @@ use holm_view::hotkey::{self, Recorded};
 use holm_view::motion::Shape;
 use holm_view::placement::{self, PlaceSettings, Placement};
 
+mod cards;
+mod silence;
+
+pub use cards::{
+    Answer as CardAnswer, Call, CardReq, In as CardsIn, Out as CardsOut, PopLook, PopoutReq,
+    Settings as CardSettings, ShareDrag, Source, Spot, Timer as CardsTimer, Way, is_browser,
+};
+
+#[cfg(test)]
+mod cards_tests;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +148,8 @@ pub enum Event {
     HotKeyLost,
     CaptureResult(OpId, WindowId, bool),
     Intent(Intent),
+    /// `notch-cards.md` inputs.
+    Cards(Box<CardsIn>),
     // Facts of `notch-cards.md`, `motion.md`, `hub.md` and `streams-and-calls.md` (see the module note).
     Visibility(Vis),
     ClosableOpen(bool),
@@ -218,6 +230,8 @@ pub enum Effect {
         ms: u32,
     },
     Dialog(DialogView),
+    /// `notch-cards.md` view update and facts for other areas.
+    Cards(CardsOut),
 }
 impl Eq for Effect {}
 
@@ -227,6 +241,7 @@ pub enum TimerKey {
     FrontWindow,
     CreateRetry,
     FadeOut,
+    Cards(CardsTimer),
 }
 
 impl Event {
@@ -389,6 +404,7 @@ fn screen_rect(s: &Screen) -> Rect {
 
 #[derive(Debug)]
 pub struct State {
+    pub cards: cards::Cards,
     pub st: Settings,
     top_offset: i32,
     pub life: Life,
@@ -443,6 +459,7 @@ pub struct State {
 impl Default for State {
     fn default() -> Self {
         Self {
+            cards: cards::Cards::default(),
             st: Settings::default(),
             top_offset: 0,
             life: Life::Absent,
@@ -503,12 +520,117 @@ impl State {
             Input::Own(e) => self.event(ctx, e),
             Input::System(s) => self.system(ctx, s),
             Input::Timer(k) => self.timer(ctx, k),
-            Input::Fact(_) => {}
+            Input::Fact(f) => {
+                if let Some(i) = Self::cards_fact(f) {
+                    self.cards_in(ctx, i);
+                }
+            }
         }
     }
 
-    /// Called once after the event and its facts (A.5); `notch-cards.md` and `motion.md` fill it.
-    pub fn settle(&mut self, _ctx: C) {}
+    /// The facts of other areas and of the shell that `notch-cards.md` hears.
+    fn cards_fact(f: &Fact) -> Option<CardsIn> {
+        use crate::facts::MediaFact as M;
+        Some(match f {
+            Fact::Overlay(o) => match o {
+                OverlayFact::ClickOutside => CardsIn::ClickOutside,
+                OverlayFact::HotKey => CardsIn::HotKey,
+                OverlayFact::Escape => CardsIn::Escape,
+                OverlayFact::ShortcutTaken(b) => CardsIn::ShortcutTaken(*b),
+                OverlayFact::DragStarted => CardsIn::DragStarted,
+                OverlayFact::DraggingPosition(b) => CardsIn::DraggingPosition(*b),
+                OverlayFact::SwallowClick(b) => CardsIn::SwallowClick(*b),
+                OverlayFact::Typing(b) => CardsIn::Typing(*b),
+                // shortcut: the fact carries no `maximized` yet (findings-pkg-3-5.md), so OVL-010 never turns on here.
+                OverlayFact::FrontWindow {
+                    fullscreen,
+                    program,
+                    on_notch_display,
+                } => CardsIn::FrontWindow {
+                    fullscreen: *fullscreen,
+                    program: program.clone(),
+                    maximized: false,
+                    on_notch_display: *on_notch_display,
+                },
+                OverlayFact::Peek(p) => CardsIn::Popout(PopoutReq {
+                    kind: holm_view::cards::PopoutKind::Shortcut,
+                    look: PopLook::Peek(holm_view::cards::PeekLook {
+                        value: Some(p.value.clone()),
+                        ..holm_view::cards::PeekLook::text(&p.text)
+                    }),
+                    length: Some(p.secs as u64 * 1_000),
+                    sender: None,
+                }),
+                _ => return None,
+            },
+            Fact::Media(m) => match m {
+                M::MediaPlaying(b) => CardsIn::Source(Source::MediaPlaying(*b)),
+                M::PlayerShown(b) => CardsIn::Source(Source::PlayerShown(*b)),
+                M::SliderDragged(b) => CardsIn::Source(Source::SliderDragged(*b)),
+                M::VolumeChanged { level, muted } => CardsIn::VolumeChanged {
+                    level: *level,
+                    muted: *muted,
+                },
+                M::CloseNotch => CardsIn::CloseNotch { stay_closed: false },
+                _ => return None,
+            },
+            _ => return None,
+        })
+    }
+
+    /// The local minute of the day for quiet hours. shortcut: UTC until the core gets the local offset (findings-pkg-3-5.md).
+    fn minute(ctx: &C) -> u32 {
+        (ctx.now.wall.0.div_euclid(60_000).rem_euclid(1_440)) as u32
+    }
+
+    fn cards_in(&mut self, ctx: C, i: CardsIn) {
+        let m = Self::minute(&ctx);
+        self.cards.handle(ctx.now.mono.0, m, i);
+    }
+
+    /// Called once after the event and its facts (A.5): `notch-cards.md` runs `Pick` and drains its queue here.
+    pub fn settle(&mut self, ctx: C) {
+        self.cards.settle();
+        for o in std::mem::take(&mut self.cards.out) {
+            match o {
+                CardsOut::Arm(t, at) => ctx.arm(TimerKey::Cards(t), Due::mono(Mono(at), 0)),
+                CardsOut::Every(t, p) => {
+                    let now = ctx.now.mono.0;
+                    ctx.arm(TimerKey::Cards(t), Due::every(Mono(now + p), p, 0))
+                }
+                CardsOut::Disarm(t) => ctx.disarm(TimerKey::Cards(t)),
+                CardsOut::Visibility(v) => {
+                    let v = match v {
+                        cards::Vis::Shown => Vis::Shown,
+                        cards::Vis::HiddenFullscreen => Vis::HiddenFullscreen,
+                        cards::Vis::HiddenByChoice => Vis::HiddenByChoice,
+                    };
+                    self.event(ctx, Event::Visibility(v));
+                    ctx.emit(Effect::Cards(o));
+                }
+                CardsOut::ClosableOpen(b) => {
+                    self.event(ctx, Event::ClosableOpen(b));
+                    ctx.emit(Effect::Cards(o));
+                }
+                CardsOut::Closed(_) => {
+                    self.event(ctx, Event::NotchClosed);
+                    ctx.emit(Effect::Cards(o));
+                }
+                CardsOut::ShareView(b) => {
+                    self.event(
+                        ctx,
+                        if b {
+                            Event::ShareStarted
+                        } else {
+                            Event::ShareEnded
+                        },
+                    );
+                    ctx.emit(Effect::Cards(o));
+                }
+                o => ctx.emit(Effect::Cards(o)),
+            }
+        }
+    }
 
     fn log(&mut self, ctx: C, cause: &'static str) {
         if !self.logged.contains(&cause) {
@@ -538,6 +660,12 @@ impl State {
     // --- System ---
 
     fn system(&mut self, ctx: C, s: &SystemEvent) {
+        match s {
+            SystemEvent::Started if !self.started => self.cards_in(ctx, CardsIn::Started),
+            SystemEvent::Resumed { .. } => self.cards_in(ctx, CardsIn::Resumed),
+            SystemEvent::Ending { .. } => self.cards_in(ctx, CardsIn::Ending),
+            _ => {}
+        }
         match s {
             SystemEvent::Started if !self.started => {
                 self.started = true;
@@ -582,6 +710,7 @@ impl State {
                     self.send_create(ctx);
                 }
             }
+            TimerKey::Cards(t) => self.cards_in(ctx, CardsIn::Timer(t)),
             TimerKey::FadeOut => {
                 ctx.emit(Effect::Hide(WindowId::Notch));
                 self.win_hidden = true;
@@ -650,7 +779,10 @@ impl State {
                 }
             }
             Event::KeyboardGranted(op, ok) => self.granted(ctx, op, ok),
-            Event::KeyboardGone => self.kb_gone(ctx),
+            Event::KeyboardGone => {
+                self.kb_gone(ctx);
+                self.cards_in(ctx, CardsIn::KeyboardGone);
+            }
             Event::EscapePressed => self.escape(ctx),
             Event::Capability(Cap::Raise, Capability::Available) => {
                 if !self.raise_cap {
@@ -675,6 +807,12 @@ impl State {
             Event::HotKeyLost => self.hot_key_result(ctx, None, false),
             Event::CaptureResult(op, w, excluded) => self.capture_result(ctx, op, w, excluded),
             Event::Intent(i) => self.intent(ctx, i),
+            Event::Cards(i) => {
+                if let CardsIn::AnimationsInForce(b) = *i {
+                    self.animations = b;
+                }
+                self.cards_in(ctx, *i)
+            }
             Event::Visibility(v) => self.visibility(ctx, v),
             Event::ClosableOpen(b) => {
                 self.closable = b;

@@ -18,6 +18,7 @@ allow = [
     "MPL-2.0",
     "OpenSSL",
     "CC0-1.0",
+    "IJG",
 ]
 confidence-threshold = 0.93
 unused-allowed-license = "allow"
