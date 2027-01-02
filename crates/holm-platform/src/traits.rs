@@ -4,7 +4,7 @@
 
 use std::path::PathBuf;
 
-use holm_base::msg::{OpId, WorkerId};
+use holm_base::msg::{CallQueues, OpId, WorkerId};
 
 use crate::fakes::{EmptyPlatform, ScriptedPlatform};
 use crate::types::*;
@@ -34,6 +34,7 @@ sample_default!(
     PathBuf,
     Vec<PathBuf>,
     Vec<CallDevice>,
+    CallQueues,
     Topic,
     WindowId,
     WindowKind,
@@ -162,9 +163,9 @@ platform_traits! {
         fn mute_mic(op: OpId, on: bool) needs Some(MicMute);
     }
 
-    /// `streams-and-calls.md`; the `queues` argument waits for that document (findings 6).
+    /// `streams-and-calls.md`: `queues` are the call's queues, made by `holm` (C.22).
     trait AudioStreams {
-        fn open_call_devices(op: OpId, devices: Vec<CallDevice>) needs Some(Calls);
+        fn open_call_devices(op: OpId, devices: Vec<CallDevice>, queues: CallQueues) needs Some(Calls);
         fn close_call_devices(devices: Vec<CallDevice>) needs Some(Calls);
     }
 

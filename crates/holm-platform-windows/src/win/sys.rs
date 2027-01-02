@@ -7,6 +7,7 @@ use std::cell::RefCell;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 
 use holm_base::msg::OpId;
 use holm_platform::{Adapter, HotKeyCombo, PlatformEvent};
@@ -28,7 +29,6 @@ use windows::Win32::System::RemoteDesktop::{
 use windows::Win32::System::SystemServices::{
     GUID_ACDC_POWER_SOURCE, GUID_BATTERY_PERCENTAGE_REMAINING,
 };
-use windows::Win32::System::Threading::INFINITE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, RegisterHotKey, UnregisterHotKey,
 };
@@ -37,17 +37,25 @@ use windows::core::w;
 
 use super::WindowsPlatform;
 use super::{calls, net};
-use crate::pure::{clip, keys, net::LastOnline, power};
+use crate::pure::{clip, keys, net::LastOnline, power, wait};
 
 pub const SYNC: u32 = WM_APP + 1;
-const NET: u32 = WM_APP + 2;
+/// Runs a boxed job (`lParam` = `Box<Job>`) on the thread, so waits are registered where they are waited on.
+pub const RUN: u32 = WM_APP + 2;
+const NET: u32 = WM_APP + 3;
+pub const HANDY_MOVE: u32 = WM_APP + 6;
 /// Timers that settle a burst of notices for 1 s (C.10, C.15).
 const NET_TIMER: usize = 7;
 const BT_TIMER: usize = 8;
 const DBT_DEVNODES_CHANGED: u32 = 0x0007;
+
+pub type Job = Box<dyn FnOnce() + Send>;
 const WM_CLIPBOARDUPDATE: u32 = 0x031D;
 const WM_WTSSESSION_CHANGE: u32 = 0x02B1;
 const PBT_POWERSETTINGCHANGE: u32 = 0x8013;
+const PBT_APMRESUMESUSPEND: u32 = 0x0007;
+const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
+const WTS_SESSION_UNLOCK: u32 = 0x8;
 const DBT_DEVICEARRIVAL: u32 = 0x8000;
 const DBT_DEVICEREMOVECOMPLETE: u32 = 0x8004;
 const DBT_DEVTYP_VOLUME: u32 = 2;
@@ -59,8 +67,13 @@ pub struct Wants {
     pub power: bool,
     pub clipboard: bool,
     pub drives: bool,
+    pub dictation: bool,
     pub connectivity: bool,
     pub bluetooth: bool,
+    pub volume: bool,
+    /// `AppVolume` (C.6, per-app volume).
+    pub apps: bool,
+    pub front: bool,
     /// Folder watches (C.26).
     pub downloads: bool,
     pub shots: bool,
@@ -88,9 +101,24 @@ struct Applied {
     connectivity: bool,
     online: LastOnline,
     adapters: Option<Vec<Adapter>>,
+    audio: Option<super::audio::Watch>,
+    outputs: Option<Vec<holm_platform::Output>>,
+    apps: Option<super::audio::Sessions>,
+    /// Counts session notices; a read runs 150 ms after the last (`media.md` X1).
+    apps_gen: u64,
+}
+
+type Handler = Box<dyn FnMut()>;
+
+/// The thread's waits (B.1): handles with their handler, and due times.
+#[derive(Default)]
+struct Waits {
+    handles: Vec<(HANDLE, Option<Handler>)>,
+    timers: Vec<(Instant, Box<dyn FnOnce()>)>,
 }
 
 thread_local! {
+    static WAITS: RefCell<Waits> = RefCell::default();
     static CTX: RefCell<Option<(Arc<WindowsPlatform>, Applied)>> = const { RefCell::new(None) };
 }
 
@@ -139,35 +167,149 @@ pub fn run(p: Arc<WindowsPlatform>) {
         with(|_, a| a.adapters = Some(net::adapters()));
         p.h.store(h.0 as isize, Ordering::Release);
         sync(h);
-        // Messages and the folder watches' handles in one wait.
-        let mut m = MSG::default();
-        loop {
-            let hs = super::watch::handles();
-            let r =
-                MsgWaitForMultipleObjectsEx(Some(&hs), INFINITE, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
-            if i < hs.len() {
+        wait_loop();
+    }
+}
+
+/// Calls `f` on this thread each time `h` is signalled, until `stop_handle(h)`. Only on the system events thread.
+/// Returns false when the 64 slots of the wait are full.
+#[cfg_attr(not(test), allow(dead_code))] // shortcut: test-only until C.6/C.17/C.18 wait on handles
+pub fn on_handle(h: HANDLE, f: impl FnMut() + 'static) -> bool {
+    WAITS.with(|w| {
+        let mut w = w.borrow_mut();
+        if w.handles.len() + super::watch::handles().len() >= wait::MAX_HANDLES {
+            return false;
+        }
+        w.handles.push((h, Some(Box::new(f))));
+        true
+    })
+}
+
+/// Stops waiting on `h`; the caller still owns and closes it.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn stop_handle(h: HANDLE) {
+    WAITS.with(|w| w.borrow_mut().handles.retain(|(x, _)| *x != h));
+}
+
+/// Calls `f` once on this thread after `d` (the settle times and checks of B.1).
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn after(d: Duration, f: impl FnOnce() + 'static) {
+    WAITS.with(|w| {
+        w.borrow_mut()
+            .timers
+            .push((Instant::now() + d, Box::new(f)))
+    });
+}
+
+/// B.1: wait on the message queue, the handles and the earliest due time; no timeout when nothing is due.
+fn wait_loop() {
+    loop {
+        let folders = super::watch::handles().len();
+        let (hs, ms) = WAITS.with(|w| {
+            let w = w.borrow();
+            // The folder watches' events first (C.26), then the registered handles.
+            let hs: Vec<HANDLE> = super::watch::handles()
+                .into_iter()
+                .chain(w.handles.iter().map(|(h, _)| *h))
+                .collect();
+            (
+                hs,
+                wait::timeout(Instant::now(), w.timers.iter().map(|(t, _)| *t)),
+            )
+        });
+        let r =
+            unsafe { MsgWaitForMultipleObjectsEx(Some(&hs), ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE) };
+        let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+        if i < folders {
+            // Out of CTX, so the watch may reach the thread's state itself.
+            if let Some(p) = with(|p, _| p.clone()) {
                 super::watch::fired(&p, i);
-                continue;
             }
-            if r == WAIT_FAILED {
-                p.log("system wait", calls::last_error());
-                if !GetMessageW(&mut m, None, 0, 0).as_bool() {
-                    return;
-                }
-                let _ = TranslateMessage(&m);
-                DispatchMessageW(&m);
-                continue;
+        } else if i < hs.len() {
+            signalled(hs[i]);
+        } else if r == WAIT_FAILED {
+            with(|p, _| p.log("wait", calls::last_error()));
+            std::thread::sleep(Duration::from_millis(100)); // never spin on a closed handle
+        }
+        due();
+        let mut m = MSG::default();
+        while unsafe { PeekMessageW(&mut m, None, 0, 0, PM_REMOVE) }.as_bool() {
+            if m.message == WM_QUIT {
+                return;
             }
-            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() {
-                if m.message == WM_QUIT {
-                    return;
-                }
+            unsafe {
                 let _ = TranslateMessage(&m);
                 DispatchMessageW(&m);
             }
         }
     }
+}
+
+/// Takes the handler out while it runs, so it may add or stop waits itself.
+fn signalled(h: HANDLE) {
+    let f = WAITS.with(|w| {
+        w.borrow_mut()
+            .handles
+            .iter_mut()
+            .find(|(x, _)| *x == h)
+            .and_then(|(_, f)| f.take())
+    });
+    if let Some(mut f) = f {
+        f();
+        WAITS.with(|w| {
+            if let Some(slot) = w.borrow_mut().handles.iter_mut().find(|(x, _)| *x == h) {
+                slot.1.get_or_insert(f);
+            }
+        });
+    }
+}
+
+fn due() {
+    let now = Instant::now();
+    let ready: Vec<_> = WAITS.with(|w| {
+        let mut w = w.borrow_mut();
+        let (ready, keep) = std::mem::take(&mut w.timers)
+            .into_iter()
+            .partition(|(t, _)| *t <= now);
+        w.timers = keep;
+        ready
+    });
+    for (_, f) in ready {
+        f();
+    }
+}
+
+/// `OutputsChanged` when the list or the default changed (or always, with `force`).
+fn send_outputs(p: &WindowsPlatform, a: &mut Applied, force: bool) {
+    let (raw, current) = super::audio::outputs();
+    let list = crate::pure::audio::outputs(raw, current.as_deref());
+    if force || a.outputs.as_ref() != Some(&list) {
+        a.outputs = Some(list.clone());
+        p.send(PlatformEvent::OutputsChanged(list));
+    }
+}
+
+/// A burst of session changes is read once, 150 ms after the last (`media.md` X1).
+fn settle_apps(a: &mut Applied) {
+    if a.apps.is_none() {
+        return;
+    }
+    a.apps_gen += 1;
+    let n = a.apps_gen;
+    after(Duration::from_millis(150), move || {
+        with(|p, a| {
+            if a.apps_gen == n
+                && let Some(s) = a.apps.as_mut()
+            {
+                p.send(PlatformEvent::AppVolumes(Some(s.read())));
+            }
+        });
+    });
+}
+
+/// The backend value, on this thread only.
+pub fn platform() -> Option<Arc<WindowsPlatform>> {
+    with(|p, _| p.clone())
 }
 
 fn with<R>(f: impl FnOnce(&Arc<WindowsPlatform>, &mut Applied) -> R) -> Option<R> {
@@ -192,6 +334,32 @@ fn sync(h: HWND) {
             for n in a.power.drain(..) {
                 let _ = unsafe { UnregisterPowerSettingNotification(n) };
             }
+        }
+        // Volume and output notices (C.6); the current value at the start (D).
+        if w.volume && a.audio.is_none() {
+            match super::audio::Watch::start(h) {
+                Some(watch) => {
+                    a.audio = Some(watch);
+                    p.send(WindowsPlatform::volume_event());
+                    send_outputs(p, a, true);
+                }
+                None => p.log("volume notice", calls::last_error()),
+            }
+        } else if !w.volume {
+            a.audio = None;
+            a.outputs = None;
+        }
+        // Per-app volume (C.6): the rows at the start (D); no sound service is `AppVolumes(None)`.
+        if w.apps && a.apps.is_none() {
+            match super::audio::Sessions::start(h) {
+                Some(mut s) => {
+                    p.send(PlatformEvent::AppVolumes(Some(s.read())));
+                    a.apps = Some(s);
+                }
+                None => p.send(PlatformEvent::AppVolumes(None)),
+            }
+        } else if !w.apps {
+            a.apps = None;
         }
         // Clipboard listener.
         if w.clipboard != a.clipboard {
@@ -223,6 +391,8 @@ fn sync(h: HWND) {
         } else if !w.drives {
             a.drives = None;
         }
+        // Handy's window hooks (C.20).
+        super::handy::sync(p, h, w.dictation);
         // Connectivity: `Online` and `Adapters` once at every start of the topic.
         if w.connectivity && !a.connectivity {
             a.online.reset();
@@ -277,9 +447,69 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             sync(h);
             Some(0)
         }
+        super::audio::NOTICE => {
+            with(|p, a| {
+                match wp.0 {
+                    super::audio::APPS_DEFAULT => {
+                        if let Some(s) = a.apps.as_mut() {
+                            s.follow_default();
+                        }
+                        settle_apps(a);
+                        return;
+                    }
+                    super::audio::APPS => {
+                        settle_apps(a);
+                        return;
+                    }
+                    _ if a.audio.is_none() => return,
+                    _ => {}
+                }
+                match wp.0 {
+                    super::audio::OUTSIDE => {
+                        let (level, muted) = super::audio::unpack(lp.0);
+                        p.send(PlatformEvent::Volume {
+                            level: Some(level),
+                            muted,
+                            cause: holm_platform::VolumeCause::Outside,
+                        });
+                    }
+                    super::audio::NEW_DEFAULT => {
+                        if let Some(w) = a.audio.as_mut() {
+                            w.follow_default();
+                        }
+                        p.send(WindowsPlatform::volume_event());
+                        send_outputs(p, a, true);
+                    }
+                    _ => send_outputs(p, a, false),
+                }
+            });
+            Some(0)
+        }
+        super::hook::HOOK => {
+            if let Some(p) = platform() {
+                super::hook::on_post(&p, wp.0, lp.0);
+            }
+            Some(0)
+        }
+        RUN => {
+            let job = unsafe { Box::from_raw(lp.0 as *mut Job) };
+            job();
+            Some(0)
+        }
+        HANDY_MOVE => {
+            super::handy::move_bar();
+            Some(0)
+        }
+        WM_TIMER if wp.0 == super::handy::TIMER => {
+            super::handy::tick();
+            Some(0)
+        }
         WM_POWERBROADCAST => {
             with(|p, _| {
                 let e = wp.0 as u32;
+                if e == PBT_APMRESUMEAUTOMATIC || e == PBT_APMRESUMESUSPEND {
+                    super::hook::clear_marks();
+                }
                 if e == PBT_POWERSETTINGCHANGE {
                     p.send_power();
                 } else if let Some(ev) = power::broadcast(Some(e), None) {
@@ -289,12 +519,27 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
             Some(1)
         }
         WM_WTSSESSION_CHANGE => {
+            if wp.0 as u32 == WTS_SESSION_UNLOCK {
+                super::hook::clear_marks();
+            }
             with(|p, _| {
                 if let Some(ev) = power::broadcast(None, Some(wp.0 as u32)) {
                     p.send(ev);
                 }
             });
             Some(0)
+        }
+        // Monitors added, moved, rescaled, or the work area changed (C.3).
+        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => {
+            with(|p, _| {
+                if p.wants.lock().unwrap().front {
+                    let e = crate::pure::screens::event(p.screens());
+                    if let Some(e) = p.last_screens.lock().unwrap().changed(e) {
+                        p.send(e);
+                    }
+                }
+            });
+            None
         }
         WM_TIMECHANGE => {
             with(|p, _| p.send(PlatformEvent::ClockChanged));
