@@ -10,6 +10,8 @@ pub mod bus;
 pub mod cam;
 #[cfg(target_os = "linux")]
 pub mod drives;
+#[cfg(target_os = "linux")]
+pub mod portal;
 pub mod pure;
 #[cfg(target_os = "linux")]
 pub mod sense;

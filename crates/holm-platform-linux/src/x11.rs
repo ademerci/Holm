@@ -24,6 +24,7 @@ use x11rb::wrapper::ConnectionExt as _;
 use crate::pure::{keys, screen};
 
 mod clip;
+mod dnd;
 mod grab;
 mod present;
 pub use clip::DecodePng;
@@ -138,6 +139,10 @@ struct State {
     /// W.7: screens were asked for once (the first `Want(Front, true)`); the last list.
     screens_on: bool,
     screens: Vec<Screen>,
+    /// K.9: the drag over the notch; K.10: the `text/uri-list` of Holm's drag out, and Escape pressed during it.
+    drag_in: Option<dnd::In>,
+    drag_out: Option<Arc<Vec<u8>>>,
+    drag_cancel: bool,
 }
 
 type Job = Box<dyn FnOnce(&X) + Send>;
@@ -159,6 +164,7 @@ pub struct X {
     /// K.7, K.8: Holm's own hidden window, requestor and owner of the clipboard.
     hidden: Window,
     clip: clip::Atoms,
+    dnd: dnd::Atoms,
     decode_png: Mutex<Option<DecodePng>>,
     /// W.8: one presenter per window; used by the main thread.
     pres: Mutex<HashMap<WindowId, present::Pres>>,
@@ -285,6 +291,7 @@ impl X {
             .and_then(|r| r.value32().map(|mut v| v.any(|a| a == atoms.active)))
             .unwrap_or(false);
         let clip = clip::Atoms::new(&conn)?;
+        let dnd = dnd::Atoms::new(&conn)?;
         let hidden = conn.generate_id().ok()?;
         conn.create_window(
             0,
@@ -302,7 +309,7 @@ impl X {
         .ok()?;
         let (wake_w, wake_r) = UnixStream::pair().ok()?;
         wake_r.set_nonblocking(true).ok()?;
-        Some(Arc::new(X {
+        let x = Arc::new(X {
             conn,
             root,
             found: f,
@@ -316,10 +323,14 @@ impl X {
             seq: AtomicU64::new(0),
             hidden,
             clip,
+            dnd,
             decode_png: Mutex::new(None),
             pres: Mutex::new(HashMap::new()),
             shm_off: AtomicBool::new(false),
-        }))
+        });
+        // K.9: the proxy window of the notch's drops.
+        x.dnd_mark(x.hidden);
+        Some(x)
     }
 
     /// Puts a request on the system events thread's queue, followed by a byte on the wake-up socket (T).
@@ -436,7 +447,12 @@ impl X {
                         send(PlatformEvent::HotKeyPressed);
                     }
                 } else if hit(&s.escape) {
-                    send(PlatformEvent::EscapePressed);
+                    // K.10: Escape during Holm's drag out cancels it and sends no `EscapePressed`.
+                    if s.drag_out.is_some() {
+                        s.drag_cancel = true;
+                    } else {
+                        send(PlatformEvent::EscapePressed);
+                    }
                 } else if let Some((key, _)) = s.media.iter().find(|(_, g)| g.code == k.detail) {
                     send(PlatformEvent::MediaKey(*key, repeat));
                 }
@@ -516,6 +532,16 @@ impl X {
             {
                 drop(s);
                 self.serve(&r);
+            }
+            Event::SelectionRequest(r)
+                if r.owner == self.hidden && r.selection == self.dnd.selection =>
+            {
+                drop(s);
+                self.serve_drag(&r);
+            }
+            Event::ClientMessage(m) if self.dnd.is_drop_in(m.type_) => {
+                drop(s);
+                self.drop_in(&m);
             }
             Event::SelectionClear(c)
                 if c.owner == self.hidden && c.selection == self.atoms.clipboard =>
@@ -733,6 +759,9 @@ impl X {
                 .is_some();
         if ok {
             let size = c.get_geometry(xid).ok().and_then(|r| r.reply().ok());
+            if id == WindowId::Notch {
+                self.dnd_mark(xid);
+            }
             let mut s = self.state.lock().unwrap();
             s.windows.insert(xid, (id, kind));
             if let Some(g) = size {
@@ -747,6 +776,11 @@ impl X {
 
     pub fn expect_create(&self, op: OpId, id: WindowId) {
         self.state.lock().unwrap().pending.insert(id, op);
+    }
+
+    /// The X id of a Holm window, for the portal's `parent_window` (K.11).
+    pub fn window_xid(&self, id: WindowId) -> Option<u32> {
+        self.xid(id).map(|(w, _)| w)
     }
 
     fn xid(&self, id: WindowId) -> Option<(Window, WindowKind)> {
@@ -3012,5 +3046,253 @@ mod tests {
         assert_eq!(p.grab_frame(&ScreenId("none".into())), None);
         c.destroy_window(w).unwrap();
         c.sync().unwrap();
+    }
+
+    /// An XDND peer program (K.9, K.10): a mapped window with `XdndAware` 5 that owns `XdndSelection` and offers `list`
+    /// as `text/uri-list`. It forwards every XDND message it gets, accepts each position with copy, and on a drop reads
+    /// the selection, hands it over and answers `XdndFinished` with success.
+    struct Peer {
+        c: Arc<RustConnection>,
+        w: Window,
+        msgs: mpsc::Receiver<(Atom, [u32; 5])>,
+        got: mpsc::Receiver<Vec<u8>>,
+    }
+
+    impl Peer {
+        fn a(&self, name: &str) -> Atom {
+            atom(&self.c, name).unwrap()
+        }
+        /// The next message of type `name` within 5 s; earlier ones are dropped.
+        #[track_caller]
+        fn next(&self, name: &str) -> [u32; 5] {
+            let t = self.a(name);
+            let end = Instant::now() + Duration::from_secs(5);
+            loop {
+                let left = end.saturating_duration_since(Instant::now());
+                let (ty, d) = self
+                    .msgs
+                    .recv_timeout(left)
+                    .expect("XDND message within 5 s");
+                if ty == t {
+                    return d;
+                }
+            }
+        }
+    }
+
+    use std::path::PathBuf;
+
+    fn xdnd_peer(list: &'static [u8], at: (i16, i16, u16, u16)) -> Peer {
+        let (c, root, _) = client();
+        let w = window_at(&c, root, at);
+        let a = |n: &str| atom(&c, n).unwrap();
+        let (sel, uri, prop) = (a("XdndSelection"), a("text/uri-list"), a("PEER_DROP"));
+        let (status, position, dropped, finished, copy) = (
+            a("XdndStatus"),
+            a("XdndPosition"),
+            a("XdndDrop"),
+            a("XdndFinished"),
+            a("XdndActionCopy"),
+        );
+        c.change_property32(PropMode::REPLACE, w, a("XdndAware"), AtomEnum::ATOM, &[5])
+            .unwrap();
+        c.map_window(w).unwrap();
+        c.set_selection_owner(w, sel, x11rb::CURRENT_TIME).unwrap();
+        c.sync().unwrap();
+        let c = Arc::new(c);
+        let (tx, msgs) = mpsc::channel();
+        let (gtx, got) = mpsc::channel();
+        let c2 = c.clone();
+        std::thread::spawn(move || {
+            let mut source = 0;
+            while let Ok(e) = c2.wait_for_event() {
+                match e {
+                    Event::SelectionRequest(r) => {
+                        let ok = r.target == uri
+                            && c2
+                                .change_property8(
+                                    PropMode::REPLACE,
+                                    r.requestor,
+                                    r.property,
+                                    uri,
+                                    list,
+                                )
+                                .is_ok();
+                        let ev = SelectionNotifyEvent {
+                            response_type: SELECTION_NOTIFY_EVENT,
+                            sequence: 0,
+                            time: r.time,
+                            requestor: r.requestor,
+                            selection: r.selection,
+                            target: r.target,
+                            property: if ok { r.property } else { x11rb::NONE },
+                        };
+                        let _ = c2.send_event(false, r.requestor, EventMask::NO_EVENT, ev);
+                    }
+                    Event::ClientMessage(m) => {
+                        let d = m.data.as_data32();
+                        if m.type_ == position {
+                            let ev = ClientMessageEvent::new(32, d[0], status, [w, 1, 0, 0, copy]);
+                            let _ = c2.send_event(false, d[0], EventMask::NO_EVENT, ev);
+                        } else if m.type_ == dropped {
+                            source = d[0];
+                            let _ = c2.convert_selection(w, sel, uri, prop, x11rb::CURRENT_TIME);
+                        }
+                        let _ = tx.send((m.type_, d));
+                    }
+                    Event::SelectionNotify(n) if n.requestor == w => {
+                        let v = c2
+                            .get_property(true, w, prop, AtomEnum::ANY, 0, 1 << 20)
+                            .ok()
+                            .and_then(|r| r.reply().ok())
+                            .map(|r| r.value)
+                            .unwrap_or_default();
+                        let _ = gtx.send(v);
+                        let ev = ClientMessageEvent::new(32, source, finished, [w, 1, copy, 0, 0]);
+                        let _ = c2.send_event(false, source, EventMask::NO_EVENT, ev);
+                    }
+                    _ => {}
+                }
+                let _ = c2.flush();
+            }
+        });
+        Peer { c, w, msgs, got }
+    }
+
+    #[test]
+    fn k9_drop_in_through_the_proxy() {
+        // Xvfb has one `XdndSelection`: one XDND test at a time (with the pointer tests).
+        let _k = keys_lock();
+        let _d = watchdog("k9_drop_in_through_the_proxy");
+        let (p, rx) = start();
+        let (c, root, _) = client();
+        let notch = window_at(&c, root, (300, 0, 200, 40));
+        c.map_window(notch).unwrap();
+        c.sync().unwrap();
+        p.create(op(40), WindowId::Notch, WindowKind::Overlay)
+            .unwrap();
+        p.adopt_window(notch, WindowId::Notch, WindowKind::Overlay);
+        wait(&rx, |e| matches!(e, PlatformEvent::WindowCreated(..)));
+        let peer = xdnd_peer(
+            b"# from a file manager\r\nfile:///tmp/a%20b\r\nfile:///c\r\n",
+            (0, 400, 40, 40),
+        );
+        // The notch names Holm's proxy window, which names itself and speaks version 5.
+        let prop = |w: Window, name: &str, ty: AtomEnum| {
+            c.get_property(false, w, atom(&c, name).unwrap(), ty, 0, 1)
+                .unwrap()
+                .reply()
+                .unwrap()
+                .value32()
+                .and_then(|mut v| v.next())
+        };
+        let proxy = prop(notch, "XdndProxy", AtomEnum::WINDOW).expect("XdndProxy on the notch");
+        assert_eq!(prop(proxy, "XdndProxy", AtomEnum::WINDOW), Some(proxy));
+        assert_eq!(prop(proxy, "XdndAware", AtomEnum::ATOM), Some(5));
+        let to_holm = |name: &str, d: [u32; 5]| {
+            let ev = ClientMessageEvent::new(32, notch, peer.a(name), d);
+            peer.c
+                .send_event(false, proxy, EventMask::NO_EVENT, ev)
+                .unwrap();
+            peer.c.flush().unwrap();
+        };
+        let copy = peer.a("XdndActionCopy");
+        let paths = vec![PathBuf::from("/tmp/a b"), PathBuf::from("/c")];
+        to_holm(
+            "XdndEnter",
+            [peer.w, 5 << 24, peer.a("text/uri-list"), 0, 0],
+        );
+        to_holm("XdndPosition", [peer.w, 0, (350 << 16) | 20, 0, copy]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DragEntered { .. })),
+            PlatformEvent::DragEntered {
+                paths: paths.clone(),
+                from_holm: false
+            }
+        );
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DragOver { .. })),
+            PlatformEvent::DragOver { point: (50, 20) }
+        );
+        let st = peer.next("XdndStatus");
+        assert_eq!((st[0], st[1] & 1, st[4]), (notch, 1, copy));
+        // A second position: no second enter.
+        to_holm("XdndPosition", [peer.w, 0, (360 << 16) | 25, 0, copy]);
+        assert_eq!(
+            wait(&rx, |e| matches!(
+                e,
+                PlatformEvent::DragOver { .. } | PlatformEvent::DragEntered { .. }
+            )),
+            PlatformEvent::DragOver { point: (60, 25) }
+        );
+        to_holm("XdndDrop", [peer.w, 0, 0, 0, 0]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DropOffered { .. })),
+            PlatformEvent::DropOffered {
+                paths,
+                point: (60, 25),
+                from_holm: false
+            }
+        );
+        let f = peer.next("XdndFinished");
+        assert_eq!((f[0], f[1] & 1), (notch, 1));
+        // A drag that leaves.
+        to_holm(
+            "XdndEnter",
+            [peer.w, 5 << 24, peer.a("text/uri-list"), 0, 0],
+        );
+        to_holm("XdndPosition", [peer.w, 0, (310 << 16) | 5, 0, copy]);
+        wait(&rx, |e| matches!(e, PlatformEvent::DragEntered { .. }));
+        to_holm("XdndLeave", [peer.w, 0, 0, 0, 0]);
+        wait(&rx, |e| *e == PlatformEvent::DragLeft);
+    }
+
+    #[test]
+    fn k10_drag_out_dropped_and_cancelled_by_escape() {
+        let _k = keys_lock();
+        let _d = watchdog("k10_drag_out_dropped_and_cancelled_by_escape");
+        let (p, rx) = start();
+        let peer = xdnd_peer(b"", (600, 300, 200, 100));
+        run("xdotool", &["mousemove", "50", "550", "mousedown", "1"]);
+        p.start_drag(vec![PathBuf::from("/tmp/x y"), PathBuf::from("/tmp/z")])
+            .unwrap();
+        run("xdotool", &["mousemove", "700", "350"]);
+        peer.next("XdndEnter");
+        peer.next("XdndPosition");
+        run("xdotool", &["mouseup", "1"]);
+        assert_eq!(
+            wait(&rx, |e| matches!(e, PlatformEvent::DropDone { .. })),
+            PlatformEvent::DropDone {
+                taken: true,
+                accepted: true
+            }
+        );
+        assert_eq!(
+            peer.got.recv_timeout(Duration::from_secs(1)).unwrap(),
+            b"file:///tmp/x%20y\r\nfile:///tmp/z\r\n"
+        );
+        // Escape cancels: a leave to the target, no `EscapePressed`.
+        run("xdotool", &["mousedown", "1"]);
+        p.start_drag(vec![PathBuf::from("/tmp/z")]).unwrap();
+        peer.next("XdndEnter");
+        run("xdotool", &["key", "Escape"]);
+        let seen = std::cell::RefCell::new(Vec::new());
+        let done = wait(&rx, |e| {
+            seen.borrow_mut().push(e.clone());
+            matches!(e, PlatformEvent::DropDone { .. })
+        });
+        assert_eq!(
+            done,
+            PlatformEvent::DropDone {
+                taken: false,
+                accepted: false
+            }
+        );
+        peer.next("XdndLeave");
+        run("xdotool", &["mouseup", "1"]);
+        none_within(&rx, Duration::from_millis(300), |e| {
+            *e == PlatformEvent::EscapePressed
+        });
+        assert!(!seen.borrow().contains(&PlatformEvent::EscapePressed));
     }
 }
