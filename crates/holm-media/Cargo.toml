@@ -7,4 +7,4 @@ publish = false
 
 [dependencies]
 holm-base = { path = "../holm-base" }
-zune-jpeg = { version = "=0.5.17", default-features = false }
+zune-jpeg = { version = "0.5.17", default-features = false }
