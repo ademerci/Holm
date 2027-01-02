@@ -39,6 +39,14 @@ Settled 2026-12-31 from the design documents. A question not listed here stays o
 
 ## Round 4 (settled 2027-01-02): packages 2.5 and 2.6
 
+### Package 2.4 (chat), round 2
+
+- **5 Heard while capped.** Confirmed as built (`Bucket::limit`): at most capacity minus `unheard` tokens, the refill keeps
+  its schedule. The last four of 15 messages to an offline friend taking over a minute after `FriendHeard` is the meant
+  pace; the 300 s wait of the test stays.
+- **6 Long cluster.** Accepted as built: after the cut at 500 UTF-16 units the rest of the cluster is split again by the
+  ordinary rule, so the last piece may reach 1500 bytes; the test stays.
+
 ### Package 2.5 (Beam)
 
 - **1 Lone surrogate in an Offer.** The strict reader of `formats-basics.md` 5 (J20) wins: such an Offer is refused and
@@ -53,8 +61,9 @@ Settled 2026-12-31 from the design documents. A question not listed here stays o
   socket (in `holm-net`, `TcpStream::try_clone`), so `LanDial` keeps going through the dialler (test T1 unchanged).
 - **12 10 GiB limit.** Accepted: levels and files tested exactly; the byte limit is a constant the test reads, with a
   test at the limit through a smaller constant only if the Packer takes its limits as a value.
-- **13 ZIP writing.** `zip` is pinned to 8.6.0 (O1 row): in 8.x `zeroize` is optional and stays off, so no `syn` 2 and no
-  D1 row. The Packer writes the ZIPs with the `deflate` feature; cancel, progress, entry times and a file failing
+- **13 ZIP writing.** `zip` is pinned to 9.10.1 (O1 row, planner 2027-01-02): 8.6.0 fails `cargo deny` with eight
+  advisories that 9.10.1 fixes. Its `zeroize_derive` uses the `syn` 2.0.119 already in D1, so the `syn` row gains `zip`
+  and no third version comes in; `aes-crypto` stays off. The Packer writes the ZIPs with the `deflate` feature; cancel, progress, entry times and a file failing
   halfway come with it.
 - **S.2 card (BEA-026 wait):** "Waiting to send to X" / "Holm sends it in a moment": confirmed.
 - **S.7 shrunk file:** "<file> changed while it was sent": confirmed.
