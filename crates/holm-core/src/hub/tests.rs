@@ -1107,3 +1107,39 @@ fn restart_and_replace() {
     });
     assert!(has(&out, Raised::ReplaceAnswered(false)));
 }
+
+#[test]
+fn h28_start_page() {
+    let mut h = H::new(Settings {
+        hidden_tools: vec!["beam".into()],
+        ..Default::default()
+    });
+    let out = h.ev(Event::StartLayout(Change::HideSection(
+        "today".into(),
+        true,
+    )));
+    let changed: Vec<_> = out
+        .iter()
+        .filter_map(|e| match e {
+            Effect::Raise(Raised::SettingsChanged(n, Origin::User)) => Some(n.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed, vec![vec!["HomeHidden".to_string()]]);
+    assert!(out.contains(&Effect::Set("HomeHidden", "[\"today\"]".into())));
+    assert!(out.contains(&Effect::SaveSettings));
+    // Showing the Beam tool with Beam off also switches `AirDrop` on, in the same `SettingsChanged`.
+    let out = h.ev(Event::StartLayout(Change::ShowTool("beam".into(), true)));
+    assert!(out.contains(&Effect::Set("AirDrop", "true".into())));
+    assert!(out.contains(&Effect::Raise(Raised::SettingsChanged(
+        vec!["HomeHiddenTools".into(), "AirDrop".into()],
+        Origin::User
+    ))));
+    // AI usage has no switch-on here (its hint shows instead); reset gives the usual layout as empty lists.
+    let out = h.ev(Event::StartLayout(Change::ShowTool("ai".into(), false)));
+    assert!(!out.iter().any(|e| matches!(e, Effect::Set("AiUsage", _))));
+    h.ev(Event::StartLayout(Change::Reset));
+    assert!(h.st.layout().is_usual());
+    // No change, nothing saved.
+    assert!(h.ev(Event::StartLayout(Change::Reset)).is_empty());
+}

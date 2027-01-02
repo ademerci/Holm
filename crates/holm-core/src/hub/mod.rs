@@ -5,6 +5,7 @@
 //! `Raise`, until the route of `storage.md` and the fact table own them. Gaps: `docs/findings-pkg-3-7.md`.
 
 mod lock;
+mod start;
 mod trophy;
 mod view;
 
@@ -16,6 +17,7 @@ pub use holm_view::PageKey;
 pub use holm_view::hub::ProfileDraft;
 pub use holm_view::rows::SettingName;
 use holm_view::rows::{Store, is_draft_page, order};
+pub use start::{Change, Layout};
 use std::collections::BTreeMap;
 pub use trophy::{from_file, to_file};
 pub use view::*;
@@ -26,7 +28,12 @@ pub struct Settings {
     /// `bool` members by `settings.json` name; a missing one is its row's default.
     pub bools: BTreeMap<String, bool>,
     pub winter: i64,
+    /// `HomeHiddenTools`.
     pub hidden_tools: Vec<String>,
+    pub home_sections: Vec<String>,
+    pub home_hidden: Vec<String>,
+    pub home_swapped: Vec<String>,
+    pub home_tools: Vec<String>,
     pub lock_enabled: bool,
     pub lock_hash: Option<String>,
     /// `lock_is_damaged` of `crypto.md` F19 for `lock_hash`, computed by the route (`holm-core` does not name
@@ -106,6 +113,8 @@ pub enum Event {
     Restart,
     RestartFailed,
     SetLanguage(String),
+    /// A change on the Start page (S6.6), saved at once.
+    StartLayout(Change),
     AskReplace(String),
     AnswerReplace(bool),
     Unlock(String),
@@ -514,6 +523,7 @@ impl State {
                 }
             }
             Event::Apply(rows, profile) => self.apply(c, rows, profile),
+            Event::StartLayout(ch) => self.start_layout(c, ch),
             Event::ConfirmHere(row) => {
                 if let Some(m) = row.member() {
                     raise(c, Raised::SettingsChanged(vec![m.into()], Origin::User));

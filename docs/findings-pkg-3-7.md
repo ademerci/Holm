@@ -19,6 +19,7 @@ Builder, wave 3. Source: `docs/design/hub.md`, `docs/features/hub.md` (*Navigati
 | Language, restart waiting for the sign-in answer, restart line, replace question and its "no" at the end (S4.6, S6.7) | `holm-core::hub` | `restart_and_replace` |
 | Settings lock (S7): screen, forms and their checks, wait 5 to 300 s, cut at load and clock change, failed `holm3.json`, damaged hash, orphaned jobs, job errors | `holm-core::hub::lock` | `h16_h39_lock_screen`, `h17_h18_wait`, `wait_cut`, `h20_h43_damaged_and_failed`, `h37_orphaned`, `lock_forms`; H19 and the crypto half of H20 are `holm-crypto`'s `lock_hash_f3` |
 | Achievements in the core: load, second load with `Unsaved`, save after 5 s, card (S8.5), popups off, sync, `TrophiesChanged` / `KeptChanged` | `holm-core::hub::trophy` | `h32_streak_in_core`, `h33_h40_load`, `h34_card_and_page`, `popups_off`, `h36_a1_roundtrip`, `h38_sync`, `h45_change_saved`, `h46_hide_and_second_load` |
+| Start page editor (S6.6 steps 1, 2, 4): `StartLayout(change)`, normalising, the five lists saved at once, switching a shown tool's feature on, one `SettingsChanged`, reset | `holm-core::hub::start` | `start::tests::normalise`, `h28_start_page` (the core half of H28) |
 | Drawing the window (frame 980 × 740, sidebar 232, round buttons 30, rows 40 / 56 with switches, footer, tiles 203) | `holm-ui::hub` | `hub::tests::selftest_hub` |
 
 Self-test pictures (vello_cpu, headless), written by `HOLM_UI_PICTURES=<dir> cargo test -p holm-ui hub`:
@@ -37,8 +38,8 @@ Self-test pictures (vello_cpu, headless), written by `HOLM_UI_PICTURES=<dir> car
 2. **`lock_is_damaged` outside the core.** `holm-core` may not name `holm-crypto` (crates.md E1). The damaged mark is
    therefore a field of the settings the route hands in (`Settings::lock_damaged`). After a new hash the core sets it
    false. Planner: confirm, or add the edge.
-3. **Not built:** Start page editor (S6.6: `StartLayout` changes, normalising, the five lists, switching a tool's
-   feature on); `TypedKey` and `Jelly`'s hidden word (`motion.md` M7.5: the row is marked `hidden` from the real value
+3. **Not built:** Start page UI (S6.6: preview, drag, framing on pointer, 45 % / 40 % / 70 % dimming, the chosen chip's
+   check box and hint); `TypedKey` and `Jelly`'s hidden word (`motion.md` M7.5: the row is marked `hidden` from the real value
    only); `KeysHeld` line; Beam's "Set a name in your profile" line (needs `ProfileName`); the "Sky colours" disabled
    reason from `RunningLook.wash`; `SetBackdrop` / `SetCorners` from `RunningLook`; `OwnCard`; `StoreAnswer`;
    `NeedsClick` is kept and shown but "Allow here" only raises `SettingsChanged`; the data lines of S6.9; the
