@@ -32,6 +32,12 @@ Builder, wave 3. Source: `docs/design/widgets-and-text.md` only. Painter: `vello
 - **Still a gap: `accesskit_winit` 0.34.3 (even default off) pulls `accesskit_windows`, which reaches `windows` 0.62.2
   by a path without `fontique`, so `xtask edges` says `forbidden in tree`. Not added; the rule was not weakened.**
   Planner: name that path above table D1 (or choose another version); the adapter of 6.1 waits for it.
+- **Blocker, Linux CI red: `parley`'s default `system` feature links fontconfig** (`yeslogic-fontconfig-sys` runs
+  `pkg-config fontconfig` at build time; the runners have no `fontconfig.pc`). Opening it at run time needs `fontique`'s
+  `fontconfig-dlopen` feature (`RUST_FONTCONFIG_DLOPEN` alone does not set `fontique`'s own cfg), and `fontique` as a
+  direct dependency is `outside crate not allowed` by O1. Not worked around: linking fontconfig (a `-dev` package in CI)
+  would make a missing library stop the program. Planner: an O1 row `fontique` 0.14.0, ui, Linux only, feature
+  `fontconfig-dlopen` (or another choice); then part 2 adds it and Linux goes green.
 
 ## Self-test pictures (rendered headless with `vello_cpu`, scale 2)
 
