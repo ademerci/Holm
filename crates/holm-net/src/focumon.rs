@@ -33,7 +33,8 @@ impl Listener {
         Self::start_on(PORT, on_status)
     }
 
-    fn start_on(
+    /// As `start` on another port (0 in tests).
+    pub fn start_on(
         port: u16,
         on_status: impl Fn(Status) + Send + Sync + 'static,
     ) -> Result<Self, Busy> {
