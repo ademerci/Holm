@@ -9,6 +9,7 @@ pub mod catalogue;
 pub mod decor;
 pub mod design;
 pub mod fields;
+pub mod friends;
 pub mod hotkey;
 pub mod hub;
 pub mod motion;
