@@ -478,4 +478,69 @@ mod hub_store {
             Some(&Question::Area("chat", "x".into()))
         );
     }
+
+    /// H11 (UI half): no draft, a Start page check box sent at once: closing asks nothing.
+    #[test]
+    fn h11_check_box_is_no_draft() {
+        let mut s = Store::default();
+        // The check box sends `Apply` with its one row and stages nothing.
+        assert!(!s.drafts.any());
+        assert_eq!(s.request(After::Close), Do::Close(None));
+        assert!(s.questions.shown().is_none());
+    }
+
+    /// H29 (UI half): Deutsch chosen, banner; with a draft *Restart now* asks first and *Keep editing* stops it;
+    /// leaving the page hides the banner.
+    #[test]
+    fn h29_restart_with_draft() {
+        let mut s = Store::default();
+        s.language_chosen();
+        assert!(s.restart_banner);
+        s.drafts.flip(SettingName::Animations, false, true);
+        assert_eq!(s.request(After::Restart), Do::Nothing);
+        assert_eq!(s.answer(Answer::KeepEditing), Do::Nothing);
+        assert_eq!(s.request(After::Restart), Do::Nothing);
+        assert_eq!(s.answer(Answer::Discard), Do::Restart(None));
+        s.page_left();
+        assert!(!s.restart_banner);
+        // Without drafts it restarts at once.
+        assert_eq!(s.request(After::Restart), Do::Restart(None));
+    }
+
+    /// S6.6 page state: a drag starts at 4 px; dimming 45 / 40 / 70 %; the chosen chip's check box and hint.
+    #[test]
+    fn start_page_state() {
+        let mut p = StartPage::default();
+        p.press(10.0, 10.0);
+        assert!(!p.moved(12.0, 12.0));
+        assert!(p.moved(14.0, 10.0));
+        p.release();
+        assert!(!p.dragging);
+        let sec = SectionView {
+            name: "today",
+            title: "Reminder and note (hidden)".into(),
+            hidden: true,
+            mirrored: false,
+            can_hide: true,
+            can_mirror: true,
+        };
+        assert_eq!((sec.alpha(false), sec.alpha(true)), (45, 70));
+        let ai = ChipView {
+            name: "ai",
+            hidden: false,
+            off: true,
+            hint: Some("Turn on AI usage below to use this tool."),
+        };
+        assert_eq!((ai.alpha(false), ai.tip()), (40, " (switched off)"));
+        let v = StartView {
+            sections: vec![sec],
+            tools: vec![ai],
+            can_reset: true,
+        };
+        assert!(p.check_box(&v).is_none());
+        p.chosen = Some("ai");
+        let (text, ticked, enabled, hint) = p.check_box(&v).unwrap();
+        assert_eq!(text, "Show ai in tool bar");
+        assert!(ticked && !enabled && hint.is_some());
+    }
 }

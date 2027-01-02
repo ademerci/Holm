@@ -44,7 +44,7 @@ impl H {
             offset_min: 0,
             sign_in: true,
         });
-        h.ev(Event::SettingsLoaded(Some(s)));
+        h.ev(Event::SettingsLoaded(Some(Box::new(s))));
         h.ev(Event::Holm3Loaded(Some((LockWait::default(), true))));
         h.ev(Event::NotchScreen {
             work: WORK,
@@ -416,11 +416,11 @@ fn h16_h39_lock_screen() {
         work: WORK,
         scaling: 1000,
     });
-    let out = h.ev(Event::SettingsLoaded(Some(Settings {
+    let out = h.ev(Event::SettingsLoaded(Some(Box::new(Settings {
         lock_enabled: true,
         lock_hash: Some("h".into()),
         ..Default::default()
-    })));
+    }))));
     assert!(out.iter().any(|e| matches!(e, Effect::Create(_))));
     assert!(has(&out, Raised::HubWindow(Win::Locked, false)));
     assert!(
@@ -459,11 +459,11 @@ fn h17_h18_wait() {
     );
     // Restart: a new core with the saved holm3.json.
     let mut h2 = H::bare();
-    h2.ev(Event::SettingsLoaded(Some(Settings {
+    h2.ev(Event::SettingsLoaded(Some(Box::new(Settings {
         lock_enabled: true,
         lock_hash: Some("h".into()),
         ..Default::default()
-    })));
+    }))));
     h2.ev(Event::Holm3Loaded(Some((saved, true))));
     h2.ev(Event::NotchScreen {
         work: WORK,
@@ -544,12 +544,12 @@ fn wait_cut() {
 #[test]
 fn h20_h43_damaged_and_failed() {
     let mut h = H::bare();
-    h.ev(Event::SettingsLoaded(Some(Settings {
+    h.ev(Event::SettingsLoaded(Some(Box::new(Settings {
         lock_enabled: true,
         lock_hash: Some("broken".into()),
         lock_damaged: true,
         ..Default::default()
-    })));
+    }))));
     h.ev(Event::NotchScreen {
         work: WORK,
         scaling: 1000,
@@ -1142,4 +1142,269 @@ fn h28_start_page() {
     assert!(h.st.layout().is_usual());
     // No change, nothing saved.
     assert!(h.ev(Event::StartLayout(Change::Reset)).is_empty());
+}
+
+fn row(h: &H, n: SettingName) -> holm_view::hub::RowView {
+    h.st.view().rows.into_iter().find(|r| r.name == n).unwrap()
+}
+
+/// `motion.md` M7.5: "jelly" typed on General shows the row; a held Ctrl or another key empties the letters; a new
+/// window hides it again while `Jelly` is off.
+#[test]
+fn typed_jelly() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::General);
+    for k in "xJel".chars() {
+        h.ev(Event::TypedKey(Some(k), false));
+    }
+    h.ev(Event::TypedKey(Some('l'), true));
+    for k in "jelly".chars() {
+        h.ev(Event::TypedKey(Some(k), false));
+    }
+    assert!(!row(&h, SettingName::Jelly).hidden, "shown");
+    h.ev(Event::Close);
+    h.open(PageKey::General);
+    assert!(row(&h, SettingName::Jelly).hidden);
+    for k in "jel".chars() {
+        h.ev(Event::TypedKey(Some(k), false));
+    }
+    h.ev(Event::TypedKey(None, false));
+    for k in "ly".chars() {
+        h.ev(Event::TypedKey(Some(k), false));
+    }
+    assert!(
+        row(&h, SettingName::Jelly).hidden,
+        "a lost focus emptied the letters"
+    );
+    // Not on another page.
+    h.ev(Event::Go(PageKey::Beam));
+    for k in "jelly".chars() {
+        h.ev(Event::TypedKey(Some(k), false));
+    }
+    assert!(row(&h, SettingName::Jelly).hidden);
+}
+
+/// S3.5, S5.7, S6.5: own card, keys line, Beam's name line, Sky colours disabled without a wash, the look at creation.
+#[test]
+fn view_lines_and_look() {
+    let mut h = H::new(Settings::default());
+    h.ev(Event::RunningLook {
+        wash: false,
+        backdrop: Backdrop::Acrylic,
+        window_corners: Some(8),
+    });
+    let out = h.open(PageKey::Beam);
+    let at = |e: &Effect| out.iter().position(|x| x == e).unwrap();
+    assert!(at(&Effect::SetBackdrop(Backdrop::Acrylic)) < at(&Effect::Place(place(WORK, 1000).0)));
+    assert!(out.contains(&Effect::SetCorners(Some(8))));
+    assert_eq!(
+        row(&h, SettingName::SkyColors).disabled,
+        Some("Sky colours need a design with cover colours.")
+    );
+    let v = h.st.view();
+    assert!(v.beam_name_line.is_some() && v.keys_line.is_none() && v.own_card.is_none());
+    h.ev(Event::ProfileName("Anna".into()));
+    h.ev(Event::KeysHeld(Some(5)));
+    h.ev(Event::OwnCard(OwnCard {
+        name: "Anna".into(),
+        ..Default::default()
+    }));
+    let v = h.st.view();
+    assert!(v.beam_name_line.is_none());
+    assert_eq!(
+        v.keys_line.as_deref(),
+        Some("Holm got 5 of the 7 keys. The others are held by another program.")
+    );
+    assert_eq!(v.own_card.unwrap().status_line(), "Set a status");
+}
+
+/// S6.9: data lines stand on their page only; the settings question's rows are labelled by their row; its *Apply* and
+/// the Store answer are passed on once.
+#[test]
+fn data_lines_and_answers() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::General);
+    h.ev(Event::DataLines(
+        PageKey::General,
+        vec!["Settings could not be read.".into()],
+    ));
+    h.ev(Event::DataLines(
+        PageKey::Chat,
+        vec!["Chats could not be read.".into()],
+    ));
+    assert_eq!(
+        h.st.view().data_lines,
+        vec!["Settings could not be read.".to_string()]
+    );
+    h.ev(Event::SettingsQuestion(vec![
+        ("Animations".into(), "false".into(), "true".into()),
+        (
+            "HotKeyCombo".into(),
+            "\"Ctrl+J\"".into(),
+            "\"Ctrl+H\"".into(),
+        ),
+    ]));
+    let q = h.st.view().settings_question;
+    assert_eq!(q[0].label, "Animations");
+    assert_eq!(q[1].label, "HotKeyCombo");
+    let choice = vec![("Animations".to_string(), true)];
+    assert!(has(
+        &h.ev(Event::SettingsChoice(choice.clone())),
+        Raised::SettingsChoice(choice.clone())
+    ));
+    assert!(
+        raised(&h.ev(Event::SettingsChoice(choice))).is_empty(),
+        "once"
+    );
+    h.ev(Event::StoreOffer(true));
+    assert!(h.st.view().store_offer);
+    assert!(has(
+        &h.ev(Event::StoreAnswer(false)),
+        Raised::StoreAnswer(false)
+    ));
+    assert!(!h.st.view().store_offer);
+    h.ev(Event::Go(PageKey::Chat));
+    assert_eq!(
+        h.st.view().data_lines,
+        vec!["Chats could not be read.".to_string()]
+    );
+}
+
+/// H11: no draft, Authenticator shown from the Start page: saved at once, the row shows on.
+#[test]
+fn h11_start_check_shows_on() {
+    let mut s = Settings::default();
+    s.bools.insert("Totp".into(), false);
+    s.hidden_tools = vec!["totp".into()];
+    let mut h = H::new(s);
+    h.open(PageKey::Start);
+    let out = h.ev(Event::StartLayout(Change::ShowTool("totp".into(), true)));
+    assert!(out.contains(&Effect::SaveSettings));
+    assert!(h.st.real(SettingName::Totp));
+    let v = h.st.view();
+    assert!(!v.start.tools.iter().find(|t| t.name == "totp").unwrap().off);
+}
+
+/// H21: a sync from a second computer carries no lock: the window opens unlocked.
+#[test]
+fn h21_lock_not_synced() {
+    let mut h = H::new(Settings::default());
+    h.ev(Event::SettingsSynced(vec![(
+        "SettingsLockEnabled".into(),
+        true,
+    )]));
+    h.open(PageKey::General);
+    assert!(!h.st.view().locked);
+}
+
+/// H23 (hub half): while the shortcut dialog is open the hub takes no input; the help texts name the new combo.
+#[test]
+fn h23_shortcut_dialog() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::General);
+    h.ev(Event::ShortcutDialog(true));
+    assert!(h.st.view().disabled);
+    h.ev(Event::ShortcutDialog(false));
+    assert!(!h.st.view().disabled);
+    h.st.settings.hotkey = "Ctrl+Alt+N".into();
+    assert!(row(&h, SettingName::HotKey).help.contains("Ctrl+Alt+N"));
+}
+
+/// H25, H26 (hub half): applied by the user the owner hears `User`; from a sync only `Synced`, and "Allow here"
+/// sends `User` without changing the value.
+#[test]
+fn h25_h26_needs_click() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::Popouts);
+    let out = h.ev(Event::Apply(
+        vec![(SettingName::AllNotifications, true)],
+        None,
+    ));
+    assert!(has(
+        &out,
+        Raised::SettingsChanged(vec!["AllNotifications".into()], Origin::User)
+    ));
+    let out = h.ev(Event::SettingsSynced(vec![("Dictation".into(), true)]));
+    assert_eq!(
+        raised(&out),
+        vec![Raised::SettingsChanged(
+            vec!["Dictation".into()],
+            Origin::Synced
+        )]
+    );
+    h.ev(Event::NeedsClick(SettingName::Dictation, true));
+    let r = row(&h, SettingName::Dictation);
+    assert!(r.needs_click && r.real);
+    let out = h.ev(Event::ConfirmHere(SettingName::Dictation));
+    assert_eq!(
+        raised(&out),
+        vec![Raised::SettingsChanged(
+            vec!["Dictation".into()],
+            Origin::User
+        )]
+    );
+    assert!(!out.iter().any(|e| matches!(e, Effect::Set(..))));
+}
+
+/// H27 (hub half): the Weather page has two rows on Linux.
+#[test]
+fn h27_weather_rows() {
+    let h = H::new(Settings::default());
+    let n =
+        h.st.view()
+            .rows
+            .iter()
+            .filter(|r| holm_view::rows::row(r.name).is_some_and(|d| d.page == PageKey::Weather))
+            .count();
+    if cfg!(not(windows)) {
+        assert_eq!(n, 2);
+    }
+    assert!(n >= 1);
+}
+
+/// H29 (core half): Deutsch chosen: saved and announced at once, the tick moves; `Restart` asks for the restart.
+#[test]
+fn h29_language() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::Language);
+    assert!(h.st.view().languages[0].ticked);
+    let out = h.ev(Event::SetLanguage("de".into()));
+    assert!(has(
+        &out,
+        Raised::SettingsChanged(vec!["Language".into()], Origin::User)
+    ));
+    h.st.settings.language = "de".into();
+    let l = h.st.view().languages;
+    assert_eq!(
+        l.iter()
+            .filter(|x| x.ticked)
+            .map(|x| x.label)
+            .collect::<Vec<_>>(),
+        vec!["Deutsch"]
+    );
+    assert_eq!(l.len(), 7);
+    assert!(has(&h.ev(Event::Restart), Raised::RestartRequested));
+}
+
+/// H30 (hub half): the Updates page's title and its check box, applied at once.
+#[test]
+fn h30_updates_shell() {
+    let mut h = H::new(Settings::default());
+    h.open(PageKey::Updates);
+    assert_eq!(h.st.view().updates_title, "Holm 3.0.0");
+    let out = h.ev(Event::Apply(
+        vec![(SettingName::CheckForUpdatesAutomatically, false)],
+        None,
+    ));
+    assert!(out.contains(&Effect::SaveSettings));
+    assert!(!row(&h, SettingName::CheckForUpdatesAutomatically).real);
+}
+
+/// H31 (hub half): `Account`'s `OpenWindow(Hub(profile))` on a fresh start opens the hub on Profile.
+#[test]
+fn h31_offer_opens_profile() {
+    let mut h = H::new(Settings::default());
+    let out = h.open(PageKey::Profile);
+    assert!(has(&out, Raised::PageShown(PageKey::Profile)));
+    assert_eq!(h.st.view().page, PageKey::Profile);
 }

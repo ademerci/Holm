@@ -3,8 +3,8 @@
 
 use crate::paint::{Canvas, Palette};
 use crate::widgets::rgb;
-use holm_view::design::{Argb, Colours, alpha};
-use holm_view::hub::HubView;
+use holm_view::design::{Argb, Colours, alpha, with_alpha};
+use holm_view::hub::{HubView, StartPage};
 use vello_cpu::Pixmap;
 use vello_cpu::color::{AlphaColor, Srgb};
 use vello_cpu::kurbo::{Rect, RoundedRect, Shape};
@@ -16,6 +16,14 @@ pub const ROUND_BUTTON: f64 = 30.0;
 pub const TILE_W: f64 = 203.0;
 pub const ROW_H: f64 = 40.0;
 pub const ROW_HELP_H: f64 = 56.0;
+/// S6.6: the Start page's preview width.
+pub const PREVIEW_W: f64 = 236.0;
+const SECTION_ROW_H: f64 = 36.0;
+
+/// A colour at `pct` percent of its alpha (S6.6 dimming).
+fn fade(c: Argb, pct: u8) -> Argb {
+    with_alpha(c, (u32::from(alpha(c)) * u32::from(pct) / 100) as u8)
+}
 
 fn colour(c: Argb) -> AlphaColor<Srgb> {
     let v = rgb(c);
@@ -175,6 +183,196 @@ impl Canvas {
     }
 }
 
+impl Canvas {
+    /// The Start page (S6.6): the section list with eye and mirror, the tool chips, the chosen chip's check box and
+    /// hint, and the 236 px preview with the pointed-at section framed in the accent colour.
+    pub fn hub_start(&mut self, v: &HubView, c: &Colours, p: &Palette, ui: &StartPage) {
+        self.frame(v, c);
+        let x = SIDEBAR + 24.0;
+        let list_r = WINDOW.0 - 24.0 - PREVIEW_W - 24.0;
+        self.text_bar(x, 24.0, "Start page", c.ink);
+        self.text_bar(x, 64.0, "Sections, top to bottom", c.dim);
+        let mut y = 84.0;
+        for s in &v.start.sections {
+            let a = s.alpha(ui.dragging && ui.framed == Some(s.name));
+            self.hub_fill(
+                &RoundedRect::new(x, y, list_r, y + SECTION_ROW_H - 4.0, 8.0),
+                fade(c.card, a),
+            );
+            self.text_bar(x + 14.0, y + 12.0, &s.title, fade(c.ink, a));
+            // Arrows, then eye and mirror where the section allows them.
+            for (i, shown) in [true, true, s.can_hide, s.can_mirror].iter().enumerate() {
+                if *shown {
+                    let bx = list_r - 28.0 - i as f64 * 28.0;
+                    self.hub_fill(
+                        &RoundedRect::new(bx, y + 6.0, bx + 20.0, y + 26.0, 4.0),
+                        fade(c.dim, a),
+                    );
+                }
+            }
+            y += SECTION_ROW_H;
+        }
+        y += 12.0;
+        self.text_bar(x, y, "Tool bar, left to right", c.dim);
+        y += 20.0;
+        let mut cx = x;
+        for t in &v.start.tools {
+            let a = t.alpha(false);
+            let fill = if ui.chosen == Some(t.name) {
+                c.accent
+            } else {
+                c.card
+            };
+            self.hub_fill(
+                &RoundedRect::new(cx, y, cx + 32.0, y + 32.0, 16.0),
+                fade(fill, a),
+            );
+            cx += 38.0;
+            if cx + 32.0 > list_r {
+                cx = x;
+                y += 38.0;
+            }
+        }
+        y += 48.0;
+        if let Some((text, ticked, enabled, hint)) = ui.check_box(&v.start) {
+            let a = if enabled { 100 } else { 40 };
+            let bx = if ticked {
+                fade(c.accent, a)
+            } else {
+                fade(c.card, a)
+            };
+            self.hub_fill(&RoundedRect::new(x, y, x + 18.0, y + 18.0, 4.0), bx);
+            self.text_bar(x + 26.0, y + 5.0, &text, fade(c.ink, a));
+            if let Some(h) = hint {
+                self.text_bar(x + 26.0, y + 24.0, h, c.dim);
+            }
+            y += 44.0;
+        }
+        // The five check boxes of the Start page (S6.6) with their help.
+        for r in v.rows.iter().filter(|r| {
+            holm_view::rows::row(r.name).is_some_and(|d| d.page == holm_view::PageKey::Start)
+        }) {
+            self.classic_switch(x, y, if r.real { 1.0 } else { 0.0 }, p);
+            self.text_bar(x + 60.0, y + 8.0, &r.title, c.ink);
+            y += 32.0;
+        }
+        // Preview: the open notch's layout, one band per shown section.
+        let px = WINDOW.0 - 24.0 - PREVIEW_W;
+        self.text_bar(px, 64.0, "Preview", c.dim);
+        let mut py = 84.0;
+        let shown: Vec<_> = v.start.sections.iter().filter(|s| !s.hidden).collect();
+        let top = py;
+        self.hub_fill(
+            &RoundedRect::new(
+                px,
+                top,
+                px + PREVIEW_W,
+                top + 16.0 + 40.0 * shown.len() as f64,
+                18.0,
+            ),
+            holm_view::design::fixed::BLACK,
+        );
+        py += 8.0;
+        for s in shown {
+            if ui.framed == Some(s.name) {
+                self.hub_fill(
+                    &RoundedRect::new(px + 4.0, py - 2.0, px + PREVIEW_W - 4.0, py + 38.0, 8.0),
+                    c.accent,
+                );
+                self.hub_fill(
+                    &RoundedRect::new(px + 6.0, py, px + PREVIEW_W - 6.0, py + 36.0, 7.0),
+                    holm_view::design::fixed::BLACK,
+                );
+            }
+            let (l, r) = if s.mirrored {
+                (px + PREVIEW_W - 90.0, px + PREVIEW_W - 14.0)
+            } else {
+                (px + 14.0, px + 90.0)
+            };
+            self.hub_fill(&RoundedRect::new(l, py + 12.0, r, py + 24.0, 3.0), c.faint);
+            py += 40.0;
+        }
+        self.text_bar(
+            px,
+            py + 16.0,
+            "Preview without music. Empty sections stay hidden.",
+            c.faint,
+        );
+        if v.start.can_reset {
+            self.hub_fill(
+                &RoundedRect::new(px, WINDOW.1 - 52.0, px + 140.0, WINDOW.1 - 20.0, 8.0),
+                c.card,
+            );
+        }
+    }
+
+    /// The Language page (S6.7): the seven entries with a tick, and the restart banner.
+    pub fn hub_language(&mut self, v: &HubView, c: &Colours, banner: bool) {
+        self.frame(v, c);
+        let x = SIDEBAR + 24.0;
+        self.text_bar(x, 24.0, "Language", c.ink);
+        let mut y = 64.0;
+        if banner {
+            self.hub_fill(
+                &RoundedRect::new(x, y, WINDOW.0 - 24.0, y + 44.0, 8.0),
+                with_alpha(c.accent, 0x40),
+            );
+            self.text_bar(
+                x + 14.0,
+                y + 18.0,
+                "Restart Holm to apply your changes.",
+                c.ink,
+            );
+            self.hub_fill(
+                &RoundedRect::new(WINDOW.0 - 140.0, y + 8.0, WINDOW.0 - 34.0, y + 36.0, 8.0),
+                c.accent,
+            );
+            y += 56.0;
+        }
+        for l in &v.languages {
+            self.hub_fill(
+                &RoundedRect::new(x, y, WINDOW.0 - 24.0, y + ROW_H - 4.0, 8.0),
+                c.card,
+            );
+            self.text_bar(x + 14.0, y + 14.0, l.label, c.ink);
+            if l.ticked {
+                self.hub_fill(
+                    &RoundedRect::new(WINDOW.0 - 60.0, y + 10.0, WINDOW.0 - 44.0, y + 26.0, 3.0),
+                    c.accent,
+                );
+            }
+            y += ROW_H;
+        }
+    }
+
+    /// The Updates page shell (S6.8): "Holm {version}" and the check box; status and buttons are `update.md`'s view.
+    pub fn hub_updates(&mut self, v: &HubView, c: &Colours, p: &Palette) {
+        self.frame(v, c);
+        let x = SIDEBAR + 24.0;
+        self.text_bar(x, 24.0, "Updates", c.ink);
+        self.text_bar(x, 70.0, &v.updates_title, c.ink);
+        if let Some(r) = v
+            .rows
+            .iter()
+            .find(|r| r.name == holm_view::rows::SettingName::CheckForUpdatesAutomatically)
+        {
+            self.classic_switch(x, 100.0, if r.real { 1.0 } else { 0.0 }, p);
+            self.text_bar(x + 60.0, 104.0, &r.title, c.ink);
+            self.text_bar(x + 60.0, 120.0, &r.help, c.dim);
+        }
+    }
+}
+
+/// The Start, Language (with banner) and Updates pictures.
+pub fn hub_more_pictures(v: &HubView, c: &Colours, p: &Palette, ui: &StartPage) -> [Pixmap; 3] {
+    let new = || Canvas::new(WINDOW.0 as u16, WINDOW.1 as u16, 1.0, rgb(c.panel_opaque));
+    let (mut a, mut b, mut d) = (new(), new(), new());
+    a.hub_start(v, c, p, ui);
+    b.hub_language(v, c, true);
+    d.hub_updates(v, c, p);
+    [a.finish(), b.finish(), d.finish()]
+}
+
 /// The self-test pictures: General with one draft, and the Achievements page.
 pub fn hub_pictures(v: &HubView, c: &Colours, p: &Palette) -> (Pixmap, Pixmap) {
     let mut a = Canvas::new(WINDOW.0 as u16, WINDOW.1 as u16, 1.0, rgb(c.panel_opaque));
@@ -280,6 +478,125 @@ mod tests {
                 failed: false,
             },
             ask_replace: None,
+            own_card: None,
+            updates_title: "Holm 3.0.0".into(),
+            start: start_view(),
+            languages: [
+                "System default",
+                "English",
+                "Deutsch",
+                "Español",
+                "Italiano",
+                "Français",
+                "Schwiizerdütsch",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(i, l)| holm_view::hub::LanguageRow {
+                tag: "x",
+                label: l,
+                ticked: i == 2,
+            })
+            .collect(),
+            data_lines: Vec::new(),
+            settings_question: Vec::new(),
+            store_offer: false,
+            disabled: false,
+        }
+    }
+
+    fn start_view() -> holm_view::hub::StartView {
+        use holm_view::hub::{ChipView, SectionView, StartView};
+        let sections = [
+            ("tools", "Tool bar"),
+            ("main", "Player and clock"),
+            ("today", "Reminder and note"),
+            ("live", "Activity"),
+            ("shelf", "Shelf"),
+            ("status", "Battery and volume"),
+        ]
+        .map(|(name, t)| SectionView {
+            name,
+            title: if name == "today" {
+                format!("{t} (hidden)")
+            } else {
+                t.into()
+            },
+            hidden: name == "today",
+            mirrored: name == "status",
+            can_hide: matches!(name, "tools" | "today" | "status"),
+            can_mirror: matches!(name, "main" | "today" | "status"),
+        })
+        .to_vec();
+        let tools = [
+            "notes",
+            "reminders",
+            "calculator",
+            "search",
+            "chats",
+            "totp",
+            "clipboard",
+            "mixer",
+            "ai",
+            "color",
+            "beam",
+            "settings",
+        ]
+        .map(|name| ChipView {
+            name,
+            hidden: name == "search",
+            off: name == "ai",
+            hint: (name == "ai").then_some("Turn on AI usage below to use this tool."),
+        })
+        .to_vec();
+        StartView {
+            sections,
+            tools,
+            can_reset: true,
+        }
+    }
+
+    /// S6.6: preview 236 wide, the pointed-at section framed in the accent colour, a hidden section dimmed and left
+    /// out of the preview; written as PNG with `HOLM_UI_PICTURES`.
+    #[test]
+    fn selftest_start_language_updates() {
+        let d = builtin("classic").unwrap();
+        let c = Colours::of(&d);
+        let p = Palette {
+            surface: rgb(c.panel_opaque),
+            ink: rgb(c.ink),
+            accent: rgb(c.accent),
+        };
+        let mut ui = StartPage::default();
+        ui.chosen = Some("ai");
+        ui.framed = Some("shelf");
+        let v = view();
+        let [start, lang, upd] = hub_more_pictures(&v, &c, &p, &ui);
+        let px0 = (WINDOW.0 - 24.0 - PREVIEW_W) as u16;
+        // Shown: tools, main, live, shelf (4th band), status: the shelf band's frame at its left edge.
+        let acc = colour(c.accent).to_rgba8();
+        assert_eq!(
+            px(&start, px0 + 5, 84 + 8 + 3 * 40 + 18),
+            (acc.r, acc.g, acc.b),
+            "shelf framed"
+        );
+        assert_ne!(
+            px(&start, px0 + 5, 84 + 8 + 18),
+            (acc.r, acc.g, acc.b),
+            "tools not framed"
+        );
+        // Preview right edge at 236: black inside, panel outside.
+        assert_eq!(px(&start, px0 + PREVIEW_W as u16 - 20, 84 + 30), (0, 0, 0));
+        assert_ne!(px(&start, px0 - 4, 84 + 30), (0, 0, 0));
+        // The hidden "today" row (third) is dimmer than the "main" row.
+        let x = (SIDEBAR + 24.0 + 200.0) as u16;
+        assert_ne!(px(&start, x, 84 + 2 * 36 + 20), px(&start, x, 84 + 36 + 20));
+        assert_eq!((lang.width(), upd.width()), (980, 980));
+        if let Some(dir) = std::env::var_os("HOLM_UI_PICTURES") {
+            let dir = std::path::Path::new(&dir);
+            std::fs::write(dir.join("hub-start.png"), start.into_png().unwrap()).unwrap();
+            std::fs::write(dir.join("hub-language.png"), lang.into_png().unwrap()).unwrap();
+            std::fs::write(dir.join("hub-updates.png"), upd.into_png().unwrap()).unwrap();
         }
     }
 

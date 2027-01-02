@@ -137,6 +137,15 @@ fn tool_switch(tool: &str) -> Option<&'static str> {
     })
 }
 
+/// The switch of a tool's feature, for "switched off" (clipboard history and AI usage included).
+pub(super) fn feature(tool: &str) -> Option<&'static str> {
+    match tool {
+        "clipboard" => Some("ClipboardHistory"),
+        "ai" => Some("AiUsage"),
+        t => tool_switch(t),
+    }
+}
+
 fn list_text(l: &[String]) -> String {
     let v: Vec<String> = l.iter().map(|t| json_text(t)).collect();
     format!("[{}]", v.join(","))

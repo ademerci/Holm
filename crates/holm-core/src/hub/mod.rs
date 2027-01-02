@@ -10,11 +10,12 @@ mod trophy;
 mod view;
 
 use crate::common::{Answer, Ctx, Input, Log, OpId, SystemEffect, SystemEvent};
+pub use crate::look::Backdrop;
 use crate::scheduler::Due;
 use holm_platform::Rect;
 use holm_tools::achievements::{Fact as Counter, Trophies, Waiting};
 pub use holm_view::PageKey;
-pub use holm_view::hub::ProfileDraft;
+pub use holm_view::hub::{OwnCard, ProfileDraft};
 pub use holm_view::rows::SettingName;
 use holm_view::rows::{Store, is_draft_page, order};
 pub use start::{Change, Layout};
@@ -40,6 +41,10 @@ pub struct Settings {
     /// `holm-crypto`, crates.md E1).
     pub lock_damaged: bool,
     pub hotkey: String,
+    /// `ProfileName` (S6.5: Beam's line while it is empty).
+    pub profile_name: String,
+    /// `Language`, a tag; empty is `system`.
+    pub language: String,
 }
 
 /// `LockWait` of `holm3.json`: `until` in wall milliseconds.
@@ -66,7 +71,7 @@ pub enum Event {
         sign_in: bool,
     },
     /// `Loaded(Settings)`; `None` is `LoadFailed`.
-    SettingsLoaded(Option<Settings>),
+    SettingsLoaded(Option<Box<Settings>>),
     /// `Loaded(Holm3)` with `LockWait` and `GifAutoLoad`; `None` is `LoadFailed`.
     Holm3Loaded(Option<(LockWait, bool)>),
     /// `Loaded(Trophies)`; `None` is `LoadFailed`.
@@ -117,6 +122,31 @@ pub enum Event {
     StartLayout(Change),
     AskReplace(String),
     AnswerReplace(bool),
+    /// A key on General outside a text field: the letter, and whether Ctrl, Alt or Win was held; `None` for any
+    /// other key, a lost focus or a question (`motion.md` M7.5).
+    TypedKey(Option<char>, bool),
+    OwnCard(OwnCard),
+    /// `KeysHeld(Option<n>)` of `media.md` (S5.7).
+    KeysHeld(Option<u8>),
+    /// `RunningLook` of `look.md`, once at `Started`.
+    RunningLook {
+        wash: bool,
+        backdrop: Backdrop,
+        window_corners: Option<u8>,
+    },
+    /// `ShortcutDialogView.open` of `overlay-window.md` (S6.2).
+    ShortcutDialog(bool),
+    /// The data lines of `storage.md` and `first-start.md` for one page (S6.9); empty removes them.
+    DataLines(PageKey, Vec<String>),
+    /// The settings question of `storage.md` S3 step 15: (member, value in the file, value in use); empty ends it.
+    SettingsQuestion(Vec<(String, String, String)>),
+    /// Its *Apply*: (member, use the file).
+    SettingsChoice(Vec<(String, bool)>),
+    /// The Store offer of `first-start.md` P2 shows on General, or not.
+    StoreOffer(bool),
+    StoreAnswer(bool),
+    /// `SettingWritten(ProfileName)`.
+    ProfileName(String),
     Unlock(String),
     LockEnable(String, String),
     LockChange(String, String, String),
@@ -161,6 +191,9 @@ pub enum Raised {
     ProfileApplied(ProfileDraft),
     RestartRequested,
     ReplaceAnswered(bool),
+    StoreAnswer(bool),
+    /// `Data::SettingsChoice` (S6.9).
+    SettingsChoice(Vec<(String, bool)>),
     AchievementUnlocked(&'static str),
     AchievementCount(usize),
     /// `TrophiesChanged`, and with `kept` also `KeptChanged(Trophies)`.
@@ -180,6 +213,8 @@ pub enum Effect {
     SetMinimized(bool),
     SetMaximized(bool),
     SetMinSize(i32, i32),
+    SetBackdrop(Backdrop),
+    SetCorners(Option<u8>),
     LockMatches {
         op: OpId,
         stored: String,
@@ -302,6 +337,15 @@ pub struct State {
     unsaved: Waiting,
     save_armed: bool,
     pending_cards: Vec<&'static str>,
+    jelly_letters: String,
+    jelly_shown: bool,
+    own_card: Option<OwnCard>,
+    keys_held: Option<u8>,
+    look: Option<(bool, Backdrop, Option<u8>)>,
+    shortcut_open: bool,
+    data_lines: Vec<(PageKey, Vec<String>)>,
+    settings_question: Vec<(String, String, String)>,
+    store_offer: bool,
 }
 
 impl Default for State {
@@ -345,6 +389,15 @@ impl Default for State {
             unsaved: Waiting::default(),
             save_armed: false,
             pending_cards: Vec::new(),
+            jelly_letters: String::new(),
+            jelly_shown: false,
+            own_card: None,
+            keys_held: None,
+            look: None,
+            shortcut_open: false,
+            data_lines: Vec::new(),
+            settings_question: Vec::new(),
+            store_offer: false,
         }
     }
 }
@@ -421,7 +474,7 @@ impl State {
             Event::SettingsLoaded(s) => {
                 match s {
                     Some(s) => {
-                        self.settings = s;
+                        self.settings = *s;
                         self.settings_part = Part::Loaded;
                     }
                     None => self.settings_part = Part::Failed,
@@ -624,6 +677,34 @@ impl State {
                     self.try_pending(c);
                 }
             }
+            Event::TypedKey(key, held) => self.typed(key, held),
+            Event::OwnCard(o) => self.own_card = Some(o),
+            Event::KeysHeld(n) => self.keys_held = n,
+            Event::RunningLook {
+                wash,
+                backdrop,
+                window_corners,
+            } => self.look = Some((wash, backdrop, window_corners)),
+            Event::ShortcutDialog(open) => self.shortcut_open = open,
+            Event::DataLines(p, lines) => {
+                self.data_lines.retain(|(q, _)| *q != p);
+                if !lines.is_empty() {
+                    self.data_lines.push((p, lines));
+                }
+            }
+            Event::SettingsQuestion(rows) => self.settings_question = rows,
+            Event::SettingsChoice(rows) => {
+                if !std::mem::take(&mut self.settings_question).is_empty() {
+                    raise(c, Raised::SettingsChoice(rows));
+                }
+            }
+            Event::StoreOffer(on) => self.store_offer = on,
+            Event::StoreAnswer(yes) => {
+                if std::mem::take(&mut self.store_offer) {
+                    raise(c, Raised::StoreAnswer(yes));
+                }
+            }
+            Event::ProfileName(n) => self.settings.profile_name = n,
             Event::Counter(f) => self.counter(c, f),
             Event::TrophiesSynced(t) => self.trophies_synced(c, t),
         }
@@ -692,6 +773,10 @@ impl State {
                 let op = c.next_op();
                 self.create_op = Some(op);
                 c.emit(Effect::Create(op));
+                if let Some((_, backdrop, corners)) = self.look {
+                    c.emit(Effect::SetBackdrop(backdrop));
+                    c.emit(Effect::SetCorners(corners));
+                }
                 c.emit(Effect::Place(rect));
                 c.emit(Effect::SetMinSize(mw, mh));
                 c.emit(Effect::Show(rect));
@@ -744,6 +829,7 @@ impl State {
             self.history.push(self.page);
         }
         self.leave(c);
+        self.jelly_letters.clear();
         self.page = p;
         raise(c, Raised::PageShown(p));
     }
@@ -772,6 +858,8 @@ impl State {
         self.minimized = false;
         self.maximized = false;
         self.picker_hides = false;
+        self.jelly_letters.clear();
+        self.jelly_shown = false;
         self.lock.closed();
         raise(c, Raised::HubWindow(Win::Closed, false));
         if destroy {
@@ -781,6 +869,27 @@ impl State {
             TimerKey::Trim,
             Due::mono(crate::common::Mono(c.now.mono.0 + TRIM_MS), 0),
         );
+    }
+
+    /// `motion.md` M7.5: the last five letters typed on General; "jelly" shows the row.
+    fn typed(&mut self, key: Option<char>, held: bool) {
+        match key {
+            Some(k)
+                if self.win == Win::Open
+                    && self.page == PageKey::General
+                    && !held
+                    && k.is_ascii_alphabetic() =>
+            {
+                self.jelly_letters.push(k.to_ascii_lowercase());
+                if self.jelly_letters.len() > 5 {
+                    self.jelly_letters.remove(0);
+                }
+                if self.jelly_letters == "jelly" {
+                    self.jelly_shown = true;
+                }
+            }
+            _ => self.jelly_letters.clear(),
+        }
     }
 
     fn row_hidden(&self, n: SettingName) -> bool {

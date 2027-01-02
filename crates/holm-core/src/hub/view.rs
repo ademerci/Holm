@@ -1,8 +1,12 @@
 //! `HubView` built from the area's state, the achievements card, page titles.
 
+use super::start::{SECTIONS, TOOLS};
 use super::{PageKey, SettingName, State, Win};
 use holm_tools::achievements::{self as ach, TABLE};
-use holm_view::hub::{AchievementsView, HubView, LockView, RowView, TileView, badge};
+use holm_view::hub::{
+    AchievementsView, ChipView, ChoiceRow, HubView, LanguageRow, LockView, RowView, SectionView,
+    StartView, TileView, badge,
+};
 use holm_view::rows::{ROWS, is_draft_page};
 
 /// The footer with *Reset to defaults* and *Apply*: the seven draft pages and Profile (S5.3).
@@ -34,6 +38,29 @@ pub fn title(p: PageKey) -> &'static str {
         Design => "Design",
         Lock => "Settings lock",
         Updates => "Updates",
+    }
+}
+
+/// S6.7 and `widgets-and-text.md` 3: tag and label.
+pub const LANGUAGES: [(&str, &str); 7] = [
+    ("system", "System default"),
+    ("en", "English"),
+    ("de", "Deutsch"),
+    ("es", "Español"),
+    ("it", "Italiano"),
+    ("fr", "Français"),
+    ("gsw", "Schwiizerdütsch"),
+];
+
+/// OVL-034's section names.
+pub fn section_title(name: &str) -> &'static str {
+    match name {
+        "tools" => "Tool bar",
+        "main" => "Player and clock",
+        "today" => "Reminder and note",
+        "live" => "Activity",
+        "shelf" => "Shelf",
+        _ => "Battery and volume",
     }
 }
 
@@ -113,9 +140,10 @@ impl State {
             real: self.real(n),
             default: r.default,
             needs_click: self.needs_click.contains(&n),
-            disabled: None,
-            // S5.7: `Jelly` shows while typed or on (`JellyShown` is `motion.md`'s; here only the real value).
-            hidden: n == SettingName::Jelly && !self.real(n),
+            disabled: (n == SettingName::SkyColors && self.look.is_some_and(|l| !l.0))
+                .then_some("Sky colours need a design with cover colours."),
+            // S5.7: `Jelly` shows while typed (`JellyShown`) or on.
+            hidden: n == SettingName::Jelly && !self.jelly_shown && !self.real(n),
         })
     }
 
@@ -139,11 +167,18 @@ impl State {
             back_hint,
             rows: ROWS.iter().filter_map(|r| self.row_view(r.name)).collect(),
             apply_error: self.apply_error.clone(),
-            keys_line: None,
+            keys_line: self.keys_held.map(|n| {
+                format!("Holm got {n} of the 7 keys. The others are held by another program.")
+            }),
             restart_line: self
                 .restart_line
                 .then_some("Holm couldn't restart. Quit it and start it again."),
-            beam_name_line: None,
+            beam_name_line: self
+                .settings
+                .profile_name
+                .trim()
+                .is_empty()
+                .then_some("Set a name in your profile so others can recognise this computer."),
             lock: LockView {
                 message: self.lock.message.clone(),
                 busy: self.lock.busy(),
@@ -154,6 +189,100 @@ impl State {
             },
             achievements: self.achievements_view(),
             ask_replace: self.replace_name.clone(),
+            own_card: self.own_card.clone(),
+            updates_title: format!("Holm {}", self.version),
+            start: self.start_view(),
+            languages: self.languages(),
+            data_lines: self
+                .data_lines
+                .iter()
+                .filter(|(p, _)| *p == self.page)
+                .flat_map(|(_, l)| l.iter().cloned())
+                .collect(),
+            settings_question: self
+                .settings_question
+                .iter()
+                .map(|(m, f, u)| ChoiceRow {
+                    member: m.clone(),
+                    label: ROWS
+                        .iter()
+                        .find(|r| r.member == m.as_str())
+                        .map_or_else(|| m.clone(), |r| r.title.to_string()),
+                    in_file: f.clone(),
+                    in_holm: u.clone(),
+                })
+                .collect(),
+            store_offer: self.store_offer,
+            disabled: self.shortcut_open,
+        }
+    }
+
+    /// S6.7: the seven entries, the saved tag ticked.
+    fn languages(&self) -> Vec<LanguageRow> {
+        let tag = if self.settings.language.is_empty() {
+            "system"
+        } else {
+            self.settings.language.as_str()
+        };
+        LANGUAGES
+            .iter()
+            .map(|&(t, label)| LanguageRow {
+                tag: t,
+                label,
+                ticked: t == tag,
+            })
+            .collect()
+    }
+
+    /// S6.6: the normalised layout with the section and chip states.
+    fn start_view(&self) -> StartView {
+        let l = self.layout();
+        let on = |m: &str| {
+            self.settings.bools.get(m).copied().unwrap_or_else(|| {
+                ROWS.iter()
+                    .find(|r| r.member == m)
+                    .is_none_or(|r| r.default)
+            })
+        };
+        StartView {
+            sections: l
+                .section_order()
+                .iter()
+                .filter_map(|n| SECTIONS.iter().find(|s| *s == n))
+                .map(|&name| {
+                    let hidden = l.hidden.iter().any(|h| h == name);
+                    let title = section_title(name);
+                    SectionView {
+                        name,
+                        title: if hidden { format!("{title} (hidden)") } else { title.into() },
+                        hidden,
+                        mirrored: l.swapped.iter().any(|h| h == name),
+                        can_hide: matches!(name, "tools" | "today" | "status"),
+                        can_mirror: matches!(name, "main" | "today" | "status"),
+                    }
+                })
+                .collect(),
+            tools: l
+                .tool_order()
+                .iter()
+                .filter_map(|n| TOOLS.iter().find(|s| *s == n))
+                .map(|&name| {
+                    let off = super::start::feature(name).is_some_and(|m| !on(m));
+                    ChipView {
+                        name,
+                        hidden: l.hidden_tools.iter().any(|h| h == name),
+                        off,
+                        hint: match name {
+                            "clipboard" if off => Some(
+                                "Enable clipboard recording in Settings › Calls and privacy to use this tool.",
+                            ),
+                            "ai" if off => Some("Turn on AI usage below to use this tool."),
+                            _ => None,
+                        },
+                    }
+                })
+                .collect(),
+            can_reset: !l.is_usual(),
         }
     }
 

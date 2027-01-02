@@ -296,6 +296,9 @@ pub enum Do<S> {
 pub struct HubStore<S> {
     pub drafts: SettingDrafts<S>,
     pub questions: Questions,
+    /// "Restart Holm to apply your changes." with *Restart now* (S6.7): only a language choice sets it, leaving the
+    /// page hides it.
+    pub restart_banner: bool,
 }
 
 impl<S> Default for HubStore<S> {
@@ -303,6 +306,7 @@ impl<S> Default for HubStore<S> {
         Self {
             drafts: SettingDrafts::default(),
             questions: Questions::default(),
+            restart_banner: false,
         }
     }
 }
@@ -348,6 +352,16 @@ impl<S: Ord + Copy> HubStore<S> {
             }
             Answer::ApplyAndClose => Self::finish(after, self.drafts.apply()),
         }
+    }
+
+    /// A language was clicked on the Language page (the UI also sends `SetLanguage`).
+    pub fn language_chosen(&mut self) {
+        self.restart_banner = true;
+    }
+
+    /// The page was left.
+    pub fn page_left(&mut self) {
+        self.restart_banner = false;
     }
 
     /// *Reset to defaults* pressed: the question.
@@ -435,6 +449,168 @@ pub struct HubView {
     pub lock: LockView,
     pub achievements: AchievementsView,
     pub ask_replace: Option<String>,
+    /// The last `OwnCard` of `friends.md` (S3.5); none until it came.
+    pub own_card: Option<OwnCard>,
+    /// "Holm {version}" of the Updates page (S6.8); the rest of that page is `update.md`'s view.
+    pub updates_title: String,
+    pub start: StartView,
+    pub languages: Vec<LanguageRow>,
+    /// `storage.md` and `first-start.md` lines of the open page (S6.9, *Data lines*), in the order they came.
+    pub data_lines: Vec<String>,
+    /// The settings question on General (`storage.md` S3 step 15); empty while none is open.
+    pub settings_question: Vec<ChoiceRow>,
+    /// The Store offer on General (`first-start.md` P2): its two buttons send `StoreAnswer`.
+    pub store_offer: bool,
+    /// `ShortcutDialogView.open`: the window takes no input (S6.2).
+    pub disabled: bool,
+}
+
+/// Own card (S3.5): all of it from `friends.md`'s fact.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct OwnCard {
+    /// Decoded picture's number in the UI's picture store; none shows initials.
+    pub face: Option<u32>,
+    pub name: String,
+    pub status: String,
+    /// "Dev" or "Admin" for Holm's developers.
+    pub badge: Option<String>,
+}
+
+impl OwnCard {
+    /// The status line: the status or "Set a status".
+    pub fn status_line(&self) -> &str {
+        if self.status.is_empty() {
+            "Set a status"
+        } else {
+            &self.status
+        }
+    }
+    pub const HINT: &'static str = "Edit your profile";
+}
+
+/// One section row of the Start page (S6.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SectionView {
+    pub name: &'static str,
+    /// The row's text, with " (hidden)" when hidden.
+    pub title: String,
+    pub hidden: bool,
+    pub mirrored: bool,
+    pub can_hide: bool,
+    pub can_mirror: bool,
+}
+
+/// One tool chip of the Start page (S6.6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChipView {
+    pub name: &'static str,
+    pub hidden: bool,
+    /// Its feature is switched off.
+    pub off: bool,
+    /// Clipboard history and AI usage while off: the hint under the chosen chip's check box, which is disabled.
+    pub hint: Option<&'static str>,
+}
+
+impl ChipView {
+    /// The tooltip's ending.
+    pub fn tip(&self) -> &'static str {
+        if self.hidden {
+            " (hidden)"
+        } else if self.off {
+            " (switched off)"
+        } else {
+            ""
+        }
+    }
+    /// 40 % while hidden or switched off.
+    pub fn alpha(&self, dragged: bool) -> u8 {
+        if dragged {
+            70
+        } else if self.hidden || self.off {
+            40
+        } else {
+            100
+        }
+    }
+}
+
+impl SectionView {
+    /// 45 % while hidden, 70 % while dragged (percent).
+    pub fn alpha(&self, dragged: bool) -> u8 {
+        if dragged {
+            70
+        } else if self.hidden {
+            45
+        } else {
+            100
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct StartView {
+    pub sections: Vec<SectionView>,
+    pub tools: Vec<ChipView>,
+    pub can_reset: bool,
+}
+
+/// One entry of the Language page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LanguageRow {
+    pub tag: &'static str,
+    pub label: &'static str,
+    pub ticked: bool,
+}
+
+/// One row of the settings question (`storage.md` S3 step 15).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChoiceRow {
+    pub member: String,
+    /// The label of that setting's row, or the member name.
+    pub label: String,
+    pub in_file: String,
+    pub in_holm: String,
+}
+
+/// Start page state of the UI (S6.6): the chosen chip, the pointed-at section, a drag from 4 px.
+#[derive(Debug, Default)]
+pub struct StartPage {
+    pub chosen: Option<&'static str>,
+    pub framed: Option<&'static str>,
+    press: Option<(f64, f64)>,
+    pub dragging: bool,
+}
+
+impl StartPage {
+    pub const DRAG_FROM: f64 = 4.0;
+    pub fn press(&mut self, x: f64, y: f64) {
+        self.press = Some((x, y));
+        self.dragging = false;
+    }
+    /// A drag starts once the pointer moved 4 px from the press.
+    pub fn moved(&mut self, x: f64, y: f64) -> bool {
+        if let Some((px, py)) = self.press
+            && !self.dragging
+            && (x - px).hypot(y - py) >= Self::DRAG_FROM
+        {
+            self.dragging = true;
+        }
+        self.dragging
+    }
+    pub fn release(&mut self) {
+        self.press = None;
+        self.dragging = false;
+    }
+    /// "Show {0} in tool bar" of the chosen chip: text, ticked, enabled, hint.
+    pub fn check_box(&self, v: &StartView) -> Option<(String, bool, bool, Option<&'static str>)> {
+        let chip = v.tools.iter().find(|c| Some(c.name) == self.chosen)?;
+        Some((
+            format!("Show {} in tool bar", chip.name),
+            !chip.hidden,
+            chip.hint.is_none(),
+            chip.hint,
+        ))
+    }
 }
 
 /// A badge text: "99+" above 99, none at 0 (S3.5).
