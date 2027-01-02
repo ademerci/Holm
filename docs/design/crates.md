@@ -185,7 +185,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | Outside crate | Version | Seen | Named by | Default | Features | Notes |
 | --- | --- | --- | --- | --- | --- | --- |
 | `thiserror` | 2.0.21 | 2026-09-23 | * | on | — |  |
-| `zeroize` | 1.9.2 | 2026-11-17 | base, crypto, data, account | on | — | `base`: re-exported as `holm_base::Zeroizing`; no `derive` (it pulls a second `syn`, which D1 does not allow): types implement `Zeroize`/`ZeroizeOnDrop` by hand, calling `zeroize` on each field (no wiping code of its own) |
+| `zeroize` | 1.9.2 | 2026-11-17 | base, crypto, data, account | on | — | `base`: re-exported as `holm_base::Zeroizing`; Holm's crates name no `derive` (only `zip` 9 turns it on, through the `syn` 2.0.119 of D1): types implement `Zeroize`/`ZeroizeOnDrop` by hand, calling `zeroize` on each field (no wiping code of its own) |
 | `aws-lc-rs` | 1.20.0 | 2026-12-12 | crypto | off | alloc, aws-lc-sys, prebuilt-nasm | `prebuilt-nasm` matters on Windows only; default off because its `ring-io` and `ring-sig-verify` pull a second `untrusted` (0.7) |
 | `serde` | 1.0.230 | 2026-12-08 | wire, data, account, update, tools, view, net, platform-linux (linux) | on | derive | `net`: relay frame; `platform-linux`: D-Bus types |
 | `serde` | 1.0.230 | 2026-12-08 | base | on | — | the visitor that keeps every member and its raw text, `formats-basics.md` |
@@ -204,7 +204,7 @@ higher in the same compatible range. A change of the major part (or of the minor
 | `qrcode` | 0.15.0 | 2026-11-19 | media | off | — |  |
 | `rqrr` | 0.11.0 | 2026-09-02 | media | off | — |  |
 | `socket2` | not read | not read | net | on | all | TCP keep-alive on the transit and nearby connections (`dialler.md`); `all` only for `SO_REUSEPORT` on UDP 47811 on Linux (`formats-transfer.md` 2.1; planner, 2027-01-02), no other call of the feature |
-| `zip` | 8.6.0 | 2026-04-25 | update, net, xtask | off | deflate | 8.x, not 9: from 9.10 `zeroize` with `derive` is not optional (a second `syn`; planner, 2027-01-02); `aes-crypto` stays off. `holm-net`: the Packer writes the ZIPs. `xtask`: package check. `holm-update` counts and names the entries by walking the central directory itself (`formats-update.md` 4); `zip` only unpacks there |
+| `zip` | 9.10.1 | 2027-01-02 | update, net, xtask | off | deflate | 9.x: 8.6.0 has open advisories (RUSTSEC-2026-0367, -0368, -0369, -0429, -0545 to -0548; `cargo deny` refuses 8.6.0, planner 2027-01-02). From 9.10 `zeroize` comes with `derive`; its `syn` is the 2.0.119 of D1, so no third version. `aes-crypto` stays off. `holm-net`: the Packer writes the ZIPs. `xtask`: package check. `holm-update` counts and names the entries by walking the central directory itself (`formats-update.md` 4); `zip` only unpacks there |
 | `rustls` | 0.23.49 | 2026-12-11 | net | off | aws_lc_rs, std, tls12 | never `ring` |
 | `rustls-platform-verifier` | 0.7.1 | 2026-09-24 | net | on | — |  |
 | `ureq` | 3.6.0 | 2026-12-05 | net | off | rustls-no-provider, json | no default TLS provider |
@@ -327,7 +327,7 @@ crate by a path without `fontique` or `accesskit_windows`, is `forbidden in tree
 | `rustix` | winit | the same for `rustix` |
 | `linux-raw-sys` | winit | with `rustix` |
 | `libloading` | winit, fontique | 0.8.9 through `dlib` (`xkbcommon-dl`, fontconfig); O1 names 0.9 |
-| `syn` | fontique, winit | 2.0.119 for `windows-implement`, `windows-interface` (the `windows` 0.62 family) and `thiserror-impl` 1; the rest of the tree is on 3 |
+| `syn` | fontique, winit, zip | 2.0.119 for `windows-implement`, `windows-interface` (the `windows` 0.62 family), `thiserror-impl` 1 and `zeroize_derive` (through `zip` 9); the rest of the tree is on 3 |
 | `thiserror` | winit | 1.0.69 through `calloop` (x11 backend); O1 names 2 |
 | `thiserror-impl` | winit | with `thiserror` |
 
